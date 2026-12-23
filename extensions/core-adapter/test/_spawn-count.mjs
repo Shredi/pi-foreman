@@ -1,9 +1,10 @@
 // Child-process counter of the core tests, loaded by _hermetic-env.mjs. It does two things; the wrapped functions behave as before
 // (same arguments, result and errors).
 // 1. Repeat check, in every test process: a test file that really starts the same command in the same folder more than MAX_REPEATS times
-//    fails, since such a file mostly asks one question over and over. `allowSpawnRepeats("<reason>")` in the file lifts it.
-// 2. Counts for the spawn guard of scripts/foreman_test_run.mjs, only when the runner names a directory in FOREMAN_SPAWN_COUNT_DIR: every
-//    child process this test process starts, per command kind, written as one small file per process on exit.
+//    fails, since such a file mostly asks one question over and over. A refused call or failed start is not a repeat; a started child
+//    counts even if it times out or fails. `allowSpawnRepeats("<reason>")` in the file lifts the check.
+// 2. Counts for the spawn guard of scripts/foreman_test_run.mjs: attempts per command kind, written as one small file per process on
+//    exit only when the runner names a directory in FOREMAN_SPAWN_COUNT_DIR.
 //    It also keeps each async child until its `exit` event and, on exit, records the ones whose pid still answers as `leftovers: [kind, ...]`
 //    (a warning of the wrapper; sync spawns cannot leak, grandchildren are not seen). It sets FOREMAN_TEST_FILE to this script's label, so
 //    _proc-watch.cjs names a titled node descendant by the test file that started it.
@@ -28,13 +29,12 @@ if (DIR) process.env.FOREMAN_TEST_FILE = scriptLabel();
 const counts = {};
 const running = new Map();
 const repeats = new Map();
-/** Counts one start; `args` without the program name, `cwd` as given to the call. Returns the command kind, undefined for an exempt call. */
-const count = (file, args, cwd) => {
+/** Counts an attempt for the spawn guard. Returns the command kind, undefined for an exempt call. */
+const count = (file) => {
   try {
     if (process.env.FOREMAN_SPAWN_GUARD_EXEMPT === "1") return;
     const kind = commandKind(file);
     counts[kind] = (counts[kind] ?? 0) + 1;
-    countRepeat(file, args, cwd);
     return kind;
   } catch {}
 };
@@ -48,26 +48,42 @@ function countRepeat(file, args, cwd) {
 const proto = cp.ChildProcess.prototype;
 const origSpawn = proto.spawn;
 proto.spawn = function (options) {
-  const kind = count(options?.file, options?.args?.slice(1) ?? [], options?.cwd); // args[0] is the program name
+  const kind = count(options?.file);
   const result = origSpawn.apply(this, arguments);
-  if (DIR && kind !== undefined) {
-    running.set(this, kind);
-    this.once("exit", () => running.delete(this));
+  if (kind !== undefined) {
+    if (this.pid > 0) countRepeat(options.file, options.args?.slice(1) ?? [], options.cwd); // args[0] is the program name
+    if (DIR) {
+      running.set(this, kind);
+      this.once("exit", () => running.delete(this));
+    }
   }
   return result;
 };
+/** The legacy tally is made before Node validates a call; the repeat tally needs evidence a child actually started. */
+function countedSync(orig, args, file, argv, cwd, returnsPid = false) {
+  const kind = count(file);
+  let started = false;
+  try {
+    const result = orig.apply(this, args);
+    started = !returnsPid || result.pid > 0;
+    return result;
+  } catch (error) {
+    started = error?.pid > 0;
+    throw error;
+  } finally {
+    if (kind !== undefined && started) countRepeat(file, argv, cwd);
+  }
+}
 for (const name of ["spawnSync", "execFileSync"]) {
   const orig = cp[name];
   cp[name] = function (file, args, options) {
     const hasArgs = Array.isArray(args);
-    count(file, hasArgs ? args : [], (hasArgs ? options : (args ?? options))?.cwd);
-    return orig.apply(this, arguments);
+    return countedSync.call(this, orig, arguments, file, hasArgs ? args : [], (hasArgs ? options : (args ?? options))?.cwd, name === "spawnSync");
   };
 }
 const origExecSync = cp.execSync;
 cp.execSync = function (command, options) {
-  count("sh", [command], options?.cwd);
-  return origExecSync.apply(this, arguments);
+  return countedSync.call(this, origExecSync, arguments, "sh", [command], options?.cwd);
 };
 syncBuiltinESMExports();
 process.on("exit", (code) => {

@@ -98,7 +98,9 @@ test("1: a repeated layout or ref question in a repository starts git once", () 
 
 test("1: outside a repository a repeated question starts git once, also from another folder", () => {
   const a = folder(), b = folder();
-  for (const q of [fresh(), ["status", "--porcelain"], ["ls-files"], ["worktree", "list"], ["remote"], ["symbolic-ref", "HEAD"], ["check-ignore", "x"], ["merge-base", "a", "b"]]) {
+  never(a, ["merge-base", "a", "b"]); // fatal, not an ordinary exit 1
+  assert.equal(ask("git", b, ["merge-base", "a", "b"]).status, 128);
+  for (const q of [fresh(), ["status", "--porcelain"], ["ls-files"], ["worktree", "list"], ["remote"], ["symbolic-ref", "HEAD"], ["check-ignore", "x"]]) {
     ask("git", a, q);
     ask("memory", a, q);
     ask("memory", b, q);
@@ -223,7 +225,8 @@ test("5: a remembered answer has the shape of the original for all three functio
         const label = `${call}, ${name}, ${JSON.stringify(options)}`;
         const original = await shapeOf(call, cwd, args, options, true);
         const before = hits;
-        assert.deepEqual(await shapeOf(call, cwd, args, options, false), original, `first ask: ${label}`);
+        const first = () => shapeOf(call, cwd, args, options, false);
+        assert.deepEqual(await (call === "execFile" ? primeAsync(first) : first()), original, `first ask: ${label}`);
         assert.equal(hits, before, `first ask starts git: ${label}`);
         assert.deepEqual(await shapeOf(call, cwd, args, options, false), original, `memory: ${label}`);
         assert.equal(hits, before + 1, `second ask from memory: ${label}`);
@@ -398,7 +401,7 @@ test("6b: -C to a missing folder gives git's own error; two -C in a row decide t
   const q = ["rev-parse", "--is-inside-work-tree", "--show-toplevel", "--git-dir"];
   assert.equal(ask("git", top, q).status, 128);
   assert.equal(ask("git", base, ["-C", top, "-C", "in", ...q]).status, 0);
-  ask("memory", base, ["-C", top, "-C", "in", ...q]);
+  assert.equal(ask("git", base, ["-C", top, "-C", "in", ...q]).status, 0);
   assert.equal(ask("memory", d, ["-C", top, ...q]).status, 128);
 });
 
@@ -499,6 +502,19 @@ const during = (cwd: string, args: string[], change: () => unknown): Promise<voi
   });
 const viaExecFile = (cwd: string, args: string[]): Promise<string> => new Promise((resolve) => execFile("git", args, { cwd }, (_e, stdout) => resolve(stdout)));
 
+/** A sibling test can create or remove a fixture in the shared run root mid-call. Prime on a quiet interval, without retrying an unexplained miss. */
+async function primeAsync<T>(ask: () => Promise<T>): Promise<T> {
+  const root = process.env.FOREMAN_TEST_TMP_ROOT;
+  if (!root) return ask();
+  const version = () => [root, path.dirname(root)].map((dir) => fs.statSync(dir, { bigint: true }).ctimeNs).join(":");
+  const first = hits;
+  for (let i = 0; ; i++) {
+    const before = version();
+    const answer = await ask();
+    if (hits !== first || before === version() || i === 9) return answer;
+  }
+}
+
 test("9: a ref change during a running async ask: that answer is not remembered", async () => {
   const d = repo();
   const old = git(d, "rev-parse", "HEAD");
@@ -508,7 +524,7 @@ test("9: a ref change during a running async ask: that answer is not remembered"
   await during(d, ["rev-parse", "main"], () => git(d, "update-ref", "refs/heads/main", next));
   git(d, "update-ref", "refs/heads/main", old); // the state the ask started in
   const before = hits;
-  assert.equal((await viaExecFile(d, ["rev-parse", "main"])).trim(), old);
+  assert.equal((await primeAsync(() => viaExecFile(d, ["rev-parse", "main"]))).trim(), old);
   assert.equal(hits, before, "asked again");
   await viaExecFile(d, ["rev-parse", "main"]);
   assert.equal(hits, before + 1, "an undisturbed ask is remembered");
@@ -526,10 +542,290 @@ test("ruling 2: git init during a running async ask outside a repository: that a
   await during(d, q, () => git(d, "init", "-q"));
   fs.rmSync(path.join(d, ".git"), { recursive: true, force: true });
   const before = hits;
-  await viaExecFile(d, q);
+  await primeAsync(() => viaExecFile(d, q));
   assert.equal(hits, before, "asked again");
   await viaExecFile(d, q);
   assert.equal(hits, before + 1);
+});
+
+test("revision 1: a config write and restore during execFile prevents storing", async () => {
+  const d = repo(), q = ["config", "--get", "pf.race"];
+  git(d, "config", "pf.race", "A");
+  const cfg = path.join(d, ".git", "config");
+  const original = fs.readFileSync(cfg, "utf8");
+  await during(d, q, () => {
+    fs.writeFileSync(cfg, original.replace(/= A\b/, "= B"));
+    fs.writeFileSync(cfg, original);
+  });
+  const before = hits;
+  assert.equal(await primeAsync(() => viaExecFile(d, q)), "A\n");
+  assert.equal(hits, before, "a restored config must be read again");
+  assert.equal(await viaExecFile(d, q), "A\n");
+  assert.equal(hits, before + 1);
+});
+
+test("revision 1: a ref created and deleted during execFile prevents storing", async () => {
+  const d = repo(), q = ["rev-parse", "--verify", "race"];
+  await during(d, q, () => {
+    git(d, "update-ref", "refs/heads/race", "HEAD");
+    git(d, "update-ref", "-d", "refs/heads/race");
+  });
+  const before = hits;
+  assert.equal(await primeAsync(() => viaExecFile(d, q)), truth(d, q).stdout);
+  assert.equal(hits, before);
+  await viaExecFile(d, q);
+  assert.equal(hits, before + 1);
+});
+
+test("revision 1: a .git created and removed during execFile prevents storing", async () => {
+  const d = folder(), q = fresh();
+  await during(d, q, () => {
+    git(d, "init", "-q");
+    fs.rmSync(path.join(d, ".git"), { recursive: true });
+  });
+  const before = hits;
+  assert.equal(await primeAsync(() => viaExecFile(d, q)), truth(d, q).stdout);
+  assert.equal(hits, before);
+  await viaExecFile(d, q);
+  assert.equal(hits, before + 1);
+});
+
+for (const suffix of ["", "^{commit}"]) {
+  test(`revision 2: git update-ref demo invalidates a name${suffix}`, () => {
+    const d = repo(), q = ["rev-parse", "--verify", `demo${suffix}`];
+    assert.notEqual(ask("git", d, q).status, 0);
+    git(d, "update-ref", "demo", "HEAD");
+    assert.equal(ask("git", d, q).stdout.trim(), git(d, "rev-parse", "HEAD"));
+    ask("memory", d, q);
+    fs.rmSync(path.join(d, ".git", "demo"));
+    assert.notEqual(ask(suffix ? "git" : "memory", d, q).status, 0);
+  });
+}
+
+for (const [dir, data] of [["remotes", "URL: ../demo\n"], ["branches", "../demo#main\n"]] as const) {
+  test(`revision 2: a populated .git/${dir} passes through`, () => {
+    const d = repo(), q = ["remote", "get-url", "demo"];
+    assert.notEqual(ask("git", d, q).status, 0);
+    const legacy = path.join(d, ".git", dir);
+    fs.mkdirSync(legacy, { recursive: true });
+    ask("memory", d, q); // an empty folder is ordinary
+    const f = path.join(legacy, "demo");
+    fs.writeFileSync(f, data);
+    never(d, q);
+    assert.equal(truth(d, q).stdout.trim(), "../demo");
+    fs.rmSync(f);
+    assert.notEqual(ask("memory", d, q).status, 0);
+  });
+}
+
+test("revision 3: a missing first -C, appearing or disappearing, always reaches git", () => {
+  const cwd = folder(), d = repo(), first = path.join(cwd, "first");
+  const q = ["-C", first, "-C", d, "rev-parse", "--show-toplevel"];
+  assert.notEqual(ask("git", cwd, q).status, 0);
+  fs.mkdirSync(first);
+  assert.equal(ask("git", cwd, q).status, 0);
+  never(cwd, q);
+  fs.rmSync(first, { recursive: true });
+  assert.notEqual(ask("git", cwd, q).status, 0);
+});
+
+test("revision 3: an absolute -C still needs an existing cwd", () => {
+  const d = repo(), cwd = path.join(folder(), "cwd");
+  const q = ["-C", d, "rev-parse", "--show-toplevel"];
+  const absent = () => {
+    const before = hits;
+    assert.equal((spawnSync("git", q, { cwd }).error as NodeJS.ErrnoException | undefined)?.code, "ENOENT");
+    assert.equal(hits, before);
+  };
+  absent();
+  fs.mkdirSync(cwd);
+  assert.equal(ask("git", cwd, q).status, 0);
+  ask("memory", cwd, q);
+  fs.rmSync(cwd, { recursive: true });
+  absent();
+});
+
+test("revision 3: an empty -C passes through", () => never(repo(), ["-C", "", "rev-parse", "HEAD"]));
+
+test("revision 3: an absolute -C cannot hide an unenterable cwd", { skip: posixOnly || process.getuid?.() === 0 }, () => {
+  const d = repo(), cwd = folder();
+  const q = ["-C", d, "rev-parse", "--show-toplevel"];
+  ask("git", cwd, q);
+  ask("memory", cwd, q);
+  fs.chmodSync(cwd, 0o600);
+  try {
+    const before = hits;
+    const inaccessible = (input?: string) => (spawnSync("git", q, { cwd, input }).error as NodeJS.ErrnoException | undefined)?.code;
+    assert.equal(inaccessible(""), "EACCES");
+    assert.equal(inaccessible(), "EACCES");
+    assert.equal(hits, before);
+  } finally {
+    fs.chmodSync(cwd, 0o700);
+  }
+});
+
+for (const format of ["sha1", "sha256"]) {
+  test(`revision 4: abbreviated ${format} IDs pass through before and after the object appears`, () => {
+    const d = folder();
+    git(d, "init", "-q", `--object-format=${format}`);
+    const hash = (write: boolean) => {
+      const r = spawnSync("git", ["hash-object", ...(write ? ["-w"] : []), "--stdin"], { cwd: d, input: "not yet stored", encoding: "utf8" });
+      assert.equal(r.status, 0, r.stderr);
+      return r.stdout.trim();
+    };
+    const id = hash(false);
+    const names = [id.slice(0, 6), `demo-0-g${id.slice(0, 6)}`, ...(format === "sha256" ? [id.slice(0, 40)] : [])];
+    const qs = names.map((name) => ["rev-parse", "--verify", "--quiet", name]);
+    for (const q of qs) {
+      never(d, q);
+      assert.notEqual(truth(d, q).status, 0);
+    }
+    assert.equal(hash(true), id);
+    for (const q of qs) {
+      never(d, q);
+      assert.equal(truth(d, q).stdout.trim(), id);
+    }
+  });
+
+  test(`revision 4: only a successful full ${format} ID is stored`, () => {
+    const d = folder();
+    git(d, "init", "-q", `--object-format=${format}`);
+    const hash = (write: boolean) => spawnSync("git", ["hash-object", ...(write ? ["-w"] : []), "--stdin"], { cwd: d, input: "full", encoding: "utf8" }).stdout.trim();
+    const id = hash(false);
+    assert.equal(id.length, format === "sha1" ? 40 : 64);
+    const q = ["rev-parse", "--verify", "--quiet", `${id}^{object}`];
+    never(d, q);
+    assert.notEqual(truth(d, q).status, 0);
+    assert.equal(hash(true), id);
+    assert.equal(ask("git", d, q).stdout.trim(), id);
+    ask("memory", d, q);
+  });
+}
+
+test("revision 4: a failed peel or parent expression can succeed once a named ref's object exists", () => {
+  const d = repo(), copy = repo();
+  commit(copy, "only in copy");
+  const id = git(copy, "rev-parse", "HEAD");
+  fs.mkdirSync(path.join(d, ".git", "refs", "tags"), { recursive: true });
+  fs.writeFileSync(path.join(d, ".git", "refs", "tags", "missing"), `${id}\n`);
+  const qs = ["missing^{commit}", "missing~1"].map((name) => ["rev-parse", "--verify", "--quiet", name]);
+  for (const q of qs) {
+    never(d, q);
+    assert.notEqual(truth(d, q).status, 0);
+  }
+  fs.cpSync(path.join(copy, ".git", "objects"), path.join(d, ".git", "objects"), { recursive: true, force: false });
+  for (const q of qs) assert.equal(ask("git", d, q).status, 0);
+});
+
+test("revision 4: merge-base exit 1 is stored but a fatal error is not", () => {
+  const d = repo();
+  const fatal = ["merge-base", "--is-ancestor", "missing", "HEAD"];
+  never(d, fatal);
+  assert.equal(truth(d, fatal).status, 128);
+  git(d, "branch", "old");
+  commit(d);
+  const no = ["merge-base", "--is-ancestor", "HEAD", "old"];
+  assert.equal(ask("git", d, no).status, 1);
+  assert.equal(ask("memory", d, no).status, 1);
+});
+
+test("revision 5: timeout: 1 and invalid killSignal cannot reuse a success; equal 5000 ms options hit", () => {
+  const d = repo(), cfg = path.join(d, ".git", "config"), q = ["config", "--get", "pf.timeout"];
+  git(d, "config", "pf.timeout", "yes");
+  fs.appendFileSync(cfg, "# padded\n".repeat(500_000));
+  const run = (options: Record<string, unknown> = {}) => spawnSync("git", q, { cwd: d, encoding: "utf8", ...options });
+  assert.equal(run().stdout, "yes\n");
+  const before = hits;
+  const code = (options: Record<string, unknown>) => (run(options).error as NodeJS.ErrnoException | undefined)?.code;
+  assert.equal(code({ timeout: 1, input: "" }), "ETIMEDOUT");
+  assert.equal(code({ timeout: 1 }), "ETIMEDOUT");
+  for (const options of [{}, { input: "" }]) assert.throws(() => run({ ...options, killSignal: "not-a-signal" }), { code: "ERR_UNKNOWN_SIGNAL" });
+  assert.equal(run({ timeout: 5000 }).stdout, "yes\n");
+  assert.equal(hits, before);
+  assert.equal(run({ timeout: 5000 }).stdout, "yes\n");
+  assert.equal(hits, before + 1);
+});
+
+test("revision 7: replacing the objects directory with a file cannot reuse a repository answer", () => {
+  const d = repo(), q = ["rev-parse", "--show-toplevel"], objects = path.join(d, ".git", "objects");
+  assert.equal(ask("git", d, q).status, 0);
+  ask("memory", d, q);
+  fs.renameSync(objects, `${objects}.away`);
+  fs.writeFileSync(objects, "not a directory");
+  assert.notEqual(ask("git", d, q).status, 0);
+});
+
+test("revision 7: a symbolic ref to another name outside refs passes through", () => {
+  const d = repo(), q = ["symbolic-ref", "refs/heads/alias"];
+  git(d, "symbolic-ref", "refs/heads/alias", "demo");
+  const underlying = path.join(d, ".git", "demo");
+  fs.writeFileSync(underlying, "ref: refs/heads/main\n");
+  assert.equal(ask("git", d, q).stdout.trim(), "refs/heads/main");
+  fs.writeFileSync(underlying, "ref: refs/heads/next\n");
+  assert.equal(ask("git", d, q).stdout.trim(), "refs/heads/next");
+  never(d, q);
+});
+
+test("revision 7: an alternate object source passes through", () => {
+  const src = repo(), d = folder();
+  const id = git(src, "rev-parse", "HEAD");
+  git(d, "clone", "-q", "--shared", src, ".");
+  const q = ["rev-parse", "--verify", `${id}^{commit}`];
+  assert.equal(ask("git", d, q).stdout.trim(), id);
+  never(d, q);
+  fs.rmSync(path.join(d, ".git", "objects", "info", "alternates"));
+  assert.notEqual(ask("git", d, q).status, 0);
+});
+
+test("revision 7: execFile distinguishes omitted encoding from an explicit buffer default", async () => {
+  const d = repo(), q = ["rev-parse", "HEAD"];
+  const askExec = (options: Record<string, unknown> = {}) => new Promise<string | Buffer>((resolve, reject) => {
+    execFile("git", q, { cwd: d, ...options }, (e, stdout) => e ? reject(new Error("git execFile failed", { cause: e })) : resolve(stdout));
+  });
+  const expected = truth(d, q).stdout;
+  assert.equal(await primeAsync(askExec), expected);
+  const before = hits;
+  assert.equal(await askExec(), expected);
+  assert.equal(hits, before + 1, "the first answer has actually been stored");
+  assert.deepEqual(await askExec({ encoding: null }), Buffer.from(expected));
+  assert.deepEqual(await askExec({ encoding: undefined }), Buffer.from(expected));
+});
+
+test("revision 7: a repeated successful execFileSync still prints an ambiguity warning", async () => {
+  const d = repo(), q = ["rev-parse", "--verify", "both"];
+  git(d, "branch", "both");
+  git(d, "tag", "both");
+  let original = await shapeOf("execFileSync", d, q, {}, true);
+  assert.match(String(original.printed), /ambiguous/);
+  assert.deepEqual(await shapeOf("execFileSync", d, q, {}, false), original);
+  assert.deepEqual(await shapeOf("execFileSync", d, q, {}, false), original);
+  git(d, "pack-refs", "--all");
+  original = await shapeOf("execFileSync", d, q, {}, true);
+  assert.match(String(original.printed), /ambiguous/);
+  assert.deepEqual(await shapeOf("execFileSync", d, q, {}, false), original);
+  assert.deepEqual(await shapeOf("execFileSync", d, q, {}, false), original);
+});
+
+test("revision 7: invalid env, timeout and signal values are not hidden by a hit", () => {
+  const d = repo(), q = ["rev-parse", "HEAD"];
+  ask("git", d, q);
+  for (const [options, code] of [
+    [{ env: { ...process.env, UNRELATED: "contains\0nul" } }, "ERR_INVALID_ARG_VALUE"],
+    [{ timeout: Infinity }, "ERR_OUT_OF_RANGE"],
+    [{ killSignal: NaN }, "ERR_UNKNOWN_SIGNAL"],
+  ] as const) {
+    for (const bypass of [{}, { input: "" }]) assert.throws(() => spawnSync("git", q, { cwd: d, ...options, ...bypass }), { code });
+  }
+});
+
+test("revision 7: on Windows a git executable in the start folder takes precedence over PATH", { skip: process.platform !== "win32" }, () => {
+  const start = folder(), d = repo();
+  const q = ["-C", d, "rev-parse", "--show-toplevel"];
+  ask("git", start, q);
+  ask("memory", start, q);
+  fs.copyFileSync(process.execPath, path.join(start, "git.exe"));
+  never(start, q);
+  assert.notEqual(truth(start, q).status, 0);
 });
 
 test("ruling 3: on Windows an env name counts in any case", { skip: process.platform === "win32" ? false : "Windows only: elsewhere env names are case-sensitive" }, () => {

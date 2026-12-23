@@ -169,8 +169,8 @@ test("a direct npm spawn that hits the fake counts once", { skip: posixOnly }, (
 // The repeat check of _spawn-count.mjs, in a child process with a small test file.
 const COUNTER_IMPORT = `import { allowSpawnRepeats } from ${JSON.stringify(COUNTER)};`;
 const CP_IMPORT = `import cp from "node:child_process";`;
-/** `n` starts of one command that does not exist: as real for the counter as any other, but nothing runs. */
-const starts = (n: number, options = "{}"): string => `for (let i = 0; i < ${n}; i++) cp.spawnSync("pf-no-such-command", ["x"], ${options});`;
+/** `n` real starts of a cheap command that the git memory leaves alone. */
+const starts = (n: number, options = "{}"): string => `for (let i = 0; i < ${n}; i++) { const r = cp.spawnSync("git", ["--version"], ${options}); if (r.status !== 0) throw r.error ?? new Error(String(r.stderr)); }`;
 
 /** Runs `code` as the script `name` under a preload, with no count directory unless `env` names one. */
 function runScript(code: string, { name = "small.test.mjs", preload = COUNTER, runner = false, env = {} }: { name?: string; preload?: string; runner?: boolean; env?: NodeJS.ProcessEnv } = {}) {
@@ -190,7 +190,7 @@ function runScript(code: string, { name = "small.test.mjs", preload = COUNTER, r
 test("repeat check: 151 identical starts fail a test file, without a count directory, and name the file, the command, the folder and both ways out", () => {
   const r = runScript(starts(151));
   assert.equal(r.status, 1, r.out);
-  for (const part of ["small.test.mjs", "151 times", "pf-no-such-command x", path.basename(r.dir), "once per file", 'allowSpawnRepeats("<reason>")']) assert.ok(r.out.includes(part), `${part} in: ${r.out}`);
+  for (const part of ["small.test.mjs", "151 times", "git --version", path.basename(r.dir), "once per file", 'allowSpawnRepeats("<reason>")']) assert.ok(r.out.includes(part), `${part} in: ${r.out}`);
 });
 
 test("repeat check: 150 identical starts pass", () => {
@@ -200,7 +200,7 @@ test("repeat check: 150 identical starts pass", () => {
 });
 
 test("repeat check: a long command is cut to 200 characters", () => {
-  const r = runScript(`for (let i = 0; i < 151; i++) cp.spawnSync("pf-no-such-command", ["y".repeat(5000)]);`);
+  const r = runScript(`for (let i = 0; i < 151; i++) cp.spawnSync("git", ["--version", "y".repeat(5000)]);`);
   assert.equal(r.status, 1);
   assert.ok(r.out.includes("y".repeat(150)) && !r.out.includes("y".repeat(201)), r.out);
 });
@@ -239,18 +239,20 @@ test("repeat check: an answer of the git memory is no start", () => {
 test("repeat check: execFile, spawn, spawnSync and execFileSync of one command share one count, whatever the spelling of the folder or the program", () => {
   const code = [
     `import { pathToFileURL } from "node:url";`,
-    `const cwd = process.cwd(), quiet = () => undefined;`,
+    `import path from "node:path";`,
+    `const cwd = process.cwd(), argv = ["--version"], node = path.basename(process.execPath);`,
+    `process.env.PATH = path.dirname(process.execPath) + path.delimiter + process.env.PATH;`,
     `for (let i = 0; i < 40; i++) {`,
-    `  cp.execFile("pf-no-such-command", ["x"], quiet);`,
-    `  cp.spawn("pf-no-such-command", ["x"], { cwd }).on("error", quiet);`,
-    `  cp.spawnSync("pf-no-such-command", ["x"], { cwd: pathToFileURL(cwd) });`,
-    `  try { cp.execFileSync(${JSON.stringify(path.join(path.sep, "nowhere", "pf-no-such-command"))}, ["x"]); } catch {}`,
+    `  await new Promise((resolve, reject) => cp.execFile(node, argv, (e) => e ? reject(e) : resolve()));`,
+    `  await new Promise((resolve, reject) => cp.spawn(node, argv, { cwd, stdio: "ignore" }).on("error", reject).on("close", resolve));`,
+    `  cp.spawnSync(node, argv, { cwd: pathToFileURL(cwd) });`,
+    `  cp.execFileSync(process.execPath, argv);`,
     `}`,
   ].join("\n");
   const r = runScript(code);
   assert.equal(r.status, 1, r.out);
   assert.match(r.out, /160 times/);
-  const bare = runScript(`for (let i = 0; i < 80; i++) { cp.spawnSync("pf-no-such-command", { cwd: "." }); cp.spawn("pf-no-such-command").on("error", () => undefined); }`);
+  const bare = runScript(`for (let i = 0; i < 80; i++) { cp.spawnSync(process.execPath, { cwd: "." }); await new Promise((resolve, reject) => { const child = cp.spawn(process.execPath).on("error", reject).on("close", resolve); child.stdin.end(); }); }`);
   assert.match(bare.out, /160 times/, "a call without args");
 });
 
@@ -276,6 +278,41 @@ test("repeat check: a passing test file fails through node --test, with the hint
   assert.match(r.out, /allowSpawnRepeats/);
   const ok = runScript(body(150), { runner: true });
   assert.equal(ok.status, 0, ok.out);
+});
+
+const rejectedCalls = [
+  ["spawn", `cp.spawn(file, [], mode === "refused" ? { stdio: {} } : {}).on("error", reject);`, "ERR_INVALID_ARG_VALUE"],
+  ["execFile", `cp.execFile(file, [], mode === "refused" ? { timeout: -1 } : {}, reject);`, "ERR_OUT_OF_RANGE"],
+  ["spawnSync", `reject(cp.spawnSync(file, [], mode === "refused" ? { timeout: -1 } : {}).error);`, "ERR_OUT_OF_RANGE"],
+  ["execFileSync", `cp.execFileSync(file, [], mode === "refused" ? { timeout: -1 } : {});`, "ERR_OUT_OF_RANGE"],
+  ["execSync", `cp.execSync("exit 0", mode === "refused" ? { timeout: -1 } : { shell: file });`, "ERR_OUT_OF_RANGE"],
+] as const;
+for (const [kind, call, invalidCode] of rejectedCalls) {
+  for (const mode of ["refused", "ENOENT"]) {
+    test(`revision 6: 151 ${mode} calls to ${kind} do not count as repeats`, () => {
+      const code = [
+        `import assert from "node:assert/strict";`,
+        `const mode = ${JSON.stringify(mode)}, file = mode === "refused" ? process.execPath : ${JSON.stringify(path.join(".", "pf-no-such-command"))};`,
+        `let rejected = 0;`,
+        `const expected = mode === "refused" ? ${JSON.stringify(invalidCode)} : "ENOENT";`,
+        `const reject = (error) => { assert.equal(error?.code, expected); rejected++; };`,
+        `for (let i = 0; i < 151; i++) { try { ${call} } catch (e) { reject(e); } }`,
+        `process.on("beforeExit", () => assert.equal(rejected, 151));`,
+      ].join("\n");
+      const r = runScript(code);
+      assert.equal(r.status, 0, r.out);
+      assert.doesNotMatch(r.out, /spawn repeats/);
+    });
+  }
+}
+
+test("revision 6: a started process that times out or exits non-zero still counts", () => {
+  const timedOut = runScript(`for (let i = 0; i < 151; i++) { try { cp.execFileSync(process.execPath, ["-e", "setTimeout(() => {}, 1000)"], { timeout: 1 }); } catch (e) { if (e.code !== "ETIMEDOUT") throw e; } }`);
+  assert.equal(timedOut.status, 1, timedOut.out);
+  assert.match(timedOut.out, /151 times/);
+  const failed = runScript(`for (let i = 0; i < 151; i++) { try { cp.execSync("exit 2"); } catch (e) { if (e.status !== 2) throw e; } }`);
+  assert.equal(failed.status, 1, failed.out);
+  assert.match(failed.out, /151 times/);
 });
 
 test("the counter preload writes per-kind counts on exit and skips exempt spawns", () => {
