@@ -1,0 +1,6 @@
+{
+  "id": "herdr-app-0-1-21",
+  "kind": "manual",
+  "text": "Skip this if you do not use the optional Herdr app sidebar. Update to Herdr app 0.1.21 or later and `herdr-core` 0.1.23 or later. If you use the optional `herdr-web-browser` plugin, update it to 1.8.1 or later. Then run `foreman setup --mods` in a terminal to refresh the installed sidebar copy. If `foreman` is not on PATH, run `node setup.mjs --mods` from the installed pi-foreman package directory instead.",
+  "release": "0.2.0-rc.4"
+}
