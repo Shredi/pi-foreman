@@ -7,6 +7,7 @@ const read = (file: string) => readFileSync(new URL(`../../../${file}`, import.m
 const foreman = read("instructions/foreman.md");
 const reviewer = read("agents/reviewer.md");
 const builder = read("agents/builder.md");
+const development = read("docs/development.md");
 
 test("both roles select affected tests from the development-doc picker or from imports, callers and tests", () => {
   for (const role of [reviewer, builder]) assert.match(role, /picker named in the repository's development doc, else .*imports, callers and tests of changed modules/);
@@ -25,6 +26,30 @@ test("the builder and its brief reserve a final local full run for a full-test t
 
 test("role files and foreman instructions name no repository test commands", () => {
   for (const text of [reviewer, builder, foreman]) assert.doesNotMatch(text, /npm test|npm run test:|_hermetic-env\.mjs|foreman_test_groups\.mjs/);
+});
+
+test("no role file or instruction names a script, suite file or the repository of this checkout", () => {
+  for (const file of ["agents/reviewer.md", "agents/builder.md", "agents/explorer.md", "instructions/foreman.md", "instructions/reviewer.md", "instructions/steward.md"]) {
+    assert.doesNotMatch(read(file), /scripts\/[\w-]+\.(?:mjs|py)|foreman_test_map|foreman_ci|foreman-test-groups|tests\/installer|core-adapter\/test|test:ci|Shredi\//, file);
+  }
+});
+
+test("the development doc names this repository's affected-tests aids and keeps full suites in the PR's CI", () => {
+  assert.match(development, /\*\*Affected tests\.\*\*/);
+  assert.match(development, /`node scripts\/foreman_test_map\.mjs record`.*`pick`/);
+  assert.match(development, /`\.agents\/foreman-test-groups\.json`/);
+  assert.match(development, /full suites run in the PR's CI/);
+  assert.match(development, /\*\*Suites for agents\.\*\* .*When its task lines ask for full local suites/);
+  assert.match(development, /`cancel-in-progress` on `pull_request` only.*batch/);
+});
+
+test("the development doc no longer demands every suite locally before a PR", () => {
+  assert.doesNotMatch(development, /full suites still run before opening a PR/);
+  assert.doesNotMatch(development, /is the pre-PR check/);
+  assert.doesNotMatch(development, /# pre-PR: all local CI steps/);
+  assert.doesNotMatch(development, /every local suite/);
+  assert.doesNotMatch(development, /reviewer runs the full suite once per change/);
+  assert.doesNotMatch(development, /reviewer is asked to run every suite the repository's CI runs/);
 });
 
 test("draft-first is item PASS, push, create draft, then pre-pr; normal create fallback starts pre-pr at once", () => {
