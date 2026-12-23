@@ -8,9 +8,16 @@ import * as os from "node:os";
 import * as path from "node:path";
 import coreAdapter from "../index.ts";
 import { probeSpawner } from "./_probe-memo.ts";
+import { allowSpawnRepeats } from "./_spawn-count.mjs";
 import { dialogsJson } from "../dialogs.ts";
 import { overrideHint, pressurePath, takePressureOverride } from "../pressure.ts";
 import { strRaw } from "../strof.ts";
+
+allowSpawnRepeats(
+  "The product hooks ask git rev-parse --show-toplevel again on every run: primaryCheckout in sessionfolder.ts and toplevelOf in reviews.ts each use their own execFile. " +
+  "Each case using the shared rig runs those hooks in one shared project (208 starts measured on 2026-12-23). " +
+  "The planned follow-up 'fixed git answers for tests that do not test git' removes this allowance.",
+);
 
 type Handler = (event: unknown, ctx: unknown) => Promise<unknown>;
 type Answer = string | undefined;
@@ -19,7 +26,7 @@ const NOW = Date.parse("2026-03-01T10:00:00Z");
 let rigs = 0;
 const iso = (ms: number): string => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 const ROLES = ["explorer", "builder", "reviewer"];
-const HOST = { loadPerCore: 4, load1PerCore: 3.5, freeMemMB: 16000, freeDiskGB: 500 };
+const HOST = { loadPerCore: 4, load1PerCore: 3.5, freeMemMB: 3000, freeDiskGB: 500, swapUsedMB: 16384, totalMemMB: 32768 };
 const BASE = "pressure critical (load): launch deferred; you will be woken when it drops";
 const FIELD = "pressureOverride";
 // One session serves the tests of this file (each rig costs about seven child processes): a test starts with reset(), which gives it a new
@@ -36,6 +43,7 @@ interface Rig {
   traceFile(): string;
   setLevel(level: "ok" | "high" | "critical", reasons?: string[]): void;
   trace(): Record<string, unknown>[];
+  restart(reason: "reload" | "fork"): Promise<void>;
   reset(): Promise<void>;
   launch(id: string, input: Record<string, unknown>): Promise<{ block?: boolean; reason?: string } | undefined>;
   assistant(ids: string[], args: (i: number) => Record<string, unknown>): Promise<void>;
@@ -95,7 +103,7 @@ async function makeRig(t: { after(fn: () => unknown): void }, o: { mode?: string
     sendMessage: (m: { customType: string; content: string }) => void wakes.push(m),
   };
   const clock = { now: NOW };
-  const sessionId = `press-ovr-session-${++rigs}`;
+  let sessionId = `press-ovr-session-${++rigs}`;
   coreAdapter(pi as never, { pressureNow: () => clock.now, pressureRun: async () => ({ ok: true, text: "" }), spawner: probeSpawner() });
   const dialogs: { title: string; options: string[] }[] = [];
   const answer = { next: async (): Promise<Answer> => "Yes" };
@@ -149,6 +157,11 @@ async function makeRig(t: { after(fn: () => unknown): void }, o: { mode?: string
       } catch {
         return [];
       }
+    },
+    async restart(reason) {
+      await handlers.get("session_shutdown")!({ reason }, ctx);
+      if (reason === "fork") sessionId += "-fork";
+      await handlers.get("session_start")!({ reason }, ctx);
     },
     async reset(this: Rig) {
       salt += 1;
@@ -225,6 +238,51 @@ test("Yes: the launch passes without the field, one approval traced, no wait, pi
   assert.equal(waitStarts(a), 0);
   assert.deepEqual(events(a, "dialog").map((r) => r.surface), ["pressure_override"]);
 });
+
+for (const added of ["mem", "disk", "future", undefined]) {
+  test(`Yes defers when the critical reasons change to ${added ?? "none"} during the dialog`, async (t) => {
+    const a = await rig(t);
+    a.setLevel("critical", ["load"]);
+    const fresh = added ? ["load", added] : [];
+    a.answer.next = async () => { a.setLevel("critical", fresh); return "Yes"; };
+    const input = (withOverride: boolean) => worker(1, withOverride ? { [FIELD]: "urgent" } : {});
+    await a.assistant(["c1"], () => input(true));
+    const result = await a.launch("c1", input(true));
+    const cause = added === "mem" || added === "disk" ? "the cause is memory or disk; an approval cannot help there; wait" : "the cause is unknown; no approval is possible; wait";
+    assert.deepEqual(result, { block: true, reason: `pressure critical (${fresh.join(", ") || "unknown"}): launch deferred; you will be woken when it drops (${FIELD}: ${cause})` });
+    assert.deepEqual(ov(a), ["unavailable:cause"]);
+    assert.deepEqual(events(a, "pressure_override").map(({ level, reasons }) => [level, reasons]), [["critical", fresh.join(",")]]);
+    assert.deepEqual(events(a, "launch_deferred").map(({ level, reasons }) => [level, reasons]), [["critical", fresh.join(",")]]);
+    assert.equal(waitStarts(a), 1);
+    assert.equal(a.dialogs.length, 1);
+    await a.end("c1", true);
+    assert.deepEqual(ov(a), ["unavailable:cause"], "there was no approval to spend");
+
+    a.setLevel("critical", ["load"]);
+    await a.assistant(["c2"], () => input(false));
+    assert.equal((await a.launch("c2", input(false)))?.block, true, "Yes did not carry over");
+    a.answer.next = async () => "Yes";
+    await a.assistant(["c3"], () => input(true));
+    assert.equal(await a.launch("c3", input(true)), undefined, "a new request needs no new user prompt");
+    assert.equal(a.dialogs.length, 2);
+    assert.deepEqual(ov(a), ["unavailable:cause", "approved"]);
+  });
+}
+
+for (const [level, reasons] of [["critical", ["load", "swap"]], ["ok", []]] as const) {
+  test(`Yes still starts when pressure changes to ${[level, ...reasons].join(" ")} during the dialog`, async (t) => {
+    const a = await rig(t);
+    a.setLevel("critical", ["load"]);
+    a.answer.next = async () => { a.setLevel(level, [...reasons]); return "Yes"; };
+    const input = worker(1, { [FIELD]: "urgent" });
+    await a.assistant(["c1"], () => input);
+    assert.equal(await a.launch("c1", input), undefined);
+    assert.equal(a.dialogs.length, 1);
+    assert.deepEqual(ov(a), ["approved"]);
+    assert.deepEqual(events(a, "launch_deferred"), []);
+    assert.equal(waitStarts(a), 0);
+  });
+}
 
 test("the dialog shows agent, task head, reason (cut) and both load values with the limit", async (t) => {
   const a = await rig(t);
@@ -421,7 +479,7 @@ test("refusal text without the field: first sentence unchanged, hint by availabi
     return (await a.launch(id, input))?.reason ?? "";
   };
   a.setLevel("critical", ["load"]);
-  const available = `${BASE}. ${overrideHint("ok", "single")}`;
+  const available = `${BASE}. ${overrideHint("ok", "single", ["load"])}`;
   assert.equal(available, `${BASE}. If this launch cannot wait, relaunch it with the top-level key pressureOverride: "<why it cannot wait>"; the user approves or declines it in a dialog. Do not retry it unchanged.`);
   assert.equal(await text("c1", worker(1)), available);
   assert.equal(await text("c2", { tasks: [worker(1), worker(2)] }), `${BASE}. If one of these launches cannot wait, launch it alone with pressureOverride: "<why>"; the user approves or declines it in a dialog.`);
@@ -429,6 +487,75 @@ test("refusal text without the field: first sentence unchanged, hint by availabi
   a.setLevel("critical", ["disk"]);
   assert.equal(await text("c4", worker(2)), "pressure critical (disk): launch deferred; you will be woken when it drops. The cause is memory or disk; an approval from the user cannot help; wait.");
 });
+
+for (const reasons of [["swap"], ["load", "swap"]]) {
+  test(`critical ${reasons.join(", ")} is approvable; the dialog shows each cause and its values`, async (t) => {
+    const a = await rig(t);
+    a.setLevel("critical", reasons);
+    const input = worker(1, { [FIELD]: "urgent" });
+    await a.assistant(["sw"], () => input);
+    assert.equal(await a.launch("sw", input), undefined);
+    assert.equal(a.dialogs.length, 1);
+    const title = a.dialogs[0]!.title;
+    assert.match(title, reasons.length === 1 ? /Start this launch despite high swap pressure\?/ : /Start this launch despite high load and swap pressure\?/);
+    assert.match(title, /Swap:\s+16384 MB used, 32768 MB RAM, 3000 MB free/);
+    if (reasons.includes("load")) assert.match(title, /Load:\s+1 min 3\.50\/core, 5 min 4\/core, limit 1\.50\/core/);
+    else assert.doesNotMatch(title, /Load:/);
+    assert.equal(FIELD in input, false);
+    assert.deepEqual(ov(a), ["approved"]);
+  });
+}
+
+for (const [reasons, unknown] of [[["swap", "mem"], false], [["swap", "disk"], false], [[], true], [["swap", "future"], true]] as const) {
+  test(`critical ${reasons.join(", ") || "without reasons"} cannot be approved, with or without the field`, async (t) => {
+    const a = await rig(t);
+    a.setLevel("critical", [...reasons]);
+    const withField = worker(1, { [FIELD]: "urgent" });
+    const without = worker(2);
+    await a.assistant(["wf", "wo"], (i) => i ? without : withField);
+    const base = `pressure critical (${reasons.join(", ") || "unknown"}): launch deferred; you will be woken when it drops`;
+    assert.equal((await a.launch("wf", withField))?.reason, `${base} (pressureOverride: ${unknown
+      ? "the cause is unknown; no approval is possible; wait" : "the cause is memory or disk; an approval cannot help there; wait"})`);
+    assert.equal((await a.launch("wo", without))?.reason, `${base}. ${unknown
+      ? "The cause is unknown; no approval is possible; wait." : "The cause is memory or disk; an approval from the user cannot help; wait."}`);
+    assert.deepEqual(a.dialogs, []);
+    assert.deepEqual(ov(a), ["unavailable:cause"]);
+  });
+}
+
+test("critical swap does not allow approving a resume", async (t) => {
+  const a = await rig(t);
+  await ranOnce(a);
+  a.setLevel("critical", ["swap"]);
+  const resume = { action: "resume", id: "run-1", message: "go", [FIELD]: "urgent" };
+  await a.assistant(["sw"], () => resume);
+  assert.equal((await a.launch("sw", resume))?.reason, SHAPE.replace("(load)", "(swap)"));
+  assert.deepEqual(a.dialogs, []);
+  assert.deepEqual(ov(a), ["unavailable:shape"]);
+});
+
+for (const reason of ["reload", "fork"] as const) {
+  test(`a Yes for swap does not carry over after ${reason}`, async (t) => {
+    const a = await makeRig(t);
+    // Leave the approved call pending when the old session ends; even the same call id must be approved again.
+    a.setLevel("critical", ["swap"]);
+    const first = worker(1, { [FIELD]: "urgent" });
+    await a.assistant(["sw"], () => first);
+    assert.equal(await a.launch("sw", first), undefined);
+    assert.equal(a.dialogs.length, 1);
+    await a.restart(reason);
+    a.setLevel("critical", ["swap"]);
+    const again = worker(1);
+    await a.assistant(["sw"], () => again);
+    assert.equal((await a.launch("sw", again))?.block, true);
+    assert.equal(a.dialogs.length, 1);
+    a.answer.next = async () => "No";
+    const withField = worker(1, { [FIELD]: "urgent" });
+    await a.assistant(["sw2"], () => withField);
+    assert.match((await a.launch("sw2", withField))?.reason ?? "", /the user did not approve/);
+    assert.equal(a.dialogs.length, 2);
+  });
+}
 
 test("the refusal without a UI says no owner can approve", async (t) => {
   const a = await rig(t, { hasUI: false });

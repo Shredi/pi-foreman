@@ -125,6 +125,39 @@ test("stripRows: head, then cpu, memory, disk and quota rows in columns with das
   assert.equal(rows[5].extra, "");
 });
 
+test("swap row follows memory; RAM share fills the bar, GB takes the tone, amber and red fold", () => {
+  for (const [swapUsedMB, swapTone, pct, frac, extra] of [[0, "neutral", "0%", 0, "0.0 GB"], [8192, "amber", "25%", 0.25, "8.0 GB"],
+    [16384, "red", "50%", 0.5, "16 GB"], [49152, "red", "150%", 1, "48 GB"]]) {
+    const raw = full();
+    Object.assign(raw.mem, { totalMB: 32768, swapUsedMB, swapTone });
+    const strip = parseStrip(raw);
+    const rows = stripRows(strip).rows;
+    assert.deepEqual(rows.slice(1, 3).map((r) => r.name), ["Memory", "Swap"]);
+    assert.deepEqual(rows[2].bar, { frac, marker: null });
+    assert.deepEqual(rows[2].value, { text: pct, tone: swapTone, measured: true });
+    assert.equal(rows[2].extra, extra);
+    assert.equal(rows[2].extraTone, swapTone);
+    const summary = stripSummary(strip);
+    const seg = summary.find((s) => s.group === "swap" && s.value);
+    if (swapTone === "neutral") assert.equal(seg, undefined);
+    else {
+      assert.deepEqual(seg, { text: extra, tone: swapTone, group: "swap", value: true });
+      assert.match(text(summary), /Mem 71%  Swap [^ ]+ GB  Disk 78%/);
+    }
+  }
+});
+
+test("swap parser: old document, unknown or malformed amount, tone or RAM have no row", () => {
+  const old = full();
+  for (const extra of [{}, { swapUsedMB: null, swapTone: "amber" }, { swapUsedMB: "32", swapTone: "amber" },
+    { swapUsedMB: Infinity, swapTone: "red" }, { swapUsedMB: -2, swapTone: "amber" },
+    { swapUsedMB: 42, swapTone: "pink" }, { swapUsedMB: 42 }, { swapUsedMB: 42, swapTone: "red", totalMB: 0 }]) {
+    const parsed = parseStrip({ ...old, mem: { ...old.mem, ...extra } });
+    assert.ok(!stripRows(parsed).rows.some((r) => r.id === "swap"));
+    assert.ok(!stripSummary(parsed).some((r) => r.group === "swap"));
+  }
+});
+
 test("stripRows: the memory extra reads used and total in GB, empty without sizes", () => {
   const mem = (m) => stripRows(parseStrip({ version: 1, mem: m })).rows[0].extra;
   assert.equal(mem({ pct: 81, usedMB: 26 * 1024, totalMB: 32 * 1024, tone: "neutral" }), "26 / 32 GB");

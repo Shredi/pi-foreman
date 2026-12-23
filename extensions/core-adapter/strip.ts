@@ -1,19 +1,21 @@
 // Status strip (docs/herdr.md#status-strip): a timer in the main Pi session measures CPU, memory and disks, folds in the
 // usage rows (Claude response headers and the usage scripts the user or an overlay names) and writes
 // <agentDir>/pi-foreman/state/strip.json for `foreman radar --json`. One sampler per agent dir holds a lease; the others stand
-// by. The pressure sampler and pressure.json are untouched; pressure.json is only read (level, free memory, load).
+// by. Reads pressure.json (level, free memory, load, swap) and the cause record; does not write them.
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { STATUS_TIMEOUT_MS, MAX_STDOUT, MAX_STDERR, defaultStatusSpawner, resolveProgram, splitCommandLine } from "./extstatus.ts";
 import type { StatusSpawner } from "./extstatus.ts";
 import { limitsOf, pressurePath, readPressure, sampleSecondsOf } from "./pressure.ts";
+import { readSwapCauses } from "./swapcause.ts";
+import { swapGBText, swapMB } from "./swaplines.ts";
 import { realTimers } from "./prwatch.ts";
 import type { Timers } from "./prwatch.ts";
 import { dropLock, ownsLock, takeLock, tokenPid, withFileLock, writeAtomic, writeTextAtomic } from "./statefile.ts";
 import {
   SAMPLE_KEEP_MS, STRIP_VERSION, arrangeRows, claudeValues, cpuPercent, diskDoc, diskPathOf, foldGroups, memDoc, parseClaudeHeaders, parseSourceOutput,
-  pushHistory, quotaDoc, recordSample, samplesOf, stripConfigOf, toneLoad, usedOf,
+  pushHistory, quotaDoc, recordSample, samplesOf, stripConfigOf, toneLoad, toneSwap, usedOf,
 } from "./strip-model.ts";
 import type { ClaudeWindow, CpuTimes, DiskDoc, MemDoc, QuotaDoc, QuotaValue, Sample, SourceRow, SourceSetting, StatFs, Tone } from "./strip-model.ts";
 
@@ -287,7 +289,8 @@ export class StripSampler {
     const now = this.now();
     if (!this.lease(cfg, now)) return;
     const limits = { ...DEFAULTS, ...limitsOf(config) };
-    const pressure = readPressure(pressurePath(this.d.agentDir), sampleSecondsOf(config), now);
+    const file = pressurePath(this.d.agentDir);
+    const pressure = readPressure(file, sampleSecondsOf(config), now);
     const fresh = !(pressure.reasons.length === 1 && (pressure.reasons[0] === "missing" || pressure.reasons[0] === "stale"));
     const host = fresh ? pressure.host : {};
     const doc: StripDoc = { version: STRIP_VERSION, at: iso(now), sampleSeconds: cfg.sampleSeconds, samples: {} };
@@ -301,14 +304,18 @@ export class StripSampler {
       doc.cpu = { ...(pct !== null ? { pct } : {}), history: this.history, tone: toneLoad(host.load1PerCore, limits.maxLoadPerCore) };
     }
     if (cfg.memory) {
-      const totalMB = (this.d.totalmem ?? os.totalmem)() / MB;
+      const swapTone = toneSwap(host.swapUsedMB, host.totalMemMB);
+      const totalMB = swapTone !== undefined && swapMB(host.totalMemMB) ? host.totalMemMB : (this.d.totalmem ?? os.totalmem)() / MB;
       const freeMB = isNum(host.freeMemMB) ? host.freeMemMB : (this.d.freemem ?? os.freemem)() / MB;
       const mem = memDoc(totalMB, freeMB, limits.minFreeMemMB);
-      if (mem) doc.mem = mem;
+      if (mem) doc.mem = swapTone !== undefined && swapMB(host.swapUsedMB) ? { ...mem, swapUsedMB: host.swapUsedMB, swapTone } : mem;
     }
     if (cfg.level) {
-      const high = pressure.level !== "ok" && fresh;
-      doc.level = { level: fresh ? pressure.level : "ok", reasons: high ? pressure.reasons : [] };
+      const reasons = fresh && pressure.level !== "ok" ? pressure.reasons : [];
+      const top = pressure.level === "critical" && reasons.includes("swap") ? readSwapCauses(file).records.at(-1)?.top?.[0] : undefined;
+      const suffix = top ? ` ${swapGBText(top.memMB)} GB` : "";
+      doc.level = { level: fresh ? pressure.level : "ok", reasons: top
+        ? reasons.map((r) => r === "swap" ? `swap: ${top.name.slice(0, Math.min(24, 34 - suffix.length))}${suffix}` : r) : reasons };
     }
     const disks = cfg.disks === null ? [this.d.diskPath()] : cfg.disks;
     if (disks.length > 0) {

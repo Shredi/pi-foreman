@@ -272,7 +272,7 @@ import { shellPathSetting } from "./bg.ts";
 import type { ShellConfigFn } from "./bg.ts";
 import { addonPresent, formatWaits, readAddonTasks, readOwnAddonTasks, wakingBgTaskIds } from "./bg.ts";
 import { registerWait, waitLimits } from "./wait.ts";
-import { CRITICAL_WAIT_SECONDS, criticalReason, explorerOnly, narrowTasks, overrideAvailability, overrideDeclinedReason, overrideHint, overrideShape, overrideSpec, overrideUnavailableReason, takePressureOverride, taskHash, PRESSURE_FIXTURE_ENV, PressureSampler, pressurePath, pressureStatusLine, queuedReason, readPressure, sampleSecondsOf, type PressureState } from "./pressure.ts";
+import { CRITICAL_WAIT_SECONDS, criticalReason, explorerOnly, narrowTasks, overrideAvailability, overrideCauseAllowed, overrideDeclinedReason, overrideHint, overrideShape, overrideSpec, overrideUnavailableReason, takePressureOverride, taskHash, PRESSURE_FIXTURE_ENV, PressureSampler, pressurePath, pressureStatusLine, queuedReason, readPressure, sampleSecondsOf, type PressureState } from "./pressure.ts";
 import { dedupeNotices, dedupeOn, detachedLaunchLine, dropAsyncGuidance, holdCap, LaunchBatch, launchWaitMode, openRequestLine, launchWaitText, LaunchWaits, noticeRuns, REPEAT_KEY_PREFIX, REPEAT_REFUSAL_ERROR, REPEAT_STOP_REASONS, runEndOf, SUPERVISOR_SURFACED_EVENT } from "./launchwait.ts";
 import { HANDOFF_DIR_ENV, REMOTE_PARENT_ENV, closeReportArgs, lookupBaseCi, parentIntercomId, mergeNotifier, outboxSend, parseCloseReport, readCloseJson, registerClose, syncCommand } from "./close.ts";
 import { mergedReturn, realGit } from "./returntobase.ts";
@@ -700,7 +700,7 @@ interface Session {
   pressureQ: { gen: number; entries: unknown[]; started: boolean } | null;
   /** Foreman only: the owner declined or dismissed a pressure override; cleared by the next owner prompt (input source interactive or rpc). */
   overrideDeclined: boolean;
-  /** Foreman only: tool call ids whose launch the owner approved at critical load, with the launch arguments; settled at tool_execution_end (one approval, one launch). */
+  /** Foreman only: tool call ids whose launch the owner approved at critical load or swap pressure, with the launch arguments; settled at tool_execution_end (one approval, one launch). */
   overridden: Map<string, Record<string, unknown>>;
 }
 
@@ -5832,51 +5832,51 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (!s.isChild && isLaunchArgs(input) && !explorerOnly(rawLaunch)) {
           const p = pressureOf(s);
           const ovTrace = { agent: typeof rawLaunch.agent === "string" ? rawLaunch.agent : "", hash: taskHash(rawLaunch.task), reasons: p.reasons.join(","), level: p.level };
-          let approved = false;
           if (p.level === "critical") {
-            const args = rawLaunch;
-            let refusal = criticalReason(p.reasons);
-            let deferWait = true;
-            const availability = overrideAvailability({ reasons: p.reasons, call: rawLaunch, nested: override.nested, ui: !!ctx.hasUI && (ctx.mode === "tui" || ctx.mode === "rpc"), declinedRecently: s.overrideDeclined });
-            if (override.text === undefined) {
-              refusal = `${refusal}. ${overrideHint(availability === "declined_recently" ? "ok" : availability, overrideShape(rawLaunch))}`;
-            } else if (availability !== "ok") {
-              s.trace?.emit({ event: "pressure_override", decision: "unavailable", ...ovTrace, reason: availability });
-              refusal = overrideUnavailableReason(p.reasons, availability);
-              deferWait = !waits.hasPressure(ctx, args);
-            } else {
+            let { reasons } = p;
+            let availability = overrideAvailability({ reasons, call: rawLaunch, nested: override.nested, ui: !!ctx.hasUI && (ctx.mode === "tui" || ctx.mode === "rpc"), declinedRecently: s.overrideDeclined });
+            let answer: string | undefined;
+            if (override.text !== undefined && availability === "ok") {
               s.trace?.emit({ event: "dialog", surface: "pressure_override" });
-              const spec = overrideSpec({ agent: ovTrace.agent, task: typeof rawLaunch.task === "string" ? rawLaunch.task : "", reason: override.text, host: p.host, maxLoadPerCore: get(s.config.config, "resources.maxLoadPerCore") });
-              let answer: string | undefined;
-              try {
-                answer = await withBlockedOn(herdrEvents, BLOCK_CHECKPOINT, cleanDialogText(spec.ask), () => shapedSelect(ctx.ui, ctx.mode, spec, ["Yes", "No"], { signal: ctx.signal }));
-              } catch {
-                answer = undefined;
-              }
+              const spec = overrideSpec({ agent: ovTrace.agent, task: typeof rawLaunch.task === "string" ? rawLaunch.task : "", reason: override.text, reasons, host: p.host, maxLoadPerCore: get(s.config.config, "resources.maxLoadPerCore") });
+              answer = await withBlockedOn(herdrEvents, BLOCK_CHECKPOINT, cleanDialogText(spec.ask), () => shapedSelect(ctx.ui, ctx.mode, spec, ["Yes", "No"], { signal: ctx.signal })).catch(() => undefined);
               if (answer === "Yes") {
-                approved = true;
-                s.overridden.set(event.toolCallId, args);
-                s.trace?.emit({ event: "pressure_override", decision: "approved", ...ovTrace });
-              } else {
-                s.overrideDeclined = true;
-                s.trace?.emit({ event: "pressure_override", decision: answer === "No" ? "declined" : "dismissed", ...ovTrace });
-                refusal = overrideDeclinedReason(p.reasons);
-                deferWait = !ctx.signal?.aborted && !waits.hasPressure(ctx, args);
+                const fresh = pressureOf(s);
+                if (fresh.level === "critical" && !overrideCauseAllowed(fresh.reasons)) {
+                  availability = "cause";
+                  reasons = fresh.reasons;
+                }
               }
             }
-            if (!approved) {
+            let refusal: string | undefined, deferWait = true;
+            if (override.text === undefined) {
+              refusal = `${criticalReason(reasons)}. ${overrideHint(availability === "declined_recently" ? "ok" : availability, overrideShape(rawLaunch), reasons)}`;
+            } else if (availability !== "ok") {
+              s.trace?.emit({ event: "pressure_override", decision: "unavailable", ...ovTrace, reasons: reasons.join(","), reason: availability });
+              refusal = overrideUnavailableReason(reasons, availability);
+              deferWait = !waits.hasPressure(ctx, rawLaunch);
+            } else if (answer === "Yes") {
+              s.overridden.set(event.toolCallId, rawLaunch);
+              s.trace?.emit({ event: "pressure_override", decision: "approved", ...ovTrace });
+            } else {
+              s.overrideDeclined = true;
+              s.trace?.emit({ event: "pressure_override", decision: answer === "No" ? "declined" : "dismissed", ...ovTrace });
+              refusal = overrideDeclinedReason(reasons);
+              deferWait = !ctx.signal?.aborted && !waits.hasPressure(ctx, rawLaunch);
+            }
+            if (refusal !== undefined) {
               let failed = "";
               if (deferWait) {
-                const w = await waits.startPressure(ctx, { kind: "pressure", mode: "critical", args: [args], pollMs: sampleSecondsOf(s.config.config) * 1000, boundSeconds: CRITICAL_WAIT_SECONDS, note: "launch deferred" });
-                if ("error" in w) failed = ` (no wait could be started: ${w.error}; relaunch with: ${JSON.stringify(args)})`;
+                const w = await waits.startPressure(ctx, { kind: "pressure", mode: "critical", args: [rawLaunch], pollMs: sampleSecondsOf(s.config.config) * 1000, boundSeconds: CRITICAL_WAIT_SECONDS, note: "launch deferred" });
+                if ("error" in w) failed = ` (no wait could be started: ${w.error}; relaunch with: ${JSON.stringify(rawLaunch)})`;
               }
-              s.trace?.emit({ event: "launch_deferred", level: p.level, reasons: p.reasons.join(",") });
+              s.trace?.emit({ event: "launch_deferred", level: p.level, reasons: reasons.join(",") });
               return { block: true, reason: `${refusal}${failed}` };
             }
           } else if (override.text !== undefined) {
             s.trace?.emit({ event: "pressure_override", decision: "not_needed", ...ovTrace, reason: "level" });
           }
-          if (p.level === "high" && !approved) {
+          if (p.level === "high") {
             const queued = await narrowLaunch(s, ctx, event.toolCallId, input, rawLaunch, p);
             if (queued) return { block: true, reason: queued };
           }

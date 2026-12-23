@@ -165,21 +165,91 @@ test("fresh at cutoff, stale preserves types/timestamp, missing or garbage degra
   }
 });
 
+const probeFixture = (name: string) => fs.readFileSync(new URL(`../../../tests/fixtures/pressure/${name}`, import.meta.url), "utf8");
+const childOutput = (stdout: string, code = 0) => ({ code, stdout, stderr: "", timedOut: false });
+
+test("swap enters red with low free memory only; releases on either exit, stale or unknown", (t) => {
+  const io = ioFor(t);
+  const take = (swap: number | null, free: number | null, total: number | null = 32000, prev?: PyDict) => classify(
+    host().set("swapUsedMB", swap).set("freeMemMB", free).set("totalMemMB", total), limits, now, prev);
+  const entry = take(16000, 3999);
+  assert.deepEqual(cols(entry), ["critical", ["swap"], ["swap"]]);
+  for (const [swap, free, ram, prev] of [
+    [8000, 3999], [15999, 3999], [16000, 4000], [32000, 6400], [32000, 6400, 32000, entry],
+    [12799, 5999, 32000, entry], [12800, 6000, 32000, entry], [null, 3999, 32000, entry],
+    [16000, null, 32000, entry], [16000, 3999, null, entry],
+  ] as const) assert.deepEqual(cols(take(swap, free, ram, prev)), ["ok", [], []]);
+  assert.deepEqual(cols(take(12800, 5999, 32000, entry)), ["critical", ["swap"], ["swap"]]);
+  writeState(state, new Map(entry).set("at", "2026-01-01T11:58:29Z"), io);
+  assert.deepEqual(cols(take(12800, 5999, 32000, readState(state, 30, io, now))), ["ok", [], []]);
+});
+
+test("macOS swap probe follows vm_stat, pins its environment, parses both decimal marks and fails alone", async (t) => {
+  const io = ioFor(t);
+  io.env = { PATH: "./tools", LC_ALL: "C.UTF-8" };
+  const lines = probeFixture("mac-sysctl.txt").trimEnd().split(/\r?\n/);
+  for (const [stdout, code, swap, total] of [
+    [lines.slice(0, 2).join("\n"), 0, 9052n, 32768n], [lines.slice(2).join("\n"), 0, 9052n, 32768n],
+    [`${lines[0]}\nforeign`, 0, null, 32768n], [lines.slice(0, 2).join("\n"), 1, null, null],
+  ] as const) {
+    const spawn = t.mock.fn<typeof io.spawn>(async (cmd) => cmd === "vm_stat" ? childOutput("Pages free: 256.\n") : childOutput(stdout, code));
+    io.spawn = spawn;
+    const got = await sample(".", io, { platform: "darwin" });
+    assert.deepEqual([got.get("swapUsedMB"), got.get("totalMemMB"), got.get("freeMemMB")], [swap, total, 1n]);
+    const opts = { cwd: io.cwd, env: io.env, timeoutMs: 5000, signal: io.signal };
+    assert.deepEqual(spawn.mock.calls.map((c) => c.arguments), [["vm_stat", [], opts],
+      ["/usr/sbin/sysctl", ["-n", "hw.memsize", "vm.swapusage"], { ...opts, env: { ...io.env, LC_ALL: "C" } }]]);
+  }
+});
+
+test("macOS unusable vm_stat never enters mem critical but valid zero still does", async (t) => {
+  const io = ioFor(t);
+  for (const [out, free, severe] of [
+    [childOutput("Pages free: 0.\n", 1), null, []], [childOutput(""), null, []], [childOutput("Pages inactive: 1.\n"), null, []],
+    [childOutput("Pages free: 0.\n"), 0n, ["mem"]],
+  ] as const) {
+    io.spawn = async (cmd) => cmd === "vm_stat" ? out : childOutput("", 1);
+    const got = await sample(".", io, { platform: "darwin" });
+    assert.deepEqual([got.get("freeMemMB"), got.get("swapUsedMB"), got.get("totalMemMB")], [free, null, null]);
+    assert.deepEqual(classify(got, limits, now).get("severe"), severe);
+  }
+});
+
+test("Linux zero and used swap and Windows page-file readings fail independently of other fields", async (t) => {
+  const io = ioFor(t);
+  const data = probeFixture("linux-meminfo.txt");
+  for (const [text, swap] of [[data, 0n], [data.replace(/SwapTotal: +0/, "SwapTotal: 3000").replace(/SwapFree: +0/, "SwapFree: 952"), 2n],
+    [data.replace("SwapFree:", "Missing:"), null]] as const) {
+    io.fs.readFile = () => Buffer.from(text);
+    const got = await sample(".", io, { platform: "linux" });
+    assert.deepEqual([got.get("swapUsedMB"), got.get("totalMemMB"), got.get("freeMemMB")], [swap, 48274n, 47348n]);
+  }
+  const [used, total] = probeFixture("win-pagefile.txt").split(/\r?\n/);
+  for (const [text, code, swap] of [[used!, 0, BigInt(used!)], ["", 0, 0n], [used!, 1, null], ["not a number", 0, null]] as const) {
+    const spawn = t.mock.fn<typeof io.spawn>(async () => childOutput(text, code));
+    io.spawn = spawn;
+    const got = await sample(".", io, { platform: "win32", totalmem: () => Number(total), freemem: () => 4096 * 1048576 });
+    assert.deepEqual([got.get("swapUsedMB"), got.get("totalMemMB"), got.get("freeMemMB")], [swap, BigInt(total!) / 1048576n, 4096n]);
+    assert.equal(spawn.mock.calls[0]?.arguments[0], "powershell.exe");
+    assert.match(spawn.mock.calls[0]?.arguments[1].join(" ") ?? "", /Win32_PageFileUsage.*CurrentUsage/);
+  }
+});
+
 test("sample probe shape, failures, Windows, vm_stat and meminfo parsing", async (t) => {
   const io = ioFor(t);
-  assert.deepEqual([...(await sample(".", io)).keys()], [...host().keys()]);
+  assert.deepEqual([...(await sample(".", io)).keys()], [...host().keys(), "swapUsedMB", "totalMemMB"]);
   const fail = (): never => { throw new Error("probe failed"); };
   io.fs.statfs = fail;
   io.fs.readFile = fail;
   io.spawn = fail;
   for (const platform of ["linux", "darwin", "win32"]) {
-    const failed = await sample("no-dir", io, { platform, loadavg: fail, freemem: fail });
-    assert.deepEqual([...failed.values()], [null, null, null, null]);
+    const failed = await sample("no-dir", io, { platform, loadavg: fail, freemem: fail, totalmem: fail });
+    assert.deepEqual([...failed.values()], [null, null, null, null, null, null]);
   }
   assert.equal(loadPerCore(1, { platform: "linux", cpus: () => [] }), null);
   assert.equal(loadPerCore(1, { platform: "linux", loadavg: fail }), null);
   io.fs.statfs = () => ({ bavail: 20, bsize: 1024 ** 3 });
-  assert.deepEqual([...(await sample("C:\\work", io, { platform: "win32", freemem: () => 4096 * 1048576 })).values()], [null, null, 4096n, 20]);
+  assert.deepEqual([...(await sample("C:\\work", io, { platform: "win32", freemem: () => 4096 * 1048576, totalmem: () => 8192 * 1048576 })).values()], [null, null, 4096n, 20, null, 8192n]);
   assert.equal(await freeMemMb(io, { platform: "win32", freemem: () => 0 }), null);
   io.spawn = async () => ({ code: 0, stdout: "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 1000.\nPages active: 5000.\nPages inactive: 2000.\nPages speculative: 500.\n", stderr: "", timedOut: false });
   assert.equal(await memMacos(io), 54n);
@@ -247,7 +317,9 @@ test("abort during pending vm_stat does not write state after probe settles", as
   const started = new Promise<void>((resolve) => { markStarted = resolve; });
   let finishChild!: (result: Awaited<ReturnType<typeof io.spawn>>) => void;
   const child = new Promise<Awaited<ReturnType<typeof io.spawn>>>((resolve) => { finishChild = resolve; });
+  let calls = 0;
   io.spawn = (cmd, argv, options) => {
+    calls++;
     assert.equal(cmd, "vm_stat");
     assert.deepEqual(argv, []);
     assert.deepEqual(options, { cwd: io.cwd, env: io.env, timeoutMs: 5000, signal: io.signal });
@@ -260,6 +332,7 @@ test("abort during pending vm_stat does not write state after probe settles", as
   finishChild({ code: null, timedOut: false, stdout: "", stderr: "", error: new Error("aborted") });
   assert.equal((await running).stdout, "");
   assert.equal(io.fs.exists("a"), false);
+  assert.equal(calls, 1);
 });
 
 test("Windows wire output uses CRLF for JSON, argparse and uncaught exceptions", async (t) => {

@@ -277,12 +277,14 @@ def argparse_text(s):
 
 const PRESSURE = "scripts/foreman_pressure.py";
 const P_NOW = new Date("2026-01-01T12:00:00Z");
-const P_VALUES = '{"loadPerCore":[null,1.5,1.6,2.24,2.25,2.99,3,true],"load1PerCore":[null,0.5,1.5,2.0,2.25,2.99,3.0,5.0],"freeMemMB":[null,511,512,767,768,1024,false,9007199254740993],"freeDiskGB":[null,2.49,2.5,3.74,3.75,4.0,5.0,true]}';
+const P_VALUES = '{"loadPerCore":[null,1.5,1.6,2.24,2.25,2.99,3,true],"load1PerCore":[null,0.5,1.5,2.0,2.25,2.99,3.0,5.0],"freeMemMB":[null,511,512,767,768,1024,false,9007199254740993],"freeDiskGB":[null,2.49,2.5,3.74,3.75,4.0,5.0,true],"swapUsedMB":[null,0,1024,1638,1639,2047,2048,32768],"totalMemMB":[null,0,1024,2048,4096,4096,8192,32768]}';
 const P_LIMITS = '{"maxLoadPerCore":1.5,"minFreeMemMB":1024,"minFreeDiskGB":5}';
 const P_AGES = ["2026-01-01T11:58:29Z", "2026-01-01T11:58:30Z", "2026-1-1T11:58:31Z", "2026-02-31T12:00:00Z"];
 const P_SECS = [30n, 0n, -1n, -28799999971200n, -28799999971201n, 28799999999999n, 28800000000000n, 10n ** 30n];
 const pHash = (s: string) => Array.from(s).reduce((h, c) => (h * 31 + c.codePointAt(0)!) >>> 0, 0);
-const pTokens = ["load", "mem", "disk"];
+const pTokens = ["load", "mem", "disk", "swap"];
+const P_PREV_LEVEL = 1 << 18;
+const P_PREV_SEVERE = 1 << 19;
 
 function pressureClassify(s: string): string {
   const h = pHash(s);
@@ -290,7 +292,7 @@ function pressureClassify(s: string): string {
   const host = dict([...values].map(([key, choices], i) => [key, choices[(h >>> (i * 3)) & 7]!]));
   host.set("note", s);
   host.set("escaped", "a\ud800b\udcff");
-  const prev = dict([["level", h & 4096 ? "critical" : "high"], ["severe", pTokens.filter((_, i) => h & (8192 << i))]]);
+  const prev = dict([["level", h & P_PREV_LEVEL ? "critical" : "high"], ["severe", pTokens.filter((_, i) => h & (P_PREV_SEVERE << i))]]);
   // Output is JSON text on both sides, preserving exact ints and their difference from floats.
   return pyJsonDumps(classify(host, pyJsonParse(P_LIMITS) as PyDict, P_NOW, prev));
 }
@@ -354,8 +356,8 @@ def classify_text(s):
     host['note'] = s
     host['escaped'] = 'a\ud800b\udcff'
     limits = json.loads(${JSON.stringify(P_LIMITS)})
-    prev = {'level': 'critical' if h & 4096 else 'high',
-            'severe': [token for i, token in enumerate(${JSON.stringify(pTokens)}) if h & (8192 << i)]}
+    prev = {'level': 'critical' if h & ${P_PREV_LEVEL} else 'high',
+            'severe': [token for i, token in enumerate(${JSON.stringify(pTokens)}) if h & (${P_PREV_SEVERE} << i)]}
     return json.dumps(pressure.classify(host, limits, NOW, prev))
 
 def read_state_text(s):

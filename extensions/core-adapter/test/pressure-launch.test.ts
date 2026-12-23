@@ -337,6 +337,20 @@ test("critical: an explorer-only launch runs: no block, no launch_deferred, no w
   assert.equal(a.wakes.length, 0);
 });
 
+test("critical swap defers builders but not explorers", async (t) => {
+  const a = await rig(t);
+  a.setLevel("critical", ["swap"]);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const one = explorer(1);
+  const two = { agent: "builder", task: "look" };
+  await a.assistant(["sw1", "sw2"], (i) => i ? two : one);
+  assert.equal(await a.launch("sw1", one), undefined);
+  const deferred = await a.launch("sw2", two);
+  assert.equal(deferred?.block, true);
+  assert.match(deferred?.reason ?? "", /pressure critical \(swap\): launch deferred.*top-level key pressureOverride/);
+  assert.deepEqual(events(a, "launch_deferred").map((r) => [r.level, r.reasons]), [["critical", "swap"]]);
+});
+
 test("critical: a reviewer launch is deferred", async (t) => {
   const a = await rig(t);
   a.setLevel("critical", ["mem"]);

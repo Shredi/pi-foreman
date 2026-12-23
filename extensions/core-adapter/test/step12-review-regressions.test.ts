@@ -44,6 +44,11 @@ for (const kind of ["direct", "vm_stat", "npm ci"]) {
       fs.writeFileSync(path.join(tools, tool), `#!/usr/bin/env node\n${childScript}`, { mode: 0o755 });
       const env = { PATH: `${tools}${path.delimiter}${path.dirname(process.execPath)}` };
       const io = guardedIo(dir, { env, spawn: async (cmd, argv, opts) => {
+        if (tool === "vm_stat" && cmd === "/usr/sbin/sysctl") {
+          assert.deepEqual(argv, ["-n", "hw.memsize", "vm.swapusage"]);
+          assert.equal(opts.timeoutMs, 5000);
+          return { code: 0, stdout: "34359738368\ntotal = 10240.00M used = 9052.44M free = 1187.56M\n", stderr: "", timedOut: false };
+        }
         assert.equal(cmd, tool === "npm" ? path.join(tools, tool) : tool);
         assert.equal(opts.timeoutMs, tool === "npm" ? 540_000 : 5000);
         const previous = process.env.FOREMAN_SPAWN_GUARD_EXEMPT;
@@ -58,6 +63,7 @@ for (const kind of ["direct", "vm_stat", "npm ci"]) {
       if (tool === "vm_stat") {
         const out = await pressure(["sample", "--state=state", "--limits={}"], io, { platform: "darwin" });
         assert.equal(JSON.parse(out.stdout).host.freeMemMB, null);
+        assert.equal(JSON.parse(out.stdout).host.swapUsedMB, 9052);
       } else {
         fs.symlinkSync("absent", path.join(dir, "node_modules"));
         fs.writeFileSync(path.join(dir, "package-lock.json"), "{}");
