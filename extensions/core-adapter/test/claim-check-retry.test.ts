@@ -90,6 +90,14 @@ test("each named plan needs a stuck record; the strong retry gets both distinct 
   assert.match(String(a.inputOf(retry.id)?.task), /Report for alpha\.[\s\S]*Report for beta\.[\s\S]*Check .*plan-widget\.md/);
 });
 
+test("a strong claim-check retry is refused when a second, bold plan has no stuck record", async (t) => {
+  const { a } = await fixture(t);
+  await end(a, await check(a, "plan-widget.md"), STUCK);
+  assert.match((await check(a, "plan-widget.md and plan-other.md", "strong")).blocked ?? "", MODEL);
+  assert.match((await check(a, "plan-widget.md and **plan-other.md**", "strong")).blocked ?? "", MODEL);
+  assert.match((await review(a, "plan-widget.md and **plan-other.md**")).blocked ?? "", /more plans without a check: .*plan-other\.md/);
+});
+
 test("claim-check handoffs and ordinary explorer handoffs stay separate on both rungs", async (t) => {
   const { a } = await fixture(t);
   const other = () => a.agentLaunch("explorer", "Ordinary exploration", { model: "strong" });

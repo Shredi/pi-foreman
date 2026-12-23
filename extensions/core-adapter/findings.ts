@@ -43,7 +43,14 @@ export function diffLinesOf(diff: string | null | undefined): number {
 
 /** `plan-*.md` and `plan-*.html` paths a plan-review task names, then the ledger: the files a plan review covers. */
 export function planReviewFiles(task: string, ledger: string | null): string[] {
-  const plans = [...task.matchAll(/[^\s`'"()<>[\]]*plan-[\w.-]+\.(?:md|html)/g)].map((m) => m[0]);
+  const plans = [...task.matchAll(/[^\s`'"()<>[\]]*plan-[\w.-]+\.(?:md|html)[*_]*/g)].flatMap(([ref]) =>
+    // A comma before another path separator could be in a directory name. Keep that path intact.
+    ref.split(/(?<=\.(?:md|html)[*_]*),(?=[*_]*(?:[A-Za-z][\w-]+:)?plan-)(?!.*[\\/])/).map((file) => file
+      // Strip paired marks around paths, not a literal leading underscore in a directory name.
+      .replace(/^([*_]+)(.*)\1$/, "$2").replace(/[*_]+$/, "")
+      // A label can precede a bare name, but a one-letter drive prefix or part of a word is not a label.
+      .replace(/^[*_]*(?:[A-Za-z][\w-]+:)?(?=plan-[\w.-]+\.(?:md|html)$)/, "")),
+  );
   return [...new Set([...plans, ...(ledger ? [ledger] : [])])];
 }
 
