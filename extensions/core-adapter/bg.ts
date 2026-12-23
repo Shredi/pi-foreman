@@ -33,7 +33,7 @@ export type ShellConfigFn = (shellPath?: string) => { shell: string; args: strin
  * node's `detached` there is DETACHED_PROCESS: cmd.exe then has no console, a console grandchild it starts (node, npm) gets a new
  * console whose std handles replace the inherited log handle, and its output never reaches the log (CI ids 32, 33, 39; cmd's own
  * builtins still did). Without it cmd shares the parent's console (or, when the parent has none, a new one hidden by windowsHide)
- * and passes the log handle on. Windows ends no child when its parent exits, so the run still outlives the session; the trade-off: a console close or Ctrl+C event of the parent's console now reaches the run as well.
+ * and passes the log handle on. The trade-off on Windows: a non-detached child can end with its parent (Windows probe P7), and a console close or Ctrl+C event of the parent's console reaches the run as well.
  */
 export function bgSpawnFlags(platform: string = process.platform): { detached: boolean; windowsHide: boolean } {
   return { detached: platform !== "win32", windowsHide: true };

@@ -42,6 +42,8 @@ export interface GenOptions {
   classes?: readonly FuzzClass[];
   /** Most tokens per input (default 6); a `long` token counts as one. */
   maxTokens?: number;
+  /** Keep only accepted text; throw after 1000 consecutive rejected draws. */
+  accept?: (text: string) => boolean;
 }
 
 /** `n` inputs of 1..maxTokens tokens each, drawn from the chosen classes. Deterministic in (seed, n, options). */
@@ -50,20 +52,27 @@ export function genInputs(seed: number, n: number, opts: GenOptions = {}): FuzzI
   const maxTokens = Math.max(1, Math.floor(opts.maxTokens ?? 6));
   const rnd = mulberry32(seed * 104729 + 17);
   const out: FuzzInput[] = [];
-  for (let i = 0; i < n; i++) {
+  let rejected = 0;
+  while (out.length < n) {
     const count = 1 + Math.floor(rnd() * maxTokens);
     const tokens: string[] = [];
     for (let k = 0; k < count; k++) {
       const pool = ALPHABET[classes[Math.floor(rnd() * classes.length)]];
       tokens.push(pool[Math.floor(rnd() * pool.length)]);
     }
-    out.push({ text: tokens.join(""), tokens });
+    const text = tokens.join("");
+    if (opts.accept && !opts.accept(text)) {
+      if (++rejected >= 1000) throw new Error("genInputs: redraw limit reached (1000 consecutive rejections)");
+      continue;
+    }
+    rejected = 0;
+    out.push({ text, tokens });
   }
   return out;
 }
 
-/** Drop tokens one at a time while `fails(text)` still holds. */
-export function shrinkInput(input: FuzzInput, fails: (text: string) => boolean): FuzzInput {
-  const tokens = [...shrinkList(input.tokens, (c) => fails(c.join("")))];
+/** Drop tokens one at a time while the text stays valid and `fails(text)` still holds. */
+export function shrinkInput(input: FuzzInput, fails: (text: string) => boolean, valid?: (text: string) => boolean): FuzzInput {
+  const tokens = [...shrinkList(input.tokens, (c) => fails(c.join("")), valid && ((c) => valid(c.join(""))))];
   return { text: tokens.join(""), tokens };
 }

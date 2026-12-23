@@ -90,6 +90,28 @@ test("a planted mismatch is shrunk, printed and exits 1", async (t) => {
   assert.match(r.stdout, /ts:     \{"ok":""\}/);
 });
 
+for (const once of [false, true]) {
+  test(`mismatch report gives the original answers before ${once ? "the one-time mismatch note" : "the shrunk answers"}`, async (t) => {
+    if (!(await needPython(t))) return;
+    const dir = mkTestTmp("pf-fuzzscript-");
+    t.after(() => rmTestTmp(dir));
+    const reg = registry(dir, "echo");
+    fs.writeFileSync(reg, fs.readFileSync(reg, "utf8").replace("export const TARGETS", "let calls = 0;\nexport const TARGETS")
+      .replace("ts: (s: string) => s },", `classes: ["tab", "lineSep"], ts: (s: string) => ${once ? "++calls === 1 ? 'different' : s" : 's.replaceAll("\\u2028", "")'} },`));
+    const r = run(["--registry", reg, "--seeds", "1", "--n", "1", "--target", "echo"]);
+    assert.equal(r.status, 1, r.stderr + r.stdout);
+    const original = [
+      '  original input: "\\t\\t\\t\\u2028"',
+      '  original python: {"ok":"\\t\\t\\t\\u2028"}',
+      `  original ts: ${once ? '{"ok":"different"}' : '{"ok":"\\t\\t\\t"}'}`,
+    ];
+    const after = once ? ["  not reproduced on a second call"] : [
+      '  input:  "\\u2028"', '  tokens: ["\\u2028"]', '  python: {"ok":"\\u2028"}', '  ts:     {"ok":""}',
+    ];
+    assert.equal(r.stdout, ["MISMATCH target echo seed 1", ...original, ...after, "checked 1 inputs over 1 seeds for 1 targets", ""].join("\n"));
+  });
+}
+
 test("an unknown target and a bad --seeds are errors (exit 2)", () => {
   const r = run(["--target", "nope"]);
   assert.equal(r.status, 2);

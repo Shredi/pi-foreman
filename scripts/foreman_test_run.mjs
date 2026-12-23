@@ -2227,6 +2227,9 @@ async function main(rawArgv, env = process.env) {
   return superviseCommand({
     cmd, args, runEnv, countDir, keepKeys: sessionPaths ? SESSION_PATH_KEYS : [], name: `run ${id}`,
     started, skewMs, limitMs, limitLine, orphaned, orphanLine, stopRequested, stoppedLine, release, teeLog,
+    // On Windows Git Bash cannot write to an inherited append-only log handle (exit 1, empty log); a write handle works.
+    // Pipe to the detached worker, whose stdout and stderr already write synchronously to the log.
+    pipeOutput: detachedRun && process.platform === "win32",
     capMs: lockDisabled(env) ? undefined : maxMinutes * 60_000,
     capLine: `foreman_test_run: run ${id} passed the ${light ? "light run cap" : "run cap"} of ${maxMinutes} min; stopped the run${light ? "; run it without --light" : ""}\n`,
   });
@@ -2235,16 +2238,17 @@ async function main(rawArgv, env = process.env) {
 /** Start the command and supervise its lifetime. Only the outer run has a stop file, a lane cap or a log tee. */
 async function superviseCommand({
   cmd, args, runEnv, countDir, keepKeys, name, started, skewMs = 0, limitMs, limitLine, orphaned, orphanLine,
-  stopRequested, stoppedLine, release, teeLog, capMs, capLine,
+  stopRequested, stoppedLine, release, teeLog, pipeOutput, capMs, capLine,
 }) {
+  const pipedOutput = Boolean(teeLog) || pipeOutput;
   let signalExit; // 128+signo of the signal that stopped the run, or ORPHAN_EXIT
   const code = await new Promise((resolve) => {
-    const child = spawn(cmd, args, { stdio: teeLog ? ["inherit", "pipe", "pipe"] : "inherit", env: countDir ? nodeRunEnv(runEnv, countDir, process.pid, keepKeys) : withoutSessionEnv(runEnv, keepKeys), shell: false, windowsHide: true });
-    if (teeLog) {
+    const child = spawn(cmd, args, { stdio: pipedOutput ? ["inherit", "pipe", "pipe"] : "inherit", env: countDir ? nodeRunEnv(runEnv, countDir, process.pid, keepKeys) : withoutSessionEnv(runEnv, keepKeys), shell: false, windowsHide: true });
+    if (pipedOutput) {
       for (const [src, dst] of [[child.stdout, process.stdout], [child.stderr, process.stderr]]) {
         src.on("data", (d) => {
           dst.write(d);
-          teeLog.write(d);
+          teeLog?.write(d);
         });
       }
     }
@@ -2264,7 +2268,7 @@ async function superviseCommand({
       process.stderr.write(line);
       killing = killTree(child.pid);
       // A detached descendant may hold the pipes open: end the run after the kill step.
-      if (teeLog) killing.then(() => drainThenFinish(1), () => drainThenFinish(1));
+      if (pipedOutput) void killing.then(() => drainThenFinish(1), () => drainThenFinish(1));
     };
     let finished = false;
     let drainTimer;
@@ -2306,7 +2310,7 @@ async function superviseCommand({
       finish(127);
     });
     const exitOf = (code, signal) => (signal ? 128 + (os.constants.signals[signal] ?? 0) : (code ?? 1));
-    if (teeLog) child.on("exit", (code, signal) => drainThenFinish(exitOf(code, signal)));
+    if (pipedOutput) child.on("exit", (code, signal) => drainThenFinish(exitOf(code, signal)));
     child.on("close", (code, signal) => finish(exitOf(code, signal)));
   });
   return finishSpawnGuard(code, countDir, signalExit !== undefined);

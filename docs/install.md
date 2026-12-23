@@ -604,6 +604,7 @@ without a record, nothing changes.
 `pi` is a `.cmd` shim there and Node cannot spawn `.cmd` directly, so setup reads the shim and runs Pi's JS entry with
 Node. Python is found as `py -3`, then `python`; the Microsoft Store alias stub is rejected. If none works, install
 Python 3.13+ from python.org (or `winget install Python.Python.3.13`) with the py launcher.
+For Pi's shells, pi-foreman removes only PowerShell 7's built-in `Modules` directory from `PSModulePath`, so Windows PowerShell 5.1 can find its own modules.
 
 ### A fresh Windows machine, from zero
 
