@@ -1,0 +1,6 @@
+{
+  "id": "reviewer-model-list",
+  "kind": "config",
+  "text": "Skip this if your user or overlay config sets none of these keys: `ladder.reviewerClimb` (including `ladder.reviewerClimb.securityRung`), `ceremony.reviewModel`, `ceremony.highStakes.model`, `ceremony.reviewByOccasion.<occasion>.model`, or `providers.<provider>.roles.reviewer.strong`. These keys are ignored with warnings that name them. Delete them and set `providers.<provider>.roles.reviewer.model` in owner config to a model string or a non-empty list in preference order. The first model ID different from the live foreman's and the last completed builder's in this session and checkout is picked. If no builder has completed there, only the foreman's model is excluded. If all entries match, the first runs.",
+  "release": "0.2.0-rc.4"
+}

@@ -1,0 +1,6 @@
+{
+  "id": "claude-bridge-login",
+  "kind": "manual",
+  "text": "This is for installs with `claude-bridge` and `bridge.isolateClaudeConfig` set to `auto` (the default) or `true`. Others can skip it. Bridge calls, including the permission judge, use `<agent dir>/pi-foreman/claude-config` even when the session uses another provider. If `/foreman doctor` reports a bridge login, skip this. If it reports no login, set `CLAUDE_CONFIG_DIR` to that folder in your terminal, run `claude` in the same terminal, and enter `/login`. Then restart Pi. See docs/install.md, “Claude bridge: log in once”.",
+  "release": "0.2.0-rc.4"
+}
