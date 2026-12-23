@@ -7,6 +7,7 @@ import { launchEntries, onBottomRung, RUNG_UP_MARKER, type Handoff } from "./lad
 import { runEndOf } from "./launchwait.ts";
 import { get, type Json } from "./config.ts";
 import { rankRefusalFor } from "./ranks.ts";
+import { strOf } from "./strof.ts";
 
 export const CLAIM_CHECK = "claim-check";
 /** The session entry of the completed checks (own type: the ceremony entry stays as it is). */
@@ -35,7 +36,7 @@ export function claimCheckRequiredText(planPath: string): string {
 
 export const CLAIM_CHECK_ROLE_TEXT = "pi-foreman: launch refused [claim_check_role]: occasion: claim-check is for an explorer launch; launch the check as its own explorer, subagent({agent: \"explorer\", occasion: \"claim-check\", task: \"Check the code claims of <plan path>.\"}).";
 export const CLAIM_CHECK_SINGLE_TEXT = "pi-foreman: launch refused [claim_check_single]: a claim check is in a tasks or chain launch; launch the claim check alone: subagent({agent: \"explorer\", occasion: \"claim-check\", task: \"Check the code claims of <plan path>.\"}).";
-export const CLAIM_CHECK_MODEL_TEXT = 'pi-foreman: launch refused [claim_check_model]: use no model field for a claim check on the explorer\'s default, inexpensive rung. Use model: "strong" only to retry after a stuck check of every plan named in the task.';
+export const CLAIM_CHECK_MODEL_TEXT = 'pi-foreman: launch refused [claim_check_model]: use no model field for a claim check on the explorer\'s default, inexpensive rung. Use model: "strong" only to retry after a stuck check of every plan named in the task. Name each plan by its plain path.';
 export const CLAIM_CHECK_NO_PLAN_TEXT = "pi-foreman: launch refused [claim_check_no_plan]: the task names no readable plan file; name the plan file path in the task (plan-<topic>.md or plan-<topic>.html). A plan written in this same step does not exist yet at launch: write it first, launch the check in a later step.";
 
 export interface TakenClaimCheck {
@@ -104,6 +105,30 @@ function stuckHandoff(runId: string, data: unknown): Handoff | null {
   return stuck ? { role: "explorer", runId, cause: "stuck", summary, resultPath: end?.resultPath ?? null } : null;
 }
 
+/** The first token with a plan name that the shared reader cannot read unambiguously, or null. */
+export function unreadableClaimCheckToken(task: string, pathsOf: (task: string) => string[]): string | null {
+  for (const token of task.split(/[\s`'"()<>[\]]+/)) {
+    let names = 0;
+    let readerEnd = 0;
+    // In each word run, a start can make a name iff it leaves at least one body character before the last extension.
+    // Scanning starts this way finds overlapping names (e.g. plan-a.md.plan-b.md) without rescanning their bodies.
+    for (const { 0: word, index } of token.matchAll(/[\w.-]+/g)) {
+      const md = word.lastIndexOf(".md"), html = word.lastIndexOf(".html");
+      const ext = Math.max(md, html);
+      if (ext < 6 || !word.slice(0, ext - 1).includes("plan-")) continue;
+      readerEnd = index + ext + (md > html ? 3 : 5);
+      // Include the previous code point (up to two UTF-16 units) for Unicode letter/digit boundaries.
+      // The leading [_-] run can only start once, at its beginning.
+      const starts = token.slice(Math.max(0, index - 2), index + ext - 1);
+      for (const _ of starts.matchAll(/(?<![\p{L}\p{Nd}_-])[_-]*plan-/gu)) if (++names > 1) return token;
+    }
+    // The shared reader greedily reads through the last matching extension. Dropping only the unmatched
+    // suffix leaves its result unchanged and avoids running its unanchored regex on long unmatched tails.
+    if (names === 1 && pathsOf(token.slice(0, readerEnd)).length !== 1) return token;
+  }
+  return null;
+}
+
 const HASH = /^[0-9a-f]{64}$/;
 
 /** The completed checks of the newest claim-check entry of a session branch; every value that is not a path string with a hash is dropped. */
@@ -131,14 +156,22 @@ export class ClaimChecks {
   private checked = new Map<string, string>();
 
   /** Validate a marked launch; a strong retry must have a stuck run for each named plan. */
-  planLaunch(taken: TakenClaimCheck, plansOf: (entry: Json) => (CheckedPlan | undefined)[]): ClaimLaunch | { reason: string; text: string } {
+  planLaunch(taken: TakenClaimCheck, pathsOf: (task: string) => string[], readPlan: (p: string, entry: Json) => CheckedPlan | undefined): ClaimLaunch | { reason: string; text: string } {
     if (taken.group) return { reason: "claim_check_single", text: CLAIM_CHECK_SINGLE_TEXT };
     const entry = taken.entries[0];
     if (entry.agent !== "explorer") return { reason: "claim_check_role", text: CLAIM_CHECK_ROLE_TEXT };
     const strong = entry.model === "strong";
     const badModel = { reason: "claim_check_model", text: CLAIM_CHECK_MODEL_TEXT };
     if (entry.model !== undefined && !filler(entry.model) && !strong) return badModel;
-    const named = plansOf(entry);
+    const task = strOf(entry.task);
+    // The per-token check ensures the shared reader sees every name at a name boundary. The whole-task
+    // read below then requires a readable plan and a stuck record for each of those paths, or refuses.
+    const unreadable = strong ? unreadableClaimCheckToken(task, pathsOf) : null;
+    if (unreadable !== null) {
+      const token = JSON.stringify(unreadable.slice(0, 120).replace(/[\p{Cc}\p{Cf}]/gu, "") + (unreadable.length > 120 ? "…" : ""));
+      return { reason: badModel.reason, text: `pi-foreman: launch refused [claim_check_model]: cannot read the plan reference ${token}. Name each plan by its plain path, separated by spaces, with no Markdown marks, prefix or comma. For example: Check .workflow/scratch/plan-a.md and .workflow/scratch/plan-b.md` };
+    }
+    const named = pathsOf(task).map((p) => readPlan(p, entry));
     const plans = [...new Map(named.filter((p) => p !== undefined).map((p) => [p.path, p])).values()];
     const handoffs = strong ? plans.flatMap((p) => this.stuck.get(p.path) ?? []) : [];
     if (strong && (plans.length === 0 || named.some((p) => !p) || handoffs.length !== plans.length)) return badModel;

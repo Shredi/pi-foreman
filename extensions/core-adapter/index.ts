@@ -5652,8 +5652,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         // `occasion: "claim-check"` (claimcheck.ts) leaves the call before takeLaunchFlags: it is no review kind. Only the foreman's own launches are checked; a child's field is dropped.
         const claim = takeClaimCheck(input);
         if (claim.entries.length > 0 && !s.isChild && actionOf(input) === null) {
-          const c = s.claimChecks.planLaunch(claim, (e) => planPathsOf(planReviewFiles(strOf(e.task), null), editModeOfSession(s).scratchDir)
-            .map((p) => readPlansFound(s, ctx.cwd, [p], hsDirOf(ctx, input, e))[0]?.plan));
+          const c = s.claimChecks.planLaunch(claim, (task) => planPathsOf(planReviewFiles(task, null), editModeOfSession(s).scratchDir),
+            (p, e) => readPlansFound(s, ctx.cwd, [p], hsDirOf(ctx, input, e))[0]?.plan);
           if ("reason" in c) {
             s.trace?.emit({ event: "launch_refused", reason: c.reason, tier: s.ceremony.tier, ...launchDeny(input) });
             return { block: true, reason: c.text };

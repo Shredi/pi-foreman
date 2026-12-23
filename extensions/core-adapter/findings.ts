@@ -43,12 +43,7 @@ export function diffLinesOf(diff: string | null | undefined): number {
 
 /** `plan-*.md` and `plan-*.html` paths a plan-review task names, then the ledger: the files a plan review covers. */
 export function planReviewFiles(task: string, ledger: string | null): string[] {
-  const plans = [...task.matchAll(/[^\s`'"()<>[\]]*plan-[\w.-]+\.(?:md|html)[*_]*/g)].flatMap(([ref]) => {
-    const base = Math.max(ref.lastIndexOf("/"), ref.lastIndexOf("\\")) + 1;
-    const tail = ref.slice(base);
-    return (tail.match(/(?<![\p{L}\p{Nd}.-]_*)plan-[\w.-]+\.(?:md|html)[*_]*/gu) ?? [tail]).map((name, i) =>
-      `${i ? "" : ref.slice(0, base)}${name}`.replace(/^([*_]+)(.*)\1$/, "$2").replace(/[*_]+$/, ""));
-  });
+  const plans = [...task.matchAll(/[^\s`'"()<>[\]]*plan-[\w.-]+\.(?:md|html)/g)].map((m) => m[0]);
   return [...new Set([...plans, ...(ledger ? [ledger] : [])])];
 }
 

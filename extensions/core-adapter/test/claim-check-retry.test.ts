@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test, type TestContext } from "node:test";
+import { unreadableClaimCheckToken } from "../claimcheck.ts";
+import { planReviewFiles } from "../findings.ts";
+import { planPathsOf } from "../planreview.ts";
 import { PLAN, world, type WorldOpts } from "./_r46world.ts";
 import { patientSpawner } from "./_light-spawner.ts";
 
@@ -11,15 +14,20 @@ const STRONG = "fake/explorer-strong";
 const STUCK = "STATUS: stuck\nNeed more time.";
 type Adapter = Awaited<ReturnType<ReturnType<typeof world>["adapter"]>>;
 
-async function fixture(t: TestContext, variant?: "none" | "same" | "rank") {
+async function fixture(t: TestContext, variant?: "none" | "same" | "rank", scratchDir?: string) {
   const sent: NonNullable<WorldOpts["sent"]> = [];
   const roles = {
     explorer: { model: "fake/explorer", ...(variant === "none" ? {} : { strong: { model: variant === "same" ? "fake/explorer:high" : STRONG } }) },
     builder: { model: "fake/builder" }, reviewer: { model: "fake/reviewer" },
   };
   const ranks = [{ match: "lead", tier: 0 }, { match: "foreman", tier: 1 }, { match: "explorer-strong", tier: 1 }, { match: "*", tier: 2 }];
-  const w = world(t, { spawner: patientSpawner(), sent, config: { providers: { fake: { roles, ...(variant === "rank" ? { ranks } : {}) } } } });
+  const w = world(t, { spawner: patientSpawner(), sent, ...(scratchDir ? { ceremony: { scratchDir } } : {}), config: { providers: { fake: { roles, ...(variant === "rank" ? { ranks } : {}) } } } });
   fs.writeFileSync(path.join(w.project, B), PLAN.replace("Widget", "Other"));
+  if (scratchDir) {
+    fs.mkdirSync(path.join(w.project, scratchDir));
+    fs.writeFileSync(path.join(w.project, scratchDir, "plan-widget.md"), PLAN);
+    fs.writeFileSync(path.join(w.project, scratchDir, "plan-other.md"), PLAN.replace("Widget", "Other"));
+  }
   return { a: await w.adapter("startup"), sent };
 }
 
@@ -95,7 +103,113 @@ test("a strong claim-check retry is refused when a second, bold plan has no stuc
   await end(a, await check(a, "plan-widget.md"), STUCK);
   assert.match((await check(a, "plan-widget.md and plan-other.md", "strong")).blocked ?? "", MODEL);
   assert.match((await check(a, "plan-widget.md and **plan-other.md**", "strong")).blocked ?? "", MODEL);
-  assert.match((await review(a, "plan-widget.md and **plan-other.md**")).blocked ?? "", /more plans without a check: .*plan-other\.md/);
+});
+
+const retryTask = (a: Adapter, task: string) => a.agentLaunch("explorer", task, { occasion: "claim-check", model: "strong" });
+
+const JOINED_PATH_TASK = "Check plan-widget.md and plan-other.md,docs/my-plan-notes.md.";
+test("strong retry refuses a second plan in formatted, prefixed, joined or punctuated forms", async (t) => {
+  const { a } = await fixture(t);
+  await end(a, await check(a, "plan-widget.md"), STUCK);
+  const tasks = [
+    ...[
+      "**plan-other.md**", "*plan-other.md*", "_plan-other.md_", "***plan-other.md***", "~~plan-other.md~~",
+      "plan:plan-other.md", "-plan-other.md", "1.plan-other.md", "docs/my-plan-notes.md,plan-other.md",
+      "`plan-other.md`", "`**plan-other.md**`", "plan-other.md**", "plan-other.md,", "plan-other.md.",
+      "plan-other.md;", "plan-other.md:", "dir/**plan-other.md**",
+    ].map((token) => `Check plan-widget.md and ${token}`),
+    ...[",", ".", "_", "-"].map((mark) => `Check plan-widget.md${mark}plan-other.md`),
+    JOINED_PATH_TASK, `${JOINED_PATH_TASK} (context only)`,
+  ];
+  for (const task of tasks) await t.test(task, async () => {
+    assert.match((await retryTask(a, task)).blocked ?? "", MODEL);
+  });
+});
+
+for (const scratchDir of ["_drafts", "__drafts"]) test(`strong retry refuses an unchecked plan under ${scratchDir}, with trailing marks or plain`, async (t) => {
+  const { a } = await fixture(t, undefined, scratchDir);
+  await end(a, await check(a, "plan-widget.md"), STUCK);
+  for (const mark of ["_", "__", ""]) {
+    const task = `Check plan-widget.md and ${scratchDir}/plan-other.md${mark}`;
+    assert.match((await retryTask(a, task)).blocked ?? "", MODEL, task);
+  }
+});
+
+test("strong retry accepts two stuck plans with readable task delimiters and ignores non-boundary names", async (t) => {
+  const { a } = await fixture(t);
+  // The handoff can itself mention unreadable plan forms: only the raw task is checked.
+  await end(a, await check(a), `${STUCK}\n**plan-missing.md** was unrelated.`);
+  await end(a, await check(a, B), STUCK);
+  for (const task of [
+    `Check ${A} and ${B}`, `Check \`${A}\` and \`${B}\``, `Check '${A}' and "${B}"`,
+    `Check [widget](${A}) and [other](${B})`, `Check ${A}, ${B}.`, `Check ${A}. Then ${B}, please.`,
+    `Check ${A} and ${B}, not docs/my-plan-notes.md or my_plan-notes.md or my-plan-notes.md`,
+    `Check ${path.normalize(A)} and ${path.normalize(B)}`,
+  ]) {
+    assert.equal((await retryTask(a, task)).blocked, null, task);
+  }
+});
+
+test("an unreadable token gets a bounded plain-path example that passes when followed", async (t) => {
+  const { a } = await fixture(t);
+  await end(a, await check(a), STUCK);
+  await end(a, await check(a, B), STUCK);
+  const plain = `Check ${A} and ${B}`;
+  const token = "**plan-other.md**";
+  const refusal = (await retryTask(a, `Check ${A} and ${token}`)).blocked ?? "";
+  assert.match(refusal, MODEL);
+  assert.ok(refusal.includes(JSON.stringify(token)), refusal);
+  assert.ok(refusal.includes("Check .workflow/scratch/plan-a.md and .workflow/scratch/plan-b.md"), refusal);
+  assert.match(refusal, /plain path.*separated by spaces.*no Markdown marks, prefix or comma/);
+  assert.equal((await retryTask(a, plain)).blocked, null);
+  const long = (await retryTask(a, `Check ${A} and \x1b${"*".repeat(500)}plan-other.md`)).blocked ?? "";
+  assert.match(long, MODEL);
+  assert.doesNotMatch(long, /\x1b|\\u001b|\*{160}/);
+});
+
+const pathsOf = (task: string) => planPathsOf(planReviewFiles(task, null), "scratch");
+
+test("punctuation cannot hide a plan name at a boundary from a strong retry", () => {
+  const ascii = Array.from({ length: 94 }, (_, i) => String.fromCharCode(i + 33)).filter((c) => !/[a-z\d]/i.test(c));
+  const marks = [...ascii, "–", "—", "…", "“", "”", "„", "‚", "’"];
+  const a = "plan-a.md", b = "plan-b.html";
+  const both = [a, b].map((p) => path.join("scratch", p));
+  for (const mark of marks) {
+    for (const task of [`${mark}${a} ${b}`, `${a}${mark} ${b}`, `${a} ${mark}${b}`, `${a} ${b}${mark}`, `${a}${mark}${b}`]) {
+      const refused = unreadableClaimCheckToken(task, pathsOf);
+      if (task === `${a}${mark}${b}` && (mark === "_" || mark === "-")) {
+        assert.equal(refused, null, task);
+        assert.deepEqual(pathsOf(task), [path.join("scratch", task)], task);
+      } else if (refused === null) {
+        assert.deepEqual(pathsOf(task).map((p) => p.split(/[\\/]/).pop()), [a, b], task);
+      }
+    }
+  }
+  for (const p of [String.raw`C:\drafts\plan-b.html`, String.raw`_drafts\plan-b.html`, "_drafts/plan-b.html"]) {
+    assert.equal(unreadableClaimCheckToken(`${a} ${p}`, pathsOf), null, p);
+    assert.deepEqual(pathsOf(`${a} ${p}`), [both[0], p]);
+  }
+  for (const p of ["界__plan-b.html", "١--plan-b.html", "𐐀_plan-b.html"]) {
+    assert.equal(unreadableClaimCheckToken(`${a} ${p}`, pathsOf), null, p);
+    assert.deepEqual(pathsOf(`${a} ${p}`), [both[0]]);
+  }
+});
+
+test("strict token check stays fast on long name-like and unmatched runs", (t) => {
+  const cases = [
+    ["letter then 16384 underscores", `x${"_".repeat(16_384)}plan-other.md`],
+    ["3000 underscores then slash and name", `${"_".repeat(3_000)}/plan-other.md`],
+    ["unmatched token", "x".repeat(16_384)],
+    ["unmatched plan stems", "plan-a.".repeat(12_000)],
+    ["name with unmatched plan stems after it", `plan-other.md!${"plan-a.".repeat(12_000)}`],
+  ];
+  for (const [label, task] of cases) {
+    const start = performance.now();
+    for (let i = 0; i < 12; i++) assert.equal(unreadableClaimCheckToken(task, pathsOf), null, label);
+    const elapsed = performance.now() - start;
+    t.diagnostic(`${label}: ${elapsed.toFixed(2)} ms for 12 scans`);
+    assert.ok(elapsed < 1_000, `${label}: ${elapsed.toFixed(2)} ms for 12 scans`);
+  }
 });
 
 test("claim-check handoffs and ordinary explorer handoffs stay separate on both rungs", async (t) => {
