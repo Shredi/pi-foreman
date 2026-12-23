@@ -2204,14 +2204,17 @@ async function main(rawArgv, env = process.env) {
     return 1;
   }
   const keepKeys = sessionPaths ? SESSION_PATH_KEYS : [];
+  // On Windows a command such as Git Bash can lose output with an inherited log handle. Pipe it to the worker instead:
+  // the detached worker's stdout and stderr already write synchronously to the log file, so no second copy is needed.
+  const pipedOutput = Boolean(teeLog) || (detachedRun && process.platform === "win32");
   let signalExit; // 128+signo of the signal that stopped the run, or ORPHAN_EXIT
   const code = await new Promise((resolve) => {
-    const child = spawn(cmd, args, { stdio: teeLog ? ["inherit", "pipe", "pipe"] : "inherit", env: countDir ? nodeRunEnv(runEnv, countDir, process.pid, keepKeys) : withoutSessionEnv(runEnv, keepKeys), shell: false, windowsHide: true });
-    if (teeLog) {
+    const child = spawn(cmd, args, { stdio: pipedOutput ? ["inherit", "pipe", "pipe"] : "inherit", env: countDir ? nodeRunEnv(runEnv, countDir, process.pid, keepKeys) : withoutSessionEnv(runEnv, keepKeys), shell: false, windowsHide: true });
+    if (pipedOutput) {
       for (const [src, dst] of [[child.stdout, process.stdout], [child.stderr, process.stderr]]) {
         src.on("data", (d) => {
           dst.write(d);
-          teeLog.write(d);
+          teeLog?.write(d);
         });
       }
     }
@@ -2231,7 +2234,7 @@ async function main(rawArgv, env = process.env) {
       process.stderr.write(line);
       killing = killTree(child.pid);
       // A detached descendant may hold the pipes open: end the run after the kill step.
-      if (teeLog) killing.then(() => drainThenFinish(1), () => drainThenFinish(1));
+      if (pipedOutput) void killing.then(() => drainThenFinish(1), () => drainThenFinish(1));
     };
     let finished = false;
     let drainTimer;
@@ -2275,7 +2278,7 @@ async function main(rawArgv, env = process.env) {
       finish(127);
     });
     const exitOf = (code, signal) => (signal ? 128 + (os.constants.signals[signal] ?? 0) : (code ?? 1));
-    if (teeLog) child.on("exit", (code, signal) => drainThenFinish(exitOf(code, signal)));
+    if (pipedOutput) child.on("exit", (code, signal) => drainThenFinish(exitOf(code, signal)));
     child.on("close", (code, signal) => finish(exitOf(code, signal)));
   });
   return finishSpawnGuard(code, countDir, signalExit !== undefined);
