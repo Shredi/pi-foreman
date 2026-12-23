@@ -167,6 +167,95 @@ test("a duplicate failure event after a list edit does not re-add the failure or
   await choose(a, "openai/gpt-4o");
 });
 
+for (const task of ["Review item 1", "[pre-pr] Review the branch", "[high-stakes] Review the branch"]) {
+  for (const [label, error, next] of [["safety", SAFETY, "openai/sibling"], ["usage limit", LIMIT, "other/backup"], ["login", LOGIN, "other/backup"]]) {
+    test(`${task}: a ${label} failure on a repeated resume moves the next pick, before and after reload`, async (t) => {
+      for (const reload of [false, true]) {
+        const { a, w, root, getAvailable, notices } = await fixture(t, ["router/auto", "openai/gpt-4o", "openai/sibling", "other/backup"]);
+        const cwd = worktree(w, "reviewed", true);
+        const highStakes = task.startsWith("[high-stakes]");
+        if (highStakes) await build(a, {}, cwd);
+        const start = (rig: Rig) => launch(rig, "reviewer", task, { cwd });
+        const first = await start(a);
+        assert.equal(first.blocked, null);
+        assert.equal(first.input.model, "router/auto");
+        const failed = async (rig: Rig, id: string, file?: string, flags?: Record<string, unknown>) => {
+          outcome(rig, id, file, flags);
+          if (highStakes) await persisted(w, (hs) => hs?.incomplete?.runId === `run-${id}`);
+        };
+        await failed(a, first.id);
+        if (reload) await a.down();
+        const rig = reload ? await w.adapter("reload") : a;
+        Object.assign(rig.ctx.modelRegistry, { getAvailable });
+        const resume = async (id: string) => {
+          const r = await launch(rig, "reviewer", "Continue", { action: "resume", id: `run-${id}` });
+          assert.equal(r.blocked, null, `reload=${reload}: ${r.blocked}`);
+          return r;
+        };
+        const file = path.join(root, "resumed-child.jsonl");
+        jsonl(file, assistant(error));
+        let target = first.id;
+        for (const flags of [{ state: "stopped" }, { state: "aborted" }, { timedOut: true }]) {
+          target = (await resume(target)).id;
+          await failed(rig, target, file, flags);
+          assert.equal(notices().length, 0, `abandoned resume, reload=${reload}: ${JSON.stringify(flags)}`);
+        }
+        const resumed = await resume(target);
+        await failed(rig, resumed.id, file);
+        assert.equal(notices().length, 1, `resumed failure, reload=${reload}`);
+        const fresh = await start(rig);
+        assert.equal(fresh.blocked, null);
+        assert.equal(fresh.input.model, next, `reload=${reload}`);
+        // Safety notes apply only to the reviewed checkout; outage notes apply to the session.
+        await choose(rig, label === "safety" ? "router/auto" : next);
+      }
+    });
+  }
+}
+
+for (const [label, error, next, count] of [["safety", SAFETY, "router/auto", 0], ["usage limit", LIMIT, "other/backup", 1], ["login", LOGIN, "other/backup", 1]] as const) {
+  test(`a resumed ${label} failure with no known checkout: only a provider failure is noted`, async (t) => {
+    const { a, w, root, getAvailable, notices } = await fixture(t, ["router/auto", "openai/gpt-4o", "other/backup"]);
+    const first = await choose(a, "router/auto");
+    outcome(a, first.id);
+    await a.down();
+    for (const e of w.entries.filter((e) => e.customType === "pi-foreman-ledger-route")) {
+      const route = e.data as { run: string; review?: { reviewer?: { checkout?: string } } };
+      if (route.run === `run-${first.id}` && route.review?.reviewer) delete route.review.reviewer.checkout;
+    }
+    const b = await w.adapter("reload");
+    Object.assign(b.ctx.modelRegistry, { getAvailable });
+    const resumed = await launch(b, "reviewer", "Continue", { action: "resume", id: `run-${first.id}` });
+    assert.equal(resumed.blocked, null);
+    const file = path.join(root, "resumed-child.jsonl");
+    jsonl(file, assistant(error));
+    outcome(b, resumed.id, file);
+    assert.equal(notices().length, count);
+    await choose(b, next);
+  });
+}
+
+test("a pre-PR review resumed after reload still records the verdict for its original checkout and occasion", async (t) => {
+  const { a, w, getAvailable } = await fixture(t, ["openai/gpt-4o", "other/backup"]);
+  const cwd = worktree(w, "reviewed", true);
+  const first = await launch(a, "reviewer", "[pre-pr] Review the branch", { cwd });
+  assert.equal(first.blocked, null);
+  outcome(a, first.id);
+  await a.down();
+  const b = await w.adapter("reload");
+  Object.assign(b.ctx.modelRegistry, { getAvailable });
+  const resumed = await launch(b, "reviewer", "Continue", { action: "resume", id: `run-${first.id}` });
+  assert.equal(resumed.blocked, null);
+  assert.ok(writeSpec(first.input, { verdict: "pass" }));
+  await endWith(b, { ...resumed, task: "[pre-pr] Review the branch" }, "reviewer", "Overall verdict: PASS", () => {
+    outcome(b, resumed.id, undefined, { success: true, state: "complete", results: [{ agent: "reviewer", success: true, status: "completed", cwd }] });
+  });
+  const state = w.ceremonyEntries().at(-1)?.data as { reviews?: { run: string; occasion: string; cwd: string }[] } | undefined;
+  const record = state?.reviews?.find((r) => r.run === `run-${resumed.id}`);
+  assert.equal(record?.occasion, "pre-pr");
+  assert.equal(record?.cwd, fs.realpathSync.native(cwd));
+});
+
 test("a high-stakes verdict after resume and reload clears new safety notes in its checkout", async (t) => {
   const { a, w, root, getAvailable } = await fixture(t, ["openai/gpt-4o", "other/backup"]);
   await build(a, {}, w.project);

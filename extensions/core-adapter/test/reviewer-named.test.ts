@@ -67,6 +67,29 @@ test("the off-list refusal is per whole call, then one later-batch retry passes;
   assert.match((await review(a)).blocked ?? "", refusal);
 });
 
+for (const explicitFirst of [false, true]) {
+  test(`session-folder confirmation distinguishes omitted and explicit cwd (explicit first: ${explicitFirst})`, async (t) => {
+    const { a } = await setup(t, { onMain: true, world: { headless: false } });
+    const builder = await launch(a, "builder", "Build");
+    assert.equal(builder.blocked, null);
+    const cwd = builder.input.cwd;
+    assert.ok(typeof cwd === "string" && cwd);
+    await end(a, builder, "builder", "done", cwd);
+    const firstArgs = explicitFirst ? { cwd } : {};
+    const secondArgs = explicitFirst ? {} : { cwd };
+    const first = await review(a, firstArgs);
+    assert.match(first.blocked ?? "", refusal);
+    assert.equal(first.input.cwd, cwd);
+    const second = await review(a, secondArgs);
+    assert.match(second.blocked ?? "", refusal);
+    assert.equal(second.input.cwd, cwd);
+    assert.equal((await review(a, firstArgs)).blocked, null);
+    const reordered = await launch(a, "reviewer", main.task, { ...secondArgs, reason: main.reason, model: main.model, pressureOverride: "need review" });
+    assert.equal(reordered.blocked, null);
+    assert.equal(reordered.input.model, main.model);
+  });
+}
+
 test("identical calls in one assistant batch cannot confirm one another or spend a later confirmation twice", async (t) => {
   const { a } = await fixture(t);
   const batch = async (prefix: string) => {

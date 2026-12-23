@@ -1,16 +1,49 @@
+import * as path from "node:path";
 import { inputHash } from "./childask.ts";
 import { outageCategory } from "./judgeoutage.ts";
 import { cappedRung } from "./launchmodel.ts";
 import { POLICY_BLOCK_RE, type RunEnd } from "./launchwait.ts";
 import { splitLevel } from "./model-ref.mjs";
+import { OCCASIONS, type Occasion } from "./occasion.ts";
+import { attachRefsOf, type AttachRef } from "./prattach.ts";
+import { takePressureOverride } from "./pressure.ts";
 import type { ProviderSession } from "./providersession.ts";
+import { capSet } from "./reviews.ts";
 import { pickReviewer, reviewerModels, sameModelLine, type ReviewerPick } from "./reviewerpick.ts";
 import { entryState, ReviewerSkips } from "./reviewerskip.ts";
 import type { RoleResolution } from "./roles.ts";
+import { stripBinding } from "./usage.ts";
+import { itemIdOf, type ItemId } from "./verdict.ts";
 
 const CONFIRM_TTL = 30 * 60 * 1000;
 const MAX_CONFIRMATIONS = 16;
-export interface ReviewerEntry { checkout: string; entry: string }
+export interface ReviewerEntry { checkout?: string; entry: string }
+export interface ReviewRoute {
+  launch: string; items: ItemId[]; occasion: Occasion; shadow: boolean; failed?: boolean; attach?: AttachRef[]; risk?: string[];
+  reviewer?: { model: string; checkout?: string };
+}
+
+/** The `review` part of a route entry read back from a session file. */
+export function reviewRouteOf(raw: unknown): ReviewRoute | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const r = raw as { launch?: unknown; items?: unknown; occasion?: unknown; shadow?: unknown; failed?: unknown; attach?: unknown; risk?: unknown; reviewer?: { model?: unknown; checkout?: unknown } };
+  if (typeof r.launch !== "string" || !r.launch || !Array.isArray(r.items) || !(OCCASIONS as readonly unknown[]).includes(r.occasion) && r.occasion !== "high-stakes") return undefined;
+  const items = r.items.map(itemIdOf);
+  if (items.some((i) => i === null)) return undefined;
+  const attach = attachRefsOf(r.attach);
+  const risk = Array.isArray(r.risk) && r.risk.length > 0 && r.risk.every((t) => typeof t === "string") ? (r.risk as string[]) : undefined;
+  const reviewer = typeof r.reviewer?.model === "string" && r.reviewer.model ? { model: r.reviewer.model, ...(typeof r.reviewer.checkout === "string" && path.isAbsolute(r.reviewer.checkout) ? { checkout: r.reviewer.checkout } : {}) } : undefined;
+  return { launch: r.launch, items: items as ItemId[], occasion: r.occasion as Occasion, shadow: r.shadow === true, ...(r.failed === true ? { failed: true } : {}), ...(attach ? { attach } : {}), ...(risk ? { risk } : {}), ...(reviewer ? { reviewer } : {}) };
+}
+
+/** Capture the model's call for confirmation before the adapter resolves and fills in launch fields. */
+export function reviewerConfirmationInput(input: Record<string, unknown>): Record<string, unknown> {
+  const copy = JSON.parse(JSON.stringify(input)) as Record<string, unknown>;
+  stripBinding(copy);
+  takePressureOverride(copy);
+  return copy;
+}
+
 interface OffList { key: string; model: string; list: string[] }
 interface Confirmation { batch: number; at: number }
 export interface ReviewerAdmission { off: OffList; batch: number; allowed: Confirmation }
@@ -19,8 +52,9 @@ export interface ReviewerPlan { picked: ReviewerPick; checkout: string; offList?
 export class ReviewerLaunches {
   readonly skips = new ReviewerSkips();
   private readonly confirmations = new Map<string, Confirmation>();
+  private readonly resumes = new Map<string, ReviewerEntry>();
 
-  plan(mapped: RoleResolution, checkout: string, foreman: string | null, builder: string | null, asked: unknown, raw: Record<string, unknown>, single: boolean, getAvailable: () => readonly { provider: string; id: string }[]): ReviewerPlan | null {
+  plan(mapped: RoleResolution, checkout: string, foreman: string | null, builder: string | null, asked: unknown, raw: Record<string, unknown>, single: boolean, getAvailable: () => readonly { provider: string; id: string }[], confirmationInput = raw): ReviewerPlan | null {
     const list = reviewerModels(mapped.roles.reviewer?.model);
     if (!list.length) return null;
     const model = typeof asked === "string" ? asked.trim() : "";
@@ -30,7 +64,7 @@ export class ReviewerLaunches {
     const same = sameModelLine(model, foreman) || sameModelLine(model, builder);
     if (single && qualified && reason && reason !== "second-opinion" && !same) {
       const picked: ReviewerPick = { model, reason: "named", skipped: [], notes: [] };
-      return { picked, checkout, ...(list.some((m) => splitLevel(m).base === base) ? {} : { offList: { key: inputHash([checkout, raw]), model: base, list } }) };
+      return { picked, checkout, ...(list.some((m) => splitLevel(m).base === base) ? {} : { offList: { key: inputHash([checkout, confirmationInput]), model: base, list } }) };
     }
     const notes = this.skips.forCheckout(checkout);
     const available = new Set<string>();
@@ -72,16 +106,22 @@ export class ReviewerLaunches {
     return this.refuse(off, batch, now);
   }
 
+  resume(runId: string, original: ReviewerEntry | undefined, model: string | null, checkout: string | undefined): void {
+    const entry = original ?? (model ? { entry: model, checkout } : undefined);
+    if (entry) capSet(this.resumes, runId, entry);
+  }
+
   finish(end: RunEnd, launch: ReviewerEntry | undefined, sessions: readonly ProviderSession[], hasVerdict: boolean, resumedCheckout: string | undefined): string | undefined {
+    launch = this.resumes.get(end.runId) ?? launch;
+    this.resumes.delete(end.runId);
     const record = sessions.find((r) => r.role === "reviewer");
     if (end.status === "completed") this.skips.completed(record?.provider ?? null, launch?.entry ?? null);
-    // A resumed high-stakes run after reload knows its checkout but has no in-memory pick.
     const checkout = launch?.checkout ?? resumedCheckout;
     if (hasVerdict && checkout) this.skips.verdict(checkout);
     if (!launch || end.status !== "failed" || !record?.error || record.aborted || hasVerdict) return;
     const name = `${record.provider}/${record.model}`;
     if (POLICY_BLOCK_RE.test(record.error)) {
-      if (this.skips.note(end.runId, launch.entry, { cause: "safety", checkout: launch.checkout, model: name })) return `pi-foreman: ${name} refused this review for safety. A fresh review of this checkout skips that model and the failed entry when another allowed choice exists.`;
+      if (checkout && this.skips.note(end.runId, launch.entry, { cause: "safety", checkout, model: name })) return `pi-foreman: ${name} refused this review for safety. A fresh review of this checkout skips that model and the failed entry when another allowed choice exists.`;
     } else {
       const cause = outageCategory(record.error);
       if ((cause === "login" || cause === "limit") && this.skips.note(end.runId, launch.entry, { cause, provider: record.provider })) return `pi-foreman: reviewer provider ${record.provider} failed (${cause === "login" ? "login" : "usage limit"}). A fresh review skips that provider's exact entries and the failed entry when another allowed choice exists.`;
