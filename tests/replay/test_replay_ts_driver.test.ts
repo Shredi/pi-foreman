@@ -62,6 +62,56 @@ describe("driver helpers", () => {
     }
   });
 
+  test("Pi CLI default lookup tries the Node prefix, then the managed install, and only then npm", async () => {
+    // Use a fresh cache; the scenario above resolves the real Pi CLI.
+    const driver = new URL("./driver.ts", import.meta.url);
+    driver.searchParams.set("case", "default-lookup");
+    const { resolvePiCli } = await import(driver.href) as typeof import("./driver.ts");
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "pf-ts-driver-"));
+    const prevExec = process.execPath;
+    const prevPath = process.env.PATH;
+    try {
+      const bin = path.join(root, "bin");
+      fs.mkdirSync(bin);
+      process.execPath = path.join(bin, process.platform === "win32" ? "node.exe" : "node");
+      process.env.PATH = bin;
+      const env = { APPDATA: path.join(root, "appdata") };
+      const home = path.join(root, "home");
+      const install = path.join(home, ".pi", "agent", "install");
+      const pkg = ["@earendil-works", "pi-coding-agent"];
+      const bundle = (...dirs: string[]) => path.join(...dirs, ...pkg, "dist", "bundle", "cli.js");
+      const prefix = process.platform === "win32" ? [bundle(env.APPDATA, "npm", "node_modules"), bundle(bin, "node_modules")] : [bundle(root, "lib", "node_modules")];
+      const managed = path.join(install, "releases", "1.2.0", "node_modules", ...pkg, "dist", "cli.js");
+      const fallbackRoot = path.join(root, "fallback");
+      const fallback = bundle(fallbackRoot);
+      const calls = path.join(root, "npm-calls");
+      if (process.platform === "win32") {
+        fs.writeFileSync(path.join(bin, "npm.cmd"), `@echo off\r\necho called>"${calls}"\r\necho ${fallbackRoot}\r\n`);
+      } else {
+        fs.writeFileSync(path.join(bin, "npm"), `#!/bin/sh\necho called > "${calls}"\nprintf '%s\\n' "${fallbackRoot}"\n`, { mode: 0o755 });
+      }
+      for (const cli of [...prefix, managed, fallback]) {
+        fs.mkdirSync(path.dirname(cli), { recursive: true });
+        fs.writeFileSync(cli, "");
+      }
+      fs.writeFileSync(path.join(install, "current-version"), "1.2.0\n");
+      for (const cli of [...prefix, managed]) {
+        assert.equal(resolvePiCli(env, undefined, home), cli);
+        assert.equal(fs.existsSync(calls), false, "npm was not needed");
+        fs.unlinkSync(cli);
+      }
+      assert.equal(resolvePiCli(env, undefined, home), fallback);
+      assert.equal(fs.existsSync(calls), true, "npm was the last resort");
+      fs.unlinkSync(fallback);
+      assert.throws(() => resolvePiCli(env, undefined, home), (err: Error) => [...prefix, managed, fallback].every((cli) => err.message.includes(cli)));
+    } finally {
+      process.execPath = prevExec;
+      if (prevPath === undefined) delete process.env.PATH;
+      else process.env.PATH = prevPath;
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("normaliseWake replaces urls, timestamps, paths, ids, PR numbers and durations", () => {
     assert.equal(
       normaliseWake("see https://example.test/x at 2026-01-02T03:04:05Z in /tmp/a/b.txt for w12 PR #34 took 5s"),

@@ -10,8 +10,8 @@
 //
 // Environment knobs (same as driver.py):
 //   FOREMAN_PI_CLI         path to Pi's cli.js; wins over the defaults, which are tried in order:
-//                          <npm root -g>/@earendil-works/pi-coding-agent/dist/bundle/cli.js, then Pi's managed install
-//                          ~/.pi/agent/install/releases/<current-version>/node_modules/@earendil-works/pi-coding-agent/dist/cli.js
+//                          Node's global node_modules, then Pi's managed install under ~/.pi/agent/install/releases,
+//                          and finally the global node_modules reported by `npm root -g`
 //   FOREMAN_REPLAY_KEEP=1  keep temp roots for inspection
 //
 // Python -> TypeScript names (keyword arguments became options objects; every method that waits on a process is async, timeouts stay in seconds):
@@ -146,9 +146,12 @@ function piPin(): [string, string] {
   }
 }
 
-/** Pi CLI paths to try, in order. FOREMAN_PI_CLI, when set, is the only candidate. Otherwise the global npm install, then Pi's managed
- * install (the user's ~/.pi/agent; the rig's temp agent dir has none). `npmRoot` may be a function (called lazily); null or undefined means the default `npm root -g` lookup; a failing npm lookup
- * just drops that candidate. */
+const bundledPiCli = (root: string) => path.join(root, ...PI_PACKAGE, "dist", "bundle", "cli.js");
+const isPiCli = (cli: string) => path.basename(cli) === "cli.js" && fs.statSync(cli, { throwIfNoEntry: false })?.isFile();
+
+/** Pi CLI paths in lookup order. FOREMAN_PI_CLI is the only candidate when set. An injected npmRoot (path or function) replaces the
+ * default global lookup and comes before the managed install. Otherwise try Node's global node_modules, then Pi's managed install,
+ * and only ask `npm root -g` if neither has a CLI. A failed npm lookup drops that candidate. */
 export function piCliCandidates(
   environ: Record<string, string | undefined> = process.env,
   npmRoot?: string | null | (() => string),
@@ -157,14 +160,22 @@ export function piCliCandidates(
   const explicit = environ.FOREMAN_PI_CLI;
   if (explicit) return [explicit];
   const out: string[] = [];
-  let root: string | null;
-  try {
-    const lookup = npmRoot ?? npmRootGlobal; // null or undefined: the default npm lookup, like Python's npm_root=None
-    root = typeof lookup === "function" ? lookup() : lookup;
-  } catch {
-    root = null;
+  if (npmRoot != null) {
+    try {
+      const root = typeof npmRoot === "function" ? npmRoot() : npmRoot;
+      if (root) out.push(bundledPiCli(root));
+    } catch {
+      // the injected lookup failed
+    }
+  } else {
+    const bin = path.dirname(process.execPath);
+    if (process.platform === "win32") {
+      if (environ.APPDATA) out.push(bundledPiCli(path.join(environ.APPDATA, "npm", "node_modules")));
+      out.push(bundledPiCli(path.join(bin, "node_modules")));
+    } else {
+      out.push(bundledPiCli(path.resolve(bin, "..", "lib", "node_modules")));
+    }
   }
-  if (root) out.push(path.join(root, ...PI_PACKAGE, "dist", "bundle", "cli.js"));
   const install = path.join(home, ".pi", "agent", "install");
   let current = "";
   try {
@@ -177,6 +188,14 @@ export function piCliCandidates(
   } else {
     out.push(path.join(install, "current-version")); // named in the error so the reader sees where it looked
   }
+  if (npmRoot == null && !out.some(isPiCli)) {
+    try {
+      const root = npmRootGlobal();
+      if (root) out.push(bundledPiCli(root));
+    } catch {
+      // npm could not supply a root
+    }
+  }
   return out;
 }
 
@@ -187,9 +206,8 @@ export function resolvePiCli(
   home?: string,
 ): string {
   const tried = piCliCandidates(environ, npmRoot, home);
-  for (const cli of tried) {
-    if (path.basename(cli) === "cli.js" && fs.statSync(cli, { throwIfNoEntry: false })?.isFile()) return cli;
-  }
+  const cli = tried.find(isPiCli);
+  if (cli) return cli;
   const [version, range] = piPin();
   throw new Error(
     `Pi CLI not found; tried: ${tried.join(", ")} (Pi ${range} is supported: npm install -g @earendil-works/pi-coding-agent@${version}, or set FOREMAN_PI_CLI to its cli.js)`,

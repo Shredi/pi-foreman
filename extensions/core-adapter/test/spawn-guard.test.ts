@@ -146,6 +146,27 @@ test("an npm started through a shell is counted from the fake npm log", { skip: 
   assert.ok(n >= 1, `npm count ${n}`);
 });
 
+test("the fake npm logs and refuses ci with worktree recovery steps, but other calls stay silent", { skip: posixOnly }, () => {
+  const dir = mkTestTmp("pf-fake-npm-ci-");
+  try {
+    const code = `const { spawnSync } = require("node:child_process"), fs = require("node:fs");
+const ci = spawnSync("npm", ["ci"], { encoding: "utf8" });
+const other = spawnSync("npm", ["--version"], { encoding: "utf8" });
+console.log(JSON.stringify({ ci, other, log: fs.readFileSync(process.env.FOREMAN_FAKE_NPM_LOG, "utf8") }));`;
+    const r = spawnSync(process.execPath, ["--import", HERMETIC, "-e", code], { env: countedEnv(dir), encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    const { ci, other, log } = JSON.parse(r.stdout);
+    assert.equal(ci.status, 1);
+    assert.match(ci.stderr, /node_modules is missing or older than package-lock\.json \(for example after a merge\).*run `npm ci` in this worktree, then run the tests again/is);
+    assert.equal(other.status, 1);
+    assert.equal(other.stderr, "");
+    assert.equal(log, "ci\n--version\n");
+    assert.equal(sumSpawnCounts(readSpawnCounts(dir)).npm, 2);
+  } finally {
+    rmTestTmp(dir);
+  }
+});
+
 test("an npx started through a shell is counted from the fake npm log", { skip: posixOnly }, () => {
   const n = npmCountOf(`require("node:child_process").spawnSync("sh", ["-c", "npx -v"]);`);
   assert.ok(n >= 1, `npm count ${n}`);

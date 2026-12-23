@@ -34,6 +34,7 @@ const SHIM_SCRIPT = `const { spawnSync } = require("node:child_process");
 const [sub, ...rest] = process.argv.slice(2);
 if (["ci", "install", "i", "add"].includes(sub)) {
   console.error(\`npm \${sub} refused under the installer tests\`);
+  if (sub === "ci") console.error("node_modules is missing or older than package-lock.json (for example after a merge). Run \`npm ci\` in this worktree, then run the tests again.");
   process.exit(1);
 }
 const real = process.env.FOREMAN_TEST_REAL_NPM;

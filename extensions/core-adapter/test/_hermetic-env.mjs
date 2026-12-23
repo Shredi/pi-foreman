@@ -44,7 +44,7 @@ if (process.platform !== "win32") {
   // Same for `npm`: nothing under test may start it (the global npm root is seeded below); a stray call is logged in
   // FOREMAN_FAKE_NPM_LOG and fails, and the spawn guard of foreman_test_run.mjs counts it.
   const npmLog = path.join(dir, "npm-calls.log");
-  fs.writeFileSync(path.join(dir, "npm"), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${npmLog}'\nexit 1\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, "npm"), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${npmLog}'\nif [ "$1" = ci ]; then\n  printf '%s\\n' 'node_modules is missing or older than package-lock.json (for example after a merge). Run \`npm ci\` in this worktree, then run the tests again.' >&2\nfi\nexit 1\n`, { mode: 0o755 });
   // `npx` through a shell is a stray npm start too: same log, same failure.
   fs.writeFileSync(path.join(dir, "npx"), `#!/bin/sh\nprintf '%s\\n' "npx $*" >> '${npmLog}'\nexit 1\n`, { mode: 0o755 });
   fs.writeFileSync(npmLog, "");

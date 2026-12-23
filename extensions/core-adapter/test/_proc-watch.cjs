@@ -1,6 +1,6 @@
 // Process watch for the spawn guard of scripts/foreman_test_run.mjs, loaded through `--require` in the run's NODE_OPTIONS (CJS, so it
 // also runs in the `node --test` runner and in node descendants). Active only when the wrapper names a directory in FOREMAN_SPAWN_COUNT_DIR.
-// Title watch: a process whose process.title changed writes title-<pid>.json ({ titled: true, file }) into that directory, found by an
+// Title watch: a process whose process.title changed writes title-<pid>.json (with its test file and whether it is npm/npx) into that directory, found by an
 // unref'd 1 s check (so a process killed by a signal after its first second is still recorded) or at exit.
 // Parent watch: when FOREMAN_TEST_WRAPPER_PID is set, the same check exits the process once the wrapper is gone.
 "use strict";
@@ -12,18 +12,28 @@ if (DIR) {
   const startTitle = process.title;
   let written = false;
 
-  /** The test file this process is named by: FOREMAN_TEST_FILE, "test runner" for the runner, else its own script's basename. */
-  const fileLabel = () => {
-    if (process.env.FOREMAN_TEST_FILE) return process.env.FOREMAN_TEST_FILE;
-    if (process.execArgv.includes("--test")) return "test runner";
-    return process.argv[1] ? path.basename(process.argv[1]) : "-";
-  };
+  const script = process.argv[1];
+  const basename = script ? path.basename(script) : "-";
+  // NODE_TEST_CONTEXT is also inherited by grandchildren. Only replace the runner's label, not a test file's label.
+  const runnerLabel = "test runner";
+  const isRunner = process.execArgv.includes("--test");
+  if (isRunner) {
+    process.env.FOREMAN_TEST_FILE = runnerLabel;
+  } else if (script && process.env.NODE_TEST_CONTEXT === "child-v8" && process.env.FOREMAN_TEST_FILE === runnerLabel) {
+    const rel = path.relative(process.cwd(), script);
+    process.env.FOREMAN_TEST_FILE = rel.startsWith("..") || path.isAbsolute(rel) ? basename : rel;
+  }
+  const npmCommand = /^(npm|npx)(?:-cli\.js)?$/i.exec(basename)?.[1]?.toLowerCase();
 
   const checkTitle = () => {
     if (written || process.title === startTitle) return;
     written = true;
     try {
-      fs.writeFileSync(path.join(DIR, `title-${process.pid}.json`), JSON.stringify({ titled: true, file: fileLabel() }));
+      const label = process.env.FOREMAN_TEST_FILE;
+      const file = label || (isRunner ? runnerLabel : basename);
+      fs.writeFileSync(path.join(DIR, `title-${process.pid}.json`), JSON.stringify({
+        titled: true, file, ...(npmCommand && { command: npmCommand, fromTestFile: Boolean(label && label !== runnerLabel) }),
+      }));
     } catch {}
   };
 

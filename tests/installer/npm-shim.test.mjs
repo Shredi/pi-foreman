@@ -52,6 +52,22 @@ test("the preload puts a shim first on PATH that refuses installs and forwards t
   }
 });
 
+test("npm ci refusal tells the developer to refresh the worktree and rerun tests", () => {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pf-npm-shim-test-")));
+  try {
+    const fake = fakeRealNpm(base);
+    const r = spawnSync(process.execPath, ["--import", PRELOAD, "-e", PROBE], { encoding: "utf8", env: { ...process.env, FOREMAN_TEST_REAL_NPM: fake.file } });
+    assert.equal(r.status, 0, r.stderr);
+    const { ci, install } = JSON.parse(r.stdout);
+    assert.equal(ci.status, 1);
+    assert.match(ci.err, /^npm ci refused under the installer tests/);
+    assert.match(ci.err, /node_modules is missing or older than package-lock\.json \(for example after a merge\).*run `npm ci` in this worktree, then run the tests again/is);
+    assert.doesNotMatch(install.err, /package-lock\.json/);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
 test("an inherited FOREMAN_TEST_REAL_NPM survives a nested preload", () => {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pf-npm-shim-test-")));
   try {

@@ -233,8 +233,8 @@ export function titledFiles(records) {
   return [...files].sort();
 }
 
-/** Why a run that exited with `code` fails the guard: a list of reasons, empty when it passes (or the run failed already). `npmFiles` is npmCountsByFile's list, `titled` is titledFiles' list. */
-export function spawnGuardFailures(code, t, npmFiles = [], titled = []) {
+/** Why a run that exited with `code` fails the guard: a list of reasons, empty when it passes (or the run failed already). `npmFiles` and `titled` list offending files; `records` supplies title kinds and count coverage. */
+export function spawnGuardFailures(code, t, npmFiles = [], titled = [], records = []) {
   if (code !== 0) return [];
   const out = [];
   if (t.npm > 0) {
@@ -242,8 +242,16 @@ export function spawnGuardFailures(code, t, npmFiles = [], titled = []) {
     for (const [file, n] of npmFiles) out.push(`  npm ${n} in ${file}`);
   }
   if (titled.length > 0) {
+    const counted = new Set(records.filter((r) => r?.titled !== true).map((r) => r?.file));
+    const titledNpm = new Map(records.filter((r) => r?.titled === true && (r.command === "npm" || r.command === "npx")).map((r) => [r.file, r]));
     out.push(`the test run had ${titled.length} file(s) with a node process that changed its process title; tests must not (see docs/development.md)`);
-    for (const file of titled) out.push(`  titled node process in ${file}`);
+    for (const file of titled) {
+      const npm = titledNpm.get(file);
+      out.push(`  titled ${npm?.command ?? "node"} process in ${file}`);
+      if (npm?.fromTestFile && !counted.has(file)) {
+        out.push(`  child-process counts do not cover ${file}: it ran without the test preload. Pass it with \`node --import <preload>\` (\`nodeArgs\` in the test_run tool; see docs/development.md).`);
+      }
+    }
   }
   return out;
 }
@@ -1792,7 +1800,7 @@ function finishSpawnGuard(code, countDir, stopped = false) {
     const records = readSpawnCounts(countDir);
     const totals = sumSpawnCounts(records);
     process.stdout.write(`${spawnSummaryLine(totals)}\n`);
-    const failures = spawnGuardFailures(code, totals, npmCountsByFile(records), titledFiles(records));
+    const failures = spawnGuardFailures(code, totals, npmCountsByFile(records), titledFiles(records), records);
     for (const f of failures) process.stderr.write(`foreman_test_run: ${f}\n`);
     for (const l of leftoverLines(records)) process.stderr.write(`foreman_test_run: ${l}\n`);
     return failures.length ? 1 : code;
