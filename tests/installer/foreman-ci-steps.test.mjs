@@ -162,22 +162,26 @@ function removeCheckout(cwd) {
 // Run the actual CLI and wrapper from a tiny checkout so --only installer has just one test.
 function fixture(t) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pf-ci-steps-"));
-  const env = { ...process.env, FOREMAN_TEST_LOCK_DIR: path.join(cwd, "locks"), FOREMAN_OUT: cwd, FOREMAN_TEST_REUSE: "0" };
-  for (const k of ["CI", "NODE_TEST_CONTEXT", "FOREMAN_TEST_LOCK", "FOREMAN_TEST_OUTER_RUN", "FOREMAN_TEST_DETACH", "FOREMAN_TEST_TMP_ROOT"]) delete env[k];
-  const f = { cwd, env, beforeRemove: undefined };
+  const checkout = { cwd };
   t.after(async () => {
-    await f.beforeRemove?.();
-    removeCheckout(cwd);
+    try {
+      await checkout.beforeRemove?.();
+    } finally {
+      removeCheckout(cwd);
+    }
   });
-  for (const file of ["scripts/foreman_ci.mjs", "scripts/foreman_ci_bench.mjs", "scripts/foreman_test_run.mjs", "scripts/foreman_test_groups.mjs", "scripts/session_env.mjs", "scripts/test_tmp_root.mjs", "extensions/core-adapter/test/session-env.json"]) {
-    fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
-    fs.copyFileSync(path.join(root, file), path.join(cwd, file));
+  for (const f of ["scripts/foreman_ci.mjs", "scripts/foreman_ci_bench.mjs", "scripts/foreman_test_run.mjs", "scripts/foreman_test_groups.mjs", "scripts/session_env.mjs", "scripts/test_tmp_root.mjs", "extensions/core-adapter/test/session-env.json"]) {
+    fs.mkdirSync(path.dirname(path.join(cwd, f)), { recursive: true });
+    fs.copyFileSync(path.join(root, f), path.join(cwd, f));
   }
   const installer = path.join(cwd, "tests", "installer");
   fs.mkdirSync(installer, { recursive: true });
   fs.writeFileSync(path.join(installer, "_hermetic-env.mjs"), "");
   fs.writeFileSync(path.join(installer, "stub.test.mjs"), 'import { test } from "node:test";\ntest("delayed failure", async () => { await new Promise(r => setTimeout(r, 50)); console.log("marker=" + process.env.FOREMAN_TEST_OUTER_RUN + " detach=" + process.env.FOREMAN_TEST_DETACH); throw Error("intentional failure"); });\n');
-  return f;
+  const env = { ...process.env, FOREMAN_TEST_LOCK_DIR: path.join(cwd, "locks"), FOREMAN_OUT: cwd, FOREMAN_TEST_REUSE: "0" };
+  for (const k of ["CI", "NODE_TEST_CONTEXT", "FOREMAN_TEST_LOCK", "FOREMAN_TEST_OUTER_RUN", "FOREMAN_TEST_DETACH", "FOREMAN_TEST_TMP_ROOT"]) delete env[k];
+  checkout.env = env;
+  return checkout;
 }
 
 const ciArgs = ["scripts/foreman_ci.mjs", "--only", "installer"];
@@ -474,32 +478,42 @@ test("slow teardown step", async () => {
 }
 
 async function startSlowCi(f) {
-  // Spawn the lock owner directly: the outer CLI can exit on SIGINT before its wrapper does.
-  const proc = childProcess.spawn(process.execPath, wrap(...ciArgs), { cwd: f.cwd, env: f.env, detached: true, stdio: "ignore" });
+  const proc = childProcess.spawn(process.execPath, ciArgs, { cwd: f.cwd, env: f.env, detached: true, stdio: "ignore" });
   const lockFile = path.join(f.env.FOREMAN_TEST_LOCK_DIR, "test-lock");
   const stepFile = path.join(f.cwd, "step.json");
-  let pids;
+  let wrapperPid, pids, spawnError;
+  let started = false;
+  proc.once("error", (error) => { spawnError = error; });
+  const cliExited = () => proc.exitCode !== null || proc.signalCode !== null;
   const waitForExit = async () => {
-    if (proc.exitCode !== null || proc.signalCode !== null) return proc.exitCode;
+    if (cliExited()) return proc.exitCode;
     const [code] = await once(proc, "exit", { signal: AbortSignal.timeout(5_000) });
     return code;
   };
   f.beforeRemove = async () => {
     try {
-      // The wrapper writes history after releasing the lock.
-      await waitForExit();
+      if (!started) return;
+      // SIGINT can kill the outer CLI before its wrapper finishes writing queue history.
+      for (const end = Date.now() + 5_000; Date.now() < end; await sleep(25)) {
+        if (cliExited() && !alive(wrapperPid)) return;
+      }
+      assert.fail("the outer CLI or its wrapper did not exit in time");
     } finally {
-      for (const pid of [-proc.pid, pids?.step]) {
+      for (const pid of [-proc.pid, wrapperPid, pids?.step]) {
         try {
           if (pid) process.kill(pid, "SIGKILL");
         } catch {}
       }
     }
   };
-  for (let i = 0; i < 400 && !(fs.existsSync(lockFile) && fs.existsSync(stepFile)); i++) await sleep(25);
+  for (let i = 0; i < 400 && !spawnError && !cliExited() && !(fs.existsSync(lockFile) && fs.existsSync(stepFile)); i++) await sleep(25);
+  assert.ifError(spawnError);
+  if (fs.existsSync(lockFile)) wrapperPid = JSON.parse(fs.readFileSync(lockFile, "utf8")).pid;
+  if (fs.existsSync(stepFile)) pids = JSON.parse(fs.readFileSync(stepFile, "utf8"));
   assert.ok(fs.existsSync(lockFile), "test-lock was never taken");
   assert.ok(fs.existsSync(stepFile), "the step test never started");
-  pids = JSON.parse(fs.readFileSync(stepFile, "utf8"));
+  assert.ok(Number.isInteger(wrapperPid) && wrapperPid > 0, "test-lock has no wrapper pid");
+  started = true;
   return { proc, lockFile, pids, waitForExit };
 }
 
