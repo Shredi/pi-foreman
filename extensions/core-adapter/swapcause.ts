@@ -71,8 +71,8 @@ export function readSwapCauses(pressureFile: string): Doc {
   try { return loadSwapCauses(swapCausePath(pressureFile)); } catch { return emptyCauses(); }
 }
 
-/** A successful sample carries its own clock and measurements, not whatever another session last wrote to pressure.json. */
-export async function recordSwapCause(pressureFile: string, text: string, signal?: AbortSignal, measure = collectSwapUsers): Promise<void> {
+/** Save the sample's own readings and band now; on a crossing, return the process measurement to run later. */
+export function noteSwapSample(pressureFile: string, text: string, signal?: AbortSignal, measure = collectSwapUsers): (() => Promise<void>) | undefined {
   if (signal?.aborted) return;
   try {
     const sample: unknown = JSON.parse(text);
@@ -100,18 +100,28 @@ export async function recordSwapCause(pressureFile: string, text: string, signal
       writeAtomic(file, { ...d, band, seenAt: at });
       return next;
     }, 200);
-    if (id === undefined || signal?.aborted) return;
-    const top = await measure(signal);
-    if (!top || signal?.aborted) return;
-    withFileLock(`${file}.lock`, () => {
+    if (id === undefined) return;
+    return async () => {
       if (signal?.aborted) return;
-      const d = loadSwapCauses(file);
-      const rec = d.records.find((r) => r.id === id);
-      if (!rec) return;
-      rec.top = top;
-      if (cause(rec)) writeAtomic(file, d);
-    }, 200);
-  } catch { /* the cause file and measurement are best effort; never change the pressure level */ }
+      try {
+        const top = await measure(signal);
+        if (!top || signal?.aborted) return;
+        withFileLock(`${file}.lock`, () => {
+          if (signal?.aborted) return;
+          const d = loadSwapCauses(file);
+          const rec = d.records.find((r) => r.id === id);
+          if (!rec) return;
+          rec.top = top;
+          if (cause(rec)) writeAtomic(file, d);
+        }, 200);
+      } catch { /* process measurements are best effort */ }
+    };
+  } catch { /* cause history is best effort; never change the pressure level */ }
+}
+
+/** Record one sample and wait for its process measurement, if it crossed an edge. */
+export async function recordSwapCause(pressureFile: string, text: string, signal?: AbortSignal, measure = collectSwapUsers): Promise<void> {
+  await noteSwapSample(pressureFile, text, signal, measure)?.();
 }
 
 /** Use only the OS's short process name, not argv, executable paths, or owners. Group before ranking; the rankings differ by OS. */

@@ -86,6 +86,11 @@ export const defaultSpawner: Spawner = (command, args, options) =>
     let pipeTimer: ReturnType<typeof setTimeout> | undefined;
     let aborted = false;
     const abortError = (): Error => new Error("aborted");
+    const closePipes = (): void => {
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      child.stdin?.destroy();
+    };
     const onAbort = (): void => {
       if (aborted || settled || timedOut) return;
       aborted = true;
@@ -101,7 +106,8 @@ export const defaultSpawner: Spawner = (command, args, options) =>
         } catch {
           // already gone
         }
-        finish({ code: null, error: abortError(), timedOut });
+        // A descendant can hold the pipes open, but still wait for this child to close.
+        closePipes();
       }, ABORT_KILL_GRACE_MS);
     };
     if (options.signal?.aborted) {
@@ -126,11 +132,7 @@ export const defaultSpawner: Spawner = (command, args, options) =>
       if (!timedOut || pipeTimer !== undefined) return;
       // On all platforms, a descendant can inherit the pipes. Once the direct child has exited,
       // allow buffered output to drain briefly, then close our ends if EOF has not arrived.
-      pipeTimer = setTimeout(() => {
-        child.stdout?.destroy();
-        child.stderr?.destroy();
-        child.stdin?.destroy();
-      }, TIMEOUT_PIPE_DRAIN_MS);
+      pipeTimer = setTimeout(closePipes, TIMEOUT_PIPE_DRAIN_MS);
     };
     const timer = setTimeout(() => {
       timedOut = true;

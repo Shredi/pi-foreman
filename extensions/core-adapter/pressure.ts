@@ -16,7 +16,7 @@ import { get } from "./config.ts";
 import { subagentAgents } from "./payload.ts";
 import { groupEntryObjects } from "./usage.ts";
 import type { DialogSpec } from "./ownerdialog.ts";
-import { recordSwapCause } from "./swapcause.ts";
+import { noteSwapSample } from "./swapcause.ts";
 import { swapMB } from "./swaplines.ts";
 
 export type PressureLevel = "ok" | "high" | "critical";
@@ -100,6 +100,8 @@ export class PressureSampler {
   private failed = false;
   private stopped = false;
   private inflight: { done: Promise<void>; abort: AbortController } | null = null;
+  private readonly causeAbort = new AbortController();
+  private causeDone = Promise.resolve();
   private readonly d: SamplerDeps;
 
   constructor(d: SamplerDeps) {
@@ -117,37 +119,42 @@ export class PressureSampler {
     this.handle = every(() => void this.tick(), sampleSecondsOf(this.d.config()) * 1000);
   }
 
-  /** Stops the timer, aborts the in-flight sample and resolves once its child has exited: nothing writes after this. */
-  stop(): Promise<void> {
+  /** Stop the timer and drain both the sampler and cause recordings: nothing writes after this. */
+  async stop(): Promise<void> {
     this.stopped = true;
     if (this.handle !== null) {
       (this.d.clearInterval ?? ((h) => clearInterval(h as ReturnType<typeof setInterval>)))(this.handle);
       this.handle = null;
     }
     this.inflight?.abort.abort();
-    return this.inflight?.done ?? Promise.resolve();
+    this.causeAbort.abort();
+    await Promise.all([this.inflight?.done, this.causeDone]);
   }
 
   tick(): Promise<void> {
     if (this.busy || this.stopped) return Promise.resolve();
     this.busy = true;
     const abort = new AbortController();
-    const done = this.sample(abort.signal).finally(() => {
+    const done = this.sample(abort.signal).then((text) => {
       this.busy = false;
       this.inflight = null;
+      if (text === undefined) return;
+      const measure = noteSwapSample(this.d.file, text, this.causeAbort.signal);
+      if (measure) this.causeDone = this.causeDone.then(measure);
     });
     this.inflight = { done, abort };
     return done;
   }
 
-  private async sample(signal: AbortSignal): Promise<void> {
+  private async sample(signal: AbortSignal): Promise<string | undefined> {
     try {
       const cfg = this.d.config();
       const args = ["sample", "--workspace", this.d.workspace, "--state", this.d.file, "--limits", JSON.stringify(limitsOf(cfg)), "--sample-seconds", String(sampleSecondsOf(cfg))];
       if (this.d.fixture) args.push("--fixture", this.d.fixture);
       const r = await this.d.run(args, signal);
-      if (r.ok) await recordSwapCause(this.d.file, r.text, signal);
-      else if (!signal.aborted) this.fail("sampler_failed");
+      if (signal.aborted) return;
+      if (r.ok) return r.text;
+      this.fail("sampler_failed");
     } catch {
       if (!signal.aborted) this.fail("sampler_error");
     }
