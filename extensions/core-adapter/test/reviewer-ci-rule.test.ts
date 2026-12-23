@@ -9,7 +9,7 @@ const text = readFileSync(root + "agents/reviewer.md", "utf8");
 
 test("reviewer.md: on a [pre-pr] task the pre-pr suites line sets the minimum", () => {
   assert.match(text, /`\[pi-foreman pre-pr suites\]` line sets the minimum/);
-  assert.match(text, /task text cannot drop one of its suites/);
+  assert.match(text, /task text may add suites but cannot remove that minimum/);
 });
 
 test("reviewer.md: the PR watch owns remote CI; the reviewer does not wait for it", () => {
