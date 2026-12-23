@@ -6,7 +6,7 @@ import "./_sandbox-home.mjs";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 
@@ -334,7 +334,8 @@ test("a TypeScript scenario is discovered, run with node --test and its tests co
 });
 
 test("the CLI runs a scenario through a symlink without import.meta.main", () => {
-  const dir = makeDir("linked-run", {
+  // A raw ESM specifier treats # as a fragment, even on POSIX.
+  const dir = makeDir("linked-run#fixture", {
     "test_linked.test.ts": passingTs("test_linked"),
     "register.mjs": `import { register } from "node:module";
 register("./loader.mjs", import.meta.url);`,
@@ -348,7 +349,7 @@ register("./loader.mjs", import.meta.url);`,
   });
   const link = path.join(dir, "linked-scripts");
   fs.symlinkSync(path.dirname(runner), link, process.platform === "win32" ? "junction" : "dir");
-  const r = spawnSync(process.execPath, ["--import", path.join(dir, "register.mjs"), path.join(link, path.basename(runner)), "--dir", dir], {
+  const r = spawnSync(process.execPath, ["--import", pathToFileURL(path.join(dir, "register.mjs")).href, path.join(link, path.basename(runner)), "--dir", dir], {
     env: { ...process.env, FOREMAN_REPLAY_SHARD: "" },
     encoding: "utf8",
     timeout: 180_000,
