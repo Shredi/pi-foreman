@@ -46,6 +46,12 @@ test("D183/D184/D221: reviewer names foreman_copy; both roles say read transcrip
   assert.match(read("agents/builder.md"), /never use `git stash`[^.\n]*shared by all linked worktrees/);
 });
 
+test("builder role: plain file restores keep the index and discard unstaged edits", () => {
+  const text = read("agents/builder.md");
+  assert.match(text, /`git restore <file>` and `git checkout -- <file>` restore the file from the index: every unstaged edit to it is lost, also one you did not make, and staged changes stay\./);
+  assert.match(text, /In your own linked worktree the gate normally lets either one through without a judge when it is the only command of the call\./);
+});
+
 test("D224: the foreman instructions state the 1000-character item limit", () => {
   assert.match(read("instructions/foreman.md"), /at most 1000 characters[^.\n]*keep evidence in a file and link it/);
 });

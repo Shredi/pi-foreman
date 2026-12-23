@@ -66,6 +66,7 @@ class TestOrientation(ReplayCase):
             self.assertIn("# Orientation", sys_text)
             self.assertIn("src/ (1)", sys_text)
             self.assertIn("be brief", sys_text)
+            self.assertIn("Read the roots named here directly; a whole-filesystem scan (`find /`, `grep -r` over `/` or the home directory) is held for a permission check first.", sys_text)
             self.assertIn("Your read reminder before the first launch comes after 8 reads, then every 8 reads.", sys_text)
             self.assertNotIn(str(rig.project), sys_text, "relative paths only")
         self.assertEqual(self.system_text(reqs[0]), self.system_text(reqs[1]), "packet bytes do not change between turns")

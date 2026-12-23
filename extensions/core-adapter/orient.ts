@@ -59,7 +59,7 @@ export function rootsLines(r: PiRoots | undefined): string[] {
   return [
     install ? `Pi install root (the running pi): \`${install}\`; extension types: \`${path.join(install, ...PI_TYPES_REL.split("/"))}\`.` : `Pi install root (the running pi): not resolved in this session; extension types: \`${PI_TYPES_REL}\` under it.`,
     `Global npm root: ${r?.npmRoot ? `\`${r.npmRoot}\`` : "not resolved in this session (`npm root -g`)"}.${r?.pkgRoot ? ` pi-foreman package root: \`${r.pkgRoot}\` (the bundled package roots are below it).` : ""}`,
-    "Whole-filesystem scans (`find /`, `grep -r` over `/` or the home directory) are always denied; read the roots named here directly.",
+    "Read the roots named here directly; a whole-filesystem scan (`find /`, `grep -r` over `/` or the home directory) is held for a permission check first.",
   ];
 }
 
