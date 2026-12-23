@@ -61,7 +61,7 @@ test("npm ci refusal tells the developer to refresh the worktree and rerun tests
     const { ci, install } = JSON.parse(r.stdout);
     assert.equal(ci.status, 1);
     assert.match(ci.err, /^npm ci refused under the installer tests/);
-    assert.match(ci.err, /node_modules is missing or older than package-lock\.json \(for example after a merge\).*run `npm ci` in this worktree, then run the tests again/is);
+    assert.match(ci.err, /node_modules is missing or older than package-lock\.json \(for example after a merge\).*If node_modules is a symlink or junction, remove the link \(not its target\) first\. Run `npm ci` in this worktree, then run the tests again/is);
     assert.doesNotMatch(install.err, /package-lock\.json/);
   } finally {
     fs.rmSync(base, { recursive: true, force: true });

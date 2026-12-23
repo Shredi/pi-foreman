@@ -249,7 +249,7 @@ export function spawnGuardFailures(code, t, npmFiles = [], titled = [], records 
       const npm = titledNpm.get(file);
       out.push(`  titled ${npm?.command ?? "node"} process in ${file}`);
       if (npm?.fromTestFile && !counted.has(file)) {
-        out.push(`  child-process counts do not cover ${file}: it ran without the test preload. Pass it with \`node --import <preload>\` (\`nodeArgs\` in the test_run tool; see docs/development.md).`);
+        out.push(`  child-process counts do not cover ${file}: no count record. If the suite has a counting preload, pass it with \`node --import <preload>\` (\`nodeArgs\` in the test_run tool; see docs/development.md).`);
       }
     }
   }

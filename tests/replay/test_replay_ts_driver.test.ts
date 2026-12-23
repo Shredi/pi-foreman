@@ -8,6 +8,23 @@ import * as path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { PROVIDER_A, PiRpc, Rig, bundledCheck, normaliseWake, piCli, piCliCandidates, pyText, shape, toolResults } from "./driver.ts";
 
+function writeNpmProbe(bin: string, calls: string, fallbackRoot: string) {
+  if (process.platform === "win32") {
+    fs.writeFileSync(path.join(bin, "npm.cmd"), `@echo off\r\necho %*>"${calls}"\r\necho ${fallbackRoot}\r\n`);
+  } else {
+    fs.writeFileSync(path.join(bin, "npm"), `#!/bin/sh\nprintf '%s\\n' "$*" > "${calls}"\nprintf '%s\\n' "${fallbackRoot}"\n`, { mode: 0o755 });
+  }
+}
+
+function managedPiFixture(home: string): string {
+  const install = path.join(home, ".pi", "agent", "install");
+  const cli = path.join(install, "releases", "1.2.0", "node_modules", "@earendil-works", "pi-coding-agent", "dist", "cli.js");
+  fs.mkdirSync(path.dirname(cli), { recursive: true });
+  fs.writeFileSync(cli, "");
+  fs.writeFileSync(path.join(install, "current-version"), "1.2.0\n");
+  return cli;
+}
+
 function unavailable(): string | null {
   piCli(); // throws: no Pi CLI fails the run loudly instead of skipping every scenario
   try {
@@ -28,13 +45,29 @@ describe("driver helpers", () => {
     assert.equal(pyText({ a: "x", b: [true, 1] }), "{'a': 'x', 'b': [True, 1]}");
   });
 
-  test("Pi CLI candidates: a null npmRoot means the default lookup, as undefined does", () => {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), "pf-ts-driver-"));
+  test("Pi CLI candidates: a null npmRoot means the default lookup, as undefined does, without npm on a managed-only install", async () => {
+    const { piCliCandidates } = await import(new URL("./driver.ts?case=null-root", import.meta.url).href) as typeof import("./driver.ts");
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "pf-ts-driver-"));
+    const prevExec = process.execPath;
+    const prevPath = process.env.PATH;
     try {
-      const env = { PATH: process.env.PATH };
-      assert.deepEqual(piCliCandidates(env, null, home), piCliCandidates(env, undefined, home));
+      const bin = path.join(root, "bin");
+      fs.mkdirSync(bin);
+      process.execPath = path.join(bin, process.platform === "win32" ? "node.exe" : "node");
+      process.env.PATH = bin;
+      const home = path.join(root, "home");
+      const calls = path.join(root, "npm-calls");
+      writeNpmProbe(bin, calls, path.join(root, "fallback"));
+      const managed = managedPiFixture(home);
+      const candidates = piCliCandidates({}, null, home);
+      assert.deepEqual(candidates, piCliCandidates({}, undefined, home));
+      assert.equal(fs.existsSync(calls) ? fs.readFileSync(calls, "utf8").trim() : null, null, "npm must not run");
+      assert.equal(candidates.at(-1), managed);
     } finally {
-      fs.rmSync(home, { recursive: true, force: true });
+      process.execPath = prevExec;
+      if (prevPath === undefined) delete process.env.PATH;
+      else process.env.PATH = prevPath;
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 
@@ -77,24 +110,18 @@ describe("driver helpers", () => {
       process.env.PATH = bin;
       const env = { APPDATA: path.join(root, "appdata") };
       const home = path.join(root, "home");
-      const install = path.join(home, ".pi", "agent", "install");
       const pkg = ["@earendil-works", "pi-coding-agent"];
       const bundle = (...dirs: string[]) => path.join(...dirs, ...pkg, "dist", "bundle", "cli.js");
       const prefix = process.platform === "win32" ? [bundle(env.APPDATA, "npm", "node_modules"), bundle(bin, "node_modules")] : [bundle(root, "lib", "node_modules")];
-      const managed = path.join(install, "releases", "1.2.0", "node_modules", ...pkg, "dist", "cli.js");
+      const managed = managedPiFixture(home);
       const fallbackRoot = path.join(root, "fallback");
       const fallback = bundle(fallbackRoot);
       const calls = path.join(root, "npm-calls");
-      if (process.platform === "win32") {
-        fs.writeFileSync(path.join(bin, "npm.cmd"), `@echo off\r\necho called>"${calls}"\r\necho ${fallbackRoot}\r\n`);
-      } else {
-        fs.writeFileSync(path.join(bin, "npm"), `#!/bin/sh\necho called > "${calls}"\nprintf '%s\\n' "${fallbackRoot}"\n`, { mode: 0o755 });
-      }
-      for (const cli of [...prefix, managed, fallback]) {
+      writeNpmProbe(bin, calls, fallbackRoot);
+      for (const cli of [...prefix, fallback]) {
         fs.mkdirSync(path.dirname(cli), { recursive: true });
         fs.writeFileSync(cli, "");
       }
-      fs.writeFileSync(path.join(install, "current-version"), "1.2.0\n");
       for (const cli of [...prefix, managed]) {
         assert.equal(resolvePiCli(env, undefined, home), cli);
         assert.equal(fs.existsSync(calls), false, "npm was not needed");

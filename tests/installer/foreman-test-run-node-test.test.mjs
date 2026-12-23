@@ -132,7 +132,7 @@ test("start the titled stub", () => {
   const r = spawnSync(process.execPath, [${JSON.stringify(script)}], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
 });`);
-  const nodeArgs = preload ? ["--import", pathToFileURL(path.join(ROOT, "extensions", "core-adapter", "test", "_spawn-count.mjs")).href] : [];
+  const nodeArgs = preload ? ["--import", pathToFileURL(path.join(ROOT, preload)).href] : [];
   return { ...run(["--light", "--node-test"], [process.execPath, ...nodeArgs, "--test", f], { cwd: dir, env: baseEnv({ FOREMAN_TEST_FILE: "inherited.test.mjs" }) }), f };
 }
 
@@ -145,16 +145,19 @@ test("the guard names the test file and npm when a titled npm stub is started wi
   }
 });
 
-test("the guard explains missing spawn counts only when the file ran without the counting preload", () => {
-  const missing = runTitledNpm();
-  const counted = runTitledNpm({ preload: true });
-  const hint = /child-process counts do not cover .*ran without the test preload.*node --import <preload>.*nodeArgs.*docs\/development\.md/;
-  assert.equal(missing.status, 1, missing.out);
-  assert.match(missing.out, hint);
+test("the guard explains a missing count record without assuming which preload ran", () => {
+  for (const preload of [false, "tests/installer/_hermetic-env.mjs"]) {
+    const missing = runTitledNpm({ preload });
+    assert.equal(missing.status, 1, missing.out);
+    assert.ok(missing.out.includes(`child-process counts do not cover ${missing.f}: no count record.`), missing.out);
+    assert.match(missing.out, /If the suite has a counting preload, pass it with `node --import <preload>` \(`nodeArgs` in the test_run tool; see docs\/development\.md\)/);
+    assert.doesNotMatch(missing.out, /ran without the test preload/);
+  }
+  const counted = runTitledNpm({ preload: "extensions/core-adapter/test/_spawn-count.mjs" });
   assert.equal(counted.status, 1, counted.out);
   assert.ok(counted.out.includes(`titled npm process in ${counted.f}`), counted.out);
   assert.match(counted.out, /child processes: [1-9]/);
-  assert.doesNotMatch(counted.out, hint);
+  assert.doesNotMatch(counted.out, /child-process counts do not cover/);
 });
 
 test("the wrapper fixtures do not inherit an outer spawn guard", () => {

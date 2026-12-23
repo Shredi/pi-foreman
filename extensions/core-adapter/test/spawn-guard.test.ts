@@ -141,27 +141,25 @@ function npmCountOf(code: string): number {
   }
 }
 
-test("an npm started through a shell is counted from the fake npm log", { skip: posixOnly }, () => {
-  const n = npmCountOf(`require("node:child_process").spawnSync("sh", ["-c", "npm root -g"]);`);
-  assert.ok(n >= 1, `npm count ${n}`);
-});
-
-test("the fake npm logs and refuses ci with worktree recovery steps, but other calls stay silent", { skip: posixOnly }, () => {
+test("an npm started through a shell is counted from the fake npm log; ci gets worktree recovery steps", { skip: posixOnly }, () => {
   const dir = mkTestTmp("pf-fake-npm-ci-");
   try {
     const code = `const { spawnSync } = require("node:child_process"), fs = require("node:fs");
+const viaShell = spawnSync("sh", ["-c", "npm root -g"], { encoding: "utf8" });
 const ci = spawnSync("npm", ["ci"], { encoding: "utf8" });
 const other = spawnSync("npm", ["--version"], { encoding: "utf8" });
-console.log(JSON.stringify({ ci, other, log: fs.readFileSync(process.env.FOREMAN_FAKE_NPM_LOG, "utf8") }));`;
+console.log(JSON.stringify({ viaShell, ci, other, log: fs.readFileSync(process.env.FOREMAN_FAKE_NPM_LOG, "utf8") }));`;
     const r = spawnSync(process.execPath, ["--import", HERMETIC, "-e", code], { env: countedEnv(dir), encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
-    const { ci, other, log } = JSON.parse(r.stdout);
+    const { viaShell, ci, other, log } = JSON.parse(r.stdout);
+    assert.equal(viaShell.status, 1);
+    assert.equal(viaShell.stderr, "");
     assert.equal(ci.status, 1);
-    assert.match(ci.stderr, /node_modules is missing or older than package-lock\.json \(for example after a merge\).*run `npm ci` in this worktree, then run the tests again/is);
+    assert.match(ci.stderr, /node_modules is missing or older than package-lock\.json \(for example after a merge\).*If node_modules is a symlink or junction, remove the link \(not its target\) first\. Run `npm ci` in this worktree, then run the tests again/is);
     assert.equal(other.status, 1);
     assert.equal(other.stderr, "");
-    assert.equal(log, "ci\n--version\n");
-    assert.equal(sumSpawnCounts(readSpawnCounts(dir)).npm, 2);
+    assert.equal(log, "root -g\nci\n--version\n");
+    assert.equal(sumSpawnCounts(readSpawnCounts(dir)).npm, 3);
   } finally {
     rmTestTmp(dir);
   }
