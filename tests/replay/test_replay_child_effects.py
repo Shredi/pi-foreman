@@ -50,6 +50,34 @@ class TestChildEffects(ReplayCase):
         # the dismissed ask denies the restore for the child, so the file stays broken
         self.assertEqual((pkg / "hub_test.go").read_text("utf-8"), "package broken\n")
 
+    def test_restore_in_linked_worktree_allowed_without_model(self):
+        rig = self.rig("child-linked", load_fixture("child_effects"), config={"providers": {PROVIDER_A: {"review": {"model": "%s/review-child-owner" % PROVIDER_A}}}})
+        pkg = rig.project / "pkg"
+        pkg.mkdir()
+        (pkg / "hub.go").write_text("package pkg\n", "utf-8")
+        (pkg / "hub_test.go").write_text("package pkg\n", "utf-8")
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+        subprocess.run(git + ["add", "pkg"], cwd=str(rig.project), check=True, timeout=60)
+        subprocess.run(git + ["commit", "-q", "-m", "init"], cwd=str(rig.project), check=True, timeout=60)
+        linked = rig.root / "linked"
+        subprocess.run(git + ["worktree", "add", "-q", "-b", "round", str(linked)], cwd=str(rig.project), check=True, timeout=60)
+        rig.project = linked
+        target = linked / "pkg" / "hub_test.go"
+        target.write_text("package broken\n", "utf-8")
+        pi = rig.start()
+        pi.prompt("[[replay:b1]] go", timeout=60)
+        notice, recs = pi.wait_child_notify(timeout=120)
+        pi.close()
+        self.assertIn("effects child finished", notice)
+        dialogs = [r for r in recs if r.get("type") == "extension_ui_request" and r.get("method") in ("select", "confirm")]
+        self.assertEqual(dialogs, [])
+        events = [r for recs_ in rig.traces().values() for r in recs_]
+        reviews = [r for r in events if r.get("event") == "review"]
+        self.assertEqual(reviews, [])
+        gate = [r for r in events if r.get("event") == "guard" and r.get("guard") == "gate" and r.get("toolFamily") == "bash"]
+        self.assertEqual([(r.get("decision"), r.get("rule")) for r in gate], [("allowed", "default-git-own-restore"), ("allowed", "default-read")], gate)
+        self.assertEqual(target.read_text("utf-8"), "package pkg\n")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -55,6 +55,18 @@ test("liftSizing: tasks, chain and parallel entries lift their own options", () 
   assert.equal("risk" in a, false);
 });
 
+test("liftSizing: options.parts moves to the top level", () => {
+  const input: Record<string, unknown> = { agent: "builder", task: "t", options: { parts: 2 } };
+  assert.deepEqual(liftSizing(input), { from: ["options"], left: false });
+  assert.deepEqual(input, { agent: "builder", task: "t", parts: 2 });
+});
+
+test("liftSizing: args.parts moves to the top level without a workflow", () => {
+  const input: Record<string, unknown> = { agent: "builder", task: "t", args: { parts: 2 } };
+  assert.deepEqual(liftSizing(input), { from: ["args"], left: false });
+  assert.deepEqual(input, { agent: "builder", task: "t", parts: 2 });
+});
+
 test("liftSizing: nothing misplaced changes nothing", () => {
   const input: Record<string, unknown> = { agent: "builder", task: "t", options: { x: 1 }, size };
   assert.deepEqual(liftSizing(input), { from: [], left: false });

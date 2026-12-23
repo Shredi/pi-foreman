@@ -1,5 +1,5 @@
 // Roots block of a child brief (R41 Ruling), appended to the task: every fresh `subagent` step gets the Pi install root, the types path under it, the global npm root,
-// the bundled package roots and the rule that whole-filesystem scans are always denied, so a child reads them directly instead of scanning for them.
+// and the bundled package roots. A child reads them directly; a whole-filesystem scan is held for a permission check first.
 // A builder step also gets the ABSOLUTE paths of the approved plan and the ledger.
 // Foreman side, in memory; a resume carries nothing (its task is not rewritten).
 import { BUNDLED_PACKAGE_ROOTS, rootsLines } from "./orient.ts";

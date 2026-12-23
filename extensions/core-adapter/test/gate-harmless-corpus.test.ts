@@ -7,11 +7,15 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { mkTestTmp } from "./_tmpbase.ts";
 import { r11Rig } from "./_r11rig.ts";
+import { probeSpawner } from "./_probe-memo.ts";
+import { allowSpawnRepeats } from "./_spawn-count.mjs";
 import { posixOnly } from "./_platform.ts";
 import { gateLogFile } from "../gatelog.ts";
 import { BINDINGS_ENV, BINDING_NS } from "../usage.ts";
+import type { Spawner, SpawnResult } from "../spawn.ts";
 
 process.env.PI_OFFLINE = "1";
+allowSpawnRepeats("each of about 300 corpus lines needs its own start of the Python write guard, which reads the line from stdin; the code under test also repeats Git queries that the planned follow-up 'fixed git answers for tests that do not test git' removes");
 const base = fs.realpathSync(mkTestTmp("pf-harmless-corpus-"));
 after(() => fs.rmSync(base, { recursive: true, force: true }));
 
@@ -27,6 +31,21 @@ const lines = [...new Map(rows.map((r) => [r.command, r])).values()];
 const ROLES = ["main-ui", "builder", "explorer", "reviewer", "headless"] as const;
 
 test("the corpus holds harmless rows", () => assert.ok(rows.length >= 200 && lines.length >= 200, `${rows.length} rows, ${lines.length} distinct`));
+
+/** The spawner of one rig: the `clear` pass asks the write guard the same as the `unsure` pass did (same input, folder and env), so it gets that answer. */
+function guardOnce(): Spawner {
+  const spawner = probeSpawner();
+  const known = new Map<string, SpawnResult>();
+  return async (command, args, options) => {
+    if (!args.some((a) => path.basename(a) === "shell_write_guard.py")) return spawner(command, args, options);
+    const key = JSON.stringify([command, args, options.input, options.cwd, options.env]);
+    const hit = known.get(key);
+    if (hit) return { ...hit };
+    const r = await spawner(command, args, options);
+    if (!r.error && !r.timedOut) known.set(key, r);
+    return r;
+  };
+}
 
 for (const role of ROLES) {
   for (const mode of ["allow", "judge"] as const) {
@@ -50,7 +69,7 @@ for (const role of ROLES) {
       };
       const ui = { notify: () => undefined, confirm: async () => (state.asked++, false), select: async () => (state.asked++, undefined), input: async () => (state.asked++, ""), setStatus: () => undefined, setWidget: () => undefined };
       const config = { presence: { enabled: false }, gate: { reviewTimeoutMs: 100, unclassified: mode }, providers: { fake: { review: { model: "m" }, roles: Object.fromEntries(["explorer", "builder", "reviewer"].map((r) => [r, { model: `fake/${r}` }])) } } };
-      const rig = await r11Rig(t, {}, { ctx: { modelRegistry, ui, ...(role === "headless" ? { hasUI: false, mode: "print" } : {}) }, config, child });
+      const rig = await r11Rig(t, {}, { ctx: { modelRegistry, ui, ...(role === "headless" ? { hasUI: false, mode: "print" } : {}) }, config, child, deps: { spawner: guardOnce() } });
       const ownerRows = (): number => rig.events("dialog").filter((e) => e.guard === "gate").length + gateRows();
       const gateRows = (): number => {
         const f = gateLogFile(rig.agentDir);
