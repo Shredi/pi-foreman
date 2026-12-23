@@ -42,6 +42,7 @@ test("a render over 16 ms leaves one trace line on the next tick, none for a fas
   const now = Date.now;
   console.log = (s) => lines.push(String(s));
   try {
+    Date.now = () => 1_000_000;
     const m = mod();
     m.render({});
     m.renderNotice();

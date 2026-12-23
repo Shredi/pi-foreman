@@ -8,7 +8,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Collapsible, HoverCard } from "gpui-base";
-import { agents, terminals, focused, spaces, panes, run, theme, setAgentOrder, exec, props, window, setShared, readTextFile, writeTextFile, shared, layout, notify, openOverlay, closeOverlay, nextCommand, appHome, home } from "herdr";
+import { agents, terminals, focused, spaces, panes, run, theme, setAgentOrder, exec, props, window, setShared, readTextFile, writeTextFile, shared, layout, notify, openOverlay, closeOverlay, nextCommand, appHome, home, checking } from "herdr";
 import {
   parseRadarDoc, buildTree, joinAgents, joinChildren, nestedAgents, sessionTree, hcChildItems, bareChildren, displayStatus, urgentStatus, detailLine, statusLine, prDotState, prGateText, splitPrs, prCard, prCardHeight, prCardKey, prTooltip, radarKey, PR_LEGEND, placeCardBox, prTones, enrichPrs, openPrGroups, openPrsAge, shownSet,
   ORPHANS, adoptOrphans, itemSessionCount,
@@ -18,8 +18,9 @@ import {
 import { maskSecret, prsStaleText, PR_STALE_WORDS, isBotPr, mergeWatch, watchEntries, newKeys, nextSeen, updateCleared, prWatchKey, watchMarks, watchBases, sessionsKey } from "./model.js";
 import { SAMPLE, SAMPLE_MANY, sampleSeen } from "./sample.mjs";
 import { parsePages, pagePath, pageStamp, pageUnseen, chipText, PAGE_FILE, MAX_PAGE_CHARS } from "./pages.js";
-import { unreadPages, pageInfo, line2Kind, groupOf, seenOfDir, markSeen, pruneSeen, pruneRoots, chooseOwner, placedLocal, raiseCalls, tabIsRemote, windowPages, servedRoot, withRoot, rootKey, dropRawRoots } from "./logic.js";
+import { unreadPages, pageInfo, line2Kind, groupOf, seenOfDir, markSeen, pruneSeen, pruneRoots, chooseOwner, placedLocal, raiseCalls, tabIsRemote, windowPages, servedRoot, withRoot, rootKey, dropRawRoots, paneRenames, trackAgents, sameTerminal, termId } from "./logic.js";
 import { createOpener, dirFileUrl, rewriteRelative, PLUGIN } from "./opener.js";
+import { ChildFloats } from "./child-float.js";
 
 const STRIP_NAME_MIN_W = 64; // the status strip's name stack (px): it takes the widest name's width and shrinks to this; each name ends in an ellipsis
 const STRIP_VALUE_W = 32; // the status strip's value and extra cells (px); the bar takes the rest of the cells (at least STRIP_BAR_MIN)
@@ -46,7 +47,7 @@ const SLOW_RENDER_MS = 16; // a render over one 60 Hz frame is traced on the nex
 const OPEN_PR_FOLD_AT = 15; // with more Open PRs than this, the groups without a failing check or a conflict start folded
 const OPEN_PR_GROUP_LINES = 8; // a group open for a failing check or a conflict draws this many lines, then "+N more"
 const LEGEND_LEAVE_MS = 1000; // the legend's content is dropped this long after the pointer left the "?"
-// exec `timeout` (ms) per job; the Promise.race watchdogs stay as the backstop for an app that ignores the option (Herdr app 0.1.13)
+// Exec timeouts (ms) per job; the Promise.race watchdogs also free the mod's queue slots.
 const P_RADAR = 0; // queue priorities of a remote exec: lower starts first
 const P_HC = 1;
 const P_OTHER = 2;
@@ -172,9 +173,7 @@ const openPrInfo = (g) => {
   const prs = Array.isArray(g?.prs) ? g.prs : null;
   return { g, prs, failing: (prs ?? []).filter(prFailing).length, conflicts: (prs ?? []).filter(prConflict).length };
 };
-// A throw about the `timeout` option itself (a synchronous TypeError for the options argument, or an option message), never a run that
-// timed out or a network text such as `dial tcp ...: i/o timeout`.
-const optionError = (e) => e instanceof TypeError || /timeout must|unknown (option|field|key)|invalid option|unexpected (option|field)/i.test(String(e?.message ?? e));
+const PANE_LABELS = "pi-foreman.paneLabels";
 const why = (e) => maskSecret(String(e?.message ?? e ?? "")).slice(0, 200);
 // No foreman on this machine: Herdr 0.1.14's texts for a program that does not start (mods.rs `cannot run`, the core's `cannot start ... program not found`).
 // A setup state that still stops every PR report: the poll posts one notice that names the machine and the fix (`foreman` prop or PATH).
@@ -204,9 +203,18 @@ export default class ForemanAgents extends View {
     // The watch window is a second copy of this mod (props `{view: "watch"}`): it reads the shared keys the sidebar copy publishes and starts nothing.
     // The list window of a session's pages (props `{view: "pages", pages: [...]}`) is a third copy of this mod, like the watch window: it draws the snapshot
     // the sidebar put into its props and opens pages through the same opener; it never asks for the focused terminal (the props carry tab and owner per page).
-    this.view = given.view === "watch" ? "watch" : given.view === "pages" ? "pages" : "sidebar";
+    this.view = ["watch", "pages", "child-page-bar"].includes(given.view) ? given.view : "sidebar";
     this.given = given;
     this.overlayId = given.overlay;
+    if (this.view === "child-page-bar") {
+      if (!checking()) {
+        const mount = () => { const page = this.floats.mount(given); if (page) this.markPageSeen(page); };
+        mount();
+        // The title bar may already be alive when the sidebar is remounted with a new boot id.
+        cx.timer.every(1000, () => guard(mount));
+      }
+      return;
+    }
     this.manyPrs = given.manyPrs === true; // with the sample: the 52-PR feed of sample.mjs (SAMPLE_MANY) instead of the legend's
     // The Needs-me filter: its state is the app-global shared value; in sample mode the prop `needsMe` overrides it (docs/development.md).
     const savedFilter = guard(() => shared("pi-foreman.filter"), null);
@@ -225,7 +233,6 @@ export default class ForemanAgents extends View {
     this.pgs = new Map(); // `${machine}|${show dir}` -> {hint, read, idx}: what was read of a session's pages.json (idx: parsePages, null when none or not an index)
     this.rootAsked = new Set(); // local show dirs whose served page root `foreman pages url` was asked this run (pi-foreman.pageRoots)
     this.prsRan = new Map(); // busy key -> when its prs poll last ended
-    this.noTimeout = false; // true once this copy's exec rejected the `timeout` option itself (Herdr app 0.1.13)
     this.failed = new Set(); // keys of runs whose last try failed: one error notice per failure, not per retry
     this.pressed = new Map(); // element id -> when it was clicked: the next render shows it pending (visible feedback, same frame)
     this.seenChips = new Set();
@@ -244,7 +251,11 @@ export default class ForemanAgents extends View {
       cx.timer.every(1000, (cx) => { for (const step of [() => this.unpress(cx), () => this.tickClocks(cx), () => this.watchRefresh(cx)]) guard(step); });
       return;
     }
-    if (this.view === "pages") { this.foremanProp = given.foreman; return; }
+    if (this.view === "pages" || checking()) return;
+    if (!this.sample) {
+      this.floats.start(cx, (page, cx, request, reason) => this.finishPage({ ...page, target: { address: request.key } }, cx, request, reason));
+      this.paneOwners = guard(() => JSON.parse(globalThis.localStorage.getItem(PANE_LABELS)), null) ?? {};
+    }
     this.poll(cx);
     this.pollPrs(cx, Date.now());
     this.pollWatch(cx, Date.now());
@@ -252,6 +263,7 @@ export default class ForemanAgents extends View {
     if (this.sample) this.publishWatch(cx);
     cx.timer.every(1000, (cx) => {
       const steps = [() => this.listenCommands(cx), () => this.poll(cx), () => this.pollPrs(cx, Date.now()), () => this.pollWatch(cx, Date.now()), () => this.publishWatch(cx), () => this.unpress(cx), () => this.tickClocks(cx)];
+      if (!this.sample) steps.push(() => this.floats.sweep(cx), () => this.syncPaneLabels());
       for (const step of steps) guard(step); // each step on its own: a throw in one does not stop the others
     });
   }
@@ -339,8 +351,6 @@ export default class ForemanAgents extends View {
     return !!machine && !hasForemanProp(this.foremanProp, machine) && !this.radar.has("local");
   }
 
-  // exec with a `timeout`. If the call throws or rejects because of the option itself (an app that predates it), it runs once more
-  // without it and this copy stops passing it; every other rejection (no binary, a run stopped by the timeout) goes to the caller.
   // A remote exec (`on` a machine) first waits for a slot of its machine (see gate); `onStart` runs when it gets one. Local execs and
   // the URL opener never wait. A caller whose watchdog gives the exec up passes a `handle` object: a remote exec sets `handle.release`, which
   // hands its gate slot back (once); a local exec has no slot and leaves it unset.
@@ -419,14 +429,7 @@ export default class ForemanAgents extends View {
 
   async execRaw(command, args, options, timeout) {
     if (this.sample) return { code: 1, stdout: "" };
-    if (this.noTimeout) return exec(command, args, options);
-    try {
-      return await exec(command, args, { ...options, timeout });
-    } catch (e) {
-      if (!optionError(e)) throw e;
-      this.noTimeout = true;
-      return exec(command, args, options);
-    }
+    return exec(command, args, { ...options, timeout });
   }
 
   // One error notice when a run starts failing; none while it keeps failing, so a machine without foreman does not toast every round.
@@ -669,17 +672,34 @@ export default class ForemanAgents extends View {
 
   // The herdr tab, the owner terminal and whether the tab is on another computer, for a page open of the session whose terminal is `address` (null: its card has
   // none). One browser view per tab: the owner of a tab is stored in `pi-foreman.browserOwner` and kept while its terminal exists (see chooseOwner). Called at
-  // click time only, never from render; the list window gets its result in its props and never calls focused().
-  resolveOwner(address) {
-    const live = new Map(guard(() => terminals(), []).filter((x) => x && typeof x.address === "string").map((x) => [x.address, x]));
+  // click time or just before dispatch. A snapshot supplies a last known tab, never keyboard focus.
+  resolveOwner(address, clicked = null, snapshot = null) {
+    const live = new Map(guard(() => terminals(), []).filter((x) => termId(x?.address)).map((x) => [x.address, x]));
     const isBrowser = (a) => { const x = live.get(a); return x !== undefined && JSON.stringify([x.argv, x.program, x.name, x.template]).includes(PLUGIN); };
-    const foc = guard(() => focused(), null);
-    const tab = guard(() => agents().find((a) => a.address === address)?.tab, undefined) ?? live.get(address)?.tab ?? foc?.tab ?? "";
+    const target = { ...clicked, address: termId(clicked?.address ?? address) };
+    const paneList = guard(() => panes(), []);
+    const candidates = paneList.filter((p) => sameTerminal(p.terminal, target.address));
+    const clickPane = candidates.find((p) => p.pane === target.pane) ?? candidates[0];
+    const clickAgent = guard(() => agents().find((a) => sameTerminal(a.address, target.address)), null);
+    const term = live.get(target.address);
+    target.pane = clickPane?.pane ?? clickAgent?.pane ?? null;
+    target.tab = clickPane?.tab ?? clickAgent?.tab ?? term?.tab ?? snapshot?.tab ?? target.tab ?? null;
+    target.parent = termId(term?.parent);
+    const spaceList = guard(() => spaces(), []);
+    target.remote = target.remote === true || tabIsRemote(spaceList, target.tab, target.address);
+    if (this.isPageChild(target)) return { tab: target.tab ?? "", owner: null, remote: false, target };
+    const foc = snapshot ? null : guard(() => focused(), null);
+    const parentOf = (a) => termId(live.get(a)?.parent);
+    const tab = target.tab ?? foc?.tab ?? "";
+    const tabPanes = paneList.filter((p) => p.tab === tab);
+    const placed = (a) => live.get(a)?.state === "live" && placedLocal(tabPanes, spaceList, a);
     const v = guard(() => shared("pi-foreman.browserOwner"), null);
     const map = isObjLike(v) ? v : {};
-    const { owner, store } = chooseOwner({ stored: map[tab], live: new Set(live.keys()), isBrowser, tab, focusedTab: foc?.tab ?? null, focusedTerm: foc?.terminal ?? null, clicked: address ?? null, placed: (a) => this.ownerPlaced(a) });
-    if (store) guard(() => setShared("pi-foreman.browserOwner", { ...map, [tab]: owner }));
-    return { tab, owner, remote: tabIsRemote(guard(() => spaces(), []), tab, owner) };
+    const stored = [map[tab], snapshot?.owner].find((a) => placed(a) && !isBrowser(a));
+    const { owner } = chooseOwner({ stored, live: new Set(live.keys()), isBrowser, tab, focusedTab: foc?.tab ?? null, focusedTerm: termId(foc?.terminal), clicked: target.address, placed, parentOf });
+    const remote = target.remote || (!target.parent && tabIsRemote(spaceList, tab, owner));
+    if (owner && !sameTerminal(owner, map[tab]) && !remote) guard(() => setShared("pi-foreman.browserOwner", { ...map, [tab]: owner }));
+    return { tab, owner, remote, target };
   }
 
   ownerPlaced(a) { return placedLocal(guard(() => panes(), []), guard(() => spaces(), []), a); }
@@ -691,43 +711,115 @@ export default class ForemanAgents extends View {
     return this._opener;
   }
 
-  // Opens one page: `e` is `{machine, dir, id, file, version, state, at, owner, remote, ...}` (the sidebar fills tab/owner at click time, the list window reads
-  // them from its props). Seen only after the page opened; a failed open keeps the dot and has raised its notice.
-  openPage(e, cx) {
-    if (!PAGE_FILE.test(String(e?.file))) return;
-    cx.spawn(async (cx) => {
-      let ok = false;
-      try { ok = await this.openPageNow(e, cx); } catch (err) { guard(() => notify({ title: "Could not open the page", body: why(err) || "the page could not be prepared", level: "error" })); }
-      if (ok) { this.markPageSeen(e); cx.notify(); }
-    });
+  get floats() {
+    this._floats ??= new ChildFloats(this.pageOpener, (args) => this.execT(radarBinary(this.hcProp, null, "hc"), args, {}, T_HC_LOCAL), (address) => this.isPageChild({ address }));
+    return this._floats;
   }
 
-  // A local page opens its served URL when `foreman pages url` answers one; otherwise, and always for a remote session's page, a copy opens: the page is read
-  // (over the machine, up to 1 MiB, under the watchdog), its relative `src`/`poster` values made absolute for a local page, and written into a slot file.
-  async openPageNow(e, cx) {
+  pageAttach(target) {
+    const plan = remoteClick(target, terminals().filter((t) => termId(t.address) && !t.address.includes("/")), (a) => termId(this.recs?.get(a)?.attach) ?? "");
+    return plan?.kind === "focus" ? termId(plan.address) : null;
+  }
+
+  focusPageTarget(target, childFallback = false) {
+    const address = target?.remote ? this.pageAttach(target) : termId(target?.address);
+    if (!address) return;
+    const candidates = panes().filter((p) => sameTerminal(p.terminal, address));
+    const pane = candidates.find((p) => p.pane === target.pane) ?? candidates[0];
+    if (pane?.pane) {
+      for (const [cmd, args] of raiseCalls([pane], spaces(), address)) run(cmd, args);
+      run("pane.focus", { pane: pane.pane });
+    } else if (target.remote || childFallback || this.isPageChild(target)) run("terminal.peek", { terminal: address });
+  }
+
+  isPageChild(t) {
+    const address = termId(t?.address);
+    return !this.sample && !t?.remote && address !== null && !address.includes("/") && guard(() =>
+      terminals().some((x) => sameTerminal(x.address, address) && x.state === "live" && termId(x.parent)) &&
+      !panes().some((p) => sameTerminal(p.terminal, address)) && !agents().some((a) => sameTerminal(a.address, address) && a.pane), false);
+  }
+
+  // Sidebar, palette and All Pages reserve one sequence before any preparation, regardless of placement.
+  openPage(e, cx) {
+    if (!PAGE_FILE.test(String(e?.file))) return;
+    const address = termId(e.target?.address);
+    const key = termId(remoteTarget(e.target)) ?? address ?? JSON.stringify([e.machine ?? "local", e.dir]);
+    const request = this.floats.begin(key);
+    if (!request) return;
+    const page = { ...e, ...this.resolveOwner(address, e.target, this.view === "pages" ? e : null) };
+    cx.spawn((cx) => this.finishPage(page, cx, request));
+  }
+
+  async finishPage(e, cx, request, fallbackReason) {
+    const { isCurrent } = request;
+    if (!isCurrent()) return;
+    try {
+      const ok = await this.openPageNow(e, cx, request, fallbackReason);
+      if (isCurrent() && ok) { this.markPageSeen(e); cx.notify(); }
+    } catch (err) {
+      if (isCurrent()) guard(() => notify({ title: "Could not open the page", body: why(err) || "the page could not be prepared", level: "error" }));
+    }
+  }
+
+  // Local pages prefer the served URL. Otherwise open a copy, read on its own machine.
+  async openPageNow(e, cx, request, fallbackReason) {
     const file = pagePath(e.dir, e.file);
     const machine = e.machine || null;
-    const ctx = { owner: e.owner ?? null, remote: e.remote === true, session: `${machine ?? "local"}|${e.dir}` };
+    const { isCurrent } = request;
+    const ctx = { session: `${machine ?? "local"}|${e.dir}`, isCurrent };
+    const place = () => this.resolveOwner(e.target?.address, e.target, e);
     const title = "Could not open the page";
-    if (!machine) {
+    const openPrepared = (url, open) => {
+      const { target } = place();
+      const dispatch = async (systemReason) => {
+        if (!isCurrent()) return false;
+        const ok = await open({ ...ctx, systemReason, resolvePlacement: () => {
+          const { owner, remote, tab, target } = place();
+          return { owner, remote, tab, raiseOwner: !target.pane };
+        } });
+        if (!isCurrent()) return false;
+        guard(() => this.focusPageTarget(target, Boolean(systemReason)));
+        return ok;
+      };
+      if (fallbackReason) return dispatch(fallbackReason);
+      if (machine || !this.isPageChild(target)) return dispatch();
+      const { dir, file, id, state, version, at } = e;
+      return this.floats.open(request, url, e.session || e.title || "Child session", { dir, file, id, state, version, at }, dispatch, cx);
+    };
+    if (!machine && !e.remote) {
       const url = await this.servedUrl(file);
-      if (url) { this.noteRoot(e.dir, url); return this.pageOpener.openUrl(url, ctx); }
+      if (!isCurrent()) return false;
+      if (url) {
+        this.noteRoot(e.dir, url);
+        return openPrepared(url, (route) => this.pageOpener.openUrl(url, route));
+      }
     }
     let text = null;
     try { text = await Promise.race([readTextFile(file, { on: machine }), cx.sleep(WATCHDOG_MS).then(() => HUNG)]); } catch { text = null; }
+    if (!isCurrent()) return false;
     if (text === HUNG || text === null) { guard(() => notify({ title, body: "the page could not be read", level: "error" })); return false; }
     if (text.length > MAX_PAGE_CHARS) { guard(() => notify({ title, body: "the page is larger than 1 MiB", level: "error" })); return false; }
     const base = machine ? null : dirFileUrl(joinPath(e.dir, "pages"));
-    return this.pageOpener.openCopy(base ? rewriteRelative(text, base) : text, ctx);
+    const html = base ? rewriteRelative(text, base) : text;
+    const copy = await this.pageOpener.copyPage(html, ctx);
+    if (!isCurrent() || !copy) return false;
+    return openPrepared(copy.url, (route) => this.pageOpener.route(copy.url, copy.argv, route));
   }
 
   // The list window of one session's pages, or of the unread pages of several sessions (a section's "N new"). `sessions`: [{machine, dir, label, address}].
   // The tab and owner of each session are resolved here, at click time, and travel in the props.
   openList(sessions, label, unreadOnly, key) {
     const seen = this.seenObj();
-    const rows = sessions.map((s) => ({ ...s, ...this.resolveOwner(s.address), pages: this.pagesOf(s.machine ?? "local", s.dir) }));
+    const rows = sessions.map((s) => {
+      const placement = this.resolveOwner(s.address, s.target);
+      // The list does not poll hc get. Carry the attach already identified by the sidebar;
+      // pageAttach still requires that local terminal to be live on click.
+      const target = placement.target;
+      if (target.remote) target.attach = this.pageAttach(target) ?? termId(target.attach);
+      return { ...s, ...placement, pages: this.pagesOf(s.machine ?? "local", s.dir) };
+    });
     const pages = windowPages(rows, seen, unreadOnly);
-    guard(() => openOverlay({ mod: "pi-foreman", kind: "window", key, width: 420, height: 0.5, props: { view: "pages", label, unread: unreadOnly, pages, foreman: this.foremanProp } }));
+    guard(() => openOverlay({ mod: "pi-foreman", kind: "window", key, width: 420, height: 0.5, props: { view: "pages", label, unread: unreadOnly, pages, foreman: this.foremanProp, hc: this.hcProp } }));
   }
 
   // `foreman prs poll --json` per machine, 30 s after its previous run ended: it polls the tracked PRs and the PR search and writes
@@ -902,16 +994,26 @@ export default class ForemanAgents extends View {
     });
   }
 
-  // Sidebar copy: the app command `pi-foreman:watch` (keys.json) does what a bell click does; other commands are ignored.
-  // Started by the first tick (once), not by init: a task that never ends would hold up the tests that run every task init spawned.
+  // Sidebar copy: the app command `pi-foreman.watch` does what a bell click does. Page commands
+  // use the most recent render's focused session, even when the palette itself has focus.
   listenCommands(cx) {
     if (this.listening) return;
     this.listening = true;
-    cx.spawn(async () => {
+    cx.spawn(async (cx) => {
       for (;;) {
         let c;
         try { c = await nextCommand(); } catch { return; }
-        if (c === "watch") this.openWatch();
+        guard(() => {
+          if (c === "watch") { this.openWatch(); return; }
+          const ref = this.focusedSession;
+          if (!ref) return;
+          const pages = this.pagesOf(ref.mk, ref.dir);
+          if (c === "pages" && pages.length) this.openList([ref], ref.label, false, `pi-foreman.pages:${ref.mk}|${ref.dir}`);
+          else if (c === "plan" || c === "note") {
+            const page = pages.find((p) => p.kind === c);
+            if (page) this.openFrom(ref, page, cx);
+          }
+        });
       }
     });
   }
@@ -960,7 +1062,7 @@ export default class ForemanAgents extends View {
   // One `hc get` per agent terminal per interval; a failure leaves no records.
   pollRecords(cx, now) {
     // Only pi terminals (listing field `app`) can have pi-subagents records.
-    const paned = guard(() => agents().filter((a) => a?.app === "pi").map((a) => a.address).filter((x) => typeof x === "string" && x), []);
+    const paned = guard(() => agents().filter((a) => a?.app === "pi" && termId(a.address)).map((a) => a.address), []);
     const list = [...new Set([...paned, ...this.childPi, ...(this.remoteTargets ?? [])])];
     for (const addr of this.recs.keys()) if (!list.includes(addr)) this.recs.delete(addr);
     for (const addr of list) {
@@ -993,7 +1095,7 @@ export default class ForemanAgents extends View {
         const prev = this.recs.get(addr);
         const keep = !good && prev ? { recs: prev.recs, attach: prev.attach, stale: true } : null;
         if (undo) execDone.then(undo); else this.free(bk, token);
-        if (this.childPi.has(addr) || this.remoteTargets?.has(addr) || guard(() => agents().some((a) => a?.address === addr), false)) {
+        if (this.childPi.has(addr) || this.remoteTargets?.has(addr) || guard(() => agents().some((a) => sameTerminal(a?.address, addr)), false)) {
           const before = this.recs.get(addr);
           this.recs.set(addr, keep ? { ...keep, tried: Date.now() } : { recs, attach, tried: Date.now() });
           if (!keep && (recsKey(before?.recs) !== recsKey(recs) || (before?.attach ?? "") !== attach)) cx.notify();
@@ -1002,10 +1104,26 @@ export default class ForemanAgents extends View {
     }
   }
 
-  track(list, now) {
-    for (const a of list) {
-      const s = a.status !== "done" ? a.status : "idle";
-      if (this.changed[a.address]?.s !== s) this.changed[a.address] = { s, at: now };
+  track(list, now) { this.changed = trackAgents(this.changed, list, now); }
+
+  // Work off the last render's joins, but use the current names and radar health before renaming.
+  syncPaneLabels() {
+    if (this.view !== "sidebar" || this.sample || !this.labelSnapshot) return;
+    const { names, radar } = this.labelSnapshot;
+    const good = (pane) => {
+      const key = pane.includes("/") ? pane.split("/")[0] : "local";
+      const rec = this.radar.get(key);
+      const rendered = radar.get(key);
+      return rec?.ok && !rec.misses && rendered?.ok && this.recKeys(rec).sessions === this.recKeys(rendered).sessions;
+    };
+    const prev = this.paneOwners ?? {};
+    const { calls, owners } = paneRenames(panes(), names, good, prev);
+    for (const args of calls) if (!guard(() => { run("pane.rename", args); return true; }, false)) {
+      if (prev[args.pane]) owners[args.pane] = prev[args.pane]; else delete owners[args.pane];
+    }
+    if (JSON.stringify(owners) !== JSON.stringify(prev)) {
+      this.paneOwners = owners;
+      guard(() => globalThis.localStorage.setItem(PANE_LABELS, JSON.stringify(owners)));
     }
   }
 
@@ -1014,7 +1132,7 @@ export default class ForemanAgents extends View {
     const plan = guard(() => remoteClick(node, this.terms, (a) => this.recs.get(a)?.attach ?? ""), null);
     if (!plan) return;
     if (plan.kind === "focus") {
-      const pane = guard(() => agents().find((a) => a?.address === plan.address)?.pane, undefined);
+      const pane = guard(() => agents().find((a) => sameTerminal(a?.address, plan.address))?.pane, undefined);
       run(pane === undefined ? "terminal.peek" : "pane.focus", pane === undefined ? { terminal: plan.address } : { pane });
       return;
     }
@@ -1229,13 +1347,16 @@ export default class ForemanAgents extends View {
     const dir = item.node?.show?.dir;
     if (typeof dir !== "string" || !dir) return null;
     const mk = this.machineOf?.get(item.node) ?? "local";
-    return { mk, machine: mk === "local" ? null : mk, dir, label: String(item.node?.title ?? item.node?.name ?? "session"), address: (own ?? item).address ?? null };
+    const address = termId((own ?? item).address);
+    const remoteMachine = item.node.machine || (mk === "local" ? null : mk);
+    const target = { address, pane: (own ?? item).pane ?? null, tab: own?.tab ?? null, remote: remoteMachine !== null,
+      ...(remoteMachine ? { machine: remoteMachine, hcTerminal: termId(item.node.hcTerminal) ?? address, attach: termId(item.node.attach) } : {}) };
+    return { mk, machine: mk === "local" ? null : mk, dir, label: String(item.node?.title ?? item.node?.name ?? "session"), address, target };
   }
 
-  // A click on a page of a session: the owner and tab are resolved now (never in render), then the page opens (openPage).
+  // The clicked session, not its tab's browser owner, identifies the request.
   openFrom(ref, page, cx) {
-    const o = this.resolveOwner(ref.address);
-    this.openPage({ ...page, machine: ref.machine, dir: ref.dir, ...o }, cx);
+    this.openPage({ ...page, machine: ref.machine, dir: ref.dir, session: ref.label, target: { ...ref.target, address: termId(ref.target?.address ?? ref.address) } }, cx);
   }
 
   // The rows the pointer rests on (its card or its agent box; a card and the agent box inside it can both be hovered): the page group shows on them and on the shown
@@ -1251,17 +1372,17 @@ export default class ForemanAgents extends View {
   }
 
   // The sessions under `items` (item trees, children followed) with unread pages: [{machine, dir, label, address, n}], one per show dir.
-  unreadSessions(items, fallback) {
+  unreadSessions(items) {
     const seen = this.seenObj();
     const out = new Map();
     const visited = new Set(); // an item tree is a tree; a node reached twice (a shared child, a cycle through a parent link) is walked once
     const walk = (it) => {
       if (!it || visited.has(it)) return;
       visited.add(it);
-      const ref = it.type === "session" ? this.sessionRef(it, fallback && it.address === undefined ? { address: fallback } : null) : null;
+      const ref = it.type === "session" ? this.sessionRef(it) : null;
       if (ref && !out.has(`${ref.mk}|${ref.dir}`)) {
         const n = unreadPages(this.pagesOf(ref.mk, ref.dir), seenOfDir(seen, ref.machine, ref.dir)).length;
-        out.set(`${ref.mk}|${ref.dir}`, { ...ref, address: ref.address ?? fallback ?? null, n });
+        out.set(`${ref.mk}|${ref.dir}`, { ...ref, n });
       }
       for (const c of it.children ?? []) walk(c);
     };
@@ -1276,7 +1397,7 @@ export default class ForemanAgents extends View {
     const pages = this.pagesOf(ref.mk, ref.dir);
     const g = groupOf(pages, seenOfDir(this.seenObj(), ref.machine, ref.dir));
     const icon = (name) => `mods/workspace-chrome/${name}.svg`;
-    const visible = this.hovering?.has(item.id) === true || (item.address !== undefined && item.address === this.shown) || (ref.address !== null && ref.address === this.shown);
+    const visible = this.hovering?.has(item.id) === true || sameTerminal(item.address, this.shown) || sameTerminal(ref.address, this.shown);
     const seg = (id, path, on, fn, tip, color, ...more) => h_flex().id(`${id}:${item.id}`).flex_none().h_full().px(6).gap(3).items_center()
       .text_color(on ? t.muted : t.dim)
       .when(!on, (el) => el.opacity(0.55).tooltip(tip))
@@ -1295,8 +1416,21 @@ export default class ForemanAgents extends View {
       .child(seg("pg-list", icon("files"), g.list, () => this.openList([ref], ref.label, false, `pi-foreman.pages:${ref.mk}|${ref.dir}`), g.list ? "All pages" : "No pages yet", null));
   }
 
-  // The list window: the snapshot of the pages the sidebar put into the props (every page with the tab and owner of its own session). It reads the shared seen
-  // state and opens through the same opener; it never calls focused().
+  close() {
+    if (checking()) return;
+    if (this.view === "child-page-bar") guard(() => this.floats.close(this.given, this.closeByButton));
+    else guard(() => this._floats?.closeCaller());
+  }
+
+  renderChildBar() {
+    const t = theme();
+    return h_flex().id("child-page-bar").size_full().px(10).gap(8).items_center().bg(t.chrome).text_color(t.foreground)
+      .child(div().flex_1().min_w(0).truncate().text_size(12).font_semibold().child(this.given.title || "Child session"))
+      .child(noDrag(div().id("child-page-close").size(22).flex_none().items_center().justify_center().rounded(4).cursor_pointer().tooltip("Close window")
+        .hover((el) => el.bg(t.hover)).on_click(() => { this.closeByButton = true; guard(() => closeOverlay(this.overlayId)); }).child("×")));
+  }
+
+  // The list shows the sidebar's snapshot. A row click resolves its own session and owner against live placements without using keyboard focus.
   renderPages() {
     const t = theme();
     const pages = Array.isArray(this.given.pages) ? this.given.pages.filter((p) => isObjLike(p) && typeof p.dir === "string") : [];
@@ -1368,11 +1502,11 @@ export default class ForemanAgents extends View {
         .when(!carded, (el) => el.child(statusGlyph(t, displayStatus(item, this.folded))));
     }
     const glyphRight = statusGlyph(t, displayStatus(item, this.folded));
-    const active = item.address !== undefined && item.address === this.shown;
+    const active = sameTerminal(item.address, this.shown);
     const nameId = `name:${item.id}`;
     const nameOn = this.pressing(nameId);
     // A click anywhere on the row opens the session (the fold slot and the PR lines keep their own clicks); the name's own handler stops it there.
-    const open = item.address !== undefined ? (_e, cx) => { this.press(nameId, cx); return item.pane === undefined ? run("terminal.peek", { terminal: item.address }) : run("pane.focus", { pane: item.pane }); }
+    const open = termId(item.address) ? (_e, cx) => { this.press(nameId, cx); return item.pane === undefined ? run("terminal.peek", { terminal: item.address }) : run("pane.focus", { pane: item.pane }); }
       : item.node?.machine && item.node?.hcTerminal ? (_e, cx) => { this.press(nameId, cx); this.openRemote(item.node, cx); } : null;
     const name = div().id(nameId).flex_1().min_w(0).truncate().text_color(nameOn ? t.working : item.dim ? t.dim : active ? t.foreground : root ? t.foreground : t.muted).child(nameOn ? `${stripPi(item.label)} …` : stripPi(item.label));
     return row
@@ -1402,7 +1536,7 @@ export default class ForemanAgents extends View {
     const agents = item.children.filter((c) => c.type !== "session");
     const sessions = item.children.filter((c) => c.type === "session");
     const after = open && sessions.length > 0; // the line leaves the card at the bottom
-    const active = item.address !== undefined && item.address === this.shown;
+    const active = sameTerminal(item.address, this.shown);
     const card = v_flex().id(`card:${item.id}`).flex_none().mx(4).mt(2).mb(after ? 0 : 2).pt(2).pb(after ? 0 : 2).rounded(6).border(1).border_color(active ? t.working : t.border)
       .when(active, (el) => el.bg(t.raised))
       .on_hover(this.hoverFn(item.id))
@@ -1436,7 +1570,7 @@ export default class ForemanAgents extends View {
       .when(Boolean(root?.costText), (el) => el.child(div().text_size(11).text_color(t.muted).child(root.costText)))
       .when(root !== null && root.sessions > 1, (el) => el.child(div().text_size(10.5).text_color(t.dim).child(`${root.sessions} sessions`)))
       .when(host !== "", (el) => el.child(div().text_size(10).text_color(t.dim).child(host)))
-      .when(Boolean(since), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(this.clock(`since:${a.address}`, (n) => fmtSince(n - since), now))))
+      .when(Number.isFinite(since), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(this.clock(`since:${a.address}`, (n) => fmtSince(n - since), now))))
       .child(statusGlyph(t, shownStatus));
   }
 
@@ -1728,6 +1862,7 @@ export default class ForemanAgents extends View {
   render(cx) {
     if (this.view === "pages") return this.renderPages();
     if (this.view === "watch") return this.renderWatch();
+    if (this.view === "child-page-bar") return this.renderChildBar();
     if (this.renderOpen) this.renderBroke = true; // the previous render never reached its end
     this.renderOpen = true;
     const renderStart = Date.now();
@@ -1735,13 +1870,14 @@ export default class ForemanAgents extends View {
     // The feeds of all machines as one list, one entry per PR (a merge that fails falls back to the plain concatenation)
     const perMachine = [...this.radar.values()].map((r) => (r.ok ? r.openPrs : []));
     this.feed = this.prGuard(() => mergeFeeds(perMachine), perMachine.flat());
-    const list = guard(() => (this.sample ? SAMPLE.agents : agents()).filter((a) => typeof a?.address === "string"), []);
+    const list = guard(() => (this.sample ? SAMPLE.agents : agents()).filter((a) => termId(a?.address)), []);
     const listedStatus = new Map(list.map((a) => [a.address, a.status]));
     const localTree = this.radar.get("local")?.ok ? this.radar.get("local").tree : [];
-    const rawAll = guard(() => (this.sample ? SAMPLE.terminals : terminals()).filter((x) => x && typeof x === "object"), []);
+    const rawAll = guard(() => (this.sample ? SAMPLE.terminals : terminals()).filter((x) => termId(x?.address)), []);
     const all = guard(() => adoptOrphans(rawAll, localTree, list.map((a) => a.address)), rawAll);
     this.terms = all;
-    const shown = guard(() => focused()?.agent, null);
+    const focus = guard(() => focused(), null);
+    const shown = termId(focus?.agent);
     this.shown = shown;
     this.seenChips = new Set(); // the PR chips this render draws (see prChipRaw)
     this.clocks = new Map(); // the shown ages this render draws (see clock)
@@ -1755,7 +1891,7 @@ export default class ForemanAgents extends View {
     if (!this.sample) guard(() => setAgentOrder(list.map((a) => a.address)));
 
     // Join each machine's radar to its agents; the pid comes from the terminal record when it has one.
-    const withPid = list.map((a) => ({ ...a, pid: all.find((x) => x.address === a.address)?.foreground?.pid ?? null }));
+    const withPid = list.map((a) => ({ ...a, pid: all.find((x) => sameTerminal(x.address, a.address))?.foreground?.pid ?? null }));
     const joined = new Map();
     const tops = [];
     this.machineOf = new Map();
@@ -1765,7 +1901,7 @@ export default class ForemanAgents extends View {
       if (!rec.ok) continue;
       for (const n of allSessions(rec.tree)) {
         this.machineOf.set(n, key);
-        n.liveHc = key === "local" && !n.machine && Boolean(n.hcTerminal) && liveTerms.has(n.hcTerminal);
+        n.liveHc = key === "local" && !n.machine && Boolean(termId(n.hcTerminal)) && liveTerms.has(n.hcTerminal);
       }
       tops.push(...rec.tree);
       for (const [addr, n] of joinAgents(withPid, rec.tree, key === "local" ? null : key)) joined.set(addr, n);
@@ -1774,12 +1910,16 @@ export default class ForemanAgents extends View {
     // Only the child terminals that get drawn (those under a listed agent or ORPHANS) can join.
     const drawn = new Map([...list.map((a) => [a.address, childTerminals(all, a.address)]), [ORPHANS, childTerminals(all, ORPHANS)]]);
     const kids = [...new Map([...drawn.values()].flat().map((r) => [r.term.address, r.term])).values()]
-      .filter((x) => typeof x.address === "string" && !listedStatus.has(x.address));
+      .filter((x) => !listedStatus.has(x.address));
     const childJoined = new Map();
     for (const [key, rec] of this.radar) {
       if (rec.ok) for (const [addr, n] of joinChildren(kids, rec.tree, key === "local" ? null : key, new Set([...joined.values(), ...childJoined.values()]))) childJoined.set(addr, n);
     }
     this.childPi = new Set(kids.filter((x) => x.app === "pi" || x.agent === "pi" || childJoined.has(x.address)).map((x) => x.address));
+    this.labelSnapshot = { names: new Map([...joined, ...childJoined].map(([address, node]) => [address, node.name])), radar: new Map(this.radar) };
+    const focusAddress = termId(focus?.shown) ?? termId(focus?.terminal);
+    const focusNode = focusAddress && (joined.get(focusAddress) ?? childJoined.get(focusAddress));
+    this.focusedSession = focusNode ? this.sessionRef({ node: focusNode, address: focusAddress }) : null;
     const skip = new Set([...joined.values(), ...childJoined.values()]);
     // A remote session the local registry draws as a row: its hc records come from the remote terminal, polled while the row is drawn
     // (whatever local mirror terminals exist), and that terminal and its local mirror are no rows of their own.
@@ -1787,9 +1927,9 @@ export default class ForemanAgents extends View {
     this.remoteTargets = new Set(remoteNodes.map((x) => x.target));
     // The ended ones: their live mirror is a dimmed row (hcChildItems); they are not polled.
     const endedNodes = guard(() => endedRemoteNodesOf(localTree), []);
-    const recsOfNode = (n) => (remoteTarget(n) ? this.recs.get(remoteTarget(n))?.recs ?? [] : []);
+    const recsOfNode = (n) => { const target = termId(remoteTarget(n)); return target ? this.recs.get(target)?.recs ?? [] : []; };
     // The remote node joined to a registry node's remote terminal: its agents, runs and child sessions show under that node's row.
-    const remoteOf = (n) => joined.get(remoteTarget(n)) ?? null;
+    const remoteOf = (n) => { const target = termId(remoteTarget(n)); return target ? joined.get(target) ?? null : null; };
     // Item 25: a session drawn as a joined row anywhere is not drawn again as a radar child (matched by key).
     const skipKeys = new Set([...skip].map((n) => n.key).filter(Boolean));
     // A listed agent that is an hc child of another one is drawn once, nested under its parent (see withRows), not as a top-level row.
@@ -1801,12 +1941,12 @@ export default class ForemanAgents extends View {
       if (!rec.ok) continue;
       for (const n of guard(() => allSessions(rec.tree), [])) {
         if (n.machine) knownMachines.add(n.machine);
-        if (typeof n.hcTerminal === "string" && n.hcTerminal && (n.machine || key !== "local")) radarTargets.add(n.hcTerminal.includes("/") ? n.hcTerminal : `${n.machine || key}/${n.hcTerminal}`);
+        if (termId(n.hcTerminal) && (n.machine || key !== "local")) radarTargets.add(n.hcTerminal.includes("/") ? n.hcTerminal : `${n.machine || key}/${n.hcTerminal}`);
       }
     }
     for (const addr of guard(() => attachNests(list, all, radarTargets, (a) => this.recs.get(a)?.attach ?? ""), new Set())) nested.add(addr);
     // The local attach terminal a registry node stored (radar's `attach`) is that node's card, listed with a pane or not.
-    for (const x of [...remoteNodes, ...endedNodes]) if (x.attach && list.some((a) => a.address === x.attach)) nested.add(x.attach);
+    for (const x of [...remoteNodes, ...endedNodes]) if (list.some((a) => sameTerminal(a.address, x.attach))) nested.add(x.attach);
     const twins = guard(() => remoteTwins(list, remoteNodes), new Set());
     const listedBy = new Map(list.map((a) => [a.address, a]));
     // `<machine>/<t>` targets already drawn as a session (radar nodes, listed agents): an attach of one is not drawn again.
@@ -1823,7 +1963,10 @@ export default class ForemanAgents extends View {
       const machine = machineOf(g);
       const rec = this.radar.get(machine ?? "local");
       // Unread pages across this section's sessions: an accent pill "N new" (hidden at 0); a click opens the list window with only those pages.
-      const unread = g.members.flatMap((a) => { const tr = trees.get(a.address); return tr ? this.unreadSessions([...(tr.root ? [tr.root] : []), ...tr.items], a.address) : []; });
+      const unread = g.members.flatMap((a) => {
+        const tr = trees.get(a.address);
+        return tr ? this.unreadSessions(tr.root ? [{ ...tr.root, address: a.address }] : tr.items) : [];
+      });
       const total = unread.reduce((n, e) => n + e.n, 0);
       const out = [sectionHead(t, g.id, g.label, { rule })
         .when(total > 0, (el) => el.child(h_flex().id(`new:${g.id}`).flex_none().h(16).px(6).items_center().rounded(8).border(1).border_color(t.accent + "55").bg(t.accent + "2e")

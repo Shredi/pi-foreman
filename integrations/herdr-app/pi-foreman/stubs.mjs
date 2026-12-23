@@ -49,7 +49,14 @@ export const panes = () => world.panes;
 export const shared = (key) => world.shared[key];
 export const setShared = (key, value) => { world.shared[key] = value; return null; };
 export const readTextFile = async (path, options) => { world.reads.push([path, options?.on ?? null]); return world.files.get(path) ?? null; };
-export const writeTextFile = async (path, text) => { world.writes.push([path, text]); world.files.set(path, text); return null; };
+export const writeTextFile = async (path, text) => {
+  world.writes.push([path, text]);
+  if (world.beforeWrite) await world.beforeWrite(path);
+  world.files.set(path, text);
+  return null;
+};
+export const exists = async (path) => world.files.has(path);
+export const unlink = async (path) => { (world.unlinks ??= []).push(path); if (!world.files.delete(path)) throw new Error("not found"); };
 export const watchFolder = () => new Promise(() => {});
 export const spaces = () => world.spaces;
 export const run = (...call) => { world.runCalls.push(call); return null; };
@@ -59,6 +66,7 @@ export const setAgentOrder = (order) => { (world.agentOrder ??= []).push([...ord
 export const exec = async (...call) => { world.execCalls.push(call); return world.execFn ? world.execFn(...call) : { code: 1, stdout: "" }; };
 export const props = () => world.props ?? ({});
 export const appHome = () => "/app";
+export const checking = () => false;
 export const home = () => world.home ?? "/home/u";
 export const settings = () => ({ font_family: "Mono" });
 export const layout = () => world.layout ?? null;

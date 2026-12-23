@@ -322,20 +322,27 @@ of the machine, the herdr core or the terminal. `hc keep` restores the terminal 
 
 ### Versions
 
-Minimum: Herdr app 0.1.13 with core 0.1.18. Recommended and tested: app 0.1.14 with core 0.1.19 (exec timeouts, per-copy state).
-On 0.1.13 the mods load, but an `exec` may not honour `timeout`, so a hung program is only stopped by the mods' own watchdogs,
-and top-level state is shared between copies of a mod. Every `exec` of a mod passes a `timeout`
-(radar read 30 s, PR poll 600 s, `hc get` 10 s local / 15 s remote, `hc run` attach 15 s, URL opener 10 s). If a host rejects
-that option, the call is repeated once without it and the mod stops passing it (that behaviour on 0.1.13 is not verified here).
-A run stopped by its timeout is no option error; the PR poll and the attach post one error notification per failure. A missing `foreman` (the program does not start: "cannot start ...: program not found" or "cannot run ...: No such file or directory") is a setup state, not a failed poll: the PR poll posts no notice for it, and the radar shows its hint.
+Minimum: Herdr app 0.1.21+ and `herdr-core` 0.1.23+. The optional `herdr-web-browser` plugin needs version 1.8.1+.
+The mod passes a `timeout` to `exec` (radar read 30 s, PR poll 600 s, `hc get` 10 s local / 15 s remote,
+`hc run` attach 15 s, URL opener 10 s). Separate `Promise.race` watchdogs let the mod give up waiting on stalled reads and polls
+without killing the underlying job; see **Remote machines and polling** above for how the queue handles abandoned jobs.
+The PR poll and the attach post one error notification per failure. A missing `foreman` (the program does not start: "cannot start ...: program not found" or "cannot run ...: No such file or directory") is a setup state, not a failed poll: the PR poll posts no notice for it, and the radar shows its hint.
 
-Herdr 0.1.14 runs a mod's top level once per source version, shared by all copies of the mod, so per-copy state lives in
+Herdr runs a mod's top level once per source version, shared by all copies of the mod, so per-copy state lives in
 `init`. These stay app-global on purpose: the keys `pi-foreman.filter` (it holds `{"needsMe": true}` or `{"idleHour": true}`, never both), `pi-foreman.watch` (the list the watch window shows, written by the sidebar copy only when its content changed), `pi-foreman.watch-clock` (a heartbeat with the ages, at most once a minute) and `pi-foreman.watch-seen` (what the bell counts against, per machine; written by the window copy only), `pi-foreman.seen` (read marks of pages), `pi-foreman.pageRoots` (digest of the served page root id to show dir), `pi-foreman.browserOwner` (Herdr tab to browser owner terminal), and the Agents order. The window is a second copy of the mod (props `{"view": "watch"}`); it reads the three watch keys and starts no program.
 
 ### Agent row labels
 
 A row is labelled with its tab name. When two or more agents of a space share a tab name, each uses its own terminal title instead
 (falling back to the tab name when it has none), so the rows stay distinguishable.
+
+The pane header is separate from the sidebar row. The mod uses `pane.rename` to give an unnamed pane its joined Foreman session's
+name. It remembers which names it set across sidebar reloads, so it can update the name when another Foreman session reuses the
+pane or return the header to Herdr's automatic name when the session exits to a shell. Custom names and Foreman names you clear
+by hand are left alone, including after reloads.
+
+The sidebar uses Herdr's native `AgentInfo.since` for status ages, so the elapsed time in a busy or idle state survives a
+sidebar reload. If Herdr does not report a timestamp, the age starts when the sidebar first sees that status.
 
 ### Needs-me filter
 
@@ -379,7 +386,7 @@ What outlives a closed tab, and what does not:
 
 - A selfclean helper (`selffinish`) outlives pi on purpose.
 - A local `hc run --keep --outlive-parent` session survives by design; `prune` only marks it.
-- The mod's own `hc run` attach is not killed on tab close (the mod has no `close()`); the remote `hc events` ends with pi.
+- The mod's own `hc run` attach is not killed on tab close; the remote `hc events` ends with pi.
 - Presence and status probes are killed when they time out.
 - Gap: `worktree sweep` protects a tree only while a live session file uses it, so a `bg_run` task inside a removed tree is not protected.
 
@@ -431,7 +438,20 @@ The bell shows how many counted items are new since the window was last opened: 
 
 The window is a second copy of the `pi-foreman` mod (`props().view === "watch"`). The sidebar copy is the only poller: it publishes `pi-foreman.watch` (`{v, rev, prs, watch, sources, cleared}`, only when its content changed; `rev` rises with every change and the window parses a doc again only when it changes; nothing is built while nothing changed) and `pi-foreman.watch-clock` (a heartbeat once a minute); the window reads them and starts no program. When the heartbeat is older than 3 minutes it says "sidebar not running". Every control in the window stops the mouse-down, free space drags the window. Each machine runs its own `foreman watch poll` (only where `watchSources > 0` in its radar, 30 s after the previous run); a failing run raises one notice "Foreman watch poll failed". Sources are set in user or overlay config only: see [overlays](overlays.md#watch-sources). Known limits: the memory of "green in between" is lost at an app restart; a machine with an older version sends no CI items.
 
-The sidebar copy also listens for the mod command `watch` (`nextCommand()`): it opens the window exactly like a bell click; unknown commands are ignored and the window copy does not listen. Bind it in `keys.json`, e.g. `"alt-w": "pi-foreman:watch"`, or run it as the app command `pi-foreman.watch`.
+### Command palette
+
+Open Herdr's Command Palette (`Cmd-Shift-P` on macOS) and look for the **Foreman** group:
+
+| Action | Command | What it opens |
+|---|---|---|
+| Open Watch | `pi-foreman.watch` | The Watch window, just like the sidebar bell. |
+| Open Session Plan | `pi-foreman.plan` | The focused session's plan. |
+| Open Session Note | `pi-foreman.note` | The focused session's latest note. |
+| Open Session Pages | `pi-foreman.pages` | The focused session's All Pages window. |
+
+Only the sidebar listens for these commands. The page actions use the session that was focused before you opened the palette
+and do nothing if there is no matching session or page. For a shortcut, bind the command in Herdr's `keys.json`, for example
+`"alt-w": "pi-foreman.watch"`.
 
 ### Open PRs
 
@@ -539,7 +559,7 @@ Plans, notes and results of a session open from its card in the sidebar (`integr
 the newest page (`Plan · title · new`, or the age once seen), else `no pages yet`; right, a group of three buttons: the plan (with a blue dot while unread), the
 newest note (with the note count) and the list of all pages. A button with nothing behind it is greyed with a "No plan/note/pages yet" tooltip. The group shows
 on the hovered card and on the shown session. A section header with unread pages shows an accent pill `N new` that opens the list window with only those pages.
-Remote sessions get the same line and group; their pages are read on that machine and open as a copy; a click on such a card button from a remote tab goes to the system browser.
+Remote sessions get the same line and group.
 
 **Reading pages.** The mod reads `<show dir>/pages/pages.json` of each session: when the plan/note version hint of the radar moves, else every 30 s (a new
 `result.html` changes no hint, so it shows within 30 s); a remote session with neither a plan nor a note version at most every 5 minutes. Every read has its own key
@@ -548,26 +568,44 @@ opens by itself. Read marks are kept in the shared state `pi-foreman.seen` (`<ma
 pruned for sessions the radar no longer lists (per machine, only after a good read of that machine). `pi-foreman.pageRoots` maps a served page root to its show
 dir (for link clicks); only a SHA-256 digest of the root id is kept in Herdr's shared state (the id is a secret) and `opener.log` masks it. `pi-foreman.browserOwner` maps a Herdr tab to its browser owner terminal.
 
-**How a page opens.** One opener (`opener.js`): when the `herdr-web-browser` plugin is found (on `PATH`, else `~/.local/bin`; a miss is looked for again after a
-minute) and the tab is on this computer, `herdr-web-browser --owner <terminal> open <url> --show` opens it in the tab's browser view (one view per tab, never without
-`--owner`); a page opened beside a terminal in another tab or space switches there (`space.select` / `tab.select` after the open; a failure of that switch is logged and the open still counts; open floats and popups are left as they are). Otherwise, on a plugin failure, and in a tab of another computer (the plugin fails there), the page opens in the system browser, with one notice per
-session and a capped log line in `mods/pi-foreman/cache/opener.log`. A local page opens its served URL (`foreman pages url`, docs/pages.md); a remote page, or a
-local one without a server, opens a copy in `mods/pi-foreman/cache/pages/slot-0..7.html` (at most 1 MiB).
+**How a page opens.** The same rules apply to the sidebar buttons and to entries in All Pages:
 
-**Links in the terminal.** The mod declares `link_handlers` in `mod.json` (`link.js`): a Cmd/Ctrl-click on a served page URL or a `show/<id>/pages/<page>.html`
-file link a pi terminal prints opens in the browser view of the tab when the plugin is found, and marks the page read. Herdr adds the mod to the personal layout that
-is active when it first loads the mod, and to that one only; every other personal layout needs the mod at its root (a layout cloned earlier that already lists
-`link_handlers` needs it added too):
+- **Local session in a pane.** With `herdr-web-browser`, the page opens in the session's Herdr tab with one browser view per tab
+  (`herdr-web-browser --owner <terminal> open <url> --show`). The mod switches to the session's space and tab if needed and focuses
+  its pane (`pane.focus`), even if another terminal owns the browser view or the page opens in the system browser instead.
+- **Local child session without a pane.** With the browser plugin, the page opens in one floating window on macOS, Linux and
+  Windows (Form (b)): the child terminal on the left and the live page on the right, with no new Herdr panes or tabs. The page URL
+  and its secret stay out of the viewer terminal's arguments and metadata and out of the mod's saved float state. In Herdr 0.1.21
+  keyboard focus stays on the backing tab until you click once inside the child terminal to type. If you click again to open a
+  page for the same child, the newest click wins. Closing the float stops its viewer, not the child, and attempts browser-tab
+  cleanup only if the browser is already running.
+  If the plugin is missing or the float cannot start, the mod opens the system browser and shows the child with `terminal.peek`,
+  still without adding a pane or tab.
+
+  The float's browser tabs do not change another session's browser view when you switch between them. The reverse has a limit in
+  `herdr-web-browser` 1.8.1: if you manually switch a placed browser view to the same browser tab as the float, closing the float
+  can also close that shared browser tab.
+- **Remote session.** The page opens in the system browser. If a local attach terminal for the session already exists, the mod
+  focuses its pane or peeks it if it has no pane. A page click never starts an attach.
+
+The opener looks for the optional plugin on `PATH`, then in `~/.local/bin`, and retries a miss after a minute. A fallback to
+the system browser gives one notice per session and a capped log entry in `mods/pi-foreman/cache/opener.log`. A local page
+prefers its served URL (`foreman pages url`; see [Page server](pages.md)). A remote page or a local page without a served URL
+opens as a cache copy (at most 1 MiB) in `mods/pi-foreman/cache/pages/`.
+
+**Links in the terminal.** The `link_handlers` in `mod.json` (`link.js`) handle Cmd/Ctrl-clicks on served page URLs and
+`show/<id>/pages/<page>.html` file links in the terminal. They use the tab's browser view, not the child float, and mark known
+pages read on a successful open. Herdr adds the mod to the personal layout active when the mod first loads. Add it at the root
+of every other personal layout, including layouts cloned earlier that already list `link_handlers`:
 
 ```json
 { "link_handlers": ["pi-foreman"] }
 ```
 
-Without the plugin the click passes to Herdr's normal opener; a file link in a tab of another computer opens a copy in the system browser. The browser view is only
-used with an owner terminal that is placed in a tab of this computer: `herdr-web-browser` splits the focused pane when its owner is in no tab, and that pane may be
-on another machine, where the plugin does not exist. So a page clicked in a remote tab, or in a terminal shown only as a popup or float (in no tab), uses a placed
-local terminal when one is known (the focused one), else the system browser, with the usual notice and `opener.log` line (`browser pane: the clicked terminal sits in
-no tab of this computer`). A link clicked in such a popup opens beside the popup's origin terminal (its `parent` in `terminals()`, up to 4 levels up) when that one sits in a local tab; a remote origin gives the system browser.
+A file link in a remote tab opens a copy in the system browser. Other links pass to Herdr's normal opener if the plugin is
+missing or the tab is remote. For a link clicked in a local popup or float the mod can use a placed parent terminal (up to
+four levels up) for the browser view. If it has no placed local owner, the mod passes the link to Herdr rather than letting
+`herdr-web-browser` split whichever pane happens to have focus.
 
 **Known limits.** A tab of another computer never uses the browser view. The list window is a snapshot taken when it opens. Seen keys compare paths as the radar reports them.
 
