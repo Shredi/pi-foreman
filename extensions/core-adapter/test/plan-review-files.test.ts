@@ -47,6 +47,18 @@ for (const [form, text, ...paths] of [
   ["Windows path", String.raw`C:\drafts\plan-b.md`, String.raw`C:\drafts\plan-b.md`],
   ["folder with a comma", "drafts,old/plan-b.md", "drafts,old/plan-b.md"],
   ["comma-joined pair of paths stays one visible path", "a/plan-a.md,b/plan-b.md", "a/plan-a.md,b/plan-b.md"],
+  ["path with semicolon join", "dir/plan-a.md;plan-b.md", "dir/plan-a.md", "plan-b.md"],
+  ["path with pipe join", "dir/plan-a.md|plan-b.md", "dir/plan-a.md", "plan-b.md"],
+  ["path with colon join", "dir/plan-a.md:plan-b.md", "dir/plan-a.md", "plan-b.md"],
+  ["Windows path with semicolon join", String.raw`C:\x\plan-a.md;plan-b.md`, String.raw`C:\x\plan-a.md`, "plan-b.md"],
+  ["bold basename in a path", "dir/**plan-b.md**", "dir/plan-b.md"],
+  ["label in the last path part", "a/b:plan-b.md", "a/plan-b.md"],
+  ["path with comma join", "dir/plan-a.md,plan-b.md", "dir/plan-a.md", "plan-b.md"],
+  ["path keeps a comma in the folder", "drafts,old/plan-c.md", "drafts,old/plan-c.md"],
+  ["path without a plan-name boundary in the basename", "dir/my-plan-b.md", "dir/my-plan-b.md"],
+  ["joined paths keep the full prefix through the last slash", "x/plan-a.md,y/plan-b.md", "x/plan-a.md,y/plan-b.md"],
+  ["strikethrough stays visible before a path", "~~dir/plan-b.md~~", "~~dir/plan-b.md"],
+  ["curly quote stays visible before a path", "“dir/plan-b.md”", "“dir/plan-b.md"],
 ]) {
   test(`planReviewFiles: ${form}`, () => {
     assert.deepEqual(planReviewFiles(`Check ${text}`, null), paths);
@@ -58,13 +70,18 @@ const marks = [
   "“", "”", "‘", "’", "„", "—", "→",
 ];
 for (const mark of marks) {
+  const named = (text: string) => planPathsOf(planReviewFiles(`Check ${text}`, null), "scratch");
+  const b = join("scratch", "plan-b.md");
   test(`planPathsOf finds bare plans across the mark ${JSON.stringify(mark)}`, () => {
-    const named = (text: string) => planPathsOf(planReviewFiles(`Check ${text}`, null), "scratch");
-    const b = join("scratch", "plan-b.md");
     assert.deepEqual(named(`${mark}plan-b.md`), [b]);
     // With no boundary, underscore joins the two pieces into one legal plan filename.
     if (mark === "_") assert.deepEqual(named("plan-a.md_plan-b.md"), [join("scratch", "plan-a.md_plan-b.md")]);
     else assert.deepEqual(named(`plan-a.md${mark}plan-b.md`), [join("scratch", "plan-a.md"), b]);
+  });
+  test(`planPathsOf finds plans in a path across the mark ${JSON.stringify(mark)}`, () => {
+    // As with bare names, underscore is part of the filename, not a boundary.
+    const paths = mark === "_" ? ["dir/plan-a.md_plan-b.md"] : ["dir/plan-a.md", b];
+    assert.deepEqual(named(`dir/plan-a.md${mark}plan-b.md`), paths);
   });
 }
 
