@@ -90,6 +90,20 @@ test("pick tries exact, loose, retry first failed, then first same-line; text sk
   assert.equal(plan(r, [first, second, third], catalog, "c", "any/gpt-6-luna")?.picked.model, third, "different even if skipped outranks a same-line entry");
 });
 
+test("only loose names keep list order except for a spelling that just refused", () => {
+  const r = new ReviewerLaunches();
+  const first = "OPENAI/gpt_4o";
+  const second = "gpt-4o";
+  const third = "other_model";
+  const list = [first, second, third];
+  const catalog = ["openai/gpt-4o", "other/model"];
+  assert.equal(plan(r, list, catalog)?.picked.model, first);
+  policy(r, "openai/gpt-4o", first);
+  assert.equal(plan(r, list, catalog)?.picked.model, second);
+  policy(r, "openai/gpt-4o", second);
+  assert.equal(plan(r, list, catalog)?.picked.model, third);
+});
+
 test("failures are capped and expire individually; success and verdict clear only notes in their scope", () => {
   const s = new ReviewerSkips();
   const t = 600;

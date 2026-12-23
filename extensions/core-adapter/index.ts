@@ -4330,8 +4330,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           const reviewLaunch = s.isChild ? undefined : s.reviewRuns.byRun.get(runId);
           const hsOwner = s.isChild ? null : s.hs.ownerOf(runId);
           const reviewResults = s.isChild ? [] : reviewResultsOfRun(s, runId, data);
-          const pick = !s.isChild && s.launches.get(launchOfRun(s, runId) ?? "")?.reviewerEntry;
-          const note = pick && s.reviewerLaunches.finish(ended, pick, evidence, reviewResults.some((r) => r.verdict !== null));
+          const reviewer = !s.isChild && s.launchedRoles.get(runId)?.includes("reviewer");
+          const pick = reviewer ? s.launches.get(launchOfRun(s, runId) ?? "")?.reviewerEntry : undefined;
+          const note = reviewer && s.reviewerLaunches.finish(ended, pick, evidence, reviewResults.some((r) => r.verdict !== null), hsOwner ?? resumeCheckouts.get(runId));
           if (note) pi.sendMessage({ customType: "pi-foreman-parts-not-done", content: note, display: true }, { triggerTurn: false });
           // a record of a run that did not complete is ignored (T7)
           if (!s.isChild && reviewResults.length === 0 && (s.launchedRoles.get(runId) ?? []).some((r) => REVIEW_ROLES.includes(r))) {

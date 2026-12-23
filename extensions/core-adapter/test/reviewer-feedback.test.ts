@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
-import { build, end, launch, persisted, setup, traces, worktree, type Rig } from "./_hsrig.ts";
+import { providerSessions } from "../providersession.ts";
+import { build, end, endWith, launch, persisted, setup, traces, worktree, type Rig } from "./_hsrig.ts";
+import { writeSpec } from "./_verdict-rig.ts";
 
 const LIMIT = "Codex error: The usage limit has been reached";
 const LOGIN = "OAuth session expired and could not be refreshed";
@@ -15,8 +17,9 @@ const fixture = async (t: Parameters<typeof setup>[0], list: string[], catalog =
     cfg: { providers: { fake: { review: { model: "fake/review" }, roles: { foreman: { model: "fake/foreman" }, builder: { model: "fake/builder" }, explorer: { model: "fake/explorer", strong: { model: "fake/other-explorer" } }, reviewer: { model: list } } } } },
     ceremony: { highStakes: {}, reviewPerRevision: false }, world: { sent },
   });
-  Object.assign(f.a.ctx.modelRegistry, { getAvailable: () => catalog.map((ref) => ({ provider: ref.slice(0, ref.indexOf("/")), id: ref.slice(ref.indexOf("/") + 1) })) });
-  return { ...f, notices: () => sent.filter((s) => s.message.customType === noticeType) };
+  const getAvailable = () => catalog.map((ref) => ({ provider: ref.slice(0, ref.indexOf("/")), id: ref.slice(ref.indexOf("/") + 1) }));
+  Object.assign(f.a.ctx.modelRegistry, { getAvailable });
+  return { ...f, getAvailable, notices: () => sent.filter((s) => s.message.customType === noticeType) };
 };
 const review = (a: Rig, extra: Record<string, unknown> = {}) => launch(a, "reviewer", "Review the changes", extra);
 const choose = async (a: Rig, expected: string, extra: Record<string, unknown> = {}) => {
@@ -100,6 +103,40 @@ test("only the last assistant error is evidence, not prose, tool output, envelop
   assert.equal(notices().length, 0);
 });
 
+test("a run ending in a timeout or signal does not use a previous assistant error as the cause", async (t) => {
+  const { a, root, notices } = await fixture(t, ["openai/gpt-4o", "other/backup"]);
+  const file = path.join(root, "child.jsonl");
+  jsonl(file, assistant(LIMIT));
+  for (const flags of [{ timedOut: true }, { processSignal: "SIGINT" }]) {
+    for (const step of [false, true]) {
+      const picked = await choose(a, "openai/gpt-4o");
+      outcome(a, picked.id, file, step ? { results: [{ agent: "reviewer", sessionFile: file, ...flags }] } : flags);
+      assert.equal(notices().length, 0, JSON.stringify({ flags, step }));
+    }
+  }
+  await choose(a, "openai/gpt-4o");
+});
+
+test("the bounded evidence tail finds a complete assistant record with LF or CRLF and ignores a partial boundary line", async (t) => {
+  const { root } = await fixture(t, ["openai/gpt-4o"]);
+  const file = path.join(root, "bounded.jsonl");
+  const envelope = { results: [{ agent: "reviewer", sessionFile: file }] };
+  const error = JSON.stringify(assistant(LIMIT));
+  for (const eol of ["\n", "\r\n"]) {
+    const tool = JSON.stringify({ type: "message", message: { role: "toolResult", text: "é".repeat(140 * 1024) } });
+    fs.writeFileSync(file, [tool, error, ""].join(eol));
+    assert.equal(providerSessions(envelope)[0]?.error, LIMIT, JSON.stringify(eol));
+    fs.writeFileSync(file, [error, tool, ""].join(eol));
+    assert.deepEqual(providerSessions(envelope), [], "error located before the tail");
+    const padded = " ".repeat(256 * 1024 - Buffer.byteLength(error + eol));
+    fs.writeFileSync(file, `not a complete JSON record: ${padded}${error}${eol}`);
+    assert.deepEqual(providerSessions(envelope), [], "a parseable suffix of the cut boundary is not a record");
+    // The assistant line starts right at the tail boundary, followed by a blank line.
+    fs.writeFileSync(file, [tool, error, padded.slice(eol.length), ""].join(eol));
+    assert.equal(providerSessions(envelope)[0]?.error, LIMIT, "a complete record at the boundary");
+  }
+});
+
 test("a changed live reviewer list clears failure notes; rollout after a headless reload starts empty", async (t) => {
   const { a, w, root } = await fixture(t, ["openai/gpt-4o", "another/backup"]);
   const file = path.join(root, "child.jsonl");
@@ -113,6 +150,44 @@ test("a changed live reviewer list clears failure notes; rollout after a headles
   outcome(a, first.id, file);
   await a.down();
   await choose(await w.adapter("reload"), "openai/gpt-4o");
+});
+
+test("a duplicate failure event after a list edit does not re-add the failure or its notice", async (t) => {
+  const { a, root, notices } = await fixture(t, ["openai/gpt-4o", "other/backup"]);
+  const file = path.join(root, "child.jsonl");
+  jsonl(file, assistant(LIMIT));
+  const failed = await choose(a, "openai/gpt-4o");
+  outcome(a, failed.id, file);
+  await choose(a, "other/backup");
+  const config = path.join(root, "agent", "foreman.json");
+  fs.writeFileSync(config, fs.readFileSync(config, "utf8").replace('"other/backup"', '"other/new-backup"'));
+  await choose(a, "openai/gpt-4o");
+  outcome(a, failed.id, file);
+  assert.equal(notices().length, 1);
+  await choose(a, "openai/gpt-4o");
+});
+
+test("a high-stakes verdict after resume and reload clears new safety notes in its checkout", async (t) => {
+  const { a, w, root, getAvailable } = await fixture(t, ["openai/gpt-4o", "other/backup"]);
+  await build(a, {}, w.project);
+  const first = await launch(a, "reviewer", "[high-stakes] Review the branch", { model: "other/backup", reason: "use the alternate" });
+  assert.equal(first.blocked, null);
+  outcome(a, first.id);
+  await persisted(w, (hs) => hs?.incomplete?.runId === `run-${first.id}`);
+  await a.down();
+  const b = await w.adapter("reload");
+  Object.assign(b.ctx.modelRegistry, { getAvailable });
+  const file = path.join(root, "child.jsonl");
+  jsonl(file, assistant(SAFETY));
+  outcome(b, (await choose(b, "openai/gpt-4o")).id, file);
+  await choose(b, "other/backup");
+  const resumed = await launch(b, "reviewer", "Continue", { action: "resume", id: `run-${first.id}` });
+  assert.equal(resumed.blocked, null);
+  assert.ok(writeSpec(first.input, { verdict: "pass" }));
+  await endWith(b, { ...resumed, task: "[high-stakes] Review the branch" }, "reviewer", "Overall verdict: PASS", () => {
+    outcome(b, resumed.id, undefined, { success: true, state: "complete", results: [{ agent: "reviewer", success: true, status: "completed", cwd: w.project }] });
+  });
+  await choose(b, "openai/gpt-4o");
 });
 
 test("a high-stakes safety refusal stays incomplete; a fresh allowed model uses no extra pass", async (t) => {

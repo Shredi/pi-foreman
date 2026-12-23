@@ -4,7 +4,7 @@ const MAX_NOTES = 32;
 const TTL = 60 * 60 * 1000;
 type Cause = "login" | "limit" | "safety";
 type Scope = { cause: "login" | "limit"; provider: string } | { cause: "safety"; checkout: string; model: string };
-type Note = Scope & { runId: string; at: number; entry: string };
+type Note = Scope & { runId: string; at: number; entry: string; cleared?: true };
 export type EntryState = { exact: boolean; skipped: Cause | null };
 
 /** A name is exact only where the launcher is certain to resolve it unchanged, including with a thinking level. */
@@ -23,7 +23,7 @@ export class ReviewerSkips {
 
   forCheckout(checkout: string, now = Date.now()): readonly Note[] {
     this.expire(now);
-    return this.notes.filter((n) => n.cause !== "safety" || n.checkout === checkout);
+    return this.notes.filter((n) => !n.cleared && (n.cause !== "safety" || n.checkout === checkout));
   }
 
   note(runId: string, entry: string, scope: Scope, now = Date.now()): boolean {
@@ -35,15 +35,20 @@ export class ReviewerSkips {
 
   completed(provider: string | null, entry: string | null): void {
     const base = entry && splitLevel(entry).base;
-    this.notes = this.notes.filter((n) => n.cause === "safety" || (n.provider !== provider && n.entry !== base));
+    this.clear((n) => n.cause !== "safety" && (n.provider === provider || n.entry === base));
   }
 
   verdict(checkout: string): void {
-    this.notes = this.notes.filter((n) => n.cause !== "safety" || n.checkout !== checkout);
+    this.clear((n) => n.cause === "safety" && n.checkout === checkout);
   }
 
   listChanged(): void {
-    this.notes = [];
+    this.clear(() => true);
+  }
+
+  private clear(matches: (note: Note) => boolean): void {
+    // Cleared rows no longer affect selection, but suppress re-delivery until they expire or are evicted.
+    for (const note of this.notes) if (!note.cleared && matches(note)) note.cleared = true;
   }
 
   private expire(now: number): void {

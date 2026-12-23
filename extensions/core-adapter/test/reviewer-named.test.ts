@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { test } from "node:test";
 import { end, launch, setup, traces, type Rig } from "./_hsrig.ts";
 
@@ -26,7 +28,7 @@ test("named list entry with reason wins, caps thinking and traces named; without
 
 test("an expected panel shadow is admitted, not refused as an off-list named model", async (t) => {
   const { a, w } = await setup(t, {
-    cfg: { ladder: { reviewPanel: { gates: ["pre-pr"], shadows: [main.model], waitSeconds: 1 } }, providers: { fake: { roles: { reviewer: { model: "fake/primary" } } } } },
+    cfg: { ladder: { reviewPanel: { gates: ["pre-pr"], shadows: [main.model] } }, providers: { fake: { roles: { reviewer: { model: "fake/primary" } } } } },
     ceremony: { highStakes: {}, reviewPerRevision: false },
   });
   const primary = await launch(a, "reviewer", "[pre-pr] Review the changes");
@@ -35,7 +37,8 @@ test("an expected panel shadow is admitted, not refused as an off-list named mod
   const shadow = await review(a, { task: `[panel-shadow:${main.model}] [pre-pr]` });
   assert.equal(shadow.blocked, null);
   assert.equal(shadow.input.model, main.model);
-  await end(a, shadow, "reviewer", "Overall verdict: PASS", w.project);
+  // Shadows finish the panel, but have no primary review record for the end() helper to wait for.
+  a.endRunAs(shadow.id, "reviewer", "Overall verdict: PASS", w.project);
 });
 
 test("a named variant on the foreman's or last builder's line falls back to the reviewer list", async (t) => {
@@ -102,4 +105,16 @@ test("an off-list retry that fails a later check does not spend the confirmation
   const confirmed = await review(a, request);
   assert.equal(confirmed.blocked, null);
   assert.equal(confirmed.input.model, main.model);
+});
+
+test("a confirmation survives the late attachment check until the same launch passes it", async (t) => {
+  const { a, w } = await fixture(t);
+  const request = { task: "[pre-pr] Review the branch", attach: ["check.png"] };
+  assert.match((await review(a, request)).blocked ?? "", refusal);
+  assert.match((await review(a, request)).blocked ?? "", /attach_missing/);
+  fs.writeFileSync(path.join(w.project, "check.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  const confirmed = await review(a, request);
+  assert.equal(confirmed.blocked, null);
+  assert.equal(confirmed.input.model, main.model);
+  assert.match((await review(a, request)).blocked ?? "", refusal);
 });

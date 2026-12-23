@@ -72,11 +72,13 @@ export class ReviewerLaunches {
     return this.refuse(off, batch, now);
   }
 
-  finish(end: RunEnd, launch: ReviewerEntry, sessions: readonly ProviderSession[], hasVerdict: boolean): string | undefined {
+  finish(end: RunEnd, launch: ReviewerEntry | undefined, sessions: readonly ProviderSession[], hasVerdict: boolean, resumedCheckout: string | undefined): string | undefined {
     const record = sessions.find((r) => r.role === "reviewer");
-    if (end.status === "completed") this.skips.completed(record?.provider ?? null, launch.entry);
-    if (hasVerdict) this.skips.verdict(launch.checkout);
-    if (end.status !== "failed" || !record?.error || record.aborted || hasVerdict) return;
+    if (end.status === "completed") this.skips.completed(record?.provider ?? null, launch?.entry ?? null);
+    // A resumed high-stakes run after reload knows its checkout but has no in-memory pick.
+    const checkout = launch?.checkout ?? resumedCheckout;
+    if (hasVerdict && checkout) this.skips.verdict(checkout);
+    if (!launch || end.status !== "failed" || !record?.error || record.aborted || hasVerdict) return;
     const name = `${record.provider}/${record.model}`;
     if (POLICY_BLOCK_RE.test(record.error)) {
       if (this.skips.note(end.runId, launch.entry, { cause: "safety", checkout: launch.checkout, model: name })) return `pi-foreman: ${name} refused this review for safety. A fresh review of this checkout skips that model and the failed entry when another allowed choice exists.`;

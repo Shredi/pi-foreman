@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
-import { launch, setup, type Rig } from "./_hsrig.ts";
+import { build, launch, setup, type Rig } from "./_hsrig.ts";
+import { SUPERVISOR_REQUEST_TYPE } from "../supervisor.ts";
 import { patientSpawner } from "./_light-spawner.ts";
 
 const roles = (p: string, model: unknown) => ({
@@ -63,6 +64,7 @@ test("broken file retains the accepted reviewer and adds one receipt note, inclu
   const before = loads();
   assert.match(await receipt(a), /reviewer.*(last good|last accepted)/i);
   assert.doesNotMatch(await receipt(a), /reviewer.*(last good|last accepted)/i);
+  await model(a, "fake/original");
   assert.ok(loads() >= before + 2);
 });
 
@@ -118,20 +120,32 @@ test("provider changes without file changes select each provider's live list, in
 });
 
 test("reviewer reload does not change explorer top or session tool scopes", async (t) => {
-  const cfg = (reviewer: string, explorer: string, tools: string[]) => ({ ...config(reviewer), steward: { enabled: true },
-    roles: { builder: { tools } }, providers: { ...config(reviewer).providers, fake: { ...roles("fake", reviewer), roles: {
-      ...roles("fake", reviewer).roles, explorer: { model: "fake/explorer", strong: { model: explorer } },
-    } } } });
-  const { a, write } = await fixture(t, cfg("fake/original", "fake/top-old", ["read"]));
+  const cfg = (reviewer: string, tools: string[]) => ({ ...config(reviewer), steward: { enabled: true }, roles: { builder: { tools } },
+    providers: { ...config(reviewer).providers, fake: { ...roles("fake", reviewer),
+      ranks: [{ match: "original", tier: 0 }, { match: "new", tier: 0 }, { match: "*", tier: 1 }],
+      roles: { ...roles("fake", reviewer).roles, explorer: { model: "fake/explorer" } },
+    } }, ladder: { childPolicy: "any" } });
+  const { a, write } = await fixture(t, cfg("fake/original", ["read"]));
   await a.command("foreman", "steward on");
-  write(cfg("fake/new", "fake/top-new", ["read", "subagent_command"]));
+  write(cfg("fake/new", ["read", "bash"]));
   await model(a, "fake/new");
   const top = await launch(a, "explorer", "Read the change", { model: "top", reason: "steward pass" });
   assert.equal(top.blocked, null);
-  assert.equal(top.input.model, "fake/top-old");
+  assert.equal(top.input.model, "fake/original");
   const builder = await launch(a, "builder", "Build the changes");
   assert.equal(builder.blocked, null);
-  assert.doesNotMatch(JSON.stringify(builder.input), /subagent_command/);
+  await a.fire("message_end", { message: { role: "custom", customType: SUPERVISOR_REQUEST_TYPE,
+    details: { requestId: "request", runId: `run-${builder.id}`, agent: "builder" } } });
+  assert.match((await a.checkCall("bash", { command: "pwd" }))?.reason ?? "", /not in the builder role's tools/);
+});
+
+test("high-stakes uses the live list after the normal PASS", async (t) => {
+  const { a, write } = await fixture(t);
+  await build(a);
+  write(config(["fake/new-high-stakes"]));
+  const r = await launch(a, "reviewer", "[high-stakes] Review the changes");
+  assert.equal(r.blocked, null);
+  assert.equal(r.input.model, "fake/new-high-stakes");
 });
 
 test("a valid edit removing the reviewer takes effect and asks for no restart", async (t) => {
