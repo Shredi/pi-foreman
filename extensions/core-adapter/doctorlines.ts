@@ -12,6 +12,8 @@ import { missingBundled, noticeChannelsDoctor, packageModulesMissing, readVersio
 import { worktreeRootDoctor } from "./worktreeroot.ts";
 import { listedWindowFromFiles, piModelDataDir } from "./pi-model-data.mjs";
 import { PRESSURE_FIXTURE_ENV, limitsOf, pressureDoctorLine, pressurePath, readPressure, sampleSecondsOf } from "./pressure.ts";
+import { readSwapCauses, recordSwapCause, swapCausePath } from "./swapcause.ts";
+import { swapGBText } from "./swaplines.ts";
 import { bridgeLoadOrder, PROJECT_BRIDGE_FIX, projectBridgeConfigRisks, readPiSettings, readSettingsPackages, userBridgeConfigRisks } from "./bridgeiso.ts";
 import { bridgeTrusted } from "./bridgetrust.ts";
 import { intercomDoctor } from "./intercomguard.ts";
@@ -167,16 +169,29 @@ export function unusedKeyLines(config: unknown): string[] {
 
 /** Host pressure: a fresh sample (the sampler timer's call); a missing probe is never a FAIL. `run` takes the sampler's arguments. */
 export async function pressureLines(i: { agentDir: string; cwd: string; config: unknown; env: NodeJS.ProcessEnv; now: () => number; run: (args: string[]) => Promise<unknown> }): Promise<string[]> {
+  const file = pressurePath(i.agentDir);
   try {
-    const file = pressurePath(i.agentDir);
     const args = ["sample", "--workspace", i.cwd, "--state", file, "--limits", JSON.stringify(limitsOf(i.config)), "--sample-seconds", String(sampleSecondsOf(i.config))];
     const fx = i.env[PRESSURE_FIXTURE_ENV]?.trim();
     if (fx) args.push("--fixture", fx);
-    await i.run(args);
+    const r = await i.run(args);
+    // The adapter's script runner returns ok/text; the shell doctor uses spawnScript directly.
+    if (r && typeof r === "object") {
+      if ("ok" in r && r.ok === true && "text" in r && typeof r.text === "string") await recordSwapCause(file, r.text);
+      else if ("code" in r && r.code === 0 && !("timedOut" in r && r.timedOut) && !("error" in r && r.error)
+        && "stdout" in r && typeof r.stdout === "string") await recordSwapCause(file, r.stdout);
+    }
   } catch {
     // fall through to the stored file
   }
-  return [pressureDoctorLine(readPressure(pressurePath(i.agentDir), sampleSecondsOf(i.config), i.now()))];
+  const lines = [pressureDoctorLine(readPressure(file, sampleSecondsOf(i.config), i.now()))];
+  const cause = readSwapCauses(file).records.at(-1);
+  if (cause) {
+    const gb = (mb: number) => `${swapGBText(mb).replace(/\.0$/, "")}GB`;
+    const top = cause.top?.slice(0, 2).map((u) => `${u.name} ${gb(u.memMB)}`).join(", ");
+    lines.push(`INFO swap cause: ${cause.at} ${cause.band} swap=${gb(cause.swapUsedMB)} RAM=${gb(cause.totalMemMB)} freeMem=${cause.freeMemMB === null ? "unknown" : `${cause.freeMemMB}MB`}${top ? ` top: ${top}` : ""} (${swapCausePath(file)})`);
+  }
+  return lines;
 }
 
 /** The claude-bridge config checks (project, user, load order in settings.json) and the intercom guard. */

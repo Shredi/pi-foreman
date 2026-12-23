@@ -31,6 +31,13 @@ test("memory used percent and tone: below the minimum amber, below half red", ()
   assert.equal(toneFree(1024, 1024), "neutral");
 });
 
+test("swap tone at the RAM lines and absent for an unknown reading", async () => {
+  const { toneSwap } = await import("../strip-model.ts");
+  for (const [used, total, tone] of [[0, 32000, "neutral"], [7999, 32000, "neutral"], [8000, 32000, "amber"],
+    [15999, 32000, "amber"], [16000, 32000, "red"], [null, 32000, undefined], [8000, null, undefined],
+    [8000, 0, undefined], [-1, 32000, undefined]] as const) assert.equal(toneSwap(used, total), tone);
+});
+
 test("cpu tone from the 1-minute load: over the limit amber, over twice red, none neutral", () => {
   assert.equal(toneLoad(1.5, 1.5), "neutral");
   assert.equal(toneLoad(1.6, 1.5), "amber");

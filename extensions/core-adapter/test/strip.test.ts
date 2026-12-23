@@ -118,6 +118,59 @@ test("memory: the guard's free memory when its sample is fresh, else the system'
   assert.equal(r.read().mem?.tone, "red");
 });
 
+test("strip swap uses fresh sampled RAM size, hides unknown or stale and follows the memory key", (t) => {
+  const r = rig();
+  t.after(r.done);
+  const s = r.mk();
+  const file = pressurePath(r.agentDir);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const put = (host: unknown): void => fs.writeFileSync(file, JSON.stringify({ level: "ok", reasons: [], at: iso(r.clock.now), host }));
+  const sample = { freeMemMB: 4000, totalMemMB: 32768, swapUsedMB: 8192 };
+  put(sample);
+  s.tick();
+  assert.equal(r.read().mem?.swapUsedMB, 8192);
+  assert.equal(r.read().mem?.swapTone, "amber");
+  for (const host of [{ ...sample, swapUsedMB: null }, { ...sample, totalMemMB: null }, {}]) {
+    put(host);
+    s.tick();
+    assert.equal(r.read().mem?.swapUsedMB, undefined);
+    assert.equal(r.read().mem?.swapTone, undefined);
+  }
+  put(sample);
+  r.advance(100_000);
+  s.tick();
+  assert.equal(r.read().mem?.swapUsedMB, undefined);
+  r.cfg.value = strip({ memory: false });
+  put(sample);
+  s.tick();
+  assert.equal(r.read().mem, undefined);
+});
+
+test("critical swap reason uses the newest record, cuts the name and keeps the GB value", (t) => {
+  const r = rig();
+  t.after(r.done);
+  const s = r.mk();
+  const file = pressurePath(r.agentDir);
+  const causeFile = path.join(path.dirname(file), "swap-causes.json");
+  const at = iso(r.clock.now);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const host = { totalMemMB: 32768, swapUsedMB: 16384, freeMemMB: 2100 };
+  fs.writeFileSync(file, JSON.stringify({ level: "critical", reasons: ["load", "swap"], at, host }));
+  s.tick();
+  assert.deepEqual(r.read().level?.reasons, ["load", "swap"]);
+  const top = { name: "Shaded-fir".repeat(4), count: 2, memMB: 8300, residentMB: 4100, swappedMB: 4200 };
+  const older = { ...host, id: "old", at, band: "amber", top: [{ ...top, name: "Older" }] };
+  const fresh = { ...host, id: "new", at, band: "red", top: [top] };
+  fs.writeFileSync(causeFile, JSON.stringify({ version: 1, band: "red", seenAt: at, records: [older, fresh] }));
+  s.tick();
+  const reasons = r.read().level?.reasons;
+  assert.deepEqual(reasons, ["load", `swap: ${top.name.slice(0, 24)} 8.1 GB`]);
+  assert.ok(reasons![1]!.length <= 40);
+  fs.writeFileSync(causeFile, JSON.stringify({ version: 1, band: "red", seenAt: at, records: [older, { ...fresh, top: null }] }));
+  s.tick();
+  assert.deepEqual(r.read().level?.reasons, ["load", "swap"]);
+});
+
 test("level and cpu tone come from the guard's sample: reasons only at high or critical, stale is ok", (t) => {
   const r = rig();
   t.after(r.done);

@@ -3,6 +3,7 @@
 // drives them. Everything a usage script or a response header supplies is untrusted display data.
 import { get } from "./config.ts";
 import { cleanLabel } from "./extstatus.ts";
+import { SWAP_AMBER, SWAP_RED, swapMB } from "./swaplines.ts";
 
 type Json = Record<string, unknown>;
 const isObj = (v: unknown): v is Json => !!v && typeof v === "object" && !Array.isArray(v);
@@ -113,6 +114,8 @@ export interface MemDoc {
   usedMB: number;
   totalMB: number;
   tone: Tone;
+  swapUsedMB?: number;
+  swapTone?: Tone;
 }
 
 /** Memory used from the total and the available memory (MB); null when the total is not positive. */
@@ -120,6 +123,12 @@ export function memDoc(totalMB: number, freeMB: number, minFreeMB: number): MemD
   if (!isNum(totalMB) || totalMB <= 0 || !isNum(freeMB)) return null;
   const free = Math.max(0, Math.min(totalMB, freeMB));
   return { pct: Math.round((100 * (totalMB - free)) / totalMB), usedMB: Math.round(totalMB - free), totalMB: Math.round(totalMB), tone: toneFree(free, minFreeMB) };
+}
+
+/** Swap tone from used swap as a share of RAM, independent of the launch gate. */
+export function toneSwap(used: unknown, total: unknown): Tone | undefined {
+  if (!swapMB(used) || !swapMB(total) || total === 0) return undefined;
+  return used >= SWAP_RED * total ? "red" : used >= SWAP_AMBER * total ? "amber" : "neutral";
 }
 
 /** CPU tone from the 1-minute load per core: amber over the limit, red over twice the limit, neutral without a load. */

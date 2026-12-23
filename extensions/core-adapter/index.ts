@@ -700,7 +700,7 @@ interface Session {
   pressureQ: { gen: number; entries: unknown[]; started: boolean } | null;
   /** Foreman only: the owner declined or dismissed a pressure override; cleared by the next owner prompt (input source interactive or rpc). */
   overrideDeclined: boolean;
-  /** Foreman only: tool call ids whose launch the owner approved at critical load, with the launch arguments; settled at tool_execution_end (one approval, one launch). */
+  /** Foreman only: tool call ids whose launch the owner approved at critical load or swap pressure, with the launch arguments; settled at tool_execution_end (one approval, one launch). */
   overridden: Map<string, Record<string, unknown>>;
 }
 
@@ -5839,14 +5839,14 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             let deferWait = true;
             const availability = overrideAvailability({ reasons: p.reasons, call: rawLaunch, nested: override.nested, ui: !!ctx.hasUI && (ctx.mode === "tui" || ctx.mode === "rpc"), declinedRecently: s.overrideDeclined });
             if (override.text === undefined) {
-              refusal = `${refusal}. ${overrideHint(availability === "declined_recently" ? "ok" : availability, overrideShape(rawLaunch))}`;
+              refusal = `${refusal}. ${overrideHint(availability === "declined_recently" ? "ok" : availability, overrideShape(rawLaunch), p.reasons)}`;
             } else if (availability !== "ok") {
               s.trace?.emit({ event: "pressure_override", decision: "unavailable", ...ovTrace, reason: availability });
               refusal = overrideUnavailableReason(p.reasons, availability);
               deferWait = !waits.hasPressure(ctx, args);
             } else {
               s.trace?.emit({ event: "dialog", surface: "pressure_override" });
-              const spec = overrideSpec({ agent: ovTrace.agent, task: typeof rawLaunch.task === "string" ? rawLaunch.task : "", reason: override.text, host: p.host, maxLoadPerCore: get(s.config.config, "resources.maxLoadPerCore") });
+              const spec = overrideSpec({ agent: ovTrace.agent, task: typeof rawLaunch.task === "string" ? rawLaunch.task : "", reason: override.text, reasons: p.reasons, host: p.host, maxLoadPerCore: get(s.config.config, "resources.maxLoadPerCore") });
               let answer: string | undefined;
               try {
                 answer = await withBlockedOn(herdrEvents, BLOCK_CHECKPOINT, cleanDialogText(spec.ask), () => shapedSelect(ctx.ui, ctx.mode, spec, ["Yes", "No"], { signal: ctx.signal }));
