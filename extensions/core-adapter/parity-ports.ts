@@ -97,6 +97,7 @@ export const PORTS: Record<string, PortEntry> = {
     load: async () => (await import("./foreman-worktree-setup.ts")).main,
     files: [
       "extensions/core-adapter/foreman-worktree-setup.ts",
+      "extensions/core-adapter/npmlaunch.ts",
       "extensions/core-adapter/paritykit.ts",
       "extensions/core-adapter/pyjson.ts",
       "extensions/core-adapter/hookio.ts",

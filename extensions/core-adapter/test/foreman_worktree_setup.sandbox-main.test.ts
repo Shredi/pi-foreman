@@ -16,7 +16,7 @@ test("io-only worktree setup is registered with setup op and empty parity masks/
   const entry = PORTS.foreman_worktree_setup!;
   assert.equal(await entry.load(), main);
   assert.deepEqual(entry.ops, ["setup"]);
-  assert.deepEqual(entry.files, ["foreman-worktree-setup.ts", "paritykit.ts", "pyjson.ts", "hookio.ts", "fsroot-compat.ts", "spawn.ts", "pypath.ts", "pytext.ts"].map((p) => `extensions/core-adapter/${p}`));
+  assert.deepEqual(entry.files, ["foreman-worktree-setup.ts", "npmlaunch.ts", "paritykit.ts", "pyjson.ts", "hookio.ts", "fsroot-compat.ts", "spawn.ts", "pypath.ts", "pytext.ts"].map((p) => `extensions/core-adapter/${p}`));
   assert.equal(opOfRecord("foreman_worktree_setup", emptyRecord()), "setup");
   const { volatile, roots } = moduleData("foreman_worktree_setup");
   assert.deepEqual([volatile, roots], [[], []]);
