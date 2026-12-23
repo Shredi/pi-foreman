@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
+import { inputHash } from "../childask.ts";
+import { reviewerConfirmationInput } from "../reviewerlaunch.ts";
 import { end, launch, setup, traces, type Rig } from "./_hsrig.ts";
 
 const main = { agent: "reviewer", task: "Review the changes", model: "other/special", reason: "independent check" };
@@ -92,6 +94,57 @@ test("the off-list refusal is per whole call, then one later-batch retry passes;
   assert.equal(confirmed.blocked, null);
   assert.equal(confirmed.input.model, main.model);
   assert.match((await review(a)).blocked ?? "", refusal);
+});
+
+const pressure = { pressureOverride: "time sensitive review" };
+const confirmationIdentity = (extra: Record<string, unknown> = {}) => inputHash(["checkout", reviewerConfirmationInput({ ...main, ...extra })]);
+
+for (const [location, extra] of Object.entries({ top: pressure, options: { options: pressure }, args: { args: pressure } })) {
+  test(`off-list confirmation identity ignores pressure override in ${location}`, () => {
+    assert.equal(confirmationIdentity(extra), confirmationIdentity());
+  });
+}
+
+for (const key of ["options", "args"]) {
+  test(`off-list confirmation identity treats empty ${key} as absent`, () => {
+    assert.equal(confirmationIdentity({ [key]: {} }), confirmationIdentity());
+  });
+}
+
+test("building the reviewer confirmation copy leaves the launch input unchanged", () => {
+  const input = { ...main, ...pressure, options: { ...pressure, reads: 50 }, args: { ...pressure } };
+  const original = structuredClone(input);
+  reviewerConfirmationInput(input);
+  assert.deepEqual(input, original);
+});
+
+test("alternating absent and boxed pressure override across four reviewer batches refuses and allows in turn", async (t) => {
+  const { a } = await fixture(t);
+  const decisions = [];
+  for (const boxed of [false, true, false, true]) {
+    const result = await review(a, boxed ? { options: { ...pressure } } : {});
+    if (result.blocked) assert.match(result.blocked, refusal);
+    else assert.equal(result.input.model, main.model);
+    decisions.push(result.blocked ? "refused" : "allowed");
+  }
+  assert.deepEqual(decisions, ["refused", "allowed", "refused", "allowed"]);
+});
+
+test("off-list retry can remove a boxed pressure override", async (t) => {
+  const { a } = await fixture(t);
+  assert.match((await review(a, { options: { ...pressure } })).blocked ?? "", refusal);
+  const confirmed = await review(a);
+  assert.equal(confirmed.blocked, null);
+  assert.equal(confirmed.input.model, main.model);
+});
+
+test("off-list confirmation ignores pressure override but distinguishes other options fields", async (t) => {
+  const { a } = await fixture(t);
+  assert.match((await review(a, { options: { ...pressure, reads: 50 } })).blocked ?? "", refusal);
+  assert.match((await review(a, { options: { reads: 51 } })).blocked ?? "", refusal);
+  const confirmed = await review(a, { options: { reads: 50 } });
+  assert.equal(confirmed.blocked, null);
+  assert.equal(confirmed.input.model, main.model);
 });
 
 for (const explicitFirst of [false, true]) {

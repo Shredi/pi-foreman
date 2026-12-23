@@ -38,6 +38,10 @@ export function reviewerConfirmationInput(input: Record<string, unknown>): Recor
   const copy = JSON.parse(JSON.stringify(input)) as Record<string, unknown>;
   stripBinding(copy);
   takePressureOverride(copy);
+  for (const key of ["options", "args"]) {
+    const box = copy[key];
+    if (box && typeof box === "object" && !Array.isArray(box) && Object.keys(box).length === 0) delete copy[key];
+  }
   return copy;
 }
 
