@@ -770,6 +770,24 @@ class RepolessCommentsTest(RepoLessCase):
         self.assertEqual(got["headRepo"], "fork/lib")
 
 
+class SkippedCheckTest(unittest.TestCase):
+    """A skipped check (a job whose `if` is false, such as test-macos on a pull request) counts as passed in the watch rows and the gh fallback."""
+
+    def test_watch_runs_counts_a_skipped_check_run_as_passed(self):
+        import pr_ops
+        nd = {"__typename": "CheckRun", "name": "test (macos-latest, ${{ matrix.shard }})", "status": "COMPLETED", "conclusion": "SKIPPED",
+              "startedAt": None, "completedAt": "2026-01-01T00:00:00Z", "databaseId": 7,
+              "checkSuite": {"app": None, "workflowRun": {"event": "pull_request", "workflow": {"name": "ci"}}}}
+        rows = pr_ops.watch_runs({"contexts": {"totalCount": 1, "nodes": [nd]}})
+        self.assertEqual([(r["name"], r["bucket"]) for r in rows], [("test (macos-latest, ${{ matrix.shard }})", "passed")])
+        self.assertNotIn("cancelled", rows[0])
+
+    def test_gh_checks_counts_a_skipping_bucket_as_passed(self):
+        import pr_ops
+        got = pr_ops.gh_checks([{"name": "test-macos", "bucket": "skipping", "state": "SKIPPED", "startedAt": None, "link": "u"}])
+        self.assertEqual(([p["name"] for p in got["passed"]], got["failed"], got["pending"]), (["test-macos"], [], []))
+
+
 class PrOpsSetTest(unittest.TestCase):
     def test_only_the_watch_poller_op_is_left(self):
         self.assertEqual(set(safe_ops.PR_OPS), {"pr_create", "pr_status", "pr_checks", "pr_comments", "pr_repo", "pr_find", "pr_batch", "pr_draft", "pr_rerun", "pr_label", "pr_body", "pr_attach"})

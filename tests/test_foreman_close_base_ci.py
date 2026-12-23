@@ -44,6 +44,22 @@ class BaseCiTest(tc.Base):
             self.assertTrue(rep["lines"][1].startswith("base CI"))
         self.assertEqual(self.line(plain), [])
 
+    def test_red_names_cancelled_jobs_beside_the_failed_ones(self):
+        code, plain = self.report()
+        c, rep = self.ci(state="red", failed=["ci-ok"], cancelled=["test (macos-latest, 1/3)", "replay (macos-latest, 1/1)"])
+        self.assertEqual(self.line(rep), ["base CI on 0123456 (PR #12): red: ci-ok; cancelled or not started: test (macos-latest, 1/3), replay (macos-latest, 1/1)"])
+        self.assertEqual(rep["baseCi"]["state"], "red")
+        self.assertEqual((c, rep["ready"]), (code, plain["ready"]))
+
+    def test_red_without_cancelled_names_is_unchanged(self):
+        for extra in ({}, {"cancelled": []}):
+            _, rep = self.ci(state="red", failed=["build"], **extra)
+            self.assertEqual(self.line(rep), ["base CI on 0123456 (PR #12): red: build"])
+
+    def test_red_with_only_empty_cancelled_names_has_no_dangling_label(self):
+        _, rep = self.ci(state="red", failed=["build"], cancelled=["", "\n", 5, "  "])
+        self.assertEqual(self.line(rep), ["base CI on 0123456 (PR #12): red: build"])
+
     def test_unreadable_input_is_not_checked(self):
         for raw in ("not json", "[1]", "5"):
             code, rep = self.report("--base-ci", raw)
