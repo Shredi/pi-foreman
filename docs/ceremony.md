@@ -67,7 +67,7 @@ Cost guard: `ceremony.budgetUsd` (USD, unset = off) is checked on the summed est
 
 **Loop guard.** Two consecutive primary code FAILs (item, pre-pr or high-stakes) stop launches in the reviewed checkout. A PASS resets that checkout's count. Second opinions, panel shadows and same-tree aliases do not count. The checkout key is the Git top-level, or the review directory when Git cannot resolve it. A FAIL in another checkout counts separately. Code reviews do not use repeat, stalled or chase.
 
-Plan reviews still use [repeat and stalled stops](review.md#plan-review), comparing nonempty sets of failed item IDs and normalized defect texts, not file or line. `ceremony.planReviewRounds` still limits the number of failed plan versions required before the checkpoint can open.
+Plan reviews still use [repeat and stalled stops](review.md#plan-review), comparing nonempty sets of failed numbered item IDs and normalized defect texts, not file or line. A FAIL on V alone gives an empty set and does not trigger a stop. `ceremony.planReviewRounds` still limits the number of failed plan versions required before the checkpoint can open.
 
 A plan stop and several checkout stops can stand together. The adapter traces `review_loop` with rule `cap`, `repeat` or `stalled`. Fresh builder and non-second-opinion primary reviewer launches for the affected checkout or plan are refused with `[review_loop]`; explorers, shadows and resumes are exempt from this stop, not from other checks. An already-running or resumed review can update a checkout stop if its verdict counts: a later FAIL replaces its answer entries, and a later PASS removes them but leaves the stop until the owner responds. Tier lowering still sees that stop after a PASS.
 
