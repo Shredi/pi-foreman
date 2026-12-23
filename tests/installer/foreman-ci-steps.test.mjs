@@ -35,6 +35,8 @@ test("--only takes every step name and refuses an unknown one without running an
 
 const pass = { status: "pass", line: "stub passed", out: "captured success output" };
 const stubSteps = (overrides) => STEPS.map(({ name }) => ({ name, run: overrides[name] ?? (() => pass) }));
+/** The key a spread copy of process.env uses for `name`: Windows keeps the case it was set with, usually `Path`. */
+const envKey = (env, name) => Object.keys(env).find((k) => k.toUpperCase() === name) ?? name;
 const logLines = (t) => t.mock.method(console, "log", () => {}).mock;
 const printed = (mock) => mock.calls.map(({ arguments: args }) => args.join(" "));
 
@@ -105,7 +107,8 @@ test("the launcher captures Node and stub npm output without inheriting DETACH",
   const cmd = win ? "npm.cmd" : "npm";
   const stub = win ? "@echo stub npm %1\r\n" : '#!/bin/sh\nprintf "stub npm %s\\n" "$1"\n';
   fs.writeFileSync(path.join(dir, cmd), stub, { mode: 0o755 });
-  const npm = await ci.launch(cmd, ["--version"], { PATH: dir });
+  // Override the existing search-path key so the child env does not carry both `Path` and `PATH` on Windows.
+  const npm = await ci.launch(cmd, ["--version"], { [envKey(process.env, "PATH")]: dir });
   assert.equal(npm.status, 0, npm.out);
   assert.equal(npm.out.trim(), "stub npm --version");
 });
@@ -354,8 +357,12 @@ trial = jobs / "foreman-fake__detach-probe__r1__stub" / "trial"
 trial.mkdir(parents=True)
 (trial / "result.json").write_text(json.dumps({"verifier_result": {"rewards": {"reward": 1}}}), encoding="utf-8")
 `);
+  // Read the search path under its own key (`Path` on Windows) and leave a single PATH key in the child env.
+  const pathKey = envKey(f.env, "PATH");
+  const searchPath = f.env[pathKey];
+  delete f.env[pathKey];
   const { status, out } = runFixture({ ...f, cwd: caller }, {
-    FOREMAN_TEST_LOCK: "0", [win ? "TEMP" : "TMPDIR"]: "tmp", PATH: `${bin}${path.delimiter}${f.env.PATH}`, CI_FIXTURE_TMP: tmp,
+    FOREMAN_TEST_LOCK: "0", [win ? "TEMP" : "TMPDIR"]: "tmp", PATH: `${bin}${path.delimiter}${searchPath}`, CI_FIXTURE_TMP: tmp,
   }, [path.join(f.cwd, ciArgs[0]), "--only", "bench"]);
   assert.equal(status, 0, out);
   assert.match(out, /^PASS bench: detach-probe reward 1/m);
@@ -370,14 +377,24 @@ test("CI in a delayed child takes a new lock after its real outer holder exits",
     import * as fs from "node:fs";
     import { setTimeout as sleep } from "node:timers/promises";
     if (process.argv[2] === "start") {
-      const child = spawn(process.execPath, ["late.mjs"], { stdio: "ignore", windowsHide: true });
+      // detached: on Windows a non-detached child sits in libuv's kill-on-close job object and dies with this launcher.
+      const child = spawn(process.execPath, ["late.mjs"], { detached: true, stdio: "ignore", windowsHide: true });
       child.unref();
     } else {
-      for (let i = 0; i < 200 && fs.existsSync(${JSON.stringify(lock)}); i++) await sleep(25);
-      if (fs.existsSync(${JSON.stringify(lock)})) throw new Error("outer lock was not released");
-      const r = spawnSync(process.execPath, ${JSON.stringify(ciArgs)}, { encoding: "utf8", timeout: 10_000 });
-      fs.writeFileSync("result.tmp", JSON.stringify({ status: r.status, out: r.stdout + r.stderr, inherited: process.env.FOREMAN_TEST_OUTER_RUN }));
-      fs.renameSync("result.tmp", "result.json");
+      const inherited = process.env.FOREMAN_TEST_OUTER_RUN;
+      const done = (result) => {
+        fs.writeFileSync("result.tmp", JSON.stringify({ ...result, inherited }));
+        fs.renameSync("result.tmp", "result.json");
+      };
+      try {
+        for (let i = 0; i < 200 && fs.existsSync(${JSON.stringify(lock)}); i++) await sleep(25);
+        if (fs.existsSync(${JSON.stringify(lock)})) throw new Error("outer lock was not released");
+        const r = spawnSync(process.execPath, ${JSON.stringify(ciArgs)}, { encoding: "utf8", timeout: 10_000 });
+        if (r.error) throw r.error;
+        done({ status: r.status, out: r.stdout + r.stderr });
+      } catch (e) {
+        done({ error: String(e?.stack ?? e) });
+      }
     }
   `);
   const outer = runFixture(f, {}, wrap("late.mjs", "start"));
@@ -385,7 +402,9 @@ test("CI in a delayed child takes a new lock after its real outer holder exits",
   const outerIds = queueIds(outer.out);
   assert.equal(outerIds.length, 1, outer.out);
   for (let i = 0; i < 600 && !fs.existsSync(result); i++) await sleep(25);
-  const { status, out, inherited } = JSON.parse(fs.readFileSync(result, "utf8"));
+  assert.ok(fs.existsSync(result), "the late child never wrote result.json");
+  const { status, out, inherited, error } = JSON.parse(fs.readFileSync(result, "utf8"));
+  assert.equal(error, undefined, error);
   assert.equal(inherited, outerIds[0], out);
   assert.equal(status, 1, out);
   const ids = queueIds(out);
