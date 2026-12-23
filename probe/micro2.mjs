@@ -1,0 +1,23 @@
+// Second probe: runtime env changes, inherited env, uncaught exits, mtime ordering. Only temp files.
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync, spawn } from "node:child_process";
+const out = {};
+const t = (name, fn) => { try { out[name] = fn(); } catch (e) { out[name] = `THROWS ${e.code ?? e.name}: ${String(e.message).slice(0, 140)}`; } };
+const d = fs.mkdtempSync(path.join(os.tmpdir(), "bunmicro2-"));
+const oldHome = process.env.HOME, oldPath = process.env.PATH;
+t("homedir after HOME change", () => { process.env.HOME = "/tmp/other-home"; const h = os.homedir(); process.env.HOME = oldHome; return h === "/tmp/other-home" ? "follows env" : "keeps start value"; });
+t("tmpdir after TMPDIR change", () => { const o = process.env.TMPDIR; process.env.TMPDIR = "/tmp/other-tmp"; const h = os.tmpdir(); process.env.TMPDIR = o; return h === "/tmp/other-tmp" ? "follows env" : "keeps start value"; });
+fs.writeFileSync(path.join(d, "onlyhere"), "#!/bin/sh\necho found\n", { mode: 0o755 });
+t("spawnSync lookup, PATH changed in process.env", () => { process.env.PATH = `${d}:${oldPath}`; const r = spawnSync("onlyhere", [], { encoding: "utf8" }); process.env.PATH = oldPath; return r.error?.code ?? r.stdout.trim(); });
+t("spawnSync lookup, PATH in options.env", () => { const r = spawnSync("onlyhere", [], { encoding: "utf8", env: { PATH: `${d}:${oldPath}` } }); return r.error?.code ?? r.stdout.trim(); });
+t("spawnSync lookup, env has no PATH", () => { const r = spawnSync("onlyhere", [], { encoding: "utf8", env: {} }); return r.error?.code ?? r.stdout.trim(); });
+t("child inherits changed env", () => { process.env.PROBE_X = "1"; const r = spawnSync("/bin/sh", ["-c", "echo $PROBE_X"], { encoding: "utf8" }); return r.stdout.trim() || "missing"; });
+t("exitCode reset to undefined", () => { process.exitCode = 3; process.exitCode = undefined; return String(process.exitCode); });
+t("spawnSync shebang timeout exit", () => { const r = spawnSync(path.join(d, "missing"), []); return r.error?.code; });
+for (const [k, v] of Object.entries(out)) console.log(`${k.padEnd(48)} ${v}`);
+const t0 = performance.now(); let n = 0;
+await new Promise((res) => { const next = () => { if (n++ >= 100) return res(); spawn("true", [], { stdio: "ignore" }).on("close", next); }; next(); });
+console.log(`100 async spawns of true: ${Math.round(performance.now() - t0)} ms`);
+process.exitCode = undefined;
