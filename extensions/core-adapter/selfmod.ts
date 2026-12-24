@@ -5,10 +5,10 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileIdOf, sameFileId } from "./fileid.ts";
-import { opsOf, realDefault, realSpelling, resolveWord, under } from "./pathrules.ts";
+import { opsOf, physicalTarget, realDefault, realSpelling, resolveWord, under } from "./pathrules.ts";
 import type { GateRoots } from "./pathrules.ts";
 import { carryFacts, type ShellSegment } from "./shellast.ts";
-import { shellWriteTargets } from "./defaults.ts";
+import { segWriteWords, shellWriteTargets } from "./defaults.ts";
 import { shortNameSpellings, toolPath } from "./pathnorm.ts";
 
 export interface SelfmodHit {
@@ -213,15 +213,21 @@ function writtenWords(s: ShellSegment): string[] {
 export function shellSelfmod(lines: ShellSegment[], cwd: string, roots: GateRoots, platform: string): SelfmodHit | undefined {
   // a word that is `~` or starts `~/` names the home folder, as Pi's file tools read it (`toolPath`); the segments are copied with those words expanded
   const home = roots.home;
-  const expand = (w: string): string => (home && (w === "~" || w.startsWith("~/") || (platform === "win32" && w.startsWith("~\\"))) ? (toolPath(w, cwd, home, platform) ?? w) : w);
+  const tilde = (w: string): boolean => w === "~" || w.startsWith("~/") || (platform === "win32" && w.startsWith("~\\"));
+  const expand = (w: string): string => (home && tilde(w) ? (toolPath(w, cwd, home, platform) ?? w) : w);
   const segs = home ? lines.map((s) => carryFacts({ ...s, argv: s.argv.map(expand), redirects: s.redirects.map((rd) => ({ ...rd, target: expand(rd.target) })) }, s)) : lines;
   // the named targets of the write-target code (in-place `sed -i`, `perl -i`, `dd of=` ...) join the fixed word list
-  const targets = shellWriteTargets(segs, platform).filter((t) => t.named);
-  for (const s of segs) {
+  const targets = shellWriteTargets(segs, platform, cwd, roots.realpath).filter((t) => t.named);
+  for (const [i, s] of segs.entries()) {
     const at = s.cwd ?? cwd;
     for (const w of writtenWords(s)) {
       const abs = resolveWord(platform, at, w);
       const h = abs ? classify(abs, "write", cwd, roots, platform) : undefined;
+      if (h) return h;
+    }
+    for (const w of writtenWords(lines[i])) {
+      const other = physicalTarget(platform, s.cwd, home && tilde(w) ? home + w.slice(1) : w, roots.realpath);
+      const h = other ? classify(other, "write", cwd, roots, platform) : undefined;
       if (h) return h;
     }
     for (const t of targets) {
@@ -235,6 +241,16 @@ export function shellSelfmod(lines: ShellSegment[], cwd: string, roots: GateRoot
         const h = abs ? classify(abs, "read", cwd, roots, platform) : undefined;
         if (h) return h;
       }
+    }
+  }
+  // toolPath already collapsed the parents in the text pass. Expand home after extracting each original named operand (also `dd of=~/...`).
+  if (home) for (const s of lines) {
+    if (!s.program) continue;
+    for (const { w, any } of segWriteWords(s)) {
+      if (any || !tilde(w) || /[$`]/.test(w)) continue;
+      const other = physicalTarget(platform, s.cwd, home + w.slice(1), roots.realpath);
+      const h = other ? classify(other, "write", cwd, roots, platform) : undefined;
+      if (h) return h;
     }
   }
   return undefined;

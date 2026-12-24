@@ -310,9 +310,9 @@ export const psProfile = (s: string): string => s.replace(/\$\{env:USERPROFILE\}
  * The texts the old layer matched its `bash.deny` patterns against for a line of the powershell tool (its text part):
  * the line as written and whitespace-collapsed, every pipeline joined, every unit (a leading keyword kept, then the variants: env assignments,
  * wrappers and the path prefix and `.exe` stripped), the units of each `$( )` substitution, the script of each `pwsh -c` / `cmd /c` unit, and
- * the command of a `-exec`.
+ * the command of a `-exec`. `units` also keeps the PowerShell core words intact for callers that need whole operands.
  */
-export function psUnitTexts(rawCommand: string): string[] {
+export function psUnitTexts(rawCommand: string, units?: string[][]): string[] {
   const command = psDashes(rawCommand);
   const out: string[] = [command.trim(), command.trim().replace(/\s+/g, " ")];
   // as the old collect(): a PowerShell source gets the dash and profile normalisations, a posix script its own rules and none of them;
@@ -328,6 +328,7 @@ export function psUnitTexts(rawCommand: string): string[] {
       if (lead) out.push(allWords.join(" "));
       const v = variants(unitWords);
       out.push(...v.texts);
+      if (shell === "powershell") units?.push(v.core);
       const inner = innerScript(v.core);
       if (inner && depth < MAX_DEPTH) collect(inner.script, inner.shell, depth + 1);
       const exec = v.core.findIndex((x) => x === "-exec" || x === "-execdir" || x === "-ok" || x === "-okdir");

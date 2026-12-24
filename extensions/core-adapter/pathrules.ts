@@ -2,8 +2,9 @@
 // computed at runtime from the session's roots. Floors (secret paths) run before this; a path outside every root is no allow and
 // falls through to the review (`undefined`). Rule names are `path-<read|write>-<class>`.
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
-import { longForm, nativeResolver } from "./pathnorm.ts";
+import { lexUnder, longForm, memoLookup, nativeResolver, normPath, type Resolver } from "./pathnorm.ts";
 import { readFieldOf, type ReadToolMap } from "./rulecall.ts";
 
 /** The roots of one session, resolved by index.ts at call time. All paths absolute. */
@@ -120,6 +121,76 @@ export function realDefault(p: string): string | null {
   return nativeResolver(p);
 }
 
+export const slash = (p: string): string => p.replace(/\\/g, "/").replace(/\/+/g, "/");
+export const foldFor = (env: { platform?: string }): boolean => (env.platform ?? process.platform) === "win32" || (env.platform ?? process.platform) === "darwin";
+
+/** realpath of the deepest existing ancestor with the missing tail re-appended. */
+export function realDeep(abs: string): string | null {
+  const tail: string[] = [];
+  let cur = abs;
+  for (let n = 0; n < 64; n++) {
+    // win32: the native realpath expands 8.3 short names (RUNNER~1), so a floored path in short form still meets its long-form floor
+    const real = memoLookup<string | null>(`d:${cur}`, () => {
+      try {
+        return process.platform === "win32" ? fs.realpathSync.native(cur) : fs.realpathSync(cur);
+      } catch {
+        return null;
+      }
+    });
+    if (real !== null) return tail.length ? path.join(real, ...tail.reverse()) : real;
+    const parent = path.dirname(cur);
+    if (parent === cur) return null;
+    tail.push(path.basename(cur));
+    cur = parent;
+  }
+  return null;
+}
+
+interface FormEnv { cwd: string; platform?: string; resolver?: Resolver }
+const envIds = new WeakMap<object, number>();
+let envSerial = 0;
+
+/** The comparable spellings of an absolute path: lexical and symlink-resolved, slashes unified, case-folded where the file system is. Remembered per path and environment while a gate call's look-up scope is open (a line that repeats its words asks again and again). */
+export function formsOf(abs: string, env: FormEnv): string[] {
+  let id = envIds.get(env);
+  if (id === undefined) envIds.set(env, (id = ++envSerial));
+  return memoLookup(`f:${id}:${abs}`, () => formsUncached(abs, env));
+}
+
+/** Every path is below the child's scratch root (`env.scratch`) or the scratch base `<OS temp dir>/pi-foreman-scratch` (or the session's `env.scratchBase`), in any spelling; at least one path. */
+export function inOwnTemp(paths: string[], env: FormEnv & { scratch?: string[]; scratchBase?: string }): boolean {
+  if (!paths.length) return false;
+  const plat = env.platform ?? process.platform;
+  const roots = [...(env.scratch ?? []), path.join(os.tmpdir(), "pi-foreman-scratch"), ...(env.scratchBase ? [env.scratchBase] : [])].filter(Boolean);
+  const rootForms = roots.flatMap((r) => formsOf(r, env));
+  return paths.every((p) => formsOf(p, env).every((f) => rootForms.some((r) => lexUnder(plat, r, f))));
+}
+
+/** `p` is `root` or below it (lexical; the slash and case rules are pathnorm.ts's: case-folded on win32 only, r79 item 16). */
+export function insideRoot(p: string, root: string, platform: string = process.platform): boolean {
+  return lexUnder(platform, root, p);
+}
+
+/** A write spelling is inside a write root or own scratch, counting aliases such as macOS /var and /private/var. */
+export function insideWriteRoots(p: string, env: FormEnv & { writeRoots?: string[]; scratch?: string[] }): boolean {
+  const roots = [...(env.writeRoots ?? []), ...(env.scratch ?? [])];
+  if (roots.some((r) => insideRoot(p, r, env.platform))) return true;
+  const mine = formsOf(p, env);
+  return roots.some((r) => formsOf(r, env).some((rf) => mine.some((f) => lexUnder(env.platform ?? process.platform, rf, f))));
+}
+
+function formsUncached(abs: string, env: FormEnv): string[] {
+  const fold = foldFor(env);
+  const real = realDeep(abs);
+  const plat = env.platform ?? process.platform;
+  // the shared normaliser: lexical and long-name form (8.3, case, separators, drive, symlinks) from the injected resolver
+  const norm = [normPath(plat, abs, env.cwd, () => null), normPath(plat, abs, env.cwd, env.resolver)];
+  return [...new Set([abs, ...(real ? [real] : []), ...norm].map((p) => {
+    const s = slash(p).replace(/(.)\/$/, "$1");
+    return fold ? s.toLowerCase() : s;
+  }))];
+}
+
 /** `longForm` of `abs`; a leaf that is a dangling link is followed by reading its target (at most 8 hops; the target read on the last hop is the answer, a loop ends at the bound). */
 function followDangling(platform: string, abs: string, real: (p: string) => string | null): string {
   const x = px(platform);
@@ -158,6 +229,30 @@ export function resolveWord(platform: string, cwd: string, w: unknown): string |
   if (typeof w !== "string" || !w || w.includes("\0") || w.startsWith("~")) return null;
   if (platform === "win32" && /^[A-Za-z]:(?![\\/])/.test(w)) return null;
   return px(platform).resolve(cwd, w);
+}
+
+/** A second spelling of a shell word: follow links before each `..`. Leave the tail to the caller's existing rules (e.g. unlink names the link itself). */
+export function physicalTarget(platform: string, cwd: string | null, word: string, real: (p: string) => string | null = platform === process.platform ? realDefault : () => null): string | null {
+  if (!word.includes("..") || word.includes("\0") || word.startsWith("~")) return null;
+  const win = platform === "win32";
+  const x = px(platform);
+  const w = win ? word.replaceAll("/", "\\") : word;
+  const root = x.parse(w).root;
+  const pieces = w.slice(root.length).split(x.sep);
+  const last = pieces.lastIndexOf("..");
+  if (last < 0 || (root && !x.isAbsolute(w))) return null; // win32 drive-relative (C:x)
+  const at = win ? cwd?.replaceAll("/", "\\") : cwd;
+  // A Windows root without a drive (`\x`) uses the known cwd's drive or share, not the process's current drive.
+  const start = win && root === x.sep ? (at ? x.parse(at).root : null) : root || at;
+  if (!start || !x.isAbsolute(start) || (win && x.parse(start).root === x.sep)) return null;
+  let cur = real(start);
+  for (let i = 0; i <= last; i++) {
+    if (cur === null) return null;
+    const part = pieces[i];
+    if (part === "..") cur = x.dirname(cur);
+    else if (part !== "." && part !== "") cur = real(x.join(cur, part));
+  }
+  return cur === null ? null : x.join(cur, ...pieces.slice(last + 1));
 }
 
 type Dir = "read" | "write";
@@ -337,6 +432,31 @@ export function opsOf(tool: string, inp: Record<string, unknown>, readTools?: Re
 }
 
 export const PATH_TOOL_NAMES: ReadonlySet<string> = new Set(["read", "write", "edit", "grep", "find", "ls", "foreman_move", "foreman_copy"]);
+
+/** The write target `w` (run from `cwd`) lies in an `auto` work folder outside every protected place. */
+export function inAutoFolder(env: { roots: GateRoots; platform: string }, w: string, cwd: string): boolean {
+  const abs = resolveWord(env.platform, cwd, w);
+  return !!abs && workFolderOf(env.roots, env.platform, abs)?.mode === "auto";
+}
+
+/** A path tool that writes where no path rule allows (`pathDecide` found no root that covers it): the path it names (absolute when it resolves), else null. */
+export function pathOutsideTarget(c: { tool: string; input: unknown }, env: { roots: GateRoots; platform: string; cwd: string }): string | null {
+  if (!["write", "edit", "foreman_move", "foreman_copy"].includes(c.tool)) return null;
+  const i = (c.input && typeof c.input === "object" ? c.input : {}) as Record<string, unknown>;
+  if (!["path", "file_path", "filePath", "dst"].some((k) => typeof i[k] === "string")) return null;
+  if (pathDecide(c.tool, c.input, env.cwd, env.roots, env.platform) !== undefined) return null;
+  // a copy's source is only read: the secret floors judge it; the write area is checked on the destination alone
+  if (c.tool === "foreman_copy" && typeof i.dst === "string" && pathDecide("write", { path: i.dst }, env.cwd, env.roots, env.platform) !== undefined) return null;
+  const ops = c.tool === "foreman_copy" ? opsOf("write", { path: i.dst }) : opsOf(c.tool, i);
+  const covered = ([w, dir]: [unknown, "read" | "write"]): boolean => {
+    const abs = resolveWord(env.platform, env.cwd, w);
+    if (!abs) return false;
+    return dir === "write" ? pathDecide("write", { path: abs }, env.cwd, env.roots, env.platform) !== undefined || inAutoFolder(env, abs, env.cwd) : pathDecide("read", { path: abs }, env.cwd, env.roots, env.platform) !== undefined;
+  };
+  if (!env.roots.child && ops && ops.every(covered)) return null;
+  const bad = ops?.find((o) => !covered(o))?.[0] ?? ["path", "file_path", "filePath", "dst"].map((k) => i[k]).find((v) => typeof v === "string");
+  return typeof bad === "string" ? (resolveWord(env.platform, env.cwd, bad) ?? bad) : "";
+}
 
 /** The default allow of a path tool call, or undefined (review decides). */
 export function pathDecide(tool: string, input: unknown, cwd: string, roots: GateRoots, platform: string = process.platform): PathVerdict {
