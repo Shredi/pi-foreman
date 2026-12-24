@@ -287,6 +287,68 @@ test("an undo killed after its old setup keeps the first phase and picture, and 
   assert.deepEqual(rig.read("extensions/subagent/config.json").control.notifyChannels, ["mine"]);
 });
 
+const MARKS = "pi-foreman/state/after-update.json";
+/** A new setup that prints the step `new-step` once and marks it as seen, as the real one does; a file it cannot read counts as none. */
+const MARKING_SETUP = `const marks = path.join(agentDir, ${JSON.stringify(MARKS)});
+let seen = [];
+try { seen = JSON.parse(fs.readFileSync(marks, "utf8")).seen; } catch {}
+if (!seen.includes("new-step")) {
+  fs.writeSync(1, "After update: do new-step\\n");
+  fs.writeFileSync(marks, JSON.stringify({ seen: [...seen, "new-step"].sort() }, null, 2) + "\\n");
+}`;
+
+test("the undo takes back the seen marks of the update alone, a repeated update prints its steps again, and no line lists the marks", { skip: !POSIX }, async (t) => {
+  const { rig, u } = await setupRig(t, { next: MARKING_SETUP });
+  rig.write(MARKS, { seen: ["old-step"] });
+  const outputs = [rig.ok(await u.sh(["--dry-run"])).stdout, rig.ok(await u.sh()).stdout];
+  assert.match(outputs[1], /After update: do new-step/);
+  assert.deepEqual(rig.read(MARKS), { seen: ["new-step", "old-step"] });
+  rig.edit(MARKS, (m) => m.seen.push("since-step"));
+  outputs.push(rig.ok(await u.undo("--dry-run")).stdout, rig.ok(await u.undo()).stdout);
+  assert.deepEqual(rig.read(MARKS), { seen: ["old-step", "since-step"] });
+  outputs.push(rig.ok(await u.sh()).stdout);
+  assert.match(outputs.at(-1), /After update: do new-step/);
+  assert.deepEqual(rig.read(MARKS), { seen: ["new-step", "old-step", "since-step"] });
+  for (const out of outputs) assert.doesNotMatch(out, /after-update\.json/);
+});
+
+for (const [state, text] of [["missing"], ["unreadable", "{"]]) {
+  test(`seen marks ${state} before the update: it runs, and the undo leaves no marks`, { skip: !POSIX }, async (t) => {
+    const { rig, u } = await setupRig(t, { next: MARKING_SETUP });
+    const file = path.join(rig.agentDir, MARKS);
+    if (text) fs.writeFileSync(file, text);
+    rig.ok(await u.sh());
+    assert.deepEqual(rig.read(MARKS), { seen: ["new-step"] });
+    rig.ok(await u.undo());
+    assert.ok(!fs.existsSync(file));
+  });
+}
+
+test("killed inside setup: the undo takes the seen marks back without a line about them", { skip: !POSIX }, async (t) => {
+  const { rig, u } = await setupRig(t, { next: `${MARKING_SETUP}\nprocess.kill(process.ppid, "SIGKILL");` });
+  rig.write(MARKS, { seen: ["old-step"] });
+  await u.sh();
+  assert.deepEqual([u.phase(), rig.read(MARKS)], ["setup", { seen: ["new-step", "old-step"] }]);
+  assert.doesNotMatch(rig.ok(await u.undo()).stdout, /after-update\.json|Setup was interrupted/);
+  assert.deepEqual(rig.read(MARKS), { seen: ["old-step"] });
+});
+
+test("the record of an older script, without the seen marks: the undo ends and leaves the marks as they are", { skip: !POSIX }, async (t) => {
+  // the update is killed inside its setup, and the first undo after the old setup
+  const once = `const mark = path.join(agentDir, "killed"); if (!fs.existsSync(mark)) { fs.writeFileSync(mark, ""); process.kill(process.ppid, "SIGKILL"); }`;
+  const { rig, u } = await setupRig(t, { old: once, next: `${MARKING_SETUP}\nprocess.kill(process.ppid, "SIGKILL");` });
+  rig.write(MARKS, { seen: ["old-step"] });
+  await u.sh();
+  fs.rmSync(path.join(u.run, "setup-before", MARKS), { force: true });
+  await u.undo();
+  const plan = u.record("undo-plan.json");
+  assert.deepEqual([u.phase(), plan.setupStarted], ["undoing", true]);
+  delete plan.beforeUndo[MARKS];
+  fs.writeFileSync(path.join(u.run, "undo-plan.json"), JSON.stringify(plan));
+  rig.ok(await u.undo());
+  assert.deepEqual([u.phase(), rig.read(MARKS)], ["undone", { seen: ["new-step", "old-step"] }]);
+});
+
 test("a failed setup brings the old version, its setup and the settings back", { skip: !POSIX }, async (t) => {
   const { rig, u } = await setupRig(t, { next: `${NEW_SETUP}\nprocess.exit(5);` });
   assert.match(rig.ok(await u.sh(), 1).stdout, /foreman setup failed \(exit 5\)/);

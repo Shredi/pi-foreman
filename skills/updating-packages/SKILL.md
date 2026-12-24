@@ -53,4 +53,4 @@ Windows locks the files of a running Pi, so all sessions quit before the script 
 - Up to 60 minutes after the run, in the session that ran it: `foreman_script` with `action: "undo"`, then steps 8 and 9 again, since the sessions now run the newer code.
 - Any other time, and on Windows: the owner closes Pi and runs the undo line, `sh "<update folder>/run/update-<slug>.sh" undo`. With `--dry-run` behind it, it only prints what it would do.
 
-The undo installs the old version from its source again, so it needs the network. It restores the settings the update changed and keeps what the owner changed since. The folder `run/` holds the record; leave it in place.
+The undo installs the old version from its source again, so it needs the network. It restores the settings the update changed and keeps what the owner changed since. The after-update steps setup showed during the update count as unseen again. The folder `run/` holds the record; leave it in place.

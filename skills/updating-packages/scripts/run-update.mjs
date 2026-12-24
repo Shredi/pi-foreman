@@ -14,8 +14,10 @@ import { dropLock, takeWaitLock, withFileLock, writeTextAtomic } from "../../../
 const WINDOWS = process.platform === "win32";
 /** Limit of a call that only asks a registry, a git server or npm's configuration. */
 const ASK_MS = 120_000;
+/** The after-update steps setup has shown, `{seen: [id]}`. Internal state, so no output line names it. */
+const MARKS = "pi-foreman/state/after-update.json";
 /** The files `foreman setup` may write, below the agent dir; the undo puts back what setup changed in them. */
-const TRACKED = ["settings.json", "foreman.json", "extensions/subagent/config.json", "pi-foreman/managed.json"];
+const TRACKED = ["settings.json", "foreman.json", "extensions/subagent/config.json", "pi-foreman/managed.json", MARKS];
 
 /** A refusal or failure with a text for the owner; anything else that is thrown is a fault of this program. */
 export class Stop extends Error {}
@@ -290,7 +292,17 @@ export function applySettings(doc, { set, remove }) {
   return { doc: now, changes };
 }
 
-const snapshot = (dir) => Object.fromEntries(TRACKED.map((file) => [file, readJson(path.join(dir, file))]).filter(([, doc]) => doc !== undefined));
+/** The seen marks as a map `{id: true}`, so each mark is a key of its own; undefined for a file that is missing or that setup cannot read either. */
+function readMarks(file) {
+  try {
+    return Object.fromEntries(JSON.parse(fs.readFileSync(file, "utf8")).seen.map((id) => [id, true]));
+  } catch {
+    return undefined;
+  }
+}
+const readTracked = (dir, file) => (file === MARKS ? readMarks : readJson)(path.join(dir, file));
+const writeTracked = (dir, file, doc) => writeJson(path.join(dir, file), file === MARKS && doc ? { seen: Object.keys(doc).sort() } : doc);
+const snapshot = (dir) => Object.fromEntries(TRACKED.map((file) => [file, readTracked(dir, file)]).filter(([, doc]) => doc !== undefined));
 /** What differs between two snapshots, by top-level key, and in `packages` by entry. The updated package's own entry is not setup's. */
 function differences(d, before, after) {
   const out = [];
@@ -333,6 +345,8 @@ function takeBack(state, changes) {
 }
 const shown = (v) => (v === DROP ? "not set" : JSON.stringify(v));
 const nameOf = (c) => `${c.file} ${c.package ?? c.key.join(".")}`;
+/** The changes an output line may name. */
+const listed = (changes) => changes.filter((c) => c.file !== MARKS);
 
 // ---- dry run, update, undo
 
@@ -401,11 +415,13 @@ function update(d, script) {
         fs.mkdirSync(path.dirname(copy), { recursive: true });
         fs.copyFileSync(path.join(d.agentDir, file), copy);
       }
+      // always there, because a record without it comes from an older script
+      if (!before[MARKS]) writeTracked(runFile(d, "setup-before"), MARKS, {});
       setPhase(d, "setup");
       foremanSetup(d);
       const bySetup = differences(d, before, snapshot(d.agentDir));
       writeJson(runFile(d, "changes.json"), [...changes, ...bySetup]);
-      for (const c of bySetup) say(`Setup changed ${nameOf(c)}: ${shown(recorded(c, "old"))} -> ${shown(recorded(c, "new"))}`);
+      for (const c of listed(bySetup)) say(`Setup changed ${nameOf(c)}: ${shown(recorded(c, "old"))} -> ${shown(recorded(c, "new"))}`);
     }
     setPhase(d, "done");
   } catch (e) {
@@ -440,16 +456,18 @@ function undo(d, dry) {
   const prior = phase === "undoing" ? readJson(runFile(d, "undo-plan.json")) : undefined;
   const fromPhase = prior?.fromPhase ?? phase;
   // the old setup of an undo that stopped may have written over anything: only that undo's own picture shows what stood there
-  const beforeUndo = prior?.setupStarted ? prior.beforeUndo : snapshot(d.agentDir);
-  const unrecorded = fromPhase === "setup" ? differences(d, snapshot(runFile(d, "setup-before")), beforeUndo) : [];
+  const present = snapshot(d.agentDir);
+  // the record of an older script holds no marks: those of now stay
+  const beforeUndo = prior?.setupStarted ? { [MARKS]: present[MARKS], ...prior.beforeUndo } : present;
+  const unrecorded = fromPhase === "setup" ? differences(d, { [MARKS]: beforeUndo[MARKS], ...snapshot(runFile(d, "setup-before")) }, beforeUndo) : [];
   const { files, restored, kept } = takeBack(beforeUndo, [...(readJson(runFile(d, "changes.json")) ?? []), ...unrecorded]);
   files["settings.json"] = { ...files["settings.json"], packages: entriesOf(files["settings.json"]).map((e) => (isOwn(d, e) ? withSource(e, d.old.source) : e)) };
   const rerunSetup = d.setup && ["setup", "done"].includes(fromPhase);
 
   say(`Undo the update of ${d.name}: back to ${d.old.version || d.old.commit}, entry ${d.old.source}`);
-  for (const c of restored) say(`Back: ${nameOf(c)}: ${shown(recorded(c, "new"))} -> ${shown(recorded(c, "old"))}`);
-  for (const c of kept) say(`Kept, changed since the update: ${nameOf(c)}`);
-  if (unrecorded.length) say("Setup was interrupted, so a change made by hand after it is listed under Back too: set it again if you need it");
+  for (const c of listed(restored)) say(`Back: ${nameOf(c)}: ${shown(recorded(c, "new"))} -> ${shown(recorded(c, "old"))}`);
+  for (const c of listed(kept)) say(`Kept, changed since the update: ${nameOf(c)}`);
+  if (listed(unrecorded).length) say("Setup was interrupted, so a change made by hand after it is listed under Back too: set it again if you need it");
   if (rerunSetup) say("Then: foreman setup --no-env of the old version");
   if (dry) return;
 
@@ -472,7 +490,7 @@ function undo(d, dry) {
   for (const file of TRACKED) {
     // a file that did not exist before, and holds nothing now that every change is taken back
     const doc = files[file] && !Object.keys(files[file]).length && restored.some((c) => c.file === file && !Object.hasOwn(c, "old")) ? undefined : files[file];
-    if (!isDeepStrictEqual(readJson(path.join(d.agentDir, file)), doc)) writeJson(path.join(d.agentDir, file), doc);
+    if (!isDeepStrictEqual(readTracked(d.agentDir, file), doc)) writeTracked(d.agentDir, file, doc);
   }
   setPhase(d, "undone");
   say(`Undone: ${d.name} is back at ${d.old.version || d.old.commit}`);
