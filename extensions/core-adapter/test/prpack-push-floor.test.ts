@@ -25,6 +25,7 @@ async function prRig(t: T, branch: string, ceremony: Record<string, unknown> = {
     return { code: 0, stdout: JSON.stringify({ ok: true, action: "pr_create", number: 7, url: "https://github.com/acme/app/pull/7" }) + "\n", stderr: "", timedOut: false };
   };
   const c = await r11Rig(t, { reviewBeforePr: false, ...ceremony }, {
+    git: "real",
     config: { tools: { pr: true } },
     piExtra: { registerTool: (def: unknown) => void tools.set((def as Tool).name, def as Tool) },
     deps: { spawner },

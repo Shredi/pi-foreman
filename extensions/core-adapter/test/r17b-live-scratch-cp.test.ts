@@ -18,7 +18,7 @@ const modelRegistry = {
 };
 let dialogs = 0;
 const ui = { notify: () => undefined, confirm: async () => (dialogs++, false), select: async () => "approve", setStatus: () => undefined, setWidget: () => undefined };
-const rig = await r11Rig({ after }, {}, { ctx: { modelRegistry, ui, [RIG_PERMISSIONS]: { classifier: { allow: ["Copying a file from another workspace's scratch dir into this session's own scratch dir."] } } }, config: { providers: { fake: { roles: { review: { model: "fake/small" } } } } } });
+const rig = await r11Rig({ after }, {}, { git: "real", ctx: { modelRegistry, ui, [RIG_PERMISSIONS]: { classifier: { allow: ["Copying a file from another workspace's scratch dir into this session's own scratch dir."] } } }, config: { providers: { fake: { roles: { review: { model: "fake/small" } } } } } });
 fs.mkdirSync(path.join(rig.project, ".pi", "scratch"), { recursive: true });
 execFileSync("git", ["init", "-q", rig.project]);
 const hub = fs.mkdtempSync(path.join(os.tmpdir(), "r17b-hub-"));

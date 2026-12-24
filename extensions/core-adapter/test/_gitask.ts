@@ -1,0 +1,65 @@
+import fs from "node:fs";
+import path from "node:path";
+import { setGitAnswerForTest, type GitAnswer } from "../gitask.ts";
+
+type Mode = "none" | "real";
+type Question = Parameters<NonNullable<Parameters<typeof setGitAnswerForTest>[0]>>[0];
+type Root = { dir: string; mode: Mode; violations: string[] };
+const roots = new Set<Root>();
+
+// Exit statuses from real Git in an existing folder outside a repository.
+const statuses = new Map<string, number>(Object.entries({
+  topLevel: 128, gitDirs: 128, commonDir: 128, superproject: 128, branch: 128, remoteHead: 128,
+  commit: 128, tree: 128, head: 128, mergeHead: 128, shortHead: 128, upstreamName: 128,
+  remoteNames: 128, remoteUrls: 128, originUrl: 128, worktrees: 128, tracked: 128, ignored: 128,
+  pushConfig: 1, branchMerge: 1,
+} satisfies Record<Question, number>));
+
+function nativePath(dir: string): string {
+  try { return fs.realpathSync.native(dir); } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
+    // Resolve the existing prefix, even if the leaf has not been made or has already been removed.
+    const parent = path.dirname(dir);
+    return parent === dir ? dir : path.join(nativePath(parent), path.basename(dir));
+  }
+}
+
+// Also called by the helper's tests to exercise a question not yet exposed by gitask.ts.
+export function answerForTest(question: string, cwd: string): GitAnswer | null {
+  if (!roots.size) return null;
+  const dir = nativePath(path.resolve(cwd));
+  let root: Root | undefined;
+  for (const candidate of roots) {
+    const rel = path.relative(candidate.dir, dir);
+    if (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel) && (!root || root.dir.length <= candidate.dir.length)) root = candidate;
+  }
+  if (!root || root.mode === "real") return null;
+
+  const fail = (reason: string): never => {
+    const message = `gitask ${question} in ${cwd}: ${reason}; use git: "real"`;
+    root.violations.push(message);
+    throw new Error(message);
+  };
+
+  const status = statuses.get(question);
+  if (status === undefined) return fail("no fixed answer for this question");
+  for (let folder = dir; ; folder = path.dirname(folder)) {
+    const dotGit = path.join(folder, ".git");
+    if (fs.statSync(dotGit, { throwIfNoEntry: false })?.isFile() || fs.existsSync(path.join(dotGit, "HEAD"))) fail(`found a repository at ${folder}`);
+    if (path.relative(root.dir, folder) === "") break;
+  }
+  return { ok: false, status: fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory() ? status : null };
+}
+
+/** Register a rig root; the rig must call the returned end function last in its own teardown. */
+export function useGit(_t: { after(fn: () => void | Promise<void>): void }, root: string, mode: Mode): () => void {
+  const entry: Root = { dir: nativePath(path.resolve(root)), mode, violations: [] };
+  if (!roots.size) setGitAnswerForTest(answerForTest);
+  roots.add(entry);
+  return () => {
+    roots.delete(entry);
+    if (!roots.size) setGitAnswerForTest(null);
+    if (entry.violations.length) throw new Error(entry.violations.join("\n"));
+  };
+}

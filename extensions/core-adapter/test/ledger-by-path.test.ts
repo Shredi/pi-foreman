@@ -12,9 +12,6 @@ import { donePathOf, logPathOf } from "../ledgerrules.ts";
 import { resolvePython } from "../python.ts";
 import { defaultSpawner } from "../spawn.ts";
 import { r11Rig, reviewAllowOpts } from "./_r11rig.ts";
-import { allowSpawnRepeats } from "./_spawn-count.mjs";
-
-allowSpawnRepeats("the adapter asks for the top-level folder on every launch; gitask.ts combined two spellings into one without adding starts. Remove when _r11rig.ts answers git questions itself.");
 
 const py = await resolvePython({ envPath: process.env.PI_FOREMAN_PYTHON, platform: process.platform, spawner: defaultSpawner });
 const skip = !py.ok ? "no Python >= 3.13" : false;
