@@ -10,6 +10,7 @@ import { answerForTest } from "./_gitask.ts";
 import { isolateGitEnvForFile } from "./_gitask-env.ts";
 import { lightSpawner } from "./_light-spawner.ts";
 import { r11Rig } from "./_r11rig.ts";
+import { mkTestTmp } from "./_tmpbase.ts";
 import { world } from "./_r46world.ts";
 
 isolateGitEnvForFile();
@@ -186,6 +187,108 @@ test("sharedWorld continues past a throwing teardown without unregistering anoth
   assert.match(output, /other world still registered/, output);
   assert.match(output, /all shared worlds unregistered/, output);
 });
+
+function sharedHooksProbe(buildOrder: readonly string[], violations: readonly string[] = []) {
+  const script = `
+    import assert from "node:assert/strict";
+    import fs from "node:fs";
+    import path from "node:path";
+    import { after, test } from "node:test";
+    import { KEYS, sharedWorld } from ${JSON.stringify(new URL("./_r46world.ts", import.meta.url).href)};
+    import { answerForTest } from ${JSON.stringify(new URL("./_gitask.ts", import.meta.url).href)};
+    const order = ${JSON.stringify(buildOrder)};
+    const violations = ${JSON.stringify(violations)};
+    // Check both restoring set values and deleting ones introduced by the rig.
+    process.env.PI_CODING_AGENT_DIR = "original agent dir";
+    delete process.env.PI_INTERCOM_SESSION_ID;
+    process.env.PI_FOREMAN_HANDOFF_DIR = "original handoff dir";
+    const env = () => KEYS.map((key) => process.env[key]);
+    const saved = env();
+    const projects = { a: [], b: [] };
+    const count = (name) => order.filter((step) => step[0] === name).length;
+    const observe = () => Object.values(projects).map((dirs) => dirs.map((dir) => [
+      fs.existsSync(path.dirname(dir)), answerForTest("topLevel", dir),
+    ]));
+    const gone = (name) => Array.from({ length: count(name) }, () => [false, null]);
+    const alive = (name) => Array.from({ length: count(name) }, () => [true, { ok: false, status: 128 }]);
+    const getA = sharedWorld({ handoff: true }, async (w) => {
+      projects.a.push(w.project);
+      if (order[0] === "a fails" && projects.a.length === 1) throw new Error("retry the observer build");
+    });
+    let between, afterB;
+    after(() => { between = observe(); });
+    const getB = sharedWorld({}, async (w) => { projects.b.push(w.project); });
+    after(() => { afterB = observe(); });
+    if (violations.length > 1) sharedWorld({}, async () => { assert.fail("unused shared world built"); });
+    process.on("exit", () => {
+      const final = observe();
+      for (const dir of Object.values(projects).flat()) {
+        const root = path.dirname(dir);
+        fs.rmSync(root, { force: true, recursive: true });
+        fs.rmSync(root + "-snap", { force: true, recursive: true });
+      }
+      assert.deepEqual(between, [gone("a"), alive("b")], "observer between shared hooks");
+      const cleaned = [gone("a"), gone("b")];
+      // For the single error B is the final hook; reporting there skips the observer after it.
+      assert.deepEqual(afterB, violations.length === 1 ? undefined : cleaned, "observer after B's hook");
+      assert.deepEqual(final, cleaned);
+      assert.deepEqual(env(), saved, "restore the environment before the first build");
+      console.log("shared hook observers passed");
+    });
+    test("build the shared worlds", async () => {
+      for (const step of order) {
+        if (step === "a fails") await assert.rejects(getA, /retry the observer build/);
+        else await (step === "a" ? getA : getB)();
+      }
+      for (const name of violations) {
+        assert.throws(() => answerForTest("sharedFailure" + name, projects[name][0]), /git: "real"/);
+      }
+    });
+  `;
+  const node = process.versions.bun ? "node" : process.execPath;
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  const dir = mkTestTmp("pf-shared-hooks-");
+  try {
+    const child = path.join(dir, "hooks.test.mjs");
+    fs.writeFileSync(child, script);
+    const result = spawnSync(node, ["--test", "--test-reporter=tap", child], { env, encoding: "utf8", timeout: 15_000, windowsHide: true });
+    assert.ifError(result.error);
+    return { status: result.status, output: result.stdout + result.stderr };
+  } finally {
+    fs.rmSync(dir, { force: true, recursive: true });
+  }
+}
+
+for (const [label, order] of [
+  ["are built in registration order", ["a", "b"]],
+  ["are built in reverse order", ["b", "a"]],
+  ["skip the first build", ["b"]],
+  ["skip the last build", ["a"]],
+  ["retry a failed build", ["a fails", "b", "a"]],
+] as const) {
+  test(`shared hooks keep their registration order when worlds ${label}`, () => {
+    const { status, output } = sharedHooksProbe(order);
+    assert.equal(status, 0, output);
+    assert.match(output, /shared hook observers passed/, output);
+  });
+}
+
+for (const [label, violations] of [["one error unchanged", ["a"]], ["several errors together", ["a", "b"]]] as const) {
+  test(`shared hooks report ${label} once at an unbuilt last hook`, () => {
+    const { status, output } = sharedHooksProbe(violations, violations);
+    assert.equal(status, 1, output);
+    assert.match(output, /shared hook observers passed/, output);
+    assert.equal(output.match(/failureType: 'hookFailed'/g)?.length, 1, output);
+    if (violations.length === 1) {
+      assert.match(output, /error: 'gitask sharedFailurea/, output);
+      assert.doesNotMatch(output, /AggregateError/, output);
+    } else {
+      assert.match(output, /name: 'AggregateError'/, output);
+      assert.match(output, /gitask sharedFailurea[\s\S]*gitask sharedFailureb/, output);
+    }
+  });
+}
 
 for (const [label, first, second] of [
   ["two r46 worlds", "world", "world"],

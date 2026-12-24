@@ -11,7 +11,7 @@ import coreAdapter from "../index.ts";
 import { planVersionHash } from "../checkpoint.ts";
 import { rmTestTmp, waitQuiet } from "./_tmpbase.ts";
 import { useGit } from "./_gitask.ts";
-import { rigTeardown } from "./_rig-teardown.ts";
+import { reportRigErrors, restoreRigEnv, rigTeardown, runRigCleanup } from "./_rig-teardown.ts";
 import { plansNamed, runClaimCheck } from "./_claimcheck-rig.ts";
 import { probeSpawner } from "./_probe-memo.ts";
 import { writeFromReport, writeSpec, type RecSpec } from "./_verdict-rig.ts";
@@ -55,11 +55,15 @@ export interface WorldOpts {
 }
 
 export function world(t: { after(fn: () => void | Promise<void>): void }, o: WorldOpts = {}) {
+  return makeWorld(t, o, rigTeardown);
+}
+
+function makeWorld(t: Parameters<typeof rigTeardown>[0], o: WorldOpts, teardown: typeof rigTeardown) {
   const saved = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]));
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "pf-r46-")));
   const endGit = useGit(t, root, o.git ?? "none");
   const shutdowns: (() => Promise<unknown>)[] = [];
-  rigTeardown(t, saved, (restoreEnv) => [
+  teardown(t, saved, (restoreEnv) => [
     ...shutdowns,
     () => waitQuiet(path.join(root, "agent", "pi-foreman", "state")),
     () => rmTestTmp(`${root}-snap`),
@@ -322,8 +326,8 @@ export function world(t: { after(fn: () => void | Promise<void>): void }, o: Wor
 type Snapshot = { dir: string; entries: Entry[]; notes: string[]; answer: string | undefined };
 export type World = ReturnType<typeof world>;
 
-let sharedEnd: (() => void | Promise<void>) | undefined;
-const sharedHooks = { after(fn: () => void | Promise<void>) { sharedEnd = fn; } };
+// The batch tracks reporting and the original environment, not which hook owns a world.
+let sharedBatch: { remaining: number; original?: [string, string | undefined][]; errors: unknown[] } | undefined;
 
 /**
  * One world for the cases of a file that start from the same state. Call it at the top level of the test file. `build` runs once, in the
@@ -331,10 +335,16 @@ const sharedHooks = { after(fn: () => void | Promise<void>) { sharedEnd = fn; } 
  * files and session file restored, earlier instances shut down. The world is removed when the file's cases are done.
  */
 export function sharedWorld(o: WorldOpts, build: (w: World) => Promise<void>): () => Promise<World> {
+  const batch = sharedBatch ??= { remaining: 0, errors: [] };
+  batch.remaining++;
+  const ends: (() => Promise<void>)[] = [];
   after(async () => {
-    const end = sharedEnd;
-    sharedEnd = undefined;
-    await end?.();
+    for (const end of ends) await end();
+    // Node skips later hooks on failure. Even an unbuilt world's hook can be the last one.
+    if (--batch.remaining !== 0) return;
+    sharedBatch = undefined;
+    if (batch.original) restoreRigEnv(batch.original);
+    reportRigErrors(batch.errors);
   });
   let made: { w: World; snap: Snapshot } | undefined;
   return async () => {
@@ -342,7 +352,11 @@ export function sharedWorld(o: WorldOpts, build: (w: World) => Promise<void>): (
       await made.w.reset(made.snap);
       return made.w;
     }
-    const w = world(sharedHooks, o);
+    const w = makeWorld({ after }, o, (_hook, saved, steps) => {
+      const entries = Object.entries(saved);
+      batch.original ??= entries;
+      ends.push(() => runRigCleanup(steps, entries, batch.errors));
+    });
     await build(w);
     made = { w, snap: await w.snapshot() };
     return w;
