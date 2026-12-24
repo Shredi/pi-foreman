@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { currentUpdates, interruptedRuns, isOffline, readUpdateState, READ_CAP, updateDirName, updateLock, updatePackages, updatesDir, updatesStateFile, updateSlug, type RunPhase } from "../pkgupdates.ts";
+import { currentUpdates, interruptedRuns, isOffline, readUpdateState, READ_CAP, undoLine, updateDirName, updateLock, updatePackages, updatesDir, updatesStateFile, updateSlug, type RunPhase } from "../pkgupdates.ts";
 import { packageSlug } from "../../../scripts/foreman_release_steps.mjs";
 import { DAY, pkgRig, refs, sha } from "./_pkgrig.ts";
 
@@ -113,6 +113,10 @@ test("a run that stopped halfway is listed with its undo line, without any row; 
   assert.deepEqual(list(), [], "the running script holds the lock");
   fs.writeFileSync(updateLock(rig.agentDir), `4243-${at.getTime()}`);
   assert.equal(list().length, 2, "the holder is gone");
+});
+
+test("on Windows the undo line has forward slashes in double quotes, for Git Bash", () => {
+  assert.equal(undoLine("C:\\Users\\a b\\run", "tool-0a1b2c", "win32"), 'sh "C:/Users/a b/run/update-tool-0a1b2c.sh" undo');
 });
 
 test("package names become file names that stay distinct", () => {

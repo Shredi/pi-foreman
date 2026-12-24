@@ -7,7 +7,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { PROVIDER_A, PiRpc, Rig, bundledCheck, normaliseWake, piCli, piCliCandidates, pyText, shape, toolResults } from "./driver.ts";
+import { PROVIDER_A, PiRpc, Rig, bundledCheck, normaliseWake, piCli, piCliCandidates, pyText, shape, toolResults, waitUntil } from "./driver.ts";
 
 function unavailable(): string | null {
   piCli(); // throws: no Pi CLI fails the run loudly instead of skipping every scenario
@@ -124,13 +124,16 @@ cp.spawn = (cmd, args, ...rest) => {
 };
 syncBuiltinESMExports();
 `);
-    const started = async (env: Record<string, string>) => {
+    const checkStarted = () => fs.existsSync(log);
+    const run = async (env: Record<string, string>, settled?: () => Promise<unknown>) => {
       const p = await own.start(PROVIDER_A, { env: { NODE_OPTIONS: `--import ${pathToFileURL(hook)}`, ...env } });
-      await p.prompt("go [[replay:ts]]"); // the session start is long over when the turn has settled
+      await p.prompt("go [[replay:ts]]");
+      await settled?.();
       await p.close();
-      return fs.existsSync(log);
     };
-    assert.equal(await started({}), false, "the default rig environment");
-    assert.equal(await started({ PI_OFFLINE: "0" }), true, "a case that asks for it");
+    await run({});
+    assert.equal(checkStarted(), false, "the default rig environment");
+    // the session does not wait for the start of the check, so a settled turn does not prove it: wait for the record before the close
+    await run({ PI_OFFLINE: "0" }, () => waitUntil(checkStarted, { timeout: 30, describe: () => "no check started with PI_OFFLINE 0" }));
   });
 });

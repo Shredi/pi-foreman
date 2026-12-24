@@ -22,7 +22,7 @@ function starter(t: TestContext) {
     await updatesAtStart({
       reason: "startup", session: { isChild: false, agentDir: rig.agentDir, config: cfg(["pkg-a", "pkg-b"]) }, entries: [], env: {},
       notify: (text, level) => void lines.push([level, text]), spawn: (cmd, args, cwd) => void spawned.push({ cmd, args, cwd }),
-      piRoot: async () => "/opt/pi", reader: { now: rig.now, headOf: rig.headOf, platform: "linux" }, ...more,
+      piRoot: async () => "/opt/pi", reader: { now: rig.now, headOf: rig.headOf }, ...more,
     });
   };
   return { rig, lines, spawned, start };
