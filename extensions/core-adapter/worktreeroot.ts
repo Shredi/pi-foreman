@@ -4,7 +4,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { execFileSync } from "node:child_process";
+import { type GitAnswer, superproject, worktrees } from "./gitask.ts";
 import { fileURLToPath } from "node:url";
 import { piAgentDir } from "./env.ts";
 import { realDeep } from "./triage.ts";
@@ -134,9 +134,10 @@ export function gitDirsAbove(start: string): { top: string; gitDir: string; comm
   return null;
 }
 
-function git(cwd: string, args: string[]): string | null {
+function gitOut(cwd: string, ask: (cwd: string, timeout: number) => GitAnswer): string | null {
   try {
-    return execFileSync("git", args, { cwd, encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"], windowsHide: true }).trim();
+    const r = ask(cwd, 5000);
+    return r.ok ? r.out.trim() : null;
   } catch {
     return null;
   }
@@ -152,7 +153,7 @@ export function mainCheckoutOf(p: string): string | null {
   const cw = configValue(path.join(dirs.common, "config"), "core", "worktree");
   if (cw) return realOrNull(path.resolve(dirs.common, cw)) ?? path.resolve(dirs.common, cw);
   if (path.basename(dirs.common) === ".git") return path.dirname(dirs.common);
-  const first = /^worktree (.+)$/m.exec(git(dirs.top, ["worktree", "list", "--porcelain"]) ?? "")?.[1];
+  const first = /^worktree (.+)$/m.exec(gitOut(dirs.top, worktrees) ?? "")?.[1];
   return first ? (realOrNull(first) ?? first) : null;
 }
 
@@ -194,7 +195,7 @@ function protectedRoots(mainCheckout: string, o: ResolveOptions, platform: strin
 
 /** Superproject working tree of a submodule checkout, null for a plain repo. */
 function superprojectOf(mainCheckout: string): string | null {
-  const out = git(mainCheckout, ["rev-parse", "--show-superproject-working-tree"]);
+  const out = gitOut(mainCheckout, superproject);
   return out ? out.split(/\r?\n/)[0] : null;
 }
 

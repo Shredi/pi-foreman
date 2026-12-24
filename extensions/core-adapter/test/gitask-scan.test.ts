@@ -13,35 +13,26 @@ const MODULE = `${ADAPTER}/gitask.ts`;
 const SEAM = "setGitAnswerForTest";
 
 type Exception = { file: string; fn: string; count: number; reason: string };
-const NEXT = "moves in the next PR";
 const RUNNER = "standalone JavaScript test runner";
 const ALLOW: Exception[] = [
   { file: `${ADAPTER}/commentonly.ts`, fn: "git", count: 1, reason: "dependent steps with a temporary index" },
   { file: `${ADAPTER}/diffscan.ts`, fn: "git", count: 1, reason: "diffs and file contents with a large buffer" },
   { file: `${ADAPTER}/foreman-update-check.ts`, fn: "harnessId", count: 1, reason: "injected spawn for parity with the Python twin" },
-  { file: `${ADAPTER}/gate.ts`, fn: "gitOut", count: 1, reason: NEXT },
-  { file: `${ADAPTER}/gate.ts`, fn: "pushConfigured", count: 1, reason: NEXT },
   { file: `${ADAPTER}/harnessid.mjs`, fn: "harnessId", count: 1, reason: "plain JavaScript imported by setup.mjs" },
   { file: `${ADAPTER}/judgetrust.ts`, fn: "gitRun", count: 1, reason: "trust check with its own environment" },
   { file: `${ADAPTER}/orient.ts`, fn: "git", count: 1, reason: "file listing with a large buffer" },
-  { file: `${ADAPTER}/ownertext.ts`, fn: "projectNameOf", count: 1, reason: NEXT },
-  { file: `${ADAPTER}/ownworktree.ts`, fn: "worktreeTop", count: 1, reason: NEXT },
   { file: `${ADAPTER}/parityreport.ts`, fn: "packageHead", count: 1, reason: "temporary parity recorder" },
-  { file: `${ADAPTER}/permconfig.ts`, fn: "realGit", count: 1, reason: NEXT },
   { file: `${ADAPTER}/pkgcheck.ts`, fn: "clone", count: 1, reason: "injected spawner, quiet environment and neutral folder" },
   { file: `${ADAPTER}/pkgcheck.ts`, fn: "remote", count: 1, reason: "network question (ls-remote); injected spawner, quiet environment and neutral folder" },
   { file: `${ADAPTER}/pkghandover.ts`, fn: "handOver", count: 1, reason: "injected spawner, quiet environment and neutral folder" },
   { file: `${ADAPTER}/pkgupdates.ts`, fn: "gitHead", count: 1, reason: "injected spawner, quiet environment and neutral folder" },
   { file: `${ADAPTER}/planreview.ts`, fn: "planDiffLines", count: 1, reason: "diff of two temporary files, not a repository question" },
   { file: `${ADAPTER}/readonlystate.ts`, fn: "spawnGit", count: 1, reason: "cancellation, SIGKILL and a large buffer" },
-  { file: `${ADAPTER}/registry.ts`, fn: "symlinkedNodeModules", count: 1, reason: NEXT },
-  { file: `${ADAPTER}/registry.ts`, fn: "linkedNodeModules", count: 1, reason: NEXT },
   { file: `${ADAPTER}/returntobase.ts`, fn: "realGit", count: 1, reason: "fetch, switch, merge and branch deletion" },
   { file: `${ADAPTER}/sessionfolder.ts`, fn: "git", count: 1, reason: "fetch, worktree add and merge; needs stderr" },
   { file: `${ADAPTER}/settled.ts`, fn: "run", count: 1, reason: "dependent ancestor and tree checks" },
   { file: `${ADAPTER}/shellwriteguard.ts`, fn: "runGit", count: 1, reason: "dependent steps of the write guard" },
   { file: `${ADAPTER}/testmiss.ts`, fn: "git", count: 1, reason: "one deadline over several steps" },
-  { file: `${ADAPTER}/worktreeroot.ts`, fn: "git", count: 1, reason: NEXT },
   { file: "scripts/foreman_test_map.mjs", fn: "git", count: 1, reason: "standalone JavaScript developer tool" },
   { file: "scripts/foreman_test_run.mjs", fn: "git", count: 2, reason: RUNNER },
   { file: "scripts/foreman_test_run.mjs", fn: "ask", count: 1, reason: RUNNER },

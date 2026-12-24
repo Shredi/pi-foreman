@@ -8,16 +8,15 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { askOwner, commandDisplay, DIALOG_OPTIONS, HEAD_LINES, TAIL_LINES } from "../gatedialog.ts";
 import type { OwnerAsk, OwnerDeps } from "../gatedialog.ts";
-import { PermStore } from "../permconfig.ts";
+import { PermStore, type PermEnv } from "../permconfig.ts";
 
 function world(t: { after(f: () => void): void }, trusted = true) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pf-owner-dialog-")));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const git = (args: string[]) => {
-    if (args[0] === "worktree") return { status: 0, stdout: `worktree ${root}\n` };
-    if (args[0] === "ls-files") return { status: 1, stdout: "" };
-    if (args[0] === "check-ignore") return { status: trusted ? 0 : 1, stdout: "" };
-    return { status: 1, stdout: "" };
+  const git: NonNullable<PermEnv["git"]> = {
+    worktrees: () => ({ ok: true, out: `worktree ${root}\n` }),
+    tracked: () => ({ ok: false, status: 1 }),
+    ignored: () => trusted ? { ok: true, out: "" } : { ok: false, status: 1 },
   };
   const store = new PermStore({ agentDir: path.join(root, "agent"), cwd: root, home: root, git });
   const state = path.join(root, "state");

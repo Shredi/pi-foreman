@@ -94,7 +94,8 @@ import { activeLimitLaunchNotice, activeLimitOf, applyActiveLimit, applyLaunchMo
 import { hubWorkflowDriftLines } from "./hubdrift.ts";
 import { userPromptOf } from "./review.ts";
 import { judgeOutageDir, judgeOutageKey, judgeOutageMarker, judgeOutageText, outageCategory, scanJudgeOutages, writeJudgeOutage, type JudgeOutage } from "./judgeoutage.ts";
-import { git, resolveDiffBase, ReviewFacts, setFactMergeBase, wholeChangeFileCount } from "./diffscan.ts";
+import { git, MAX_DIFF, resolveDiffBase, ReviewFacts, setFactMergeBase, wholeChangeFileCount } from "./diffscan.ts";
+import { topLevel } from "./gitask.ts";
 import { applyFactCriticalRungs, applyResearchFloor, entryTraces, floorMarker, markedEntries, researchTraces } from "./research.ts";
 import { descendsFrom, routeFail, type HsRun, dueReasons, dueReminder, required as hsRequiredOf, findingsBlock, finishNeeds, HighStakes, HS_RISKS, launchRefusal, hsResumeRefusal, incompleteBlock, outputPathOf, mergeBaseOf, reviewBaseOf, repoKeyOf, holdFacts, prRefusal, readyOverride, stakesTrace, taskLine, unrevisedRefusal } from "./highstakes.ts";
 import { occasionThinking, reviewerModels } from "./reviewerpick.ts";
@@ -6586,9 +6587,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         // Read repository review guidance only from the upstream merge base, never from the change under review.
         for (const [e, occasion] of occasions) {
           if (occasion === "plan-review" || !REVIEW_ROLES.includes(e.agent as string) || typeof e.task !== "string") continue;
-          const top = (await git(hsDirOf(ctx, input, e), ["rev-parse", "--show-toplevel"]))?.replace(process.platform === "win32" ? /\r?\n$/ : /\n$/, "");
-          if (!top) continue;
-          const sha = (await git(top, ["merge-base", "HEAD", "refs/remotes/origin/HEAD"]))?.trim();
+          const top = (await topLevel(hsDirOf(ctx, input, e), 8000, MAX_DIFF).then((r) => r.ok ? r.out : undefined))?.replace(process.platform === "win32" ? /\r?\n$/ : /\n$/, "");
+          const sha = top && (await git(top, ["merge-base", "HEAD", "refs/remotes/origin/HEAD"]))?.trim();
           if (!sha) continue;
           const entry = await git(top, ["ls-tree", sha, "--", "REVIEW.md"]);
           if (!entry || !/^100(?:644|755) blob /.test(entry)) continue;
