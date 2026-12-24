@@ -17,7 +17,7 @@ import { get, loadMergedConfig, pythonPathHint, readProjectDeferred } from "./co
 import type { Json, MergedConfig } from "./config.ts";
 import { loadRegister, registrationPathLabel, requiredChildExtensions } from "./childext.ts";
 import { addonHeadLines, addonTailLines, bridgeLines, childExtensionFileLines, compactionLines, configLines, doctorVersionLine, installLines, permissionLines, pressureLines, prFeedOnConfig, profileLines, subagentsLines, trackerLine, unusedKeyLines } from "./doctorlines.ts";
-import { childHandoffDirs, isSelfHost, openedHandoffDirs, literalOwnedDirs, npmRootOnce, ownedRoots, ownHandoffDirs, underOwned } from "./owned.ts";
+import { childHandoffDirs, isSelfHost, ledgerClosedRoots, openedHandoffDirs, literalOwnedDirs, npmRootOnce, ownedRoots, ownHandoffDirs, underOwned } from "./owned.ts";
 import { recheckExempt } from "./recheckexempt.ts";
 import type { OwnedRoots } from "./owned.ts";
 import { launchNeedsNestedRefusal, mainCheckoutOf, sessionRootInputs, sessionScratchRoot, treeCeilingOf, treeRootOf } from "./worktreeroot.ts";
@@ -4016,13 +4016,13 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
 
   const knownRun = (s: Session) => (runId: string): boolean => s.launchedRoles.has(runId) || s.runs.has(runId);
 
-  /** Item 4: a path the session's own work may change, inside its workspace root and outside the owned roots (handoff dirs, agent state). */
+  /** Item 4: a path the session's own work may change, inside its workspace root and outside the owned roots (handoff dirs, agent state; owned.ts ledgerClosedRoots). */
   const ownWorkPath = (s: Session, file: string): boolean => {
     const realOf = (p: string): string => longForm(platform, p, nativeResolver);
     const ws = workspaceOf(s.cwd).root;
     const targets = [file, path.join(realOf(path.dirname(file)), path.basename(file))];
     if (![ws, realOf(ws)].some((r) => targets.some((t) => underOwned(r, t, platform)))) return false;
-    return ![...s.owned.readWrite, ...s.owned.readOnly].some((o) => [o, realOf(o)].some((r) => targets.some((t) => underOwned(r, t, platform))));
+    return !ledgerClosedRoots(s.owned, { agentDir: s.agentDir, workspaceRoot: ws, file, real: nativeResolver, platform }).some((o) => [o, realOf(o)].some((r) => targets.some((t) => underOwned(r, t, platform))));
   };
 
   /** Read budget (budget.ts): foreman only; undefined = let the call go on. */
