@@ -49,7 +49,7 @@ class TestRigCache(ReplayCase):
             self.assertTrue(rig.start().session_id())
         finally:
             rig.close()
-        self.assertFalse(rig.root.exists())
+        self.assertFalse(rig.root.exists(), rig.close_diagnostics)
         self.assertEqual(jiti_files(), first)
 
     def test_close_reaps_the_detached_stop_owner_cache_writer(self):
@@ -148,6 +148,61 @@ class TestNodeRequireOption(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.strip(), "true")
+
+
+class TestCloseDiagnostics(unittest.TestCase):
+    def test_waits_for_synchronous_child_of_terminated_pi(self):
+        gate = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ))
+        os.environ.pop("FOREMAN_REPLAY_KEEP", None)
+        os.environ.pop("FOREMAN_REPLAY_CACHE", None)
+        rig = Rig("py-sync-child", {})
+        self.addCleanup(rig.close)
+        fixture = Path(__file__).with_name("fixtures") / "sync-child.cjs"
+        pid_file = gate / "sync-child-pid"
+        release = gate / "sync-child-release"
+        is_alive = driver._pid_alive
+        probed = False
+
+        def probe(pid):
+            nonlocal probed
+            if pid == int(pid_file.read_text("utf-8")):
+                probed = True
+                release.touch()
+            return is_alive(pid)
+
+        try:
+            with patch.object(rig, "pi_args", return_value=["node", str(fixture), str(gate)]):
+                p = rig.start()
+            wait_until(pid_file.is_file, timeout=10, interval=0.02)
+            p.close(timeout=0.1)
+            self.assertNotEqual(p.proc.returncode, 0)
+            with patch.object(driver, "_pid_alive", probe):
+                rig.close()
+            self.assertTrue(probed, "Rig.close never waited for the synchronous child")
+            self.assertFalse(rig.root.exists(), rig.close_diagnostics)
+        finally:
+            release.touch()
+
+    def test_busy_root_assertion_keeps_close_evidence(self):
+        self.enterContext(patch.dict(os.environ))
+        os.environ.pop("FOREMAN_REPLAY_KEEP", None)
+        rig = Rig("py-close-evidence", {})
+        self.addCleanup(rig.close)
+        p = PiRpc([sys.executable, "-c", "import time; time.sleep(120)"], cwd=rig.project, env=rig.env())
+        rig.procs.append(p)
+        p.close(timeout=0.1)
+        (rig.root / "spawned-pids").write_text("%d\tfixture-python\n" % os.getpid(), "utf-8")
+        rig._process_wait_timeout = 0
+        with (patch.object(shutil, "rmtree", side_effect=PermissionError(13, "injected removal error")),
+              patch.object(time, "sleep"), contextlib.redirect_stderr(io.StringIO())):
+            rig.close()
+        with self.assertRaises(AssertionError) as err:
+            self.assertFalse(rig.root.exists(), rig.close_diagnostics)
+        self.assertIn("removal=EACCES", str(err.exception))
+        self.assertIn("alive at wait bound=%d (fixture-python)" % os.getpid(), str(err.exception))
+        self.assertRegex(str(err.exception), r"Pi .*terminated=terminate.*EOF=\d+ms.*terminate=\d+ms.*pipes=\d+ms")
+        self.assertRegex(str(err.exception), r"broker=\d+ms.*descendants=\d+ms.*remove=\d+ms")
 
 
 class TestRecordTimeout(unittest.TestCase):

@@ -5,7 +5,7 @@ import { once } from "node:events";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, test } from "node:test";
+import { after, afterEach, beforeEach, describe, test } from "node:test";
 import { PiRpc, Rig, bundledCheck, piCli, scenarioTmpBase, waitUntil } from "./driver.ts";
 
 piCli(); // A missing Pi CLI is always an error, as in test_replay_ts_driver.test.ts.
@@ -16,6 +16,12 @@ try {
   if (process.env.FOREMAN_REPLAY_REQUIRED === "1") throw err;
   reason = `replay prerequisites missing: ${(err as Error).message}`;
 }
+
+let cacheCloseFailure: string | undefined;
+after(() => {
+  // The replay runner keeps only the last 80 lines, which can cut the first subtest's assertion.
+  if (cacheCloseFailure) process.stderr.write(`${cacheCloseFailure}\n`);
+});
 
 describe("TypeScript rig caches", { skip: reason }, () => {
   const keys = ["FOREMAN_REPLAY_CACHE", "NODE_COMPILE_CACHE", "NODE_DISABLE_COMPILE_CACHE", "FOREMAN_REPLAY_KEEP"];
@@ -51,7 +57,9 @@ describe("TypeScript rig caches", { skip: reason }, () => {
       } finally {
         await rig.close();
       }
-      assert.equal(fs.existsSync(rig.root), false);
+      const remains = fs.existsSync(rig.root);
+      if (remains) cacheCloseFailure = rig.closeDiagnostics;
+      assert.equal(remains, false, rig.closeDiagnostics);
       return fs.readdirSync(jiti, { recursive: true, withFileTypes: true })
         .filter((e) => e.isFile()).map((e) => path.join(e.parentPath, e.name)).sort();
     }
@@ -104,6 +112,36 @@ describe("TypeScript rig caches", { skip: reason }, () => {
     }
     fs.rmSync(path.join(cache, "node"), { recursive: true });
     assert.equal(fs.existsSync(path.join(cache, "node")), false);
+  });
+
+  test("close waits for the synchronous child of a terminated Pi", async (t) => {
+    const rig = new Rig("ts-sync-child", {});
+    const fixture = path.join(import.meta.dirname, "fixtures", "sync-child.cjs");
+    const pidFile = path.join(cache, "sync-child-pid");
+    const release = path.join(cache, "sync-child-release");
+    t.mock.method(rig, "piArgs", () => [process.execPath, fixture, cache]);
+    const kill = process.kill;
+    let probed = false;
+    const probe = t.mock.method(process, "kill", (pid: number, sig?: NodeJS.Signals | number) => {
+      if (sig === 0 && fs.existsSync(pidFile) && fs.readFileSync(pidFile, "utf8") === String(pid)) {
+        probed = true;
+        fs.writeFileSync(release, "");
+      }
+      return kill(pid, sig);
+    });
+    try {
+      const rpc = await rig.start();
+      await waitUntil(() => fs.existsSync(pidFile), { timeout: 10, interval: 0.02 });
+      await rpc.close(0.1);
+      assert.equal(rpc.proc.signalCode, "SIGTERM");
+      await rig.close();
+      assert.ok(probed, "Rig.close never waited for the synchronous child");
+      assert.equal(fs.existsSync(rig.root), false, rig.closeDiagnostics);
+    } finally {
+      fs.writeFileSync(release, "");
+      probe.mock.restore();
+      await rig.close();
+    }
   });
 
   test("close reports a live PID at the bound without killing it", async (t) => {
@@ -234,6 +272,41 @@ for (const persistent of [false, true]) {
     }
   });
 }
+
+test("assertion on a busy root includes close diagnostics", async (t) => {
+  const keep = process.env.FOREMAN_REPLAY_KEEP;
+  delete process.env.FOREMAN_REPLAY_KEEP;
+  t.after(() => {
+    if (keep !== undefined) process.env.FOREMAN_REPLAY_KEEP = keep;
+  });
+  const rig = new Rig("ts-close-evidence", {});
+  const rpc = new PiRpc([process.execPath, "-e", "setInterval(() => {}, 120_000)"], rig.project, rig.env());
+  rig.procs.push(rpc);
+  const rm = fs.rmSync;
+  const removal = t.mock.method(fs, "rmSync", (dir: fs.PathLike, opts?: fs.RmOptions) => {
+    if (dir === rig.root) throw Object.assign(new Error("injected removal error"), { code: "EACCES" });
+    rm(dir, opts);
+  });
+  const warning = t.mock.method(process.stderr, "write", () => true);
+  syncBuiltinESMExports();
+  try {
+    await rpc.close(0.1);
+    fs.writeFileSync(path.join(rig.root, "spawned-pids"), `${process.pid}\tfixture-node\n`);
+    await rig.close(0);
+    assert.throws(() => assert.equal(fs.existsSync(rig.root), false, rig.closeDiagnostics), (err: Error) => {
+      assert.match(err.message, /removal=EACCES/);
+      assert.match(err.message, new RegExp(`alive at wait bound=${process.pid} \\(fixture-node\\)`));
+      assert.match(err.message, /Pi .*terminated=SIGTERM.*EOF=\d+ms.*SIGTERM=\d+ms.*pipes=\d+ms/);
+      assert.match(err.message, /broker=\d+ms.*descendants=\d+ms.*remove=\d+ms/);
+      return true;
+    });
+  } finally {
+    warning.mock.restore();
+    removal.mock.restore();
+    syncBuiltinESMExports();
+    await rig.close(0);
+  }
+});
 
 test("record timeout reports process age and whether Pi is running", async () => {
   const p = new PiRpc([process.execPath, "-e", "process.stdin.resume()"], process.cwd(), process.env as Record<string, string>);

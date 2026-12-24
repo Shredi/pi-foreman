@@ -19,6 +19,7 @@ Environment knobs:
 """
 from __future__ import annotations
 
+import errno
 import json
 import os
 import queue
@@ -42,6 +43,10 @@ ROLES = ["foreman", "planner", "explorer", "builder", "reviewer", "senior-review
 DIALOGS = ("select", "confirm", "input", "editor")
 
 _npm_root = None
+
+
+def _elapsed_ms(start):
+    return round((time.monotonic() - start) * 1000)
 
 
 def _run(cmd, timeout, **kw):
@@ -229,6 +234,7 @@ class Rig:
         self.agent = self.root / "agent"
         self._spawned_pids = self.root / "spawned-pids"
         self.procs = []
+        self.close_diagnostics = "Rig.close has not run"
         self._replay_cache = os.environ.get("FOREMAN_REPLAY_CACHE")
         try:
             self._setup(script, providers, config, settings, unmapped, project_config, l2_providers, intercom)
@@ -322,7 +328,8 @@ class Rig:
         return [_tool("node"), str(pi_cli())] + list(mode_args) + ["-e", str(FAKE_PROVIDER), "--model", "%s/foreman" % provider, "--approve"] + list(extra_args)
 
     def start(self, provider=PROVIDER_A, extra_args=(), env=None):
-        p = PiRpc(self.pi_args(provider, ["--mode", "rpc"], extra_args), cwd=self.project, env=self.env(env))
+        p = PiRpc(self.pi_args(provider, ["--mode", "rpc"], extra_args), cwd=self.project, env=self.env(env),
+                  spawned_pids=self._spawned_pids)
         self.procs.append(p)
         return p
 
@@ -376,8 +383,12 @@ class Rig:
                 return b""  # may not exist, e.g. if setup failed before starting Pi
 
         def live_pids(snapshot):
-            pids = {int(line) for line in snapshot.splitlines() if line.isdigit()}
-            return [pid for pid in sorted(pids) if pid > 0 and _pid_alive(pid)]
+            pids = {}
+            for line in snapshot.splitlines():
+                ident, _, command = line.partition(b"\t")
+                if ident.isdigit() and (pid := int(ident)) > 0 and not pids.get(pid):
+                    pids[pid] = command.decode("utf-8", "replace")
+            return {pid: pids[pid] for pid in sorted(pids) if _pid_alive(pid)}
 
         deadline = time.monotonic() + self._process_wait_timeout
         while True:
@@ -385,37 +396,66 @@ class Rig:
             alive = live_pids(snapshot)
             # Once the recorded parents are gone, any children they started are already on disk.
             if not alive and snapshot == read():
-                return
+                return alive
             left = deadline - time.monotonic()
             if left <= 0:
                 alive = live_pids(read())
                 if alive:
                     print("replay: processes still alive after close: " + ", ".join(map(str, alive)), file=sys.stderr)
-                return
+                return alive
             time.sleep(min(0.05, left))
 
-    def close(self):
-        for p in self.procs:
-            p.close()
-        stop_intercom_broker(self.agent)
-        self._wait_for_spawned_processes()
+    def _remove_root(self):
         if os.environ.get("FOREMAN_REPLAY_KEEP") == "1":
             sys.stderr.write("replay: kept %s\n" % self.root)
-            return
+            return "kept"
         tmp_roots = {Path(tempfile.gettempdir()).resolve(), Path("/tmp").resolve(), Path(scenario_tmp_base()).resolve()}
-        if self.root.parent in tmp_roots and self.root.name.startswith("pf-replay-"):
-            for _ in range(5):
-                try:
-                    shutil.rmtree(str(self.root))
-                    return
-                except OSError:
-                    time.sleep(0.5)  # Windows: a detached child may still hold a handle
+        if self.root.parent not in tmp_roots or not self.root.name.startswith("pf-replay-"):
+            return "skipped (not a rig temp root)"
+        if not self.root.exists():
+            return "ok"
+        for _ in range(5):
+            try:
+                shutil.rmtree(str(self.root))
+                return "ok"
+            except OSError as exc:
+                code = errno.errorcode.get(exc.errno, "UNKNOWN")
+                if getattr(exc, "winerror", None) is not None:
+                    code += f" (WinError {exc.winerror})"
+                if exc.filename:
+                    code += f" at {os.path.relpath(exc.filename, self.root)!r}"
+                time.sleep(0.5)  # Windows: a detached child may still hold a handle
+        return code
+
+    def close(self):
+        start = time.monotonic()
+        for p in self.procs:
+            p.close()
+        rpc_ms = _elapsed_ms(start)
+        start = time.monotonic()
+        stop_intercom_broker(self.agent)
+        broker_ms = _elapsed_ms(start)
+        start = time.monotonic()
+        alive = self._wait_for_spawned_processes()
+        wait_ms = _elapsed_ms(start)
+        start = time.monotonic()
+        removal = self._remove_root()
+        left = ", ".join(f"{pid} ({cmd})" if cmd else str(pid) for pid, cmd in alive.items()) or "none"
+        pi = "; ".join(p.close_diagnostics for p in self.procs) or "no Pi"
+        self.close_diagnostics = (f"Rig.close: removal={removal}; alive at wait bound={left}; rpc={rpc_ms}ms "
+                                  f"broker={broker_ms}ms descendants={wait_ms}ms remove={_elapsed_ms(start)}ms; {pi}")
+        if removal not in ("ok", "kept"):
+            print(self.close_diagnostics, file=sys.stderr)
 
 
 class PiRpc:
     """`pi --mode rpc` with stdin kept open. JSONL split on LF only (see Pi docs/rpc.md)."""
 
-    def __init__(self, args, cwd, env):
+    def __init__(self, args, cwd, env, spawned_pids=None):
+        self._spawned_pids = spawned_pids
+        self._close_phases = []
+        self._termination = "no"
+        self._pipes_ms = 0
         kw = {}
         if os.name == "nt":
             kw["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
@@ -622,19 +662,44 @@ class PiRpc:
             out.append(rec)
             self._answer(rec, answers)
 
+    @property
+    def close_diagnostics(self):
+        phases = " ".join(self._close_phases)
+        return (f"Pi {self.proc.pid} terminated={self._termination} exit={self.proc.returncode} "
+                f"{phases} pipes={self._pipes_ms}ms")
+
+    def _signal_and_wait(self, action):
+        if self._spawned_pids is not None:
+            # A native/synchronous child has no preload spawn record and can outlive a terminated Pi.
+            start = time.monotonic()
+            failure = ""
+            try:
+                _run([_tool("node"), str(HERE / "_record-descendants.ts"), str(self.proc.pid), str(self._spawned_pids)],
+                     5, check=True, creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                failure = f" (failed: {type(exc).__name__})"
+            self._close_phases.append(f"snapshot={_elapsed_ms(start)}ms{failure}")
+        start = time.monotonic()
+        action()
+        self._termination = action.__name__
+        exited = _wait_exit(self.proc, 15)
+        self._close_phases.append(f"{self._termination}={_elapsed_ms(start)}ms")
+        return exited
+
     def close(self, timeout=45.0):
         if self.proc.poll() is None:
+            start = time.monotonic()
             try:
                 self.proc.stdin.close()
             except OSError:
                 pass
             # Windows: Pi can exit slowly after EOF. Wait longer, then terminate, then kill; never raises.
-            if not _wait_exit(self.proc, timeout):
-                self.proc.terminate()
-                if not _wait_exit(self.proc, 15):
-                    self.proc.kill()
-                    _wait_exit(self.proc, 15)
+            exited = _wait_exit(self.proc, timeout)
+            self._close_phases.append(f"EOF={_elapsed_ms(start)}ms")
+            if not exited and not self._signal_and_wait(self.proc.terminate):
+                self._signal_and_wait(self.proc.kill)
         # Reader threads end at EOF; then release the pipes (ResourceWarning otherwise).
+        start = time.monotonic()
         for t in self._threads:
             t.join(5)
         for f in (self.proc.stdin, self.proc.stdout, self.proc.stderr):
@@ -642,6 +707,7 @@ class PiRpc:
                 f.close()
             except (OSError, ValueError):
                 pass
+        self._pipes_ms += _elapsed_ms(start)
 
 
 # ------------------------------------------------------------------ helpers

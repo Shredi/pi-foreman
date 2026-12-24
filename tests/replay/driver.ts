@@ -37,6 +37,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { removeTreeWithRetry } from "../../scripts/rm_retry.mjs";
+import { recordDescendants } from "./_record-descendants.ts";
 
 export const REPO = path.resolve(import.meta.dirname, "..", "..");
 export const HERE = import.meta.dirname;
@@ -58,6 +59,7 @@ export class EOFError extends Error {
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const nowSecs = () => Date.now() / 1000;
+const elapsedMs = (start: number) => Math.round(performance.now() - start);
 
 // ------------------------------------------------------------ Python-shaped text (diagnostics keep the Python wording)
 
@@ -315,8 +317,10 @@ function pythonCommand(): string {
 export class Rig {
   root: string;
   procs: PiRpc[] = [];
+  closeDiagnostics = "Rig.close has not run";
   agent: string;
   private readonly spawnedPids: string;
+  private aliveAtWaitBound: string[] = [];
   project = "";
   tmp = "";
   okHost = "";
@@ -336,7 +340,8 @@ export class Rig {
     } catch (err) {
       // The constructor cannot await close() and the caller's cleanup is not registered yet.
       const sleeper = new Int32Array(new SharedArrayBuffer(4));
-      for (const ms of this.stopAndWaitForProcesses()) Atomics.wait(sleeper, 0, 0, ms);
+      stopIntercomBroker(this.agent);
+      for (const ms of this.waitForProcesses()) Atomics.wait(sleeper, 0, 0, ms);
       this.cleanup();
       throw err;
     }
@@ -447,7 +452,7 @@ export class Rig {
   }
 
   async start(provider: string = PROVIDER_A, opts: { extraArgs?: string[]; env?: Record<string, string> } = {}): Promise<PiRpc> {
-    const p = new PiRpc(this.piArgs(provider, ["--mode", "rpc"], opts.extraArgs ?? []), this.project, this.env(opts.env));
+    const p = new PiRpc(this.piArgs(provider, ["--mode", "rpc"], opts.extraArgs ?? []), this.project, this.env(opts.env), this.spawnedPids);
     this.procs.push(p);
     return p;
   }
@@ -528,7 +533,7 @@ export class Rig {
   }
 
   /** Removes the root when it sits directly in a temp base and carries the pf-replay- prefix; never throws. */
-  private removeRoot(): void {
+  private removeRoot(): string {
     const real = (p: string) => {
       try {
         return fs.realpathSync(p);
@@ -537,18 +542,21 @@ export class Rig {
       }
     };
     const tmpRoots = new Set([real(os.tmpdir()), real("/tmp"), real(scenarioTmpBase())]);
-    if (tmpRoots.has(path.dirname(this.root)) && path.basename(this.root).startsWith("pf-replay-")) {
-      try {
-        removeTreeWithRetry(this.root);
-      } catch (e) {
-        process.stderr.write(`replay: could not remove rig root ${JSON.stringify(this.root)} (${(e as NodeJS.ErrnoException | undefined)?.code ?? "UNKNOWN"})\n`);
-      }
+    if (!tmpRoots.has(path.dirname(this.root)) || !path.basename(this.root).startsWith("pf-replay-")) return "skipped (not a rig temp root)";
+    try {
+      removeTreeWithRetry(this.root);
+      return "ok";
+    } catch (e) {
+      const err = e as (NodeJS.ErrnoException & { path?: string }) | undefined;
+      const code = err?.code ?? "UNKNOWN";
+      process.stderr.write(`replay: could not remove rig root ${JSON.stringify(this.root)} (${code})\n`);
+      return err?.path ? `${code} at ${JSON.stringify(path.relative(this.root, err.path) || ".")}` : code;
     }
   }
 
   /** Yield the poll delays so both close() and failed synchronous setup can drain before cleanup. */
-  private *stopAndWaitForProcesses(timeout = 15): Generator<number> {
-    stopIntercomBroker(this.agent);
+  private *waitForProcesses(timeout = 15): Generator<number> {
+    this.aliveAtWaitBound = [];
     const read = () => {
       try {
         return fs.readFileSync(this.spawnedPids, "utf8");
@@ -557,15 +565,20 @@ export class Rig {
       }
     };
     const livePids = (snapshot: string) => {
-      const pids = new Set(snapshot.split("\n").filter((line) => /^\d+$/.test(line)).map(Number));
-      return [...pids].filter((pid) => {
-        if (pid <= 0) return false;
+      const pids = new Map<number, string>();
+      for (const line of snapshot.split("\n")) {
+        const [id, command = ""] = line.split("\t", 2);
+        if (!id || !/^\d+$/.test(id)) continue;
+        const pid = Number(id);
+        if (pid > 0 && !pids.get(pid)) pids.set(pid, command);
+      }
+      return [...pids].filter(([pid]) => {
         try {
           return process.kill(pid, 0);
         } catch (e) {
           return (e as NodeJS.ErrnoException).code === "EPERM";
         }
-      }).sort((a, b) => a - b);
+      }).sort(([a], [b]) => a - b);
     };
     const deadline = performance.now() + Math.min(timeout, 15) * 1000;
     for (;;) {
@@ -575,7 +588,8 @@ export class Rig {
       const left = deadline - performance.now();
       if (!(left > 0)) {
         const alive = livePids(read());
-        if (alive.length) process.stderr.write(`replay: processes still alive after close: ${alive.join(", ")}\n`);
+        if (alive.length) process.stderr.write(`replay: processes still alive after close: ${alive.map(([pid]) => pid).join(", ")}\n`);
+        this.aliveAtWaitBound = alive.map(([pid, command]) => command ? `${pid} (${command})` : String(pid));
         return;
       }
       yield Math.min(50, left);
@@ -583,18 +597,29 @@ export class Rig {
   }
 
   async close(processWaitTimeout?: number): Promise<void> {
+    let start = performance.now();
     for (const p of this.procs) await p.close();
-    for (const ms of this.stopAndWaitForProcesses(processWaitTimeout)) await sleep(ms);
-    this.cleanup();
+    const rpcMs = elapsedMs(start);
+    start = performance.now();
+    stopIntercomBroker(this.agent);
+    const brokerMs = elapsedMs(start);
+    start = performance.now();
+    for (const ms of this.waitForProcesses(processWaitTimeout)) await sleep(ms);
+    const waitMs = elapsedMs(start);
+    start = performance.now();
+    const removal = this.cleanup();
+    this.closeDiagnostics = `Rig.close: removal=${removal}; alive at wait bound=${this.aliveAtWaitBound.join(", ") || "none"}; `
+      + `rpc=${rpcMs}ms broker=${brokerMs}ms descendants=${waitMs}ms remove=${elapsedMs(start)}ms; `
+      + (this.procs.map((p) => p.closeDiagnostics).join("; ") || "no Pi");
   }
 
   /** Keep the root (FOREMAN_REPLAY_KEEP=1) or remove it after the processes have drained. */
-  private cleanup(): void {
+  private cleanup(): string {
     if (process.env.FOREMAN_REPLAY_KEEP === "1") {
       process.stderr.write(`replay: kept ${this.root}\n`);
-      return;
+      return "kept";
     }
-    this.removeRoot();
+    return this.removeRoot();
   }
 }
 
@@ -641,8 +666,13 @@ export class PiRpc {
   private outEnded: Promise<void>;
   private errEnded: Promise<void>;
   private readonly started = performance.now();
+  private readonly closePhases: string[] = [];
+  private termination: string = "no";
+  private pipesMs = 0;
+  private readonly spawnedPids?: string;
 
-  constructor(args: string[], cwd: string, env: Record<string, string>) {
+  constructor(args: string[], cwd: string, env: Record<string, string>, spawnedPids?: string) {
+    this.spawnedPids = spawnedPids;
     // no `detached`: on Windows it opens a console window; windowsHide keeps the child quiet
     this.proc = spawn(args[0] as string, args.slice(1), { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
     const proc = this.proc;
@@ -908,26 +938,50 @@ export class PiRpc {
     return result;
   }
 
+  get closeDiagnostics(): string {
+    const status = this.proc.exitCode ?? this.proc.signalCode ?? "no exit observed";
+    return `Pi ${this.proc.pid ?? "not started"} terminated=${this.termination} exit=${status} ${this.closePhases.join(" ")} pipes=${this.pipesMs}ms`;
+  }
+
+  private async signalAndWait(signal: "SIGTERM" | "SIGKILL"): Promise<boolean> {
+    const pid = this.proc.pid;
+    if (pid !== undefined && this.spawnedPids) {
+      // A native/synchronous child has no preload spawn record and can outlive a terminated Pi.
+      const start = performance.now();
+      let failure = "";
+      try {
+        recordDescendants(pid, this.spawnedPids);
+      } catch (e) {
+        failure = ` (failed: ${(e as NodeJS.ErrnoException).code ?? "process listing"})`;
+      }
+      this.closePhases.push(`snapshot=${elapsedMs(start)}ms${failure}`);
+    }
+    const start = performance.now();
+    if (this.proc.kill(signal)) this.termination = signal;
+    const exited = await this.waitExit(15);
+    this.closePhases.push(`${signal}=${elapsedMs(start)}ms`);
+    return exited;
+  }
+
   /** Closes stdin, waits, then terminates, then kills; never throws. */
   async close(timeout = 45.0): Promise<void> {
     if (this.proc.exitCode === null && this.proc.signalCode === null) {
+      const start = performance.now();
       try {
         this.proc.stdin?.end();
       } catch {
         // already closed
       }
       // Windows: Pi can exit slowly after EOF. Wait longer, then terminate, then kill.
-      if (!(await this.waitExit(timeout))) {
-        this.proc.kill("SIGTERM");
-        if (!(await this.waitExit(15))) {
-          this.proc.kill("SIGKILL");
-          await this.waitExit(15);
-        }
-      }
+      const exited = await this.waitExit(timeout);
+      this.closePhases.push(`EOF=${elapsedMs(start)}ms`);
+      if (!exited && !(await this.signalAndWait("SIGTERM"))) await this.signalAndWait("SIGKILL");
     }
     // The streams end at EOF; then release the pipes.
+    const start = performance.now();
     await Promise.race([Promise.all([this.outEnded, this.errEnded]), sleep(5000)]);
     for (const s of [this.proc.stdin, this.proc.stdout, this.proc.stderr]) s?.destroy();
+    this.pipesMs += elapsedMs(start);
   }
 }
 
