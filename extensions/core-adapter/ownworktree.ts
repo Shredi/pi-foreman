@@ -2,7 +2,7 @@
 // manifest, roundsurface.ts roundWorktrees). A plain push of the branch checked out in one of them is routine; any other linked worktree is not own.
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { execFileSync } from "node:child_process";
+import { topLevelSync } from "./gitask.ts";
 import type { GitFacts } from "./defaults.ts";
 import { linkedWorktrees } from "./gate.ts";
 import { realDeep } from "./triage.ts";
@@ -26,7 +26,8 @@ export function pathWithin(root: string, dir: string, platform: string): boolean
 /** The top level of the git worktree holding `dir` (`git rev-parse --show-toplevel` run there); null when `dir` does not exist or lies in no worktree. */
 export function worktreeTop(dir: string): string | null {
   try {
-    return execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd: dir, encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"], windowsHide: true }).trim() || null;
+    const r = topLevelSync(dir, 3000);
+    return r.ok ? r.out.trim() || null : null;
   } catch {
     return null;
   }

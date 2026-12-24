@@ -4,7 +4,7 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { PermStore, type GitRun } from "../permconfig.ts";
+import { PermStore, type PermEnv } from "../permconfig.ts";
 import { mkTestTmp } from "./_tmpbase.ts";
 import { lineFloors, type FloorEnv } from "../floors.ts";
 import { parseShell } from "../shellast.ts";
@@ -98,9 +98,10 @@ test("trust check: the main checkout git reports (long spelling) is the canonica
   fs.mkdirSync(path.join(main, ".workflow"), { recursive: true });
   fs.mkdirSync(wt, { recursive: true });
   fs.writeFileSync(path.join(main, ".workflow", "permissions.json"), JSON.stringify({ allow: ["Bash(p *)"] }));
-  const git: GitRun = (args) => {
-    if (args[0] === "worktree") return { status: 0, stdout: `worktree ${fs.realpathSync.native(main)}\nHEAD abc\n\nworktree ${wt}\nHEAD abc\n` };
-    return { status: args[0] === "check-ignore" ? 0 : 1, stdout: "" };
+  const git: NonNullable<PermEnv["git"]> = {
+    worktrees: () => ({ ok: true, out: `worktree ${fs.realpathSync.native(main)}\nHEAD abc\n\nworktree ${wt}\nHEAD abc\n` }),
+    tracked: () => ({ ok: false, status: 1 }),
+    ignored: () => ({ ok: true, out: "" }),
   };
   const s = new PermStore({ agentDir: path.join(tmp, "agent"), cwd: wt, home: tmp, git });
   assert.equal(fs.realpathSync.native(s.main()), fs.realpathSync.native(main));

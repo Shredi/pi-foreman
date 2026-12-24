@@ -18,8 +18,8 @@ import { bridgeLoadOrder, PROJECT_BRIDGE_FIX, projectBridgeConfigRisks, readPiSe
 import { bridgeTrusted } from "./bridgetrust.ts";
 import { intercomDoctor } from "./intercomguard.ts";
 import { gateLogFile } from "./gatelog.ts";
-import { ALLOW_WARN_ENTRIES, realGit } from "./permconfig.ts";
-import type { GitRun, PermStore } from "./permconfig.ts";
+import { ALLOW_WARN_ENTRIES, type PermStore } from "./permconfig.ts";
+import { shortHead } from "./gitask.ts";
 import { hubWorkflowDriftLines } from "./hubdrift.ts";
 import { gateMigrationLines } from "./gatemigrate.ts";
 import { afterUpdateLines } from "../../scripts/foreman_release_steps.mjs";
@@ -34,12 +34,12 @@ import { profileDoctorLines } from "./profiledoctor.ts";
 import type { ChildExtension } from "./childext.ts";
 
 /** Package version, with the short commit for a checkout (a directory or linked-worktree `.git` file). */
-export function doctorVersionLine(pkgRoot: string, git: GitRun = realGit): string {
+export function doctorVersionLine(pkgRoot: string, git: typeof shortHead = shortHead): string {
   const version = `version ${readVersion(pkgRoot)}`;
   if (!fs.existsSync(path.join(pkgRoot, ".git"))) return version;
-  const r = git(["rev-parse", "--short", "HEAD"], pkgRoot);
-  const sha = r.stdout.trim();
-  return r.status === 0 && sha ? `${version} (git ${sha})` : version;
+  const r = git(pkgRoot, 3000);
+  const sha = r.ok ? r.out.trim() : "";
+  return sha ? `${version} (git ${sha})` : version;
 }
 
 export const okLine = (m: string): string => `OK   ${m}`;

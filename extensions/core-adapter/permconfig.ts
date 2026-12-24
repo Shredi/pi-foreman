@@ -12,7 +12,7 @@
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { spawnSync } from "node:child_process";
+import * as gitask from "./gitask.ts";
 import { holdsHome } from "./effects.ts";
 import { strRaw } from "./strof.ts";
 export const PROSE_MAX = 300;
@@ -103,21 +103,16 @@ export interface Resolved {
   noteTools: string[];
 }
 
-export interface GitRun {
-  (args: string[], cwd: string): { status: number; stdout: string };
-}
-
-export const realGit: GitRun = (args, cwd) => {
-  const r = spawnSync("git", args, { cwd, encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
-  return { status: r.status ?? 1, stdout: r.stdout ?? "" };
-};
+const GIT_TIMEOUT_MS = 3000;
+// Leave room for a large list before falling back to the session checkout's permission file.
+const WORKTREE_LIST_MAX_BUFFER = 12 * 1024 * 1024;
 
 export interface PermEnv {
   agentDir: string;
   /** The session's worktree (the tracked file lives below it; git runs here). */
   cwd: string;
   home: string;
-  git?: GitRun;
+  git?: Pick<typeof gitask, "worktrees" | "tracked" | "ignored">;
 }
 
 export const userFilePath = (agentDir: string): string => path.join(agentDir, "pi-foreman", "permissions.json");
@@ -319,7 +314,7 @@ const sigOf = (file: string): string => {
 
 export class PermStore {
   private readonly env: PermEnv;
-  private readonly git: GitRun;
+  private readonly git: NonNullable<PermEnv["git"]>;
   private slots: Partial<Record<FileKind, Slot>> = {};
   private cached: { sig: string; resolved: Resolved } | null = null;
   private pending: string[] = [];
@@ -330,7 +325,7 @@ export class PermStore {
 
   constructor(env: PermEnv) {
     this.env = env;
-    this.git = env.git ?? realGit;
+    this.git = env.git ?? gitask;
   }
 
   /** Monotonic: grows on every reload, protected write and re-resolve that saw a change. */
@@ -364,8 +359,8 @@ export class PermStore {
   /** The main checkout (first entry of `git worktree list`), or the worktree itself outside git. */
   main(): string {
     if (this.mainCheckout) return this.mainCheckout;
-    const r = this.git(["worktree", "list", "--porcelain"], this.env.cwd);
-    const first = r.status === 0 ? r.stdout.split(/\r?\n/).find((l) => l.startsWith("worktree ")) : undefined;
+    const r = this.git.worktrees(this.env.cwd, GIT_TIMEOUT_MS, WORKTREE_LIST_MAX_BUFFER);
+    const first = r.ok ? r.out.split(/\r?\n/).find((l) => l.startsWith("worktree ")) : undefined;
     this.mainCheckout = first ? first.slice("worktree ".length).trim() : this.env.cwd;
     return this.mainCheckout;
   }
@@ -396,8 +391,8 @@ export class PermStore {
     };
     if (link(dir) || link(file)) return { ok: false, why: `${link(dir) ? ".workflow" : "permissions.json"} is a symbolic link` };
     const rel = path.relative(main, file).split(path.sep).join("/");
-    if (this.git(["ls-files", "--error-unmatch", "--", rel], main).status === 0) return { ok: false, why: "the file is tracked by git" };
-    if (this.git(["check-ignore", "-q", "--", rel], main).status !== 0) return { ok: false, why: "the file is not ignored by git (add `.workflow/` to .git/info/exclude)" };
+    if (this.git.tracked(main, GIT_TIMEOUT_MS, rel).ok) return { ok: false, why: "the file is tracked by git" };
+    if (!this.git.ignored(main, GIT_TIMEOUT_MS, rel).ok) return { ok: false, why: "the file is not ignored by git (add `.workflow/` to .git/info/exclude)" };
     return { ok: true, why: "" };
   }
 

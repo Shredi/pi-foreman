@@ -8,7 +8,7 @@ import * as path from "node:path";
 import { baseFloorEnv, gateDecide } from "../gate.ts";
 import type { GateDeps } from "../gate.ts";
 import { PermStore } from "../permconfig.ts";
-import type { GitRun, PermEnv } from "../permconfig.ts";
+import type { PermEnv } from "../permconfig.ts";
 import { mkTestTmp } from "./_tmpbase.ts";
 
 const HOME = "/Users/someone";
@@ -99,9 +99,11 @@ function store(files: { user?: unknown; project?: unknown; tracked?: unknown }):
   if (files.user) fs.writeFileSync(path.join(agentDir, "pi-foreman", "permissions.json"), JSON.stringify(files.user));
   if (files.project) fs.writeFileSync(path.join(main, ".workflow", "permissions.json"), JSON.stringify(files.project));
   if (files.tracked) fs.writeFileSync(path.join(wt, ".pi", "permissions.json"), JSON.stringify(files.tracked));
-  const git: GitRun = (args) => {
-    if (args[0] === "worktree") return { status: 0, stdout: `worktree ${main}\nHEAD abc\n\nworktree ${wt}\nHEAD abc\n` };
-    return { status: args[0] === "check-ignore" ? 0 : 1, stdout: "" }; // untracked and ignored: a trusted project file
+  const git: NonNullable<PermEnv["git"]> = {
+    worktrees: () => ({ ok: true, out: `worktree ${main}\nHEAD abc\n\nworktree ${wt}\nHEAD abc\n` }),
+    // Untracked and ignored: a trusted project file.
+    tracked: () => ({ ok: false, status: 1 }),
+    ignored: () => ({ ok: true, out: "" }),
   };
   const env: PermEnv = { agentDir, cwd: wt, home: path.join(base, "home"), git };
   return new PermStore(env);

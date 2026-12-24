@@ -6,7 +6,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { ALLOW_WARN_ENTRIES, PROSE_MAX, PermStore, userFilePath } from "../permconfig.ts";
-import type { GitRun } from "../permconfig.ts";
+import type { PermEnv } from "../permconfig.ts";
 import { permissionLines } from "../doctorlines.ts";
 import { mkTestTmp } from "./_tmpbase.ts";
 
@@ -24,9 +24,10 @@ function store(o: { user?: unknown; project?: unknown; tracked?: unknown; ignore
   if (o.project !== undefined) fs.writeFileSync(path.join(main, ".workflow", "permissions.json"), JSON.stringify(o.project));
   if (o.tracked !== undefined) fs.writeFileSync(path.join(wt, ".pi", "permissions.json"), JSON.stringify(o.tracked));
   const ignored = o.ignored ?? true;
-  const git: GitRun = (args) => {
-    if (args[0] === "worktree") return { status: 0, stdout: `worktree ${main}\nHEAD abc\n\nworktree ${wt}\nHEAD abc\n` };
-    return { status: args[0] === "check-ignore" ? (ignored ? 0 : 1) : 1, stdout: "" };
+  const git: NonNullable<PermEnv["git"]> = {
+    worktrees: () => ({ ok: true, out: `worktree ${main}\nHEAD abc\n\nworktree ${wt}\nHEAD abc\n` }),
+    tracked: () => ({ ok: false, status: 1 }),
+    ignored: () => ignored ? { ok: true, out: "" } : { ok: false, status: 1 },
   };
   return { s: new PermStore({ agentDir, cwd: wt, home: path.join(base, "home"), git }), agentDir, wt, main };
 }

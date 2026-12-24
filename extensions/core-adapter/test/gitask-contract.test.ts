@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import * as ask from "../gitask.ts";
 import { checkoutKey, resolveCheckout } from "../dirtybase.ts";
+import { PermStore } from "../permconfig.ts";
 
 const MS = 5_000;
 const URL = "https://example.invalid/team/project.git";
@@ -43,7 +44,9 @@ before(() => {
   fs.mkdirSync(checkouts);
   fs.mkdirSync(repo);
   git(repo, "init", "-q", "--initial-branch=main", "--template=");
-  git(repo, "-c", "user.name=Git Contract", "-c", "user.email=test@example.invalid", "commit", "-qm", "initial", "--allow-empty");
+  fs.writeFileSync(path.join(repo, "tracked.txt"), "");
+  git(repo, "add", "--", "tracked.txt");
+  git(repo, "-c", "user.name=Git Contract", "-c", "user.email=test@example.invalid", "commit", "-qm", "initial");
   sha = git(repo, "rev-parse", "HEAD").trim();
   treeSha = git(repo, "rev-parse", "HEAD^{tree}").trim();
   git(repo, "remote", "add", "origin", URL);
@@ -154,6 +157,132 @@ test("all git questions against a primary checkout and linked worktree, outside 
   if (pinned !== undefined) assert.deepEqual(measured, pinned, `Git facts for ${process.platform}`);
 });
 
+test("sync git questions against both checkouts, outside git, and in a missing folder", () => {
+  git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+  git(repo, "config", "remote.origin.push", "refs/heads/main:refs/heads/main");
+  const tracked = "tracked.txt";
+  const ignored = "ignored.txt";
+  fs.mkdirSync(path.join(repo, ".git", "info"), { recursive: true });
+  fs.appendFileSync(path.join(repo, ".git", "info", "exclude"), `\n${ignored}\n`);
+  git(linked, "switch", "-q", "linked");
+  for (const [cwd, branchName] of [[repo, "main"], [linked, "linked"]]) {
+    assert.equal(real(stdout(ask.topLevelSync(cwd, MS)).trimEnd()), real(cwd));
+    const common = stdout(ask.commonDir(cwd, MS));
+    assert.equal(common, git(cwd, "rev-parse", "--git-common-dir"));
+    assert.ok(common.endsWith("\n"));
+    assert.equal(real(path.resolve(cwd, common.trimEnd())), real(path.join(repo, ".git")));
+    assert.deepEqual(ask.superproject(cwd, MS), { ok: true, out: "" });
+    assert.equal(stdout(ask.branchSync(cwd, MS)), `${branchName}\n`);
+    assert.equal(stdout(ask.remoteHead(cwd, MS)), "origin/main\n");
+    assert.equal(stdout(ask.head(cwd, MS)), `${sha}\n`);
+    assert.deepEqual(ask.mergeHead(cwd, MS), { ok: false, status: 1 });
+    const merge = path.resolve(cwd, git(cwd, "rev-parse", "--git-path", "MERGE_HEAD").trim());
+    fs.writeFileSync(merge, `${sha}\n`);
+    assert.equal(stdout(ask.mergeHead(cwd, MS)), `${sha}\n`);
+    fs.unlinkSync(merge);
+    const short = stdout(ask.shortHead(cwd, MS));
+    assert.equal(short, git(cwd, "rev-parse", "--short", "HEAD"));
+    assert.ok(short.trimEnd().length < sha.length, "short HEAD must be shorter than the full object ID");
+    assert.equal(stdout(ask.upstreamNameSync(cwd, MS)), "origin/main\n");
+    assert.equal(stdout(ask.remoteNames(cwd, MS)), "origin\n");
+    const listing = stdout(ask.worktrees(cwd, MS));
+    assert.ok(listing.endsWith("\n\n"));
+    assert.deepEqual([...listing.matchAll(/^worktree (.*)$/gm)].map((m) => real(m[1])), [real(repo), real(linked)]);
+    assert.deepEqual([...listing.matchAll(/^branch refs\/heads\/(.*)$/gm)].map((m) => m[1]), ["main", "linked"]);
+    assert.equal(stdout(ask.tracked(cwd, MS, tracked)), `${tracked}\n`);
+    assert.deepEqual(ask.tracked(cwd, MS, ignored), { ok: false, status: 1 });
+    assert.deepEqual(ask.ignored(cwd, MS, ignored), { ok: true, out: "" });
+    assert.deepEqual(ask.ignored(cwd, MS, tracked), { ok: false, status: 1 });
+    assert.equal(stdout(ask.pushConfig(cwd, MS)), "remote.origin.push refs/heads/main:refs/heads/main\n");
+  }
+  const questions = {
+    topLevel: (cwd: string) => ask.topLevelSync(cwd, MS),
+    commonDir: (cwd: string) => ask.commonDir(cwd, MS),
+    superproject: (cwd: string) => ask.superproject(cwd, MS),
+    branch: (cwd: string) => ask.branchSync(cwd, MS),
+    remoteHead: (cwd: string) => ask.remoteHead(cwd, MS),
+    head: (cwd: string) => ask.head(cwd, MS),
+    mergeHead: (cwd: string) => ask.mergeHead(cwd, MS),
+    shortHead: (cwd: string) => ask.shortHead(cwd, MS),
+    upstreamName: (cwd: string) => ask.upstreamNameSync(cwd, MS),
+    remoteNames: (cwd: string) => ask.remoteNames(cwd, MS),
+    worktrees: (cwd: string) => ask.worktrees(cwd, MS),
+    tracked: (cwd: string) => ask.tracked(cwd, MS, tracked),
+    ignored: (cwd: string) => ask.ignored(cwd, MS, ignored),
+    pushConfig: (cwd: string) => ask.pushConfig(cwd, MS),
+  };
+  // New facts are direct assertions rather than additions to the measured OS fixture.
+  for (const [question, get] of Object.entries(questions)) {
+    assert.deepEqual(get(outside), { ok: false, status: question === "pushConfig" ? 1 : 128 }, question);
+    assert.deepEqual(get(missing), { ok: false, status: null }, question);
+  }
+  git(linked, "switch", "-q", "--detach", sha);
+  assert.deepEqual(ask.branchSync(linked, MS), { ok: false, status: 1 });
+});
+
+test("superproject returns a nonempty path from a submodule", () => {
+  const parent = fs.mkdtempSync(path.join(root, "superproject-"));
+  git(parent, "init", "-q", "--template=");
+  git(parent, "-c", "protocol.file.allow=always", "submodule", "add", "-q", "--", repo, "module");
+  const cwd = path.join(parent, "module");
+  const top = stdout(ask.superproject(cwd, MS));
+  assert.equal(top, git(cwd, "rev-parse", "--show-superproject-working-tree"));
+  assert.equal(real(top.trimEnd()), real(parent));
+});
+
+test("ref questions verify refs and peel an annotated tag other than HEAD", async () => {
+  const cwd = fs.mkdtempSync(path.join(root, "verify-refs-"));
+  git(cwd, "init", "-q", "--template=");
+  const invalid = { ok: false, status: 1 };
+  assert.deepEqual(ask.head(cwd, MS), invalid);
+  assert.deepEqual(await ask.commit(cwd, MS, "missing-ref"), invalid);
+  assert.deepEqual(await ask.tree(cwd, MS, "missing-ref"), invalid);
+
+  const author = ["-c", "user.name=Git Contract", "-c", "user.email=test@example.invalid"];
+  git(cwd, ...author, "commit", "-qm", "empty", "--allow-empty");
+  const first = git(cwd, "rev-parse", "HEAD");
+  const firstTree = git(cwd, "rev-parse", "HEAD^{tree}");
+  git(cwd, ...author, "tag", "-am", "first release", "release");
+  fs.writeFileSync(path.join(cwd, "file.txt"), "contents");
+  git(cwd, "add", "--", "file.txt");
+  git(cwd, ...author, "commit", "-qm", "nonempty");
+  assert.equal(stdout(await ask.commit(cwd, MS, "release")), first);
+  assert.equal(stdout(await ask.tree(cwd, MS, first.trimEnd())), firstTree);
+  git(cwd, "update-ref", "refs/remotes/origin/HEAD", first.trimEnd());
+  assert.deepEqual(ask.remoteHead(cwd, MS), invalid);
+});
+
+test("an explicit branch selects its own upstream and merge ref", async () => {
+  git(repo, "update-ref", "refs/remotes/origin/other", sha);
+  git(repo, "branch", "--track", "other", "origin/other");
+  assert.equal(stdout(await ask.upstreamName(repo, MS, "other")), "origin/other\n");
+  assert.equal(stdout(await ask.branchMerge(repo, MS, "other")), "refs/heads/other\n");
+});
+
+test("tracked and ignored treat a leading dash as part of the path", () => {
+  const cwd = fs.mkdtempSync(path.join(root, "dash-paths-"));
+  git(cwd, "init", "-q", "--template=");
+  fs.writeFileSync(path.join(cwd, "-tracked.txt"), "");
+  git(cwd, "add", "--", "-tracked.txt");
+  fs.writeFileSync(path.join(cwd, ".gitignore"), "-ignored.txt\n");
+  assert.equal(stdout(ask.tracked(cwd, MS, "-tracked.txt")), "-tracked.txt\n");
+  assert.deepEqual(ask.ignored(cwd, MS, "-ignored.txt"), { ok: true, out: "" });
+});
+
+test("push config includes a branch push remote and excludes similarly named keys", () => {
+  const cwd = fs.mkdtempSync(path.join(root, "push-config-"));
+  git(cwd, "init", "-q", "--template=");
+  git(cwd, "config", "branch.main.pushRemote", "origin");
+  git(cwd, "config", "prefix.remote.origin.push", "not-a-remote");
+  git(cwd, "config", "remote.origin.pushurl", URL);
+  assert.equal(stdout(ask.pushConfig(cwd, MS)), "branch.main.pushremote origin\n");
+});
+
+test("immediate sync start errors in an argument and cwd throw", () => {
+  assert.throws(() => ask.tracked(repo, MS, "tracked.txt\0"), { code: "ERR_INVALID_ARG_VALUE" });
+  assert.throws(() => ask.topLevelSync(`${repo}\0`, MS), { code: "ERR_INVALID_ARG_VALUE" });
+});
+
 test("immediate start errors in a ref and cwd reject", async () => {
   await assert.rejects(ask.commit(repo, MS, "HEAD\0"), { code: "ERR_INVALID_ARG_VALUE" });
   await assert.rejects(ask.topLevel(`${repo}\0`, MS), { code: "ERR_INVALID_ARG_VALUE" });
@@ -166,6 +295,72 @@ test("a timeout from execFile has no git exit status", async () => {
   // sleeps, a fake git or remote I/O. The requested key is after the padding.
   fs.appendFileSync(path.join(cwd, ".git", "config"), `[padding]\n${"key = abcdefghijklmnop\n".repeat(200_000)}[branch "main"]\nmerge = refs/heads/main\n`);
   assert.deepEqual(await ask.branchMerge(cwd, 1, "main"), { ok: false, status: null });
+});
+
+test("a sync timeout has no git exit status", () => {
+  const cwd = fs.mkdtempSync(path.join(root, "sync-timeout-"));
+  git(cwd, "init", "-q", "--template=");
+  fs.appendFileSync(path.join(cwd, ".git", "config"), `[padding]\n${"key = abcdefghijklmnop\n".repeat(200_000)}[remote "origin"]\npush = main\n`);
+  assert.deepEqual(ask.pushConfig(cwd, 1), { ok: false, status: null });
+});
+
+test("a sync buffer error is a failure even if git exits zero", () => {
+  const cwd = fs.mkdtempSync(path.join(root, "sync-buffer-"));
+  git(cwd, "init", "-q", "--template=");
+  fs.appendFileSync(path.join(cwd, ".git", "config"), `[remote "origin"]\n${`push = ${"x".repeat(1024)}\n`.repeat(1100)}`);
+  const answer = ask.pushConfig(cwd, MS);
+  assert.equal(answer.ok, false);
+  assert.ok(!("out" in answer), "buffer errors must not expose partial stdout");
+});
+
+test("a worktree list over 1 MiB still checks project permissions in the primary checkout", () => {
+  const base = fs.mkdtempSync(path.join(root, "perm-buffer-"));
+  const main = path.join(base, "main");
+  const round = path.join(base, "linked");
+  fs.mkdirSync(main);
+  git(main, "init", "-q", "--initial-branch=main", "--template=");
+  git(main, "-c", "user.name=Git Contract", "-c", "user.email=test@example.invalid", "commit", "-qm", "initial", "--allow-empty");
+  git(main, "worktree", "add", "-qb", "linked", round);
+  // Porcelain lists stale worktree metadata as well as live checkouts.
+  // Long recorded paths put the output over 1 MiB without thousands of folders.
+  for (let i = 0; i < 8; i++) {
+    const id = `stale-${i}`;
+    const admin = path.join(main, ".git", "worktrees", id);
+    fs.mkdirSync(admin);
+    fs.writeFileSync(path.join(admin, "HEAD"), `ref: refs/heads/${id}\n`);
+    fs.writeFileSync(path.join(admin, "commondir"), "../..\n");
+    fs.writeFileSync(path.join(admin, "gitdir"), `${path.join(base, "x".repeat(160 * 1024), id, ".git")}\n`);
+  }
+  const listing = execFileSync("git", ["worktree", "list", "--porcelain"], { cwd: round, maxBuffer: 2 * 1024 * 1024, timeout: MS, windowsHide: true });
+  assert.ok(listing.length > 1024 * 1024, `fixture emitted only ${listing.length} bytes`);
+  for (const dir of [main, round]) {
+    fs.mkdirSync(path.join(dir, ".workflow"));
+    fs.writeFileSync(path.join(dir, ".workflow", "permissions.json"), JSON.stringify({ classifier: { allow: ["A benign fixture sentence"] } }));
+  }
+  fs.writeFileSync(path.join(round, ".gitignore"), ".workflow/\n");
+  const store = new PermStore({ cwd: round, home: base, agentDir: path.join(base, "agent") });
+  assert.equal(real(store.main()), real(main));
+  const perms = store.resolve();
+  assert.equal(perms.projectTrusted, false);
+  assert.deepEqual(perms.allow, []);
+});
+
+test("the sync seam answers before starting git, can fall through, and resets", () => {
+  const calls: unknown[][] = [];
+  const cwd = `${repo}\0`;
+  const rel = "tracked.txt\0";
+  ask.setGitAnswerForTest((...args) => {
+    calls.push(args);
+    return args[0] === "tracked" ? { ok: true, out: "replacement\n" } : null;
+  });
+  try {
+    assert.deepEqual(ask.tracked(cwd, MS, rel), { ok: true, out: "replacement\n" });
+    assert.deepEqual(ask.branchSync(repo, MS), { ok: true, out: "main\n" });
+    assert.deepEqual(calls, [["tracked", cwd, rel], ["branch", repo, undefined]]);
+  } finally {
+    ask.setGitAnswerForTest(null);
+  }
+  assert.equal(stdout(ask.branchSync(repo, MS)), "main\n");
 });
 
 test("resolveCheckout still answers when Git writes more than 1 MiB to stderr", async (t) => {
