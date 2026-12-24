@@ -22,18 +22,18 @@ export function setGitAnswerForTest(fn: GitReplacement | null): void {
   replacement = fn;
 }
 
-function ask(question: Question, cwd: string, timeout: number, arg?: string): Promise<GitAnswer> {
+function ask(question: Question, cwd: string, timeout: number, arg?: string, maxBuffer?: number): Promise<GitAnswer> {
   return new Promise((resolve) => {
     const answer = replacement?.(question, cwd, arg);
     if (answer != null) return resolve(answer);
     // An immediate throw (e.g. invalid argv) rejects; only callback errors map to answers.
-    execFile("git", argsFor[question](arg ?? ""), { cwd, timeout, encoding: "utf8", windowsHide: true }, (err, stdout) => {
+    execFile("git", argsFor[question](arg ?? ""), { cwd, timeout, encoding: "utf8", windowsHide: true, ...(maxBuffer === undefined ? {} : { maxBuffer }) }, (err, stdout) => {
       resolve(err ? { ok: false, status: typeof err.code === "number" ? err.code : null } : { ok: true, out: stdout });
     });
   });
 }
 
-export const topLevel = (cwd: string, timeout: number): Promise<GitAnswer> => ask("topLevel", cwd, timeout);
+export const topLevel = (cwd: string, timeout: number, maxBuffer?: number): Promise<GitAnswer> => ask("topLevel", cwd, timeout, undefined, maxBuffer);
 export const gitDirs = (cwd: string, timeout: number): Promise<GitAnswer> => ask("gitDirs", cwd, timeout);
 export const branch = (cwd: string, timeout: number): Promise<GitAnswer> => ask("branch", cwd, timeout);
 export const commit = (cwd: string, timeout: number, ref: string): Promise<GitAnswer> => ask("commit", cwd, timeout, ref);

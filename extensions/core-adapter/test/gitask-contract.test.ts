@@ -1,10 +1,11 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import * as ask from "../gitask.ts";
+import { checkoutKey, resolveCheckout } from "../dirtybase.ts";
 
 const MS = 5_000;
 const URL = "https://example.invalid/team/project.git";
@@ -131,6 +132,28 @@ test("a timeout from execFile has no git exit status", async () => {
   // sleeps, a fake git or remote I/O. The requested key is after the padding.
   fs.appendFileSync(path.join(cwd, ".git", "config"), `[padding]\n${"key = abcdefghijklmnop\n".repeat(200_000)}[branch "main"]\nmerge = refs/heads/main\n`);
   assert.deepEqual(await ask.branchMerge(cwd, 1, "main"), { ok: false, status: null });
+});
+
+test("resolveCheckout still answers when Git writes more than 1 MiB to stderr", async (t) => {
+  const cwd = fs.mkdtempSync(path.join(root, "trace-"));
+  git(cwd, "init", "-q", "--template=");
+  // Trace2 logs each matching config entry. One file write keeps the fixture cheap.
+  const remote = "r".repeat(512);
+  const config = Array.from({ length: 2048 }, (_, i) => `[branch "trace-${i}"]\nremote = ${remote}\n`).join("");
+  fs.appendFileSync(path.join(cwd, ".git", "config"), config);
+  for (const [key, value] of Object.entries({ GIT_TRACE2_EVENT: "1", GIT_TRACE2_CONFIG_PARAMS: "branch.*" })) {
+    const prior = process.env[key];
+    t.after(() => {
+      if (prior === undefined) delete process.env[key];
+      else process.env[key] = prior;
+    });
+    process.env[key] = value;
+  }
+  const trace = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd, maxBuffer: 8 * 1024 * 1024, timeout: MS, windowsHide: true });
+  assert.ifError(trace.error);
+  assert.equal(trace.status, 0);
+  assert.ok(trace.stderr.length > 1024 * 1024, `fixture emitted only ${trace.stderr.length} bytes on stderr`);
+  assert.deepEqual(await resolveCheckout(cwd), { top: real(cwd), key: checkoutKey(cwd) });
 });
 
 test("the seam answers before starting git, can fall through, and resets", async () => {

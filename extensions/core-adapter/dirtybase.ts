@@ -15,7 +15,7 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { git } from "./diffscan.ts";
+import { git, MAX_DIFF } from "./diffscan.ts";
 import { topLevel } from "./gitask.ts";
 
 export interface DirtyEntry {
@@ -97,7 +97,7 @@ export async function hashPath(top: string, rel: string): Promise<string> {
 
 /** The real toplevel and key of the checkout `dir` belongs to; null when git fails or `dir` is no work tree. */
 export async function resolveCheckout(dir: string, platform: string = process.platform): Promise<{ top: string; key: string } | null> {
-  const answer = await topLevel(dir, 8000);
+  const answer = await topLevel(dir, 8000, MAX_DIFF);
   const topRaw = answer.ok ? answer.out.trim() : "";
   if (!topRaw) return null;
   try {

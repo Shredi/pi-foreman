@@ -15,7 +15,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Step } from "./bound.ts";
-import { diffWithFacts, git, isTestPath } from "./diffscan.ts";
+import { diffWithFacts, git, isTestPath, MAX_DIFF } from "./diffscan.ts";
 import { topLevel } from "./gitask.ts";
 import { worktreeTree } from "./commentonly.ts";
 import { scratchParts } from "./editmode.ts";
@@ -87,7 +87,7 @@ export function skipper(scratchDir: string): (f: string) => boolean {
 }
 
 async function trimmedTopLevel(cwd: string): Promise<string | null> {
-  const answer = await topLevel(cwd, 8000);
+  const answer = await topLevel(cwd, 8000, MAX_DIFF);
   return answer.ok ? answer.out.trim() : null;
 }
 
