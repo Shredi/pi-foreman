@@ -165,7 +165,8 @@ test("a protected allow and a main judge that clears runs the call; the main jud
   const r = await rig(t, { mode: "model", main: CLEAR });
   assert.equal((await r.run(`rt exec --on ${HOST} -- rm -rf /srv/app`)).res, undefined);
   assert.equal(r.main.length, 1);
-  assert.equal(r.mainSystem[0], judgeSystemPrompt(true), "the prompt with the file-reading rule");
+  assert.match(r.main[0], /^session kind: child$/m);
+  assert.equal(r.mainSystem[0], judgeSystemPrompt(true, false, false, false), "the helper prompt with the file-reading rule and no own-CI exceptions");
 });
 
 test("a remote write that the protected check rates as a read asks the owner (remote_write)", { skip: posixOnly }, async (t) => {
