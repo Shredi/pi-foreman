@@ -77,15 +77,15 @@ function redactWith(cmd: string, fileText: boolean): string {
   const R = "[redacted]";
   // a run of few distinct characters ("xxxx…") is padding, not a key
   const keyish = (t: string): string => (new Set(t).size >= 6 ? R : t);
-  const secretValue = (m: string, pre: string, bare?: string): string => fileText && bare && bare === bare.toLowerCase() ? m : `${pre}${R}`;
+  const maskedAssignment = (m: string, pre: string, bare?: string): string => fileText && bare && bare === bare.toLowerCase() ? m : `${pre}${R}`;
   let out = cmd
     // file text keeps a value that starts a command substitution (`$(`, `${`, a backtick) visible whole: it is code, not a secret
     .replace(/(authorization\s*[:=]\s*)((?:(?:bearer|basic|token)\s*)?)([^\s'"]+)/gi, (m: string, pre: string, _scheme: string, val: string) => (fileText && /^(?:\$\(|\$\{|`)/.test(val) ? m : `${pre}${R}`))
     .replace(/\bbearer\s+[A-Za-z0-9._~+/=-]+/gi, `Bearer ${R}`)
-    .replace(fileText ? SECRET_ASSIGN_TEXT : SECRET_ASSIGN, secretValue)
+    .replace(fileText ? SECRET_ASSIGN_TEXT : SECRET_ASSIGN, maskedAssignment)
     .replace(/(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@'"]+@/gi, `${R}@`) // the scheme is only checked behind the userinfo: a start per letter of a long scheme run would be quadratic
     .replace(/((?:^|[\s;|&(])(?:-[A-Za-z]{0,8}[uU]\s{0,8}|--(?:proxy-)?user(?:\s{1,8}|=)))(?:("[^"\s:]{0,256}:)[^"]*|('[^'\s:]{0,256}:)[^']*|((?:"[^"\s:]{0,256}"|'[^'\s:]{0,256}'|[^\s:'"]{0,256}):)(?:"[^"]*"?|'[^']*'?|(?:\\.|[^\s'"\\])+))/g, (_m: string, p: string, a?: string, b?: string, c?: string) => p + (a ?? b ?? c ?? "") + R) // curl/wget `-u`/`-U`/`-vu user:pass` (quoted or not), `--user[=]`, `--proxy-user[=]`
-    .replace(fileText ? PASSWORD_FLAG_TEXT : PASSWORD_FLAG_COMMAND, secretValue); // wget --password, with a space or equals
+    .replace(fileText ? PASSWORD_FLAG_TEXT : PASSWORD_FLAG_COMMAND, maskedAssignment); // wget --password, with a space or equals
   // file text: the token shapes and the long-run rules are `maskKeys`' own (a long run is no key by its length); on an Authorization line the Digest `response=` and AWS4 `Signature=` values are the credential
   if (fileText) return out.replace(/(authorization\s*[:=][^\n]{0,300}?\b(?:response|signature)\s*=\s*)(?:"[^"]*"?|'[^']*'?|[^\s'",;]+)/gi, `$1${R}`);
   out = out
