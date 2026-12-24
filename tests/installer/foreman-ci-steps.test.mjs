@@ -164,11 +164,8 @@ function fixture(t) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pf-ci-steps-"));
   const checkout = { cwd };
   t.after(async () => {
-    try {
-      await checkout.beforeRemove?.();
-    } finally {
-      removeCheckout(cwd);
-    }
+    await checkout.beforeRemove?.();
+    removeCheckout(cwd);
   });
   for (const f of ["scripts/foreman_ci.mjs", "scripts/foreman_ci_bench.mjs", "scripts/foreman_test_run.mjs", "scripts/foreman_test_groups.mjs", "scripts/session_env.mjs", "scripts/test_tmp_root.mjs", "extensions/core-adapter/test/session-env.json"]) {
     fs.mkdirSync(path.dirname(path.join(cwd, f)), { recursive: true });
@@ -384,6 +381,21 @@ test("CI in a delayed child takes a new lock after its real outer holder exits",
   const f = fixture(t);
   const lock = path.join(f.env.FOREMAN_TEST_LOCK_DIR, "test-lock");
   const result = path.join(f.cwd, "result.json");
+  const pidFile = path.join(f.cwd, "late.pid");
+  f.beforeRemove = async () => {
+    // The launcher records the PID before returning, even if the late child never writes a result.
+    if (!fs.existsSync(pidFile)) return;
+    const pid = JSON.parse(fs.readFileSync(pidFile, "utf8"));
+    for (const end = Date.now() + 20_000; alive(pid); await sleep(100)) {
+      if (process.platform !== "win32") {
+        // A zombie still answers signal 0, but no longer holds the working directory.
+        const stat = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8", timeout: 1_000 });
+        assert.ifError(stat.error);
+        if (stat.stdout.trim().startsWith("Z")) return;
+      }
+      assert.ok(Date.now() < end, `the late child (PID ${pid}) did not exit within 20 seconds`);
+    }
+  };
   fs.writeFileSync(path.join(f.cwd, "late.mjs"), `
     import { spawn, spawnSync } from "node:child_process";
     import * as fs from "node:fs";
@@ -391,6 +403,7 @@ test("CI in a delayed child takes a new lock after its real outer holder exits",
     if (process.argv[2] === "start") {
       // detached: on Windows a non-detached child sits in libuv's kill-on-close job object and dies with this launcher.
       const child = spawn(process.execPath, ["late.mjs"], { detached: true, stdio: "ignore", windowsHide: true });
+      if (child.pid) fs.writeFileSync("late.pid", String(child.pid));
       child.unref();
     } else {
       const inherited = process.env.FOREMAN_TEST_OUTER_RUN;
