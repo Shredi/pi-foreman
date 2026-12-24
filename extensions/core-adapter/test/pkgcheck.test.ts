@@ -9,6 +9,12 @@ import { DAY, pkgRig, refs, sha, T0 } from "./_pkgrig.ts";
 
 const URL = "https://git.example.invalid/team/tool";
 
+/** Real calls of the check on macOS, Linux and Windows: the program started, its output and the row the check made of it. */
+const PROBE = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "fixtures", "pkg-os-probe.json"), "utf8")) as {
+  stdout: Record<"npm" | "git", string>;
+  records: { platform: string; node: string; kind: "npm" | "git"; call: string; started: string; exit: number; row: { pin: string; installed: string; latest: string; tag: string } }[];
+};
+
 test("an npm entry without a version asks for latest, a range or dist tag for what Pi would install, an exact one for all versions", async (t) => {
   const rig = pkgRig(t);
   rig.install("npm:plain", { name: "plain", version: "1.0.0" });
@@ -155,6 +161,33 @@ test("on Windows npm.cmd is looked up on PATH and starts through cmd.exe", { ski
   assert.equal(call!.options.windowsVerbatimArguments, true);
   assert.ok(call!.args[3]!.startsWith(`""${path.join(bin, "npm.CMD")}" view "plain@>=1 <3" version --json --prefix `), call!.args[3]);
 });
+
+for (const { platform, kind, call, started, exit, row } of PROBE.records) {
+  test(`the recorded ${kind} output of ${platform} gives the recorded row`, async (t) => {
+    const rig = pkgRig(t);
+    const feed = call.split(" ")[kind === "npm" ? 2 : 5]!;
+    const name = path.posix.basename(feed);
+    if (kind === "npm") rig.install(`npm:${name}@${row.installed}`, { name, version: row.installed });
+    else rig.install(`${feed}@v${row.installed}`, { name, version: row.installed }, { origin: feed });
+    rig.feeds.set(`${feed} refs/tags/v${row.installed} refs/heads/v${row.installed}`, refs({ [`refs/tags/v${row.installed}`]: sha("1") }));
+    const bin = path.join(rig.base, "bin"); // where the Windows search finds npm
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, "npm.CMD"), "");
+    const programs: string[] = [];
+    const { packages } = await rig.check([name], {
+      platform,
+      env: platform === "win32" ? { Path: bin, PATHEXT: ".CMD" } : { PATH: "/bin" },
+      spawner: async (command, args, options) => {
+        // only the recorded call gets the recorded answer; on Windows the npm arguments are one cmd.exe line
+        if (!args.join(" ").includes(call.slice(`${kind} `.length))) return rig.spawner(command, args, options);
+        programs.push(command);
+        return { code: exit, stdout: PROBE.stdout[kind], stderr: "", timedOut: false };
+      },
+    });
+    assert.deepEqual(programs, [started]);
+    assert.deepEqual(packages.map(({ pin, installed, latest, tag }) => ({ pin, installed, latest, tag })), [row]);
+  });
+}
 
 test("a program planted in the folder the check was started from is not picked, by Pi's lookup or by the Windows search for npm", async (t) => {
   const rig = pkgRig(t);
