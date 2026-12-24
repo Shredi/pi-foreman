@@ -43,9 +43,11 @@ if (!real) {
   process.exit(127);
 }
 const args = sub === undefined ? [] : [sub, ...rest];
+// Only the forwarded npm gets the marker; the shim and the test keep the normal guard.
+const options = { stdio: "inherit", env: { ...process.env, FOREMAN_SPAWN_GUARD_EXEMPT: "1" } };
 const r = process.platform === "win32"
-  ? spawnSync([real, ...args].map((a) => '"' + a.replace(/"/g, '\\\\"') + '"').join(" "), { stdio: "inherit", shell: true, windowsHide: true })
-  : spawnSync(real, args, { stdio: "inherit" });
+  ? spawnSync([real, ...args].map((a) => '"' + a.replace(/"/g, '\\\\"') + '"').join(" "), { ...options, shell: true, windowsHide: true })
+  : spawnSync(real, args, options);
 process.exit(r.status ?? 1);
 `;
 process.env.FOREMAN_TEST_REAL_NPM ||= findNpm();

@@ -1,7 +1,8 @@
 // Process watch for the spawn guard of scripts/foreman_test_run.mjs, loaded through `--require` in the run's NODE_OPTIONS (CJS, so it
 // also runs in the `node --test` runner and in node descendants). Active only when the wrapper names a directory in FOREMAN_SPAWN_COUNT_DIR.
 // Title watch: a process whose process.title changed writes title-<pid>.json (with its test file and whether it is npm/npx) into that directory, found by an
-// unref'd 1 s check (so a process killed by a signal after its first second is still recorded) or at exit.
+// unref'd 1 s check (so a process killed by a signal after its first second is still recorded) or at exit. Only npm/npx started with
+// FOREMAN_SPAWN_GUARD_EXEMPT=1 (set by the installer shim on its forwarded npm) skips the title record.
 // Parent watch: when FOREMAN_TEST_WRAPPER_PID is set, the same check exits the process once the wrapper is gone.
 "use strict";
 const fs = require("node:fs");
@@ -24,9 +25,10 @@ if (DIR) {
     process.env.FOREMAN_TEST_FILE = rel.startsWith("..") || path.isAbsolute(rel) ? basename : rel;
   }
   const npmCommand = /^(npm|npx)(?:-cli\.js)?$/i.exec(basename)?.[1]?.toLowerCase();
+  const exemptTitle = npmCommand && process.env.FOREMAN_SPAWN_GUARD_EXEMPT === "1";
 
   const checkTitle = () => {
-    if (written || process.title === startTitle) return;
+    if (exemptTitle || written || process.title === startTitle) return;
     written = true;
     try {
       const label = process.env.FOREMAN_TEST_FILE;
