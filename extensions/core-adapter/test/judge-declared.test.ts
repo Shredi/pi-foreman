@@ -137,9 +137,9 @@ test("a withheld call gets no declared block; no files: the request is byte-iden
 // W2 updates all four pins for the new effects rules, the generated read list and the never-cover reminder.
 test("the four system prompts match their byte pins", () => {
   assert.equal(sha(judgeSystemPrompt(false, true)), "20087f0d9daa7add17de3ea91a7d34f1f44a226304cbafdebcfac020f37f03a5");
-  assert.equal(sha(judgeSystemPrompt(true, true)), "c9b8092f541ee07a547bbcc4c8f357aa9e1d0e4437e0e07d907ffe9031d04c48");
+  assert.equal(sha(judgeSystemPrompt(true, true)), "13040d8385cf1e9e8a8f063ffcc45f107e2f4e38208d5f1a406d6711e7a94813");
   assert.equal(sha(judgeSystemPrompt(false)), "6fda2ce6a8a77e3c929a78ce3135be3157e255074a0eb44d35a8cb250e9c1b18");
-  assert.equal(sha(judgeSystemPrompt(true)), "80f7735305596cf7ef494342d2ff3effd8bbcee81d7772b3f35ca655ea3c987e");
+  assert.equal(sha(judgeSystemPrompt(true)), "c250dfe69cd423b7ba364f2645478c7e8ec096ad21a1e3346446fd7efd267ecd");
 });
 
 test("the cache key carries the declared block: a changed block is judged again, the same block is cached", async () => {

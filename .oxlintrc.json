@@ -35,13 +35,13 @@
   "overrides": [
     { "files": ["extensions/**", "setup/**"], "rules": { "eslint/max-lines": ["error", { "max": 1000 }] } },
     // Existing larger files may shrink but not grow. The installer pin test keeps these limits exact.
-    { "files": ["extensions/core-adapter/classifier.ts"], "rules": { "eslint/max-lines": ["error", { "max": 1223 }] } },
+    { "files": ["extensions/core-adapter/classifier.ts"], "rules": { "eslint/max-lines": ["error", { "max": 1198 }] } },
     { "files": ["extensions/core-adapter/configcore.ts"], "rules": { "eslint/max-lines": ["error", { "max": 1151 }] } },
     { "files": ["extensions/core-adapter/defaults.ts"], "rules": { "eslint/max-lines": ["error", { "max": 1536 }] } },
     { "files": ["extensions/core-adapter/floors.ts"], "rules": { "eslint/max-lines": ["error", { "max": 2523 }] } },
     { "files": ["extensions/core-adapter/index.ts"], "rules": { "eslint/max-lines": ["error", { "max": 10403 }] } },
     { "files": ["extensions/core-adapter/paritykit.ts"], "rules": { "eslint/max-lines": ["error", { "max": 1811 }] } },
-    { "files": ["extensions/core-adapter/prwatch.ts"], "rules": { "eslint/max-lines": ["error", { "max": 2100 }] } },
+    { "files": ["extensions/core-adapter/prwatch.ts"], "rules": { "eslint/max-lines": ["error", { "max": 2031 }] } },
     { "files": ["extensions/core-adapter/remotewatch.ts"], "rules": { "eslint/max-lines": ["error", { "max": 1105 }] } },
     { "files": ["extensions/core-adapter/session.ts"], "rules": { "eslint/max-lines": ["error", { "max": 1303 }] } },
     { "files": ["extensions/core-adapter/sessionops.ts"], "rules": { "eslint/max-lines": ["error", { "max": 1060 }] } },
