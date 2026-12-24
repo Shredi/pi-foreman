@@ -186,6 +186,16 @@ const loudCases = [
   { name: "rev-parse --parseopt", args: ["rev-parse", "--parseopt"], reason: "unknown git arguments" },
   { name: "option in REV position", args: ["rev-parse", "--verify", "--quiet", "--help"], reason: "unknown git arguments" },
   { name: "unknown leading option", args: ["--no-pager", ...top], reason: "unknown git arguments" },
+  ...([
+    ["--no-pager -C", ["--no-pager", "-C", "<plain>", "diff", "a", "b"]],
+    ["--git-dir=", ["--git-dir=<repo>", ...top]],
+    ["--git-dir", ["--git-dir", "<repo>", ...top]],
+    ["unknown -c", ["-c", "other.key=x", "-C", "<plain>", ...top]],
+    ["-C without a value", ["-C"]],
+    ["unknown option after missing -C", ["-C", "<plain>/absent", "--no-pager", ...top]],
+  ] satisfies [string, string[]][]).flatMap(([name, args]) => ["sync", "spawn"].map((mode) => ({
+    name: `${name} from the checkout via ${mode}`, args, checkoutCwd: true, mode, setup: "checkout", reason: "unknown git arguments",
+  }))),
   { name: "real repository above cwd", args: top, setup: "repo", reason: "repository on disk" },
   { name: ".git file", args: top, setup: "gitfile", reason: "repository on disk" },
   { name: "bare repository", args: top, setup: "bare", reason: "repository on disk" },
@@ -193,24 +203,32 @@ const loudCases = [
   { name: ".git link to a repository", args: top, setup: "link", reason: "repository on disk" },
   { name: "dangling .git link", args: top, setup: "dangling", reason: "repository on disk" },
   { name: "repository created after declaration", args: top, setup: "late", reason: "repository on disk" },
-  ...["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"].map((key) => ({ name: key, args: top, key, reason: key })),
+  ...["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"].flatMap((key) => [
+    { name: key, args: top, key, reason: key },
+    ...["callback", "promisified", "sync", "spawnSync"].map((mode) => ({ name: `inherited ${key} via ${mode}`, args: top, key, inherited: true, mode, reason: key })),
+  ]),
+  { name: "GIT_DIR from the checkout", args: top, key: "GIT_DIR", checkoutCwd: true, reason: "GIT_DIR" },
+  ...["sync", "spawnSync", "spawn"].map((mode) => ({
+    name: `Git dispatch through argv0 via ${mode}`, args: ["remote"], mode, argv0: "git-version", reason: "Git subcommand selected by argv0",
+  })),
   { name: "spawn bypass", args: top, mode: "spawn", reason: "bypassed fixed git answers" },
   { name: "captured promisified execFile bypass", args: top, mode: "captured", reason: "bypassed fixed git answers" },
 ];
 
 // Each child has its own file-level declaration/hook and a private count directory. A missing hook cannot be hidden by test isolation.
-function runChild(name: string, script: string, data: object) {
+function runChild(name: string, script: string, data: { args?: string[]; [key: string]: unknown }) {
   const dir = fs.mkdtempSync(path.join(plain, "child-"));
   const countDir = path.join(dir, "counts");
   fs.mkdirSync(countDir);
   const file = path.join(dir, `${name}.test.mjs`);
-  fs.writeFileSync(file, `const data = ${JSON.stringify(data)};\n${script}`);
+  const args = data.args?.map((arg) => arg.replace("<plain>", dir).replace("<repo>", path.join(dir, "repo", ".git")));
+  fs.writeFileSync(file, `const data = ${JSON.stringify({ ...data, args, checkout })};\n${script}`);
   const env = { ...gitEnv, FOREMAN_SPAWN_COUNT_DIR: countDir };
   for (const key of ["NODE_OPTIONS", "NODE_TEST_CONTEXT", "FOREMAN_SPAWN_GUARD_EXEMPT", "FOREMAN_TEST_WRAPPER_PID"]) Reflect.deleteProperty(env, key);
   const run = spawnSync(process.execPath, ["--import", counter, "--test", "--test-reporter=tap", file], { cwd: dir, env, encoding: "utf8" });
   assert.ifError(run.error);
   const rows = fs.readdirSync(countDir).map((entry) => JSON.parse(fs.readFileSync(path.join(countDir, entry), "utf8")) as { file: string; git?: number });
-  return { status: run.status, text: run.stdout + run.stderr, count: rows.find((row) => row.file === path.basename(file)), dir };
+  return { status: run.status, text: run.stdout + run.stderr, count: rows.find((row) => row.file === path.basename(file)), dir, args };
 }
 
 const loudScript = `
@@ -224,14 +242,15 @@ import { promisify } from "node:util";
 import { fixedGitNoRepo } from ${JSON.stringify(helper)};
 const captured = promisify(execFile);
 const dir = fs.realpathSync.native(process.cwd());
-let cwd = dir;
+let cwd = data.checkoutCwd ? data.checkout : dir;
 const init = (root, bare = false) => {
   fs.mkdirSync(root, { recursive: true });
   const r = spawnSync("git", ["init", ...(bare ? ["--bare"] : [])], { cwd: root });
   assert.equal(r.status, 0, String(r.stderr));
 };
 if (data.setup === "files") for (const f of ["a", "b"]) fs.writeFileSync(f, "equal\\n");
-if (data.setup === "nested") init(path.join(dir, "repo"));
+if (data.setup === "nested" || data.setup === "checkout") init(path.join(dir, "repo"));
+if (data.setup === "checkout") for (const f of ["a", "b"]) fs.writeFileSync(f, "equal\\n");
 if (data.setup === "repo") { init(dir); cwd = path.join(dir, "nested"); fs.mkdirSync(cwd); }
 if (data.setup === "gitfile") fs.writeFileSync(".git", "gitdir: absent\\n");
 if (data.setup === "bare") init(dir, true);
@@ -240,28 +259,31 @@ if (data.setup === "common") {
   fs.writeFileSync("HEAD", "ref: refs/heads/main\\n");
   fs.writeFileSync("commondir", "common\\n");
 }
-let skip = false;
 if (data.setup === "link" || data.setup === "dangling") {
-  try { fs.symlinkSync(path.join(dir, "common"), path.join(dir, ".git"), "dir"); }
-  catch (error) {
-    if (!["EPERM", "EACCES", "ENOTSUP", "ENOSYS"].includes(error.code)) throw error;
-    skip = "system refused directory symlink: " + error.code;
-  }
+  if (data.refuseLink) fs.symlinkSync = () => { throw Object.assign(new Error("fixture link refused"), { code: "EPERM" }); };
+  const target = path.join(dir, "common");
+  if (data.setup === "dangling") fs.mkdirSync(target);
+  fs.symlinkSync(target, path.join(dir, ".git"), process.platform === "win32" ? "junction" : "dir");
+  if (data.setup === "dangling") fs.rmdirSync(target);
 }
 fixedGitNoRepo();
-test("product swallows the call error", { skip }, async () => {
+test("product swallows the call error", async () => {
   if (data.setup === "late") {
     // Ask once while it is plain, then add a repository marker before the same question.
     try { execFileSync("git", data.args, { cwd, stdio: "pipe" }); } catch { /* expected */ }
     fs.mkdirSync(path.join(cwd, ".git"));
     fs.writeFileSync(path.join(cwd, ".git", "HEAD"), "ref: refs/heads/topic\\n");
   }
-  const env = { ...process.env };
-  if (data.key) env[data.key] = path.join(dir, "elsewhere");
+  const overrides = data.key ? { [data.key]: path.join(dir, "elsewhere") } : {};
+  const env = data.inherited ? Object.assign(Object.create(overrides), process.env) : { ...process.env, ...overrides };
+  const options = { cwd, env, argv0: data.argv0 };
   try {
-    if (data.mode === "spawn") await once(spawn("git", data.args, { cwd, env }), "close");
+    if (data.mode === "spawn") await once(spawn("git", data.args, options), "close");
     else if (data.mode === "captured") await captured("git", data.args, { cwd, env });
-    else execFileSync("git", data.args, { cwd, env, stdio: "pipe" });
+    else if (data.mode === "callback") await new Promise((resolve) => execFile("git", data.args, { cwd, env }, resolve));
+    else if (data.mode === "promisified") await promisify(execFile)("git", data.args, { cwd, env });
+    else if (data.mode === "spawnSync") spawnSync("git", data.args, options);
+    else execFileSync("git", data.args, { ...options, stdio: "pipe" });
   } catch (error) {
     console.log("swallowed:", error.message);
   }
@@ -270,26 +292,46 @@ test("product swallows the call error", { skip }, async () => {
 `;
 
 for (const row of loudCases) {
-  test(`fixed git reports swallowed ${row.name}`, { skip: !!process.versions.bun }, (t) => {
+  test(`fixed git reports swallowed ${row.name}`, { skip: !!process.versions.bun }, () => {
     const result = runChild("loud", loudScript, row);
-    const linkRefused = result.text.match(/# SKIP (system refused directory symlink: \w+)/);
-    if ("setup" in row && (row.setup === "link" || row.setup === "dangling") && linkRefused) {
-      assert.equal(result.status, 0, result.text);
-      t.skip(linkRefused[1]);
-      return;
-    }
     assert.equal(result.status, 1, result.text);
     assert.match(result.text, /swallowed: fixed git/);
     assert.match(result.text, /finished call:/);
     const diagnostic = result.text.slice(result.text.indexOf("failureType: 'hookFailed'"));
     assert.match(diagnostic, /fixed git answers/);
-    assert.ok(diagnostic.includes(JSON.stringify(row.args)), result.text);
-    const cwd = fs.realpathSync.native(path.join(result.dir, ...("setup" in row && row.setup === "repo" ? ["nested"] : [])));
+    assert.ok(diagnostic.includes(JSON.stringify(result.args)), result.text);
+    const cwd = "checkoutCwd" in row && row.checkoutCwd ? checkout : fs.realpathSync.native(path.join(result.dir, ...("setup" in row && row.setup === "repo" ? ["nested"] : [])));
     assert.ok(diagnostic.includes(JSON.stringify(cwd)), result.text);
     assert.ok(diagnostic.includes(row.reason), result.text);
     assert.match(diagnostic, /remove fixedGitNoRepo\(\)/);
   });
 }
+
+test("fixed git link fixture fails if creating the link is refused", { skip: !!process.versions.bun }, () => {
+  const result = runChild("refused-link", loudScript, { setup: "link", refuseLink: true, args: top });
+  assert.equal(result.status, 1, result.text);
+  assert.match(result.text, /fixture link refused/);
+});
+
+test("fixed git uses own enumerable child process options", async () => {
+  const options = Object.assign(Object.create({ cwd: plain, env: { GIT_DIR: missing } }) as object, { encoding: "utf8" as const });
+  assert.equal(fs.realpathSync.native(spawnSync("git", top, options).stdout.trim()), checkout);
+  assert.equal(fs.realpathSync.native(execFileSync("git", top, options).trim()), checkout);
+  const promised = await promisify(execFile)("git", top, options);
+  assert.equal(fs.realpathSync.native(promised.stdout.trim()), checkout);
+  const callback = await new Promise<string>((resolve, reject) => {
+    execFile("git", top, options, (error, stdout) => error ? reject(new Error("real Git callback failed", { cause: error })) : resolve(stdout));
+  });
+  assert.equal(fs.realpathSync.native(callback.trim()), checkout);
+});
+
+test("fixed Git execFile ignores argv0 like real execFile", async () => {
+  const query = (cwd: string) => new Promise<readonly string[]>((resolve) => {
+    const options = { cwd, argv0: "custom-name" };
+    const child = execFile("git", top, options, () => resolve(child.spawnargs));
+  });
+  assert.deepEqual(await query(plain), await query(checkout));
+});
 
 test("fixed git lists every recorded call in the same after hook", { skip: !!process.versions.bun }, () => {
   const args = ["another-unknown-subcommand"];

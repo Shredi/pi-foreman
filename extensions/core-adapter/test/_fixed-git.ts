@@ -57,14 +57,18 @@ function directory(cwd: NonNullable<SpawnSyncOptions["cwd"]>) {
 
 function locate(args: readonly string[], cwd: SpawnSyncOptions["cwd"]) {
   let folder = directory(cwd ?? process.cwd());
+  let lastFolder = folder;
   let i = 0;
-  for (; folder && args[i]?.startsWith("-"); i += 2) {
+  for (; args[i]?.startsWith("-"); i += 2) {
     const value = args[i + 1];
     if (args[i] === "-C" && value !== undefined) {
       // Do not collapse .. before the filesystem follows links.
-      if (value) folder = directory(path.isAbsolute(value) ? value : folder + path.sep + value);
+      if (value && folder) {
+        folder = directory(path.isAbsolute(value) ? value : folder + path.sep + value);
+        lastFolder = folder ?? lastFolder;
+      }
     } else if (args[i] !== "-c" || (value !== "core.quotepath=off" && value !== "core.fsmonitor=false")) {
-      return { folder, question: null };
+      return { folder: lastFolder, question: null };
     }
   }
   return { folder, question: args.slice(i) };
@@ -101,6 +105,22 @@ type Callback = (error: Error | null, stdout: string | Buffer, stderr: string | 
 type CallArgs = [file: string, args?: readonly string[] | SpawnSyncOptions | Callback | null, options?: SpawnSyncOptions | Callback | null, callback?: Callback];
 type SpawnOptions = { file: string; args: string[]; cwd?: string; envPairs?: string[]; env?: NodeJS.ProcessEnv };
 
+// Node copies only own enumerable options, but passes inherited enumerable entries of options.env.
+function envNames(env: NodeJS.ProcessEnv = process.env) {
+  const names: string[] = [];
+  for (const name in env) {
+    if (gitEnvNames.includes(process.platform === "win32" ? name.toUpperCase() : name)) names.push(name);
+  }
+  if (process.platform !== "win32") return names.filter((name) => env[name] !== undefined);
+  const seen = new Set<string>();
+  return names.sort((a, b) => a < b ? -1 : a > b ? 1 : 0).filter((name) => {
+    const upper = name.toUpperCase();
+    if (seen.has(upper)) return false;
+    seen.add(upper);
+    return env[name] !== undefined;
+  });
+}
+
 function unpack([file, second, third, fourth]: CallArgs) {
   const hasArgs = Array.isArray(second);
   const options = (second != null && typeof second === "object" && !hasArgs ? second : typeof third === "object" ? third : null) as SpawnSyncOptions | null;
@@ -131,33 +151,41 @@ export function fixedGitNoRepo() {
     throw new Error(`fixed git answers: ${detail}`);
   }
 
-  function answer(args: readonly string[], cwd: SpawnSyncOptions["cwd"], envKeys: string[], bypass = false): Answer | null {
+  function answer(args: readonly string[], cwd: SpawnSyncOptions["cwd"], envKeys: string[], argv0?: string, bypass = false): Answer | null {
     const { folder, question } = locate(args, cwd);
+    const reportFolder = folder ?? (cwd instanceof URL ? fileURLToPath(cwd) : String(cwd ?? process.cwd()));
+    // Git dispatches by basename for git-<subcommand>, even with otherwise recognized args.
+    if (argv0 && path.basename(argv0).startsWith("git-")) fail(args, reportFolder, `Git subcommand selected by argv0 ${JSON.stringify(argv0)}`);
+    if (question === null) fail(args, reportFolder, "unknown git arguments (unresolved leading option)");
     if (folder === null) return null;
-    const relative = path.relative(checkout, folder);
-    if (!relative || (relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative))) return null;
     const overrides = envKeys.filter((k) => gitEnvNames.includes(process.platform === "win32" ? k.toUpperCase() : k));
     if (overrides.length) fail(args, folder, `Git environment override: ${overrides.join(", ")}`);
+    const relative = path.relative(checkout, folder);
+    if (!relative || (relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative))) return null;
     const repo = repositoryAbove(folder);
     if (repo) fail(args, folder, `repository on disk at ${JSON.stringify(repo)}`);
     if (bypass) fail(args, folder, "bypassed fixed git answers");
-    if (question && matches(question, diff)) return { status: 129, stderr: diffNoRepo };
-    if (question && questions.some((pattern) => matches(question, pattern))) return { status: 128, stderr: noRepo };
+    if (matches(question, diff)) return { status: 129, stderr: diffNoRepo };
+    if (questions.some((pattern) => matches(question, pattern))) return { status: 128, stderr: noRepo };
     return fail(args, folder, "unknown git arguments");
   }
 
-  function decide({ file, args, options }: ReturnType<typeof unpack>) {
-    return isGit(file) && !options.shell ? answer(args, options.cwd, Object.keys(options.env ?? process.env)) : null;
+  function decide(call: ReturnType<typeof unpack>, forwardsArgv0: boolean) {
+    if (!isGit(call.file)) return null;
+    const options = { __proto__: null, ...call.options };
+    call.options = options;
+    return !options.shell ? answer(call.args, options.cwd, envNames(options.env ?? undefined), forwardsArgv0 ? options.argv0 : undefined) : null;
   }
 
   function fakeExecFile(...input: CallArgs) {
     const call = unpack(input);
-    const fixed = decide(call);
+    const fixed = decide(call, false);
     if (!fixed) return Reflect.apply(execFile, cp, input) as cp.ChildProcess;
     const { file, args, options, callback } = call;
     const out = new PassThrough();
     const err = new PassThrough();
-    const child = Object.assign(new cp.ChildProcess(), { spawnfile: file, spawnargs: [options.argv0 ?? file, ...args] });
+    // Unlike the sync APIs, execFile does not forward argv0 to spawn.
+    const child = Object.assign(new cp.ChildProcess(), { spawnfile: file, spawnargs: [file, ...args] });
     // Bun exposes these as getter-only properties on the prototype.
     Object.defineProperties(child, { stdout: { value: out }, stderr: { value: err }, stdin: { value: new PassThrough() } });
     const encoding = options.encoding ?? "utf8";
@@ -191,24 +219,24 @@ export function fixedGitNoRepo() {
   cp.execFile = fakeExecFile as typeof cp.execFile;
   cp.execFileSync = ((...input: CallArgs) => {
     const call = unpack(input);
-    const fixed = decide(call);
+    const fixed = decide(call, true);
     if (!fixed) return Reflect.apply(execFileSync, cp, input) as string | Buffer;
     const { file, args, options } = call;
     const result = syncResult(fixed, options);
     if (!options.stdio && result.stderr) process.stderr.write(result.stderr);
-    const cmd = [options.argv0 ?? file, ...args].join(" ");
+    const cmd = [options.argv0 || file, ...args].join(" ");
     throw Object.assign(new Error(`Command failed: ${cmd}${result.stderr ? `\n${String(result.stderr)}` : ""}`), result);
   }) as typeof cp.execFileSync;
   cp.spawnSync = ((...input: CallArgs) => {
     const call = unpack(input);
-    const fixed = decide(call);
+    const fixed = decide(call, true);
     return fixed ? syncResult(fixed, call.options) : Reflect.apply(spawnSync, cp, input) as ReturnType<typeof cp.spawnSync>;
   }) as typeof cp.spawnSync;
   proto.spawn = function (options) {
     if (isGit(options.file)) {
       // Node supplies envPairs; Bun supplies the environment object.
-      const keys = options.envPairs?.map((pair) => pair.slice(0, pair.indexOf("="))) ?? Object.keys(options.env ?? process.env);
-      answer(options.args.slice(1), options.cwd, keys, true);
+      const keys = options.envPairs?.map((pair) => pair.slice(0, pair.indexOf("="))) ?? envNames(options.env ?? undefined);
+      answer(options.args.slice(1), options.cwd, keys, options.args[0], true);
     }
     return spawn.call(this, options);
   };
