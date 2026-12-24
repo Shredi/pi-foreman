@@ -55,9 +55,14 @@ test('every "none" answer matches real git outside a repository, including in a 
   } finally {
     end();
   }
-  console.log(JSON.stringify({
+  const measured = {
     os: process.platform,
     outside: Object.fromEntries(real.map(({ name, empty }) => [name, empty.ok ? 0 : empty.status])),
     missing: Object.fromEntries(real.map(({ name, missing }) => [name, missing.ok ? 0 : missing.status])),
-  }));
+  };
+  console.log(JSON.stringify(measured));
+  const expected = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "fixtures", "gitask-none-os.json"), "utf8")) as Partial<Record<NodeJS.Platform, unknown>>;
+  const pinned = expected[process.platform];
+  // On an unrecorded platform, skip only the fixture comparison; the direct assertions and facts log still run.
+  if (pinned !== undefined) assert.deepEqual(measured, pinned, `Git facts for ${process.platform}`);
 });
