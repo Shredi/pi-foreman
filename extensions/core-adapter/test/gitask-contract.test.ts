@@ -117,7 +117,12 @@ test("all git questions against a primary checkout and linked worktree, outside 
   git(linked, "switch", "-q", "--detach", sha);
   const detached = await ask.branch(linked, MS);
   assert.deepEqual(detached, { ok: false, status: 1 });
-  console.log(JSON.stringify({ ...facts, detachedBranch: detached.status }));
+  const measured = { ...facts, detachedBranch: detached.status };
+  console.log(JSON.stringify(measured));
+  const expected = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "fixtures", "gitask-os.json"), "utf8")) as Partial<Record<NodeJS.Platform, unknown>>;
+  const pinned = expected[process.platform];
+  // On an unrecorded platform, skip only the fixture comparison; the direct assertions and facts log still run.
+  if (pinned !== undefined) assert.deepEqual(measured, pinned, `Git facts for ${process.platform}`);
 });
 
 test("immediate start errors in a ref and cwd reject", async () => {
