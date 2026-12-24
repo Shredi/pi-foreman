@@ -29,7 +29,7 @@ Exit 0: go on. Exit 1: its `Stopped:` lines say why and what the owner can do; p
 On Windows, continue with "Windows" below. On macOS and Linux:
 
 5. **Propose:** `foreman_script` with `action: "propose"`, the printed path, and the printed `description`, `risk` and `undo`. End your turn; the owner's answer wakes you with the dry-run output.
-6. **Compare** the dry run with the description: package, versions, target, entry and each setting. When something differs, tell the owner what, run `prepare` and `write` again, and propose again.
+6. **Compare** the dry run with the description: package, versions, target, entry and each setting (a new setting can stand as its parent with the value inside: `demo: not set -> {"mode":"on"}` is `demo.mode`). When something differs, tell the owner what, run `prepare` and `write` again, and propose again.
 7. **Run:** `foreman_script` with `action: "run"` and `timeoutSeconds: 3600`, because a slow download must not be cut off halfway.
    - Exit 0: show the owner the lines `Setting` and `Setup changed`.
    - Exit 1: nothing is changed, or the old version is back. Exit 3: the update stopped halfway, and the output ends with the undo line. A timeout, a stop or any other exit counts as halfway too; the undo line is then the one `write` printed. In all these cases report the last lines of the log, the exit code and, when halfway, the undo line, and stop here: no restart.
@@ -51,6 +51,6 @@ Windows locks the files of a running Pi, so all sessions quit before the script 
 ## Undo
 
 - Up to 60 minutes after the run, in the session that ran it: `foreman_script` with `action: "undo"`, then steps 8 and 9 again, since the sessions now run the newer code.
-- Any other time, and on Windows: the owner closes Pi and runs the undo line, `sh '<update folder>/run/update-<slug>.sh' undo`. With `--dry-run` behind it, it only prints what it would do.
+- Any other time, and on Windows: the owner closes Pi and runs the undo line, `sh "<update folder>/run/update-<slug>.sh" undo`. With `--dry-run` behind it, it only prints what it would do.
 
 The undo installs the old version from its source again, so it needs the network. It restores the settings the update changed and keeps what the owner changed since. The folder `run/` holds the record; leave it in place.

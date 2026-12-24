@@ -574,7 +574,7 @@ A setting you have set keeps your value. Your entry in `packages` keeps its form
 **Undo.** The agent's last message ends with the undo line. Close Pi, then run it (on Windows in Git Bash):
 
 ```sh
-sh '<agentDir>/pi-foreman/updates/<folder>/run/update-<package>-<hash>.sh' undo
+sh "<agentDir>/pi-foreman/updates/<folder>/run/update-<package>-<hash>.sh" undo
 ```
 
 It installs the old version from its source again, so it needs the network and, for npm, a registry that still has that version. It restores the settings the update changed and leaves alone what you changed since. With `--dry-run` behind `undo` it only prints what it would do. On macOS and Linux the agent can also undo the update from the same session, for an hour after the run.
