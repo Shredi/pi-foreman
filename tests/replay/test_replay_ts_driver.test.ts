@@ -12,7 +12,8 @@ function writeNpmProbe(bin: string, calls: string, fallbackRoot: string) {
   if (process.platform === "win32") {
     fs.writeFileSync(path.join(bin, "npm.cmd"), `@echo off\r\necho %*>"${calls}"\r\necho ${fallbackRoot}\r\n`);
   } else {
-    fs.writeFileSync(path.join(bin, "npm"), `#!/bin/sh\nprintf '%s\\n' "$*" > "${calls}"\nprintf '%s\\n' "${fallbackRoot}"\n`, { mode: 0o755 });
+    const shQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+    fs.writeFileSync(path.join(bin, "npm"), `#!/bin/sh\nprintf '%s\\n' "$*" > ${shQuote(calls)}\nprintf '%s\\n' ${shQuote(fallbackRoot)}\n`, { mode: 0o755 });
   }
 }
 
@@ -131,6 +132,33 @@ describe("driver helpers", () => {
       assert.equal(fs.existsSync(calls), true, "npm was the last resort");
       fs.unlinkSync(fallback);
       assert.throws(() => resolvePiCli(env, undefined, home), (err: Error) => [...prefix, managed, fallback].every((cli) => err.message.includes(cli)));
+    } finally {
+      process.execPath = prevExec;
+      if (prevPath === undefined) delete process.env.PATH;
+      else process.env.PATH = prevPath;
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("Pi CLI default lookup falls back to npm in a quoted temp path", async () => {
+    const { resolvePiCli } = await import(new URL("./driver.ts?case=quoted-default-lookup", import.meta.url).href) as typeof import("./driver.ts");
+    const win = process.platform === "win32";
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), win ? "pf-ts-driver with '-" : "pf-ts-driver with ' \" $HOME `tick` \\ quotes-"));
+    const prevExec = process.execPath;
+    const prevPath = process.env.PATH;
+    try {
+      const bin = path.join(root, "bin");
+      fs.mkdirSync(bin);
+      process.execPath = path.join(bin, win ? "node.exe" : "node");
+      process.env.PATH = bin;
+      const calls = path.join(root, "npm-calls");
+      const fallbackRoot = path.join(root, "fallback");
+      const fallback = path.join(fallbackRoot, "@earendil-works", "pi-coding-agent", "dist", "bundle", "cli.js");
+      fs.mkdirSync(path.dirname(fallback), { recursive: true });
+      fs.writeFileSync(fallback, "");
+      writeNpmProbe(bin, calls, fallbackRoot);
+      assert.equal(resolvePiCli({}, undefined, path.join(root, "home")), fallback);
+      assert.equal(fs.readFileSync(calls, "utf8").trim(), "root -g");
     } finally {
       process.execPath = prevExec;
       if (prevPath === undefined) delete process.env.PATH;

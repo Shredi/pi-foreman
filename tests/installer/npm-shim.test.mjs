@@ -13,6 +13,7 @@ const ROOT = fs.realpathSync(path.resolve(HERE, "..", ".."));
 const PRELOAD = pathToFileURL(path.join(HERE, "_hermetic-env.mjs")).href;
 const FAKE_PI = path.join(HERE, "fixtures", "fake-pi.mjs");
 const WIN = process.platform === "win32";
+const shQuote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
 
 /** Keep both PATH lookup and shim forwarding confined to this recording stand-in. */
 function fakeRealNpm(base) {
@@ -20,11 +21,12 @@ function fakeRealNpm(base) {
   const cwd = path.join(base, "cwd");
   for (const dir of [bin, cwd]) fs.mkdirSync(dir);
   const log = path.join(base, "real-npm.log");
-  const rec = path.join(base, "record.mjs");
-  fs.writeFileSync(rec, `import * as fs from "node:fs";\nfs.appendFileSync(${JSON.stringify(log)}, process.argv.slice(2).join(" ") + "\\n");\nif (process.argv[2] === "--version") console.log("99.0.0");\n`);
+  // Node's ESM loader rejects an encoded backslash in a file URL, even though it is valid in a POSIX path.
+  const rec = path.join(base, "record.cjs");
+  fs.writeFileSync(rec, `const fs = require("node:fs");\nfs.appendFileSync(${JSON.stringify(log)}, process.argv.slice(2).join(" ") + "\\n");\nif (process.argv[2] === "--version") console.log("99.0.0");\n`);
   const file = path.join(bin, WIN ? "npm.cmd" : "npm");
   if (WIN) fs.writeFileSync(file, `@"${process.execPath}" "${rec}" %*\r\n`);
-  else fs.writeFileSync(file, `#!/bin/sh\nexec "${process.execPath}" "${rec}" "$@"\n`, { mode: 0o755 });
+  else fs.writeFileSync(file, `#!/bin/sh\nexec ${shQuote(process.execPath)} ${shQuote(rec)} "$@"\n`, { mode: 0o755 });
   const env = { ...process.env };
   for (const k of Object.keys(env)) if (k.toUpperCase() === "PATH") delete env[k];
   return { file, cwd, env: { ...env, PATH: bin, FOREMAN_TEST_REAL_NPM: file }, calls: () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean) : []) };
@@ -94,6 +96,34 @@ test("npm ci refusal tells the developer to refresh the worktree and rerun tests
     fs.rmSync(base, { recursive: true, force: true });
   }
 });
+
+for (const quoted of ["TMPDIR", "recording stand-in"]) {
+  test(`the installer shim refuses ci and forwards --version with a quoted path in the ${quoted}`, () => {
+    const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pf-npm-shim-test-")));
+    try {
+      const special = path.join(base, WIN ? "tmp with ' quote" : "tmp with ' \" $HOME `tick` \\ quotes");
+      fs.mkdirSync(special);
+      // Exercise each shell wrapper with the other one in a plain directory.
+      const fake = fakeRealNpm(quoted === "recording stand-in" ? special : base);
+      const tmp = quoted === "TMPDIR" ? special : base;
+      const env = { ...fake.env };
+      for (const k of Object.keys(env)) if (["TMPDIR", "TEMP", "TMP"].includes(k.toUpperCase())) delete env[k];
+      Object.assign(env, { TMPDIR: tmp, TEMP: tmp, TMP: tmp, FOREMAN_TEST_TMP_ROOT: base });
+      const r = spawnSync(process.execPath, ["--import", PRELOAD, "-e", PROBE], { cwd: fake.cwd, encoding: "utf8", env });
+      assert.equal(r.status, 0, r.stderr);
+      const { first, ci, version } = JSON.parse(r.stdout);
+      assert.equal(path.dirname(first), tmp);
+      assert.equal(ci.status, 1, ci.err);
+      assert.match(ci.err, /^npm ci refused under the installer tests/);
+      assert.match(ci.err, /remove the link \(not its target\) first\. Run `npm ci` in this worktree, then run the tests again\./);
+      assert.equal(version.status, 0, version.err);
+      assert.equal(version.out.trim(), "99.0.0");
+      assert.deepEqual(fake.calls(), ["--version"]);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+}
 
 test("an inherited FOREMAN_TEST_REAL_NPM survives a nested preload", () => {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pf-npm-shim-test-")));

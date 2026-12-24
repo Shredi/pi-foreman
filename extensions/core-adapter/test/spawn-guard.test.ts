@@ -206,6 +206,42 @@ console.log(JSON.stringify({ viaShell, ci, other, log: fs.readFileSync(process.e
   }
 });
 
+test("the adapter preload preserves quoted temp paths in its fake commands", () => {
+  const dir = mkTestTmp("pf-fake-quoted-");
+  try {
+    const win = process.platform === "win32";
+    const tmp = path.join(dir, win ? "tmp with ' quote" : "tmp with ' \" $HOME `tick` \\ quotes");
+    fs.mkdirSync(tmp);
+    const { cwd, env, log: fallbackLog } = npmProbeEnv(dir, { FOREMAN_TEST_TMP_ROOT: dir });
+    for (const k of Object.keys(env)) if (["TMPDIR", "TEMP", "TMP"].includes(k.toUpperCase())) delete env[k];
+    Object.assign(env, { TMPDIR: tmp, TEMP: tmp, TMP: tmp });
+    // The adapter does not install these stand-ins on Windows; check that it leaves PATH alone there.
+    const code = win ? 'console.log(JSON.stringify({ tmp: require("node:os").tmpdir(), path: process.env.PATH }))' : `
+const { spawnSync } = require("node:child_process"), fs = require("node:fs");
+const run = (cmd, ...args) => spawnSync(cmd, args, { encoding: "utf8" });
+console.log(JSON.stringify({
+  gh: run("gh", "pr", "list"), ci: run("npm", "ci"), npx: run("npx", "--version"),
+  ghLog: fs.readFileSync(process.env.FOREMAN_FAKE_GH_LOG, "utf8"),
+  npmLog: fs.readFileSync(process.env.FOREMAN_FAKE_NPM_LOG, "utf8"),
+}));`;
+    const r = spawnSync(process.execPath, ["--import", HERMETIC, "-e", code], { cwd, env, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    const seen = JSON.parse(r.stdout);
+    if (win) {
+      assert.deepEqual(seen, { tmp, path: env.PATH });
+    } else {
+      const results = [seen.gh, seen.ci, seen.npx];
+      assert.deepEqual(results.map((result) => result.status), [1, 1, 1], results.map((result) => result.stderr).join("\n"));
+      assert.equal(seen.ghLog, "pr list\n");
+      assert.equal(seen.npmLog, "ci\nnpx --version\n");
+      assert.match(seen.ci.stderr, /remove the link \(not its target\) first\. Run `npm ci` in this worktree, then run the tests again\./);
+    }
+    assert.equal(fs.existsSync(fallbackLog), false);
+  } finally {
+    rmTestTmp(dir);
+  }
+});
+
 test("an npx started through a shell is counted from the fake npm log", { skip: posixOnly }, () => {
   const n = npmCountOf(`require("node:child_process").spawnSync("sh", ["-c", "npx -v"]);`);
   assert.ok(n >= 1, `npm count ${n}`);
