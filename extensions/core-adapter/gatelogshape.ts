@@ -124,4 +124,3 @@ function shapeToken(tok: string, roots: ShapeRoots, st: { prog: string; pending:
   if (t.length > 20 && /\d/.test(t) && /[a-z]/.test(t) && /[A-Z]/.test(t)) return head + "<v>";
   return tok;
 }
-

@@ -33,17 +33,43 @@ const userFile = (): string => path.join(agent, "pi-foreman", "permissions.json"
 const readAllow = (f = userFile()): string[] => JSON.parse(fs.readFileSync(f, "utf8")).classifier.allow;
 
 /** A filled copy of the template (the way the agent fills it), run as the harness runs it: from a temp file, one optional argument. */
-function run(sentences: string[], arg?: string, opts: { target?: string; env?: Record<string, string> } = {}) {
-  assert.ok(SH);
-  // TARGET takes an absolute shell path. Git sh converts /c/... back to a native path when passing FILE to Node.
-  const target = bashPath(opts.target ?? "user").replace(/^([a-z]):\//i, "/$1/").replaceAll("'", "'\\''");
-  const text = fs.readFileSync(TEMPLATE, "utf8").replace(PLACEHOLDER, sentences.join("\n")).replace("TARGET=user", () => `TARGET='${target}'`);
+const quote = (s: string): string => `'${s.replaceAll("'", "'\\''")}'`;
+const gitShPath = (file: string): string => bashPath(file).replace(/^([a-z]):\//i, "/$1/");
+
+function run(sentences: string[], arg?: string, opts: { target?: string; literalTarget?: string; shellSetup?: string; env?: Record<string, string> } = {}) {
+  assert.ok(SH, "POSIX sh is required (Git for Windows on win32)");
+  const target = quote(opts.literalTarget ?? gitShPath(opts.target ?? "user"));
+  const text = fs.readFileSync(TEMPLATE, "utf8").replace(/\r\n/g, "\n")
+    .replace(PLACEHOLDER, sentences.join("\n")).replace("\nTARGET=user\n", () => `\nTARGET=${target}\n${opts.shellSetup ?? ""}\n`);
   const copy = path.join(tmp, "copy.sh");
   fs.writeFileSync(copy, text);
   const env = { PATH: [path.dirname(process.execPath), ...gitBins, process.env.PATH ?? ""].join(path.delimiter), HOME: bashPath(path.join(tmp, "home")), PI_CODING_AGENT_DIR: bashPath(agent), ...opts.env };
   const args = [bashPath(copy), ...(arg === undefined ? [] : [arg])];
-  const r = spawnSync(SH, args, { env, encoding: "utf8" });
-  return { code: r.status, out: r.stdout, err: r.stderr };
+  const r = spawnSync(SH, args, { env, encoding: "utf8", windowsHide: true });
+  return { code: r.status, out: r.stdout, err: r.error?.message ?? r.stderr };
+}
+
+function checkTarget(file: string, literalTarget: string, shellSetup = ""): void {
+  const before = '{"classifier":{"allow":["Keep me."]}}\n';
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, before);
+  const args = { literalTarget, shellSetup };
+  const dry = run(["Added sentence."], "--dry-run", args);
+  assert.equal(dry.code, 0, dry.err);
+  const nodeFile = /^file: (.+)\r?$/m.exec(dry.out)?.[1];
+  assert.ok(nodeFile, dry.out);
+  if (win) assert.match(nodeFile, /^[a-z]:[/\\]/i, "Node receives an absolute drive path, not a Git Bash mount path");
+  assert.equal(fs.realpathSync(nodeFile), fs.realpathSync(file));
+  assert.match(dry.out, /would add: Added sentence\./);
+  assert.equal(fs.readFileSync(file, "utf8"), before);
+  assert.equal(fs.existsSync(file + ".before-allow-sentences"), false);
+  const added = run(["Added sentence."], undefined, args);
+  assert.equal(added.code, 0, added.err);
+  assert.deepEqual(readAllow(file), ["Keep me.", "Added sentence."]);
+  const undo = run(["Added sentence."], "undo", args);
+  assert.equal(undo.code, 0, undo.err);
+  assert.equal(fs.readFileSync(file, "utf8"), before);
+  assert.equal(fs.existsSync(file + ".before-allow-sentences"), false);
 }
 
 test("the template carries the undo marker as a whole line and uses LF only", () => {
@@ -159,6 +185,47 @@ test("TARGET can be an absolute project permissions.json; any other value is ref
   for (const bad of ["relative/permissions.json", "/etc/passwd"]) {
     const b = run(["Alpha is fine."], undefined, { target: bad });
     assert.equal(b.code, 1, bad);
+  }
+});
+
+test("TARGET uses the real native path for dry run, run and undo", () => {
+  const file = path.join(tmp, "main checkout", "permissions.json");
+  checkTarget(file, file);
+});
+
+test("TARGET accepts slash-rooted and both Windows drive spellings for dry run, run and undo", () => {
+  const file = path.join(tmp, "main checkout", "permissions.json");
+  checkTarget(file, gitShPath(file));
+  const forward = win ? bashPath(file) : "C:/main checkout/permissions.json";
+  for (const drive of [forward, forward.replaceAll("/", "\\")]) {
+    // On POSIX, model the Git Bash mount using the real temp path; check the input byte for byte.
+    const setup = win ? "" : `uname() { printf '%s\\n' MINGW64_NT; }
+cygpath() { [ "$1" = -u ] && [ "$2" = -- ] && [ "$3" = ${quote(drive)} ] && printf '%s\\n' ${quote(file)}; }`;
+    checkTarget(file, drive, setup);
+  }
+});
+
+test("TARGET refuses relative paths, drive-relative paths, UNC and a different basename", () => {
+  const unix = "uname() { printf '%s\\n' Linux; }";
+  const windows = "uname() { printf '%s\\n' MINGW64_NT; }";
+  const wrongName = gitShPath(path.join(tmp, "not-permissions.json"));
+  const absences = [wrongName, "relative/permissions.json", "C:permissions.json", "//host/share/permissions.json", String.raw`\\host\share\permissions.json`];
+  for (const [shellSetup, targets] of [[windows, absences], [unix, [...absences, "C:/main/permissions.json", String.raw`C:\main\permissions.json`]]] as const) {
+    for (const literalTarget of targets) {
+      const denied = run(["Added sentence."], "--dry-run", { literalTarget, shellSetup });
+      assert.equal(denied.code, 1, literalTarget);
+      assert.match(denied.err, /TARGET must be user or an absolute path ending in permissions\.json/);
+      assert.ok(denied.err.includes("C:/") && denied.err.includes("C:\\"), denied.err);
+    }
+  }
+});
+
+test("the owner template and skill show how to quote a backslash TARGET", () => {
+  const template = fs.readFileSync(TEMPLATE, "utf8");
+  const skill = fs.readFileSync(path.resolve(path.dirname(TEMPLATE), "..", "SKILL.md"), "utf8");
+  for (const text of [template, skill]) {
+    assert.match(text, /single.quotes/i);
+    assert.match(text, /TARGET='C:\\[^'\r\n]+\\permissions\.json'/);
   }
 });
 

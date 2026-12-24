@@ -7,6 +7,8 @@
 # ---- fill in ---------------------------------------------------------------------------------------------------------------------------
 # Where to add: user = <agent dir>/pi-foreman/permissions.json (agent dir = $PI_CODING_AGENT_DIR, else ~/.pi/agent);
 # or the absolute path of a trusted project file, <main checkout>/.workflow/permissions.json.
+# Use /.../permissions.json, or on Windows also C:/.../permissions.json or C:\...\permissions.json.
+# Use single quotes for a backslash path: TARGET='C:\work\project\.workflow\permissions.json'.
 TARGET=user
 
 # The sentences, one per line, at most 300 characters each. Quote them exactly in the foreman_script description.
@@ -25,13 +27,25 @@ case "${1:-}" in
 esac
 [ "${DRY_RUN:-}" = 1 ] && DRY=1
 
+bad_target() {
+  printf '%s\n' 'TARGET must be user or an absolute path ending in permissions.json (/...; on Windows also C:/... or C:\...)' >&2
+  exit 1
+}
+
 if [ "$TARGET" = user ]; then
   FILE="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/pi-foreman/permissions.json"
 else
   case "$TARGET" in
-    /*permissions.json) FILE="$TARGET" ;;
-    *) echo "TARGET must be user or an absolute path ending in permissions.json" >&2; exit 1 ;;
+    //*) bad_target ;;
+    /*) FILE="$TARGET" ;;
+    [A-Za-z]:/*|[A-Za-z]:\\*)
+      case "$(uname -s)" in
+        MINGW*|MSYS*) FILE=$(cygpath -u -- "$TARGET") || bad_target ;;
+        *) bad_target ;;
+      esac ;;
+    *) bad_target ;;
   esac
+  [ "${FILE##*/}" = permissions.json ] || bad_target
 fi
 
 node_program() {
@@ -104,4 +118,5 @@ say("added " + fresh.length + " sentence(s); check them with /foreman perms list
 EOF_NODE
 }
 
+# Git Bash converts the POSIX FILE path (e.g. /c/work/...) to a drive path for native Node.
 sentences | FILE="$FILE" MODE="$MODE" DRY="$DRY" node -e "$(node_program)"
