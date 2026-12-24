@@ -55,6 +55,11 @@ def _tool(name):
     return found
 
 
+def node_require_option(preload):
+    """Quote a NODE_OPTIONS preload path without escaping its Unicode characters."""
+    return "--require=" + json.dumps(str(preload), ensure_ascii=False)
+
+
 def npm_root_global():
     global _npm_root
     if _npm_root is None:
@@ -308,8 +313,8 @@ class Rig:
         if self._replay_cache and self._node_cache is not None:
             env["NODE_COMPILE_CACHE"] = self._node_cache
         env.update(extra or {})
-        preload = json.dumps(str(HERE / "_spawn-record.cjs"), ensure_ascii=False)
-        env["NODE_OPTIONS"] = (env.get("NODE_OPTIONS", "") + " --require=" + preload).lstrip()
+        preload = node_require_option(HERE / "_spawn-record.cjs")
+        env["NODE_OPTIONS"] = (env.get("NODE_OPTIONS", "") + " " + preload).lstrip()
         env["FOREMAN_REPLAY_PID_FILE"] = str(self._spawned_pids)
         return env
 

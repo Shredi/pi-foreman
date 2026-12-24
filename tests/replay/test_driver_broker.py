@@ -4,7 +4,6 @@ The broker is a plain Python child that writes its pid to <agent>/intercom/broke
 """
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import subprocess
@@ -72,7 +71,7 @@ class TestRigBroker(ReplayCase):
         self.enterContext(patch.dict(os.environ))
         os.environ.pop("FOREMAN_REPLAY_KEEP", None)
         rig = self.rig("broker-wait", {}, intercom=True)
-        rpc = rig.start(env={"NODE_OPTIONS": "--require=" + json.dumps(str(preload)),
+        rpc = rig.start(env={"NODE_OPTIONS": driver.node_require_option(preload),
                              "REPLAY_CACHE_BROKER_GATE": str(gate)})
         self.assertTrue(rpc.session_id())
         pid_file = rig.agent / "intercom" / "broker.pid"

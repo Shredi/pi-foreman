@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import contextlib
 import io
-import json
 import os
 import shutil
 import subprocess
@@ -69,7 +68,7 @@ class TestRigCache(ReplayCase):
             return is_alive(pid)
 
         try:
-            rpc = rig.start(env={"NODE_OPTIONS": "--require=" + json.dumps(str(preload)),
+            rpc = rig.start(env={"NODE_OPTIONS": driver.node_require_option(preload),
                                  "REPLAY_CACHE_WRITER_GATE": str(self.cache)})
             self.assertTrue(rpc.session_id())
             ready = True
@@ -127,6 +126,28 @@ class TestRigCache(ReplayCase):
         self.assertIsNone(rig.env().get("NODE_COMPILE_CACHE"))
         self.assertFalse((rig.tmp / "jiti").exists())
         self.assertTrue(rig.start().session_id())  # the existing first-answer deadline is 60 s
+
+
+class TestNodeRequireOption(unittest.TestCase):
+    def test_node_loads_preload_from_unicode_space_and_quote_paths(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        source = root / "preload.cjs"
+        source.write_text("globalThis.replayPreload = true;", "utf-8")
+        names = ["café", "with space"]
+        if os.name != "nt":  # Windows cannot create a path containing a double quote.
+            names.append('with"quote')
+        for name in names:
+            with self.subTest(name=name):
+                directory = root / name
+                directory.mkdir()
+                preload = Path(shutil.copyfile(source, directory / source.name))
+                result = subprocess.run(
+                    ["node", "-p", "globalThis.replayPreload"],
+                    env={**os.environ, "NODE_OPTIONS": driver.node_require_option(preload)},
+                    capture_output=True, encoding="utf-8", errors="replace", timeout=10,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), "true")
 
 
 class TestRecordTimeout(unittest.TestCase):
