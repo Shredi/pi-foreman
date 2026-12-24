@@ -10,3 +10,8 @@ test("test_run description and lane param name the light lane for short checks a
   assert.match(lane, /exclusive \(default: waits behind full suites\)/);
   assert.match(lane, /light \(short checks such as lint, typecheck/);
 });
+
+test("test_run preload guidance uses a plain apostrophe in the description and nodeArgs", () => {
+  assert.match(TEST_RUN_DESCRIPTION, /repository's development doc/);
+  assert.match(TEST_RUN_PARAMS.properties.nodeArgs.description ?? "", /repository's development doc/);
+});

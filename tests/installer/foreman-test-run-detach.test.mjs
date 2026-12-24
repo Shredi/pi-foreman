@@ -357,6 +357,116 @@ const until = async (cond, ms = 8000) => {
   }
 };
 
+for (const sameOut of [false, true]) {
+  test(`wait: a killed detached worker stays died after repeated sweeps (${sameOut ? "same" : "different"} FOREMAN_OUT)`, async () => {
+    const dir = tmp();
+    const out = tmp();
+    const otherOut = sameOut ? out : tmp();
+    const startEnv = { FOREMAN_OUT: out, FOREMAN_TEST_LIGHT_SLOTS: "1" };
+    try {
+      // Kill the worker while queued, before it can leave an orphaned test command.
+      fs.writeFileSync(path.join(dir, "test-light-slot-0"), JSON.stringify({ id: "held", pid: process.pid, started: new Date().toISOString(), cwd: dir, command: "held" }));
+      const started = wrapper(dir, ["--generic", "--detach", "--light", "--", process.execPath, "-e", "0"], startEnv);
+      assert.equal(started.status, 0, started.stderr);
+      const id = idOf(started.stdout);
+      const log = path.join(out, "test-runs", `${id}.log`);
+      await until(() => fs.readFileSync(log, "utf8").includes("waiting for a light test slot"));
+      const pid = recordOf(dir, id).pid;
+      process.kill(pid, "SIGKILL");
+      await until(() => pidGone(pid));
+      for (let i = 0; i < 2; i++) assert.equal(wrapper(dir, ["--list"], startEnv).status, 0);
+      assert.equal(recordOf(dir, id), undefined);
+      const waited = wrapper(dir, ["--wait", id, "--max", "0.1"], { FOREMAN_OUT: otherOut });
+      assert.equal(waited.status, 1, waited.stdout + waited.stderr);
+      assert.equal(waited.stdout.split("\n")[0], `foreman_test_run: log ${log}`);
+      assert.match(waited.stdout, /waiting for a light test slot/);
+      assert.ok(waited.stdout.includes(`run ${id} died:`), waited.stdout);
+      assert.doesNotMatch(waited.stdout, new RegExp(`run ${id} starting`));
+    } finally {
+      cleanup(dir);
+      removeTree(out);
+      if (!sameOut) removeTree(otherOut);
+    }
+  });
+}
+
+test("wait: a failed sweep keeps the dead live record available", () => {
+  const dir = tmp();
+  try {
+    fs.mkdirSync(runsDir(dir), { recursive: true });
+    fs.writeFileSync(histDir(dir), "history directory unavailable");
+    const dead = spawnSync(process.execPath, ["-e", "0"]);
+    assert.ok(dead.pid);
+    fs.writeFileSync(path.join(runsDir(dir), "dead-2.json"), JSON.stringify({ id: "dead-2", pid: dead.pid }));
+    assert.equal(wrapper(dir, ["--list"]).status, 0);
+    const waited = wrapper(dir, ["--wait", "dead-2", "--max", "0.1"]);
+    assert.equal(waited.status, 1, waited.stdout + waited.stderr);
+    assert.match(waited.stdout, /run dead-2 died/);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("wait: a done file wins over a kept dead record, using its log for an older done file without a path", () => {
+  const dir = tmp();
+  try {
+    fs.mkdirSync(histDir(dir), { recursive: true });
+    const log = path.join(dir, "saved.log");
+    fs.writeFileSync(log, "saved tail\n");
+    fs.writeFileSync(path.join(histDir(dir), "kept-1.died.json"), JSON.stringify({ id: "kept-1", log }));
+    fs.writeFileSync(path.join(histDir(dir), "kept-1.done.json"), JSON.stringify({ id: "kept-1", exit: 5 }));
+    const waited = wrapper(dir, ["--wait", "kept-1", "--max", "0.1"]);
+    assert.equal(waited.status, 5, waited.stdout + waited.stderr);
+    assert.equal(waited.stdout.split("\n")[0], `foreman_test_run: log ${log}`);
+    assert.match(waited.stdout, /saved tail\nforeman_test_run: run kept-1 done, exit 5/);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("detach: a generic start sweeps old kept dead records from history, not fresh ones", () => {
+  const dir = tmp();
+  const out = tmp();
+  try {
+    fs.mkdirSync(histDir(dir), { recursive: true });
+    const old = path.join(histDir(dir), "old-1.died.json");
+    const fresh = path.join(histDir(dir), "fresh-1.died.json");
+    fs.writeFileSync(old, JSON.stringify({ id: "old-1" }));
+    fs.writeFileSync(fresh, JSON.stringify({ id: "fresh-1" }));
+    const past = new Date(Date.now() - 8 * 86_400_000);
+    fs.utimesSync(old, past, past);
+    const startEnv = { FOREMAN_OUT: out };
+    const r = wrapper(dir, ["--generic", "--detach", "--light", "--", process.execPath, "-e", "0"], startEnv);
+    assert.equal(r.status, 0, r.stderr);
+    const waited = wrapper(dir, ["--wait", idOf(r.stdout), "--max", "20"], startEnv);
+    assert.equal(waited.status, 0, waited.stdout + waited.stderr);
+    assert.equal(fs.existsSync(old), false);
+    assert.equal(fs.existsSync(fresh), true);
+  } finally {
+    cleanup(dir);
+    removeTree(out);
+  }
+});
+
+for (const generic of [false, true]) {
+  test(`wait: a done run ${generic ? "with a deleted log" : "without a log"} reports no log file`, () => {
+    const dir = tmp();
+    try {
+      const runEnv = { FOREMAN_OUT: dir, FOREMAN_TEST_REUSE: "0" };
+      const r = generic ? wrapper(dir, ["--generic", "--", process.execPath, "-e", "process.exit(4)"], runEnv) : exec(dir, "process.exit(4)", runEnv);
+      assert.equal(r.status, 4, r.stderr);
+      const id = idOf(r.stderr);
+      if (generic) fs.unlinkSync(path.join(dir, "test-runs", `${id}.log`));
+      const waited = wrapper(dir, ["--wait", id, "--max", "0.1"], runEnv);
+      assert.equal(waited.status, 4, waited.stdout + waited.stderr);
+      assert.match(waited.stdout, /^foreman_test_run: no log file for this run\nforeman_test_run: run \S+ done, exit 4,/);
+      assert.doesNotMatch(waited.stdout, /^foreman_test_run: log /m);
+    } finally {
+      cleanup(dir);
+    }
+  });
+}
+
 test("detach dedupe: the same command with another NODE_OPTIONS is a separate run; the same env is deduped", async () => {
   const dir = tmp();
   try {
