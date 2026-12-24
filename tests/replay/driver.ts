@@ -315,7 +315,8 @@ function pythonCommand(): string {
 export class Rig {
   root: string;
   procs: PiRpc[] = [];
-  agent = "";
+  agent: string;
+  private readonly spawnedPids: string;
   project = "";
   tmp = "";
   okHost = "";
@@ -328,10 +329,15 @@ export class Rig {
     // so intercom rigs use /tmp on POSIX.
     const base = opts.intercom && process.platform !== "win32" && fs.existsSync("/tmp") ? "/tmp" : scenarioTmpBase();
     this.root = fs.realpathSync(fs.mkdtempSync(path.join(base, `pf-replay-${name}-`)));
+    this.agent = path.join(this.root, "agent");
+    this.spawnedPids = path.join(this.root, "spawned-pids");
     try {
       this.setup(script, opts);
     } catch (err) {
-      this.cleanup(); // like Python's self.close(): honours FOREMAN_REPLAY_KEEP; the caller's cleanup is not registered yet
+      // The constructor cannot await close() and the caller's cleanup is not registered yet.
+      const sleeper = new Int32Array(new SharedArrayBuffer(4));
+      for (const ms of this.stopAndWaitForProcesses()) Atomics.wait(sleeper, 0, 0, ms);
+      this.cleanup();
       throw err;
     }
   }
@@ -341,7 +347,6 @@ export class Rig {
     const unmapped = opts.unmapped ?? [];
     const l2Providers = opts.l2Providers ?? true;
     const intercom = opts.intercom ?? false;
-    this.agent = path.join(this.root, "agent");
     this.project = path.join(this.root, "project");
     this.tmp = path.join(this.root, "tmp");
     for (const d of [this.agent, this.project, this.tmp]) fs.mkdirSync(d);
@@ -419,7 +424,7 @@ export class Rig {
       const up = k.toUpperCase();
       if (v === undefined || /^(PI_|FOREMAN_|HERDR_|HC_)/.test(up) || ["TMPDIR", "TEMP", "TMP", "NODE_TEST_CONTEXT"].includes(up)) continue;
       if (this.replayCache && up === "NODE_COMPILE_CACHE") continue;
-      env[k] = v;
+      env[process.platform === "win32" && up === "NODE_OPTIONS" ? up : k] = v;
     }
     if (this.nodeCache) env.NODE_COMPILE_CACHE = this.nodeCache;
     Object.assign(env, {
@@ -430,7 +435,11 @@ export class Rig {
       TMP: this.tmp,
       PI_FOREMAN_PRESSURE_FIXTURE: this.okHost,
     });
-    return Object.assign(env, extra);
+    Object.assign(env, extra);
+    const preload = JSON.stringify(path.join(HERE, "_spawn-record.cjs"));
+    env.NODE_OPTIONS = `${env.NODE_OPTIONS ?? ""} --require=${preload}`.trimStart();
+    env.FOREMAN_REPLAY_PID_FILE = this.spawnedPids;
+    return env;
   }
 
   piArgs(provider: string, modeArgs: string[], extraArgs: string[] = []): string[] {
@@ -537,14 +546,50 @@ export class Rig {
     }
   }
 
-  async close(): Promise<void> {
+  /** Yield the poll delays so both close() and failed synchronous setup can drain before cleanup. */
+  private *stopAndWaitForProcesses(timeout = 15): Generator<number> {
+    stopIntercomBroker(this.agent);
+    const read = () => {
+      try {
+        return fs.readFileSync(this.spawnedPids, "utf8");
+      } catch {
+        return ""; // may not exist, e.g. if setup failed before starting Pi
+      }
+    };
+    const livePids = (snapshot: string) => {
+      const pids = new Set(snapshot.split("\n").filter((line) => /^\d+$/.test(line)).map(Number));
+      return [...pids].filter((pid) => {
+        if (pid <= 0) return false;
+        try {
+          return process.kill(pid, 0);
+        } catch (e) {
+          return (e as NodeJS.ErrnoException).code === "EPERM";
+        }
+      }).sort((a, b) => a - b);
+    };
+    const deadline = performance.now() + Math.min(timeout, 15) * 1000;
+    for (;;) {
+      const snapshot = read();
+      // Once the recorded parents are gone, any children they started are already on disk.
+      if (livePids(snapshot).length === 0 && snapshot === read()) return;
+      const left = deadline - performance.now();
+      if (!(left > 0)) {
+        const alive = livePids(read());
+        if (alive.length) process.stderr.write(`replay: processes still alive after close: ${alive.join(", ")}\n`);
+        return;
+      }
+      yield Math.min(50, left);
+    }
+  }
+
+  async close(processWaitTimeout?: number): Promise<void> {
     for (const p of this.procs) await p.close();
+    for (const ms of this.stopAndWaitForProcesses(processWaitTimeout)) await sleep(ms);
     this.cleanup();
   }
 
-  /** The synchronous end of close(): stop the broker, then keep the root (FOREMAN_REPLAY_KEEP=1) or remove it. */
+  /** Keep the root (FOREMAN_REPLAY_KEEP=1) or remove it after the processes have drained. */
   private cleanup(): void {
-    stopIntercomBroker(this.agent);
     if (process.env.FOREMAN_REPLAY_KEEP === "1") {
       process.stderr.write(`replay: kept ${this.root}\n`);
       return;

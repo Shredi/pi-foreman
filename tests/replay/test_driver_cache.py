@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,7 +15,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from driver import PiRpc, Rig, scenario_tmp_base
+import driver
+from driver import PiRpc, Rig, scenario_tmp_base, wait_until
 from test_replay import ReplayCase
 
 
@@ -49,6 +52,61 @@ class TestRigCache(ReplayCase):
             rig.close()
         self.assertFalse(rig.root.exists())
         self.assertEqual(jiti_files(), first)
+
+    def test_close_reaps_the_detached_stop_owner_cache_writer(self):
+        preload = Path(__file__).with_name("fixtures") / "cache-writer.cjs"
+        (self.cache / "unique-module.cjs").write_text("module.exports = 42;", "utf-8")
+        pid_file = self.cache / "writer-pid"
+        done = self.cache / "writer-exiting"
+        release = self.cache / "release"
+        is_alive = getattr(driver, "_pid_alive", None)
+        rig = Rig("py-cache-writer", {})
+        ready = False
+
+        def probe(pid):
+            if pid_file.is_file() and pid_file.read_text("utf-8") == str(pid):
+                release.touch()
+            return is_alive(pid)
+
+        try:
+            rpc = rig.start(env={"NODE_OPTIONS": "--require=" + json.dumps(str(preload)),
+                                 "REPLAY_CACHE_WRITER_GATE": str(self.cache)})
+            self.assertTrue(rpc.session_id())
+            ready = True
+            with patch.object(driver, "_pid_alive", probe, create=True):
+                rig.close()
+            self.assertTrue(done.is_file(), "Rig.close returned before the stop-owner process could finish")
+            self.assertFalse(is_alive(int(pid_file.read_text("utf-8"))))
+            written = Path(done.read_text("utf-8"))
+            self.assertEqual(written.parent, self.cache / "node")
+            self.assertTrue(any(written.iterdir()))
+        finally:
+            release.touch()
+            rig.close()
+            if ready:
+                wait_until(done.is_file, timeout=15, interval=0.02)
+                if is_alive is not None:
+                    wait_until(lambda: not is_alive(int(pid_file.read_text("utf-8"))), timeout=15, interval=0.02)
+        shutil.rmtree(self.cache / "node")
+        self.assertFalse((self.cache / "node").exists())
+
+    def test_close_reports_a_live_pid_at_the_bound_without_killing_it(self):
+        rig = self.rig("py-cache-bound", {})
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+        try:
+            (rig.root / "spawned-pids").write_text("%d\n" % child.pid, "utf-8")
+            rig._process_wait_timeout = 0.1
+            before = time.monotonic()
+            with contextlib.redirect_stderr(io.StringIO()) as stderr:
+                rig.close()
+            self.assertEqual(stderr.getvalue().splitlines(), ["replay: processes still alive after close: %d" % child.pid])
+            self.assertIsNone(child.poll())
+            self.assertFalse(rig.root.exists())
+            self.assertLess(time.monotonic() - before, 5)
+        finally:
+            if child.poll() is None:
+                child.kill()
+            child.wait()
 
     def test_link_conflict_warns_once_and_boots_cold(self):
         os.environ["NODE_COMPILE_CACHE"] = str(self.cache / "inherited")

@@ -175,8 +175,42 @@ def stop_intercom_broker(agent):
         pass  # already gone (ESRCH), or not ours
 
 
+if os.name == "nt":
+    import ctypes
+    from ctypes import wintypes
+
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    _kernel32.OpenProcess.restype = wintypes.HANDLE
+    _kernel32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    _kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    _kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    _kernel32.CloseHandle.restype = wintypes.BOOL
+
+    def _pid_alive(pid):
+        # os.kill(pid, 0) terminates a process on Windows; it is not a liveness probe.
+        handle = _kernel32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+        if not handle:
+            return ctypes.get_last_error() != 87  # ERROR_INVALID_PARAMETER: no such PID
+        try:
+            return _kernel32.WaitForSingleObject(handle, 0) != 0  # WAIT_OBJECT_0: exited
+        finally:
+            _kernel32.CloseHandle(handle)
+else:
+    def _pid_alive(pid):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        return True
+
+
 class Rig:
     """One throwaway Pi world: agent dir + project + tmp, plus the processes started in it."""
+
+    _process_wait_timeout = 15
 
     def __init__(self, name, script, providers=(PROVIDER_A,), config=None, settings=None, unmapped=(),
                  project_config=None, l2_providers=True, intercom=False):
@@ -187,6 +221,8 @@ class Rig:
         # which the default temp dir there exceeds, so intercom rigs use /tmp on POSIX.
         base = "/tmp" if intercom and os.name != "nt" and os.path.isdir("/tmp") else scenario_tmp_base()
         self.root = Path(tempfile.mkdtemp(prefix="pf-replay-%s-" % name, dir=base)).resolve()
+        self.agent = self.root / "agent"
+        self._spawned_pids = self.root / "spawned-pids"
         self.procs = []
         self._replay_cache = os.environ.get("FOREMAN_REPLAY_CACHE")
         try:
@@ -196,7 +232,6 @@ class Rig:
             raise
 
     def _setup(self, script, providers, config, settings, unmapped, project_config, l2_providers, intercom):
-        self.agent = self.root / "agent"
         self.project = self.root / "project"
         self.tmp = self.root / "tmp"
         for d in (self.agent, self.project, self.tmp):
@@ -273,6 +308,9 @@ class Rig:
         if self._replay_cache and self._node_cache is not None:
             env["NODE_COMPILE_CACHE"] = self._node_cache
         env.update(extra or {})
+        preload = json.dumps(str(HERE / "_spawn-record.cjs"), ensure_ascii=False)
+        env["NODE_OPTIONS"] = (env.get("NODE_OPTIONS", "") + " --require=" + preload).lstrip()
+        env["FOREMAN_REPLAY_PID_FILE"] = str(self._spawned_pids)
         return env
 
     def pi_args(self, provider, mode_args, extra_args=()):
@@ -325,10 +363,37 @@ class Rig:
                 raise TimeoutError("trace condition not met within %.0fs: %s" % (timeout, json.dumps(t)[:2000]))
             time.sleep(interval)
 
+    def _wait_for_spawned_processes(self):
+        def read():
+            try:
+                return self._spawned_pids.read_bytes()
+            except OSError:
+                return b""  # may not exist, e.g. if setup failed before starting Pi
+
+        def live_pids(snapshot):
+            pids = {int(line) for line in snapshot.splitlines() if line.isdigit()}
+            return [pid for pid in sorted(pids) if pid > 0 and _pid_alive(pid)]
+
+        deadline = time.monotonic() + self._process_wait_timeout
+        while True:
+            snapshot = read()
+            alive = live_pids(snapshot)
+            # Once the recorded parents are gone, any children they started are already on disk.
+            if not alive and snapshot == read():
+                return
+            left = deadline - time.monotonic()
+            if left <= 0:
+                alive = live_pids(read())
+                if alive:
+                    print("replay: processes still alive after close: " + ", ".join(map(str, alive)), file=sys.stderr)
+                return
+            time.sleep(min(0.05, left))
+
     def close(self):
         for p in self.procs:
             p.close()
         stop_intercom_broker(self.agent)
+        self._wait_for_spawned_processes()
         if os.environ.get("FOREMAN_REPLAY_KEEP") == "1":
             sys.stderr.write("replay: kept %s\n" % self.root)
             return
