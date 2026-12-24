@@ -214,6 +214,8 @@ Every child process the shipped code starts (`extensions/`, `bin/`, `scripts/`, 
 
 **Git questions.** Use `extensions/core-adapter/gitask.ts` for adapter lookups: named questions, with a timeout supplied by the caller and untrimmed stdout on success. A synchronous question exists only for a synchronous caller. A start error is a failure even if Git reports an exit code; a timeout reports no exit status. Parse the answer at the call site. Tests can install an answer function with `setGitAnswerForTest`; a `null` answer asks real Git, and `setGitAnswerForTest(null)` restores all real answers. The contract test uses real Git. If a call must stay direct (for example, dependent writes or a standalone script), list its file, function, count and reason in `extensions/core-adapter/test/gitask-scan.test.ts`. The source check fails on new literal Git starts or stale exceptions and keeps the test setter out of product callers.
 
+`test/_r11rig.ts` defaults to fixed no-repository answers for named Git questions inside its temp root. Pass `git: "real"` in the rig options when using a repository there. Questions outside registered roots and direct Git calls still use real Git. An unexpected repository marker (`.git` file or `.git/HEAD`) or an unknown question throws with the question, folder and fix. Teardown reports every violation after cleanup, even if adapter code caught the original error.
+
 ## Public-repo rule
 
 This repo is public: nothing private in files, commit messages or issues. See `AGENTS.md`.

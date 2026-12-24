@@ -347,7 +347,7 @@ test("plain switch|checkout to a branch that adds an ignored file refuses, and n
 });
 
 test("a refused branch move traces shell_write_refused with its precondition", async (t) => {
-  const a = await r11Rig(t, {}, reviewAllowOpts());
+  const a = await r11Rig(t, {}, { ...reviewAllowOpts(), git: "real" });
   execFileSync("git", ["-C", a.project, "init", "-q", "-b", "main"]);
   execFileSync("git", ["-C", a.project, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "chore: one"]);
   execFileSync("git", ["-C", a.project, "branch", "round/31-t"]);

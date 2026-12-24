@@ -29,6 +29,7 @@ async function rig(t: Parameters<typeof r11Rig>[0], branch: unknown[] = []) {
   t.after(() => { if (prev === undefined) delete process.env.PI_FOREMAN_PARENT_INTERCOM; else (process.env.PI_FOREMAN_PARENT_INTERCOM = prev); });
   const notes: string[] = [];
   const r = await r11Rig(t, {}, {
+    git: "real",
     config,
     ctx: {
       model: { provider: "pa", id: "big" },

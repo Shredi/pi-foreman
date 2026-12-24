@@ -19,7 +19,7 @@ const LEDGER = "# x\n\nTier: standard\n\n- [ ] 1. work\n";
 type Res = { content: { text: string }[]; isError?: boolean };
 
 /** A session whose cwd is `cwdOf(<agentDir>)`; no value: the rig's project folder. */
-async function session(t: Parameters<typeof r11Rig>[0], cwdOf?: (agentDir: string) => string) {
+async function session(t: Parameters<typeof r11Rig>[0], cwdOf?: (agentDir: string) => string, git?: "real") {
   const tools = new Map<string, { execute: (...a: unknown[]) => Promise<Res> }>();
   // the rig makes its agent dir and then reads `cwd` once, before the session starts
   const ctx = {
@@ -29,7 +29,7 @@ async function session(t: Parameters<typeof r11Rig>[0], cwdOf?: (agentDir: strin
       return cwd;
     },
   };
-  const a = await r11Rig(t, { ledgerHelper: "tool" }, { ...(cwdOf ? { ctx } : {}), piExtra: { registerTool: (d: { name: string; execute: never }) => void tools.set(d.name, d as never) } });
+  const a = await r11Rig(t, { ledgerHelper: "tool" }, { ...(cwdOf ? { ctx } : {}), git, piExtra: { registerTool: (d: { name: string; execute: never }) => void tools.set(d.name, d as never) } });
   return {
     a,
     cwd: a.ctx.cwd,
@@ -123,7 +123,7 @@ test("an update folder inside a git repository gets no exemption: the workspace 
     fs.mkdirSync(path.join(d, ".git"), { recursive: true });
     fs.writeFileSync(path.join(d, ".git", "HEAD"), "ref: refs/heads/main\n");
     return updateFolder(d);
-  });
+  }, "real");
   await s.write(s.cwd);
   assert.equal(s.bound(), null);
 });

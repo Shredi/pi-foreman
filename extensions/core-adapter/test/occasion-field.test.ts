@@ -1,10 +1,8 @@
 // The review occasion of a reviewer launch comes from the launch field `occasion` or a tag at the head of the task (occasion.ts launchOccasion);
-// a tag only later in the text is refused, never guessed. In-process, no child process: the pure parts directly, the wiring through the adapter's
-// tool_call handler on the r11 rig with stand-ins for git, the python probe and the config CLI.
-import cp from "node:child_process";
+// a tag only later in the text is refused, never guessed. The pure parts run directly; the wiring runs through the adapter's
+// tool_call handler on the r11 rig with an injected Python spawner and the rig's default no-repository answers.
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { syncBuiltinESMExports } from "node:module";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { dupRefusalText, dupReview } from "../bound.ts";
@@ -15,28 +13,16 @@ import { liftSizing, takeLaunchFlags } from "../sizing.ts";
 import { readDefaults } from "../config.ts";
 import { PROBE_CODE } from "../python.ts";
 import type { Spawner } from "../spawn.ts";
+import { isolateGitEnvForFile } from "./_gitask-env.ts";
 import { r11Rig, reviewAllowOpts } from "./_r11rig.ts";
+
+isolateGitEnvForFile();
 
 const PKG_ROOT = path.resolve(import.meta.dirname, "..", "..", "..");
 const ROLES = Object.fromEntries(["explorer", "builder", "reviewer"].map((r) => [r, { model: `fake/${r}` }]));
 
-/**
- * The adapter rig with no child process: the spawner answers the python probe and the config CLI (the L1 defaults with the rig's overrides and
- * the fake roles) and answers every other script with no decision; git calls go to an in-process stand-in that reports "not a repository".
- */
-async function launchRig(t: Parameters<typeof r11Rig>[0], opts: { child?: boolean } = {}) {
-  const origSync = cp.spawnSync;
-  const origFile = cp.execFile;
-  const fakeSync = ((file: string, ...rest: unknown[]) => (file === "git" ? { status: 1, stdout: "", stderr: "" } : (origSync as (...a: unknown[]) => unknown)(file, ...rest))) as typeof cp.spawnSync;
-  const fakeFile = ((file: string, ...rest: unknown[]) => {
-    if (file !== "git") return (origFile as (...a: unknown[]) => unknown)(file, ...rest);
-    const cb = rest.find((x) => typeof x === "function") as ((err: Error | null, out: string) => void) | undefined;
-    setImmediate(() => cb?.(new Error("git is not started by this rig"), ""));
-    return undefined;
-  }) as unknown as typeof cp.execFile;
-  cp.spawnSync = fakeSync;
-  cp.execFile = fakeFile;
-  syncBuiltinESMExports();
+/** The spawner answers the Python probe and config CLI (defaults, rig overrides and fake roles); other scripts give no decision. */
+function launchRig(t: Parameters<typeof r11Rig>[0], opts: { child?: boolean } = {}) {
   const defaults = readDefaults(PKG_ROOT) as Json;
   const config = { ...defaults, presence: { ...(defaults.presence as Json), enabled: false }, trace: { enabled: true }, ceremony: { ...(defaults.ceremony as Json), launchWait: "detach" } };
   const spawner: Spawner = async (_command, args) => {
@@ -44,14 +30,7 @@ async function launchRig(t: Parameters<typeof r11Rig>[0], opts: { child?: boolea
     if (args.some((a) => a.endsWith("foreman_config.py"))) return { code: 0, stdout: JSON.stringify({ config, warnings: [], errors: [], safetyFallback: false, roles: ROLES }), stderr: "", timedOut: false };
     return { code: 0, stdout: "", stderr: "", timedOut: false }; // a guard script with no decision: the launch goes on
   };
-  const rig = await r11Rig(t, {}, { ...reviewAllowOpts(), ...opts, deps: { spawner } });
-  // registered after the rig's own hook: the session shutdown still runs on the stand-ins
-  t.after(() => {
-    cp.spawnSync = origSync;
-    cp.execFile = origFile;
-    syncBuiltinESMExports();
-  });
-  return rig;
+  return r11Rig(t, {}, { ...reviewAllowOpts(), ...opts, deps: { spawner } });
 }
 
 type Json = Record<string, unknown>;

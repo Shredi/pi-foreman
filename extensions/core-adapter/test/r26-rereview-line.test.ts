@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { r11Rig as baseRig, reviewAllowOpts } from "./_r11rig.ts";
 
-const r11Rig = (t: Parameters<typeof baseRig>[0], ceremony: Record<string, unknown> = {}) => baseRig(t, ceremony, reviewAllowOpts());
+const r11Rig = (t: Parameters<typeof baseRig>[0], ceremony: Record<string, unknown> = {}, git?: "real") => baseRig(t, ceremony, { ...reviewAllowOpts(), git });
 
 const LINE = "[pi-foreman re-review] Review the revision diff since";
 const newBuilder = () => ({ agent: "builder", task: "build it" });
@@ -16,7 +16,7 @@ const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user
 
 /** A builder, then a reviewer that ends with `verdict` (FAIL output or PASS); returns the rig. */
 async function reviewed(t: Parameters<typeof r11Rig>[0], verdict: "fail" | "pass", git_ = true) {
-  const a = await r11Rig(t, { default: "standard", revisionRounds: { standard: 1 } });
+  const a = await r11Rig(t, { default: "standard", revisionRounds: { standard: 1 } }, git_ ? "real" : undefined);
   if (git_) {
     git(a.project, "init", "-q");
     git(a.project, "commit", "-q", "--allow-empty", "-m", "base");
