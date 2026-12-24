@@ -1,9 +1,9 @@
 // Identity of the repository a session works in, for the findings store (docs/review.md): the workspace key of the MAIN checkout
 // (same formula as `derive_key` and `workspace_key` of scripts/foreman_config.py) and `owner/name` of its remote.
-import { execFile } from "node:child_process";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { remoteUrls } from "./gitask.ts";
 import { locateRepo } from "./gitdrift.ts";
 import { validRepo } from "./prhost.ts";
 
@@ -75,18 +75,15 @@ export function currentBranch(cwd: string): string | null {
 const REMOTE_URL = /^(?:[a-z+]+:\/\/)?(?:[^@/]+@)?[A-Za-z0-9.-]+(?::\d+)?[:/](.+?)(?:\.git)?\/?$/;
 
 /** `owner/name` of the `origin` remote, else of the first remote by name, else null (also on any git failure). */
-export function repoOf(cwd: string): Promise<string | null> {
-  return new Promise((resolve) => {
-    execFile("git", ["remote", "-v"], { cwd, timeout: 5000, windowsHide: true }, (err, stdout) => {
-      if (err) return resolve(null);
-      const byName = new Map<string, string>();
-      for (const line of String(stdout).split("\n")) {
-        const [name, url] = line.split(/\s+/);
-        const m = name && url ? REMOTE_URL.exec(url) : null;
-        if (m && validRepo(m[1]) && !byName.has(name)) byName.set(name, m[1]);
-      }
-      const first = [...byName.keys()].sort()[0];
-      resolve(byName.get("origin") ?? (first !== undefined ? byName.get(first) ?? null : null));
-    });
-  });
+export async function repoOf(cwd: string): Promise<string | null> {
+  const answer = await remoteUrls(cwd, 5000);
+  if (!answer.ok) return null;
+  const byName = new Map<string, string>();
+  for (const line of answer.out.split("\n")) {
+    const [name, url] = line.split(/\s+/);
+    const m = name && url ? REMOTE_URL.exec(url) : null;
+    if (m && validRepo(m[1]) && !byName.has(name)) byName.set(name, m[1]);
+  }
+  const first = [...byName.keys()].sort()[0];
+  return byName.get("origin") ?? (first !== undefined ? byName.get(first) ?? null : null);
 }

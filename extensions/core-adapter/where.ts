@@ -1,7 +1,7 @@
 // Repository and branch of a session's checkout for the presence file (livestate.ts `repo`, `branch`): the radar
 // and the herdr-app mod join a feed PR to a session by equal repo and head branch. The repository (owner/name of
 // the origin remote) is read once; the branch is re-read at most once per presence write. Never throws.
-import { execFile } from "node:child_process";
+import { originUrl } from "./gitask.ts";
 import { validRepo } from "./prhost.ts";
 
 export interface WhereDeps {
@@ -20,10 +20,9 @@ export function repoOfRemote(url: string): string | null {
   return m && validRepo(m[1]) ? m[1] : null;
 }
 
-export function originRepo(cwd: string): Promise<string | null> {
-  return new Promise((resolve) => {
-    execFile("git", ["remote", "get-url", "origin"], { cwd, timeout: 5000, windowsHide: true }, (err, stdout) => resolve(err ? null : repoOfRemote(String(stdout))));
-  });
+export async function originRepo(cwd: string): Promise<string | null> {
+  const answer = await originUrl(cwd, 5000);
+  return answer.ok ? repoOfRemote(answer.out) : null;
 }
 
 export class Where {

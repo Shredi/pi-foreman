@@ -246,7 +246,7 @@ export function writeFactsFile(cwd: string, facts: readonly DiffFact[]): string 
 // ------------------------------------------------------------------ git side
 
 const GIT_TIMEOUT_MS = 8000;
-const MAX_DIFF = 12 * 1024 * 1024;
+export const MAX_DIFF = 12 * 1024 * 1024;
 
 /** A reviewer launch's `diffBase`: the full sha of a commit that is an ancestor of (or equal to) HEAD in `dir`, else the reason it is not. */
 export async function resolveDiffBase(dir: string, ref: unknown): Promise<{ sha: string } | { error: string }> {
