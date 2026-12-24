@@ -10,6 +10,7 @@ import * as path from "node:path";
 import coreAdapter from "../index.ts";
 import { planVersionHash } from "../checkpoint.ts";
 import { rmTestTmp, waitQuiet } from "./_tmpbase.ts";
+import { useGit } from "./_gitask.ts";
 import { plansNamed, runClaimCheck } from "./_claimcheck-rig.ts";
 import { probeSpawner } from "./_probe-memo.ts";
 import { writeFromReport, writeSpec, type RecSpec } from "./_verdict-rig.ts";
@@ -48,20 +49,32 @@ export interface WorldOpts {
   sent?: { message: { customType: string; content: string }; options: unknown }[];
   /** Replaces the owner-tagged test-run stop calls (testrunowner.ts); by default the test preload's no-op. */
   testRunStopper?: TestRunStopper;
+  /** Use real Git when the world contains a repository. The empty .git placeholder does not count. */
+  git?: "real";
 }
 
 export function world(t: { after(fn: () => void | Promise<void>): void }, o: WorldOpts = {}) {
   const saved = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]));
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "pf-r46-")));
+  const endGit = useGit(t, root, o.git ?? "none");
   const shutdowns: (() => Promise<unknown>)[] = [];
   t.after(async () => {
-    for (const s of shutdowns) {
-      try { await s(); } catch { /* best effort */ }
+    try {
+      try {
+        for (const s of shutdowns) {
+          try { await s(); } catch { /* best effort */ }
+        }
+        await waitQuiet(path.join(root, "agent", "pi-foreman", "state"));
+      } finally {
+        try { rmTestTmp(`${root}-snap`); } finally {
+          for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k];
+          else process.env[k] = v;
+          rmTestTmp(root);
+        }
+      }
+    } finally {
+      endGit();
     }
-    await waitQuiet(path.join(root, "agent", "pi-foreman", "state"));
-    rmTestTmp(root);
-    for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k];
-    else process.env[k] = v;
   });
   const project = path.join(root, "project");
   const agentDir = path.join(root, "agent");
@@ -150,14 +163,14 @@ export function world(t: { after(fn: () => void | Promise<void>): void }, o: Wor
       modelRegistry: { find: (_p: string, id: string) => (id === "review" ? { id } : undefined), getProviderAuthStatus: () => ({ configured: false }), complete: async () => ({ content: [{ type: "text", text: '{"verdict":"allow","entry":"read-only-inspection","reason":"stub"}' }], stopReason: "stop" }) },
       ui: { notify: (m: string) => void notes.push(m), confirm: async () => false, select: async () => state.answer, input: async () => undefined, setStatus: () => undefined, setWidget: () => undefined },
     };
+    const down = async (reason?: string) => handlers.get("session_shutdown")?.(reason ? { reason } : {}, ctx);
+    shutdowns.push(down);
     try {
       await handlers.get("session_start")!({ reason }, ctx);
     } finally {
       if (roleChild && childFlag === undefined) delete process.env.PI_SUBAGENT_CHILD;
       else if (roleChild) process.env.PI_SUBAGENT_CHILD = childFlag;
     }
-    const down = async (reason?: string) => handlers.get("session_shutdown")?.(reason ? { reason } : {}, ctx);
-    shutdowns.push(down);
     let calls = 0;
     const checkpoint = async (): Promise<{ decision: string; text: string }> => {
       const r = (await tools.get("foreman_checkpoint")!.execute("ck", { path: ".workflow/scratch/plan-widget.md" }, undefined, undefined, ctx)) as { details: { decision: string }; content: { text: string }[] };
@@ -312,12 +325,13 @@ export function world(t: { after(fn: () => void | Promise<void>): void }, o: Wor
     o.sent?.splice(0);
     applyEnv();
   }
-  t.after(() => rmTestTmp(`${root}-snap`));
   return { adapter, rule, traceEvents, entries, ceremonyEntries, notes, state, handoff, planFile, project, sessionFile, snapshot, reset, hash: () => planVersionHash(fs.readFileSync(planFile)) };
 }
 
 type Snapshot = { dir: string; entries: Entry[]; notes: string[]; answer: string | undefined };
 export type World = ReturnType<typeof world>;
+
+const sharedEnds: (() => void | Promise<void>)[] = [];
 
 /**
  * One world for the cases of a file that start from the same state. Call it at the top level of the test file. `build` runs once, in the
@@ -325,9 +339,14 @@ export type World = ReturnType<typeof world>;
  * files and session file restored, earlier instances shut down. The world is removed when the file's cases are done.
  */
 export function sharedWorld(o: WorldOpts, build: (w: World) => Promise<void>): () => Promise<World> {
-  const ends: (() => void | Promise<void>)[] = [];
   after(async () => {
-    for (const fn of ends) await fn();
+    // Node skips later after hooks if one throws. Finish every shared teardown before reporting failures.
+    const errors: unknown[] = [];
+    for (const end of sharedEnds.splice(0)) {
+      try { await end(); } catch (error) { errors.push(error); }
+    }
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1) throw new AggregateError(errors, errors.map(String).join("\n"));
   });
   let made: { w: World; snap: Snapshot } | undefined;
   return async () => {
@@ -335,7 +354,7 @@ export function sharedWorld(o: WorldOpts, build: (w: World) => Promise<void>): (
       await made.w.reset(made.snap);
       return made.w;
     }
-    const w = world({ after: (fn) => void ends.push(fn) }, o);
+    const w = world({ after: (fn) => void sharedEnds.push(fn) }, o);
     await build(w);
     made = { w, snap: await w.snapshot() };
     return w;

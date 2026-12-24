@@ -37,7 +37,7 @@ const refused = (b: { block?: boolean; reason?: string } | undefined, reason: st
 
 for (const how of ["compaction", "reload"] as const) {
   test(`FAIL, FAIL, ${how}, owner lift, PASS on H: pr_create on H is allowed; a later commit is stale_review`, async (t) => {
-    const w = world(t);
+    const w = world(t, { git: "real" });
     const g = repo(w.project);
     const h = g.commit("chore: a");
     let a = await w.adapter("startup");
@@ -64,7 +64,7 @@ for (const how of ["compaction", "reload"] as const) {
 }
 
 test("a PASS with a commit made while the reviewer ran is refused with the reason, not as no_review", async (t) => {
-  const w = world(t);
+  const w = world(t, { git: "real" });
   const g = repo(w.project);
   g.commit("chore: a");
   const a = await w.adapter("startup");

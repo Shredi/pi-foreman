@@ -20,7 +20,7 @@ function repo(dir: string): { git: (...a: string[]) => string } {
 
 /** A reviewer launch over a dirty tree, a same-content commit, then a PASS: the `review_recorded` record. */
 async function recorded(t: Parameters<typeof world>[0], realSnapshot: boolean): Promise<Record<string, unknown>> {
-  const w = world(t, { realSnapshot });
+  const w = world(t, { git: "real", realSnapshot });
   const g = repo(w.project);
   const a = await w.adapter("startup");
   fs.writeFileSync(path.join(w.project, "a.txt"), "a2\n");
@@ -53,7 +53,7 @@ test("the shared rig's no-op snapshot fails closed: the same commit stays head_m
 });
 
 test("a missing or no-op snapshot dependency never accepts a moved head", async (t) => {
-  const w = world(t);
+  const w = world(t, { git: "real" });
   const g = repo(w.project);
   const start = await headsAt([w.project]);
   fs.writeFileSync(path.join(w.project, "a.txt"), "a2\n");

@@ -13,7 +13,7 @@ import { tick, world } from "./_r46world.ts";
 import { execFileSync } from "node:child_process";
 
 async function amendCase(t: Parameters<typeof world>[0], cleared: "no" | "other" | "same", o: { passAt?: number; removeC?: boolean } = {}): Promise<{ reason: string; alias: boolean }> {
-  const w = world(t, { realSnapshot: true });
+  const w = world(t, { git: "real", realSnapshot: true });
   const dir = w.project;
   fs.rmSync(path.join(dir, ".git"), { recursive: true, force: true });
   const git = (d: string, ...a: string[]) => execFileSync("git", ["-C", d, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...a], { encoding: "utf8" }).trim();

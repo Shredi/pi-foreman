@@ -40,7 +40,7 @@ function checkout(w: World, kind: "primary" | "linked"): void {
 
 for (const kind of ["primary", "linked"] as const) {
   test(`the reporter's read-only audit finishes without builder and reviewer (${kind} checkout)`, async (t) => {
-    const w = world(t, { ceremony: { default: "trivial" } });
+    const w = world(t, { git: "real", ceremony: { default: "trivial" } });
     checkout(w, kind);
     if (kind === "linked") assert.notEqual(git(w.project, "rev-parse", "--git-dir"), git(w.project, "rev-parse", "--git-common-dir"), "a linked worktree");
     const a = await w.adapter("startup");

@@ -18,7 +18,7 @@ const git = (cwd: string, ...a: string[]) => execFileSync("git", ["-C", cwd, "-c
 
 /** A standard-tier world over a real repo on `main`; `origin` (a bare repo) gets one commit more than the local `main`. */
 async function setup(t: Parameters<typeof world>[0], o: { origin?: "ahead" | "broken" | "none"; tier?: string; linked?: boolean; child?: boolean; remote?: boolean; headless?: boolean } = {}) {
-  const w = world(t, { ceremony: { default: o.tier ?? "standard" }, headless: o.headless ?? false });
+  const w = world(t, { git: "real", ceremony: { default: o.tier ?? "standard" }, headless: o.headless ?? false });
   const root = path.join(w.project, "..");
   fs.rmSync(path.join(w.project, ".git"), { recursive: true });
   git(w.project, "init", "-q", "-b", "main");

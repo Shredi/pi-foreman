@@ -29,7 +29,7 @@ const TAGGED = { size: { files: ["src/a/big.ts"] }, risk: ["design"] };
 
 /** A standard-tier world over a real git repo (main, then work on a feature branch); a risk tag, tier heavy or the foreman fires the review, never the size. */
 async function setup(t: Parameters<typeof world>[0], model = MODEL, extra: Record<string, unknown> = {}) {
-  const w = world(t, { ceremony: { default: "standard", ...extra } });
+  const w = world(t, { git: "real", ceremony: { default: "standard", ...extra } });
   fs.rmSync(path.join(w.project, ".git"), { recursive: true });
   git(w.project, "init", "-q", "-b", "main");
   fs.writeFileSync(path.join(w.project, ".gitignore"), ".workflow/\n");

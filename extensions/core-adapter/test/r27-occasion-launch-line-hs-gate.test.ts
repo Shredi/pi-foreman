@@ -17,7 +17,7 @@ const LEDGER = "# Ledger: x\nTier: standard\n\n- [x] 1. item\n- [x] V. fresh-eye
 const NECESSARY = "a [high-stakes] review is due (";
 
 async function setup(t: Parameters<typeof world>[0]) {
-  const w = world(t, { ceremony: { default: "standard" } });
+  const w = world(t, { git: "real", ceremony: { default: "standard" } });
   fs.rmSync(path.join(w.project, ".git"), { recursive: true });
   git(w.project, "init", "-q", "-b", "main");
   fs.writeFileSync(path.join(w.project, ".gitignore"), ".workflow/\n");

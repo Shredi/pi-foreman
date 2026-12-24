@@ -38,7 +38,7 @@ export interface SetupOpts {
 
 export async function setup(t: Parameters<typeof world>[0], o: SetupOpts = {}) {
   const tier = o.tier ?? "standard";
-  const w = world(t, { spawner: patientSpawner(), ...o.world, ceremony: { default: tier, highStakes: { model: MODEL }, ...o.ceremony } });
+  const w = world(t, { spawner: patientSpawner(), ...o.world, git: "real", ceremony: { default: tier, highStakes: { model: MODEL }, ...o.ceremony } });
   fs.rmSync(path.join(w.project, ".git"), { recursive: true });
   git(w.project, "init", "-q", "-b", "main");
   fs.writeFileSync(path.join(w.project, ".gitignore"), ".workflow/\n");

@@ -48,7 +48,7 @@ async function review(a: Rig, verdict: "PASS" | "FAIL", during?: () => void): Pr
 
 function fresh(t: Parameters<typeof world>[0]) {
   recorded = 0;
-  const w = world(t, { realSnapshot: true });
+  const w = world(t, { git: "real", realSnapshot: true });
   const g = repo(w.project);
   return { w, g, file: (name: string, text: string) => fs.writeFileSync(path.join(w.project, name), text) };
 }

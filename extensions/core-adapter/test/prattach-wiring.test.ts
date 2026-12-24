@@ -24,7 +24,7 @@ const sha = (b: Buffer): string => createHash("sha256").update(b).digest("hex");
 const SHOT = ".workflow/screenshots/a.png";
 
 function fresh(t: Parameters<typeof world>[0]) {
-  const w = world(t, { realSnapshot: true });
+  const w = world(t, { git: "real", realSnapshot: true });
   fs.rmSync(path.join(w.project, ".git"), { recursive: true, force: true });
   const git = (...a: string[]) => execFileSync("git", ["-C", w.project, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...a], { encoding: "utf8" }).trim();
   git("init", "-q", "-b", "main");
