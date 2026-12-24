@@ -153,17 +153,26 @@ function npmProbeEnv(dir: string, extra: NodeJS.ProcessEnv = {}) {
   return { cwd, env, counts, log };
 }
 
-test("the adapter preload refuses a temp path containing the PATH delimiter before running code", { skip: posixOnly }, () => {
+test("the adapter preload handles a temp path containing the PATH delimiter", () => {
   const dir = mkTestTmp("pf-fake-npm-delimiter-");
   try {
     const tmp = path.join(dir, `bad${path.delimiter}tmp`);
     fs.mkdirSync(tmp);
-    const { cwd, env, log } = npmProbeEnv(dir, { TMPDIR: tmp, FOREMAN_TEST_TMP_ROOT: dir });
-    const r = spawnSync(process.execPath, ["--import", HERMETIC, "-e", 'console.log("probe ran")'], { cwd, env, encoding: "utf8" });
-    assert.notEqual(r.status, 0, r.stdout + r.stderr);
-    assert.equal(r.stdout, "");
-    assert.match(r.stderr, /PATH delimiter.*use a temp directory without/i);
-    assert.ok(r.stderr.includes(JSON.stringify(path.delimiter)));
+    const { cwd, env, log } = npmProbeEnv(dir, { FOREMAN_TEST_TMP_ROOT: dir });
+    // os.tmpdir() reads TEMP on Windows and TMPDIR on POSIX. Avoid case-insensitive duplicates on Windows.
+    for (const k of Object.keys(env)) if (["TMPDIR", "TEMP", "TMP"].includes(k.toUpperCase())) delete env[k];
+    Object.assign(env, { TMPDIR: tmp, TEMP: tmp, TMP: tmp });
+    const code = 'console.log(JSON.stringify({ tmp: require("node:os").tmpdir(), path: process.env.PATH }))';
+    const r = spawnSync(process.execPath, ["--import", HERMETIC, "-e", code], { cwd, env, encoding: "utf8" });
+    if (process.platform === "win32") {
+      assert.equal(r.status, 0, r.stderr);
+      assert.deepEqual(JSON.parse(r.stdout), { tmp, path: env.PATH });
+    } else {
+      assert.notEqual(r.status, 0, r.stdout + r.stderr);
+      assert.equal(r.stdout, "");
+      assert.match(r.stderr, /PATH delimiter.*use a temp directory without/i);
+      assert.ok(r.stderr.includes(JSON.stringify(path.delimiter)));
+    }
     assert.deepEqual(fs.readdirSync(tmp), []);
     assert.equal(fs.existsSync(log), false);
   } finally {
@@ -171,7 +180,7 @@ test("the adapter preload refuses a temp path containing the PATH delimiter befo
   }
 });
 
-test("an npm started through a shell is counted from the fake npm log; ci gets worktree recovery steps", { skip: posixOnly }, () => {
+test("an npm started through a shell is counted from the fake npm log", { skip: posixOnly }, () => {
   const dir = mkTestTmp("pf-fake-npm-ci-");
   try {
     const { cwd, env, counts, log: fallbackLog } = npmProbeEnv(dir);
