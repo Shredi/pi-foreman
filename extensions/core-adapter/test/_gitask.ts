@@ -30,13 +30,21 @@ function nativePath(dir: string): string {
   }
 }
 
+function repositoryPath(dir: string): string {
+  // Only for the repository check: collapse parents left after a missing component,
+  // then resolve any links the collapsed spelling can now reach.
+  const collapsed = path.resolve(dir);
+  return collapsed === dir ? dir : nativePath(collapsed);
+}
+
 // Also called by the helper's tests to exercise a question not yet exposed by gitask.ts.
 export function answerForTest(question: string, cwd: string): GitAnswer | null {
   if (!roots.size) return null;
   const dir = nativePath(cwd);
+  const scanDir = repositoryPath(dir);
   let root: Root | undefined;
   for (const candidate of roots) {
-    const rel = path.relative(candidate.dir, dir);
+    const rel = path.relative(candidate.dir, scanDir);
     if (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel) && (!root || root.dir.length <= candidate.dir.length)) root = candidate;
   }
   if (!root || root.mode === "real") return null;
@@ -49,17 +57,18 @@ export function answerForTest(question: string, cwd: string): GitAnswer | null {
 
   const status = statuses.get(question);
   if (status === undefined) return fail("no fixed answer for this question");
-  for (let folder = dir; ; folder = path.dirname(folder)) {
+  for (let folder = scanDir; ; folder = path.dirname(folder)) {
     const dotGit = appendComponent(folder, ".git");
     if (fs.statSync(dotGit, { throwIfNoEntry: false })?.isFile() || fs.existsSync(appendComponent(dotGit, "HEAD"))) fail(`found a repository at ${folder}`);
     if (path.relative(root.dir, folder) === "") break;
   }
+  // Use the uncollapsed spelling to tell whether Git could start in the cwd.
   return { ok: false, status: fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory() ? status : null };
 }
 
 /** Register a rig root; the rig must call the returned end function last in its own teardown. */
 export function useGit(_t: { after(fn: () => void | Promise<void>): void }, root: string, mode: Mode): () => void {
-  const entry: Root = { dir: nativePath(root), mode, violations: [] };
+  const entry: Root = { dir: repositoryPath(nativePath(root)), mode, violations: [] };
   if (!roots.size) setGitAnswerForTest(answerForTest);
   roots.add(entry);
   return () => {

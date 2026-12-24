@@ -44,6 +44,79 @@ test("end reports every caught violation, including a parent HEAD and a .git fil
   assert.equal(answerForTest("topLevel", child), null, "end unregistered the root before it threw");
 });
 
+for (const marker of [".git", ".git/HEAD"]) {
+  test(`a root ${marker} is reported after a missing component and a parent segment`, (t) => {
+    const root = temp(t);
+    fs.mkdirSync(path.join(root, "child"));
+    const file = path.join(root, marker);
+    if (marker === ".git/HEAD") fs.mkdirSync(path.dirname(file));
+    fs.writeFileSync(file, marker === ".git" ? "gitdir: ../elsewhere\n" : "ref: refs/heads/test\n");
+    const cwd = [root, "missing", "..", "child"].join(path.sep);
+    const end = useGit(t, root, "none");
+    const errors = [() => topLevelSync(cwd, MS), end].map((run) => {
+      try { run(); } catch (error) { return error; }
+      return undefined;
+    });
+    const violation = new Error(`gitask topLevel in ${cwd}: found a repository at ${root}; use git: "real"`);
+    assert.deepEqual(errors, [violation, violation], "the call throws and end reports the caught violation");
+  });
+}
+
+for (const { name, spelling, checked, ignored = [], guardRoot = "root" } of [
+  { name: "missing folder without a parent segment", spelling: "root/inside/missing", checked: ["root/inside", "root"] },
+  { name: "several parents after a missing folder", spelling: "root/inside/missing/../../inside/leaf", checked: ["root/inside/leaf", "root/inside", "root"] },
+  { name: "back into an existing folder", spelling: "root/missing/../inside/leaf", checked: ["root/inside/leaf", "root/inside", "root"], ignored: ["."] },
+  { name: "through a link inside the root", spelling: "root/missing/../link", checked: ["root/inside/leaf", "root/inside", "root"] },
+  { name: "out of the root", spelling: "root/missing/../../outside", checked: [], ignored: ["root", "outside"] },
+  { name: "through a link out of the root", spelling: "root/missing/../exit", checked: [], ignored: ["root", "outside"] },
+  { name: "from outside into the root", spelling: "outside/missing/../../root/inside/leaf", checked: ["root/inside/leaf", "root/inside", "root"], ignored: ["outside"] },
+  { name: "into a nested real root", spelling: "root/missing/../real/leaf", checked: [], ignored: ["root/real/leaf", "root/real", "root"] },
+  { name: "into a none root inside a real root", spelling: "root/real/missing/../none/leaf", checked: ["root/real/none/leaf", "root/real/none"], ignored: ["root/real", "root"], guardRoot: "root/real/none" },
+]) {
+  test(`the repository walk checks the right ancestors: ${name}`, { timeout: MS * 3 }, (t) => {
+    const base = temp(t);
+    const at = (relative: string) => path.join(base, relative);
+    for (const dir of ["root/inside/leaf", "root/real/leaf", "root/real/none/leaf", "outside"]) {
+      fs.mkdirSync(at(dir), { recursive: true });
+    }
+    const linkType = process.platform === "win32" ? "junction" : "dir";
+    fs.symlinkSync(at("root/inside/leaf"), at("root/link"), linkType);
+    fs.symlinkSync(at("outside"), at("root/exit"), linkType);
+    fs.symlinkSync(at("root/real"), at("root/real-link"), linkType);
+    const cwd = [base, ...spelling.split("/")].join(path.sep); // Keep the spelling for Git.
+    const real = topLevelSync(cwd, MS);
+    assert.equal(real.ok, false);
+    const substitute = checked.length ? real : null;
+    const caught: string[] = [];
+    const realRoot = [at("root"), "missing", "..", "real-link"].join(path.sep);
+    for (const [dir, mode] of [[at("root"), "none"], [realRoot, "real"], [at("root/real/none"), "none"]] as const) {
+      const end = useGit(t, dir, mode);
+      t.after(() => {
+        if (dir === at(guardRoot) && caught.length) assert.throws(end, { message: caught.join("\n") });
+        else end();
+      });
+    }
+    assert.deepEqual(answerForTest("topLevel", cwd), substitute, "selected mode without a repository");
+    assert.deepEqual(topLevelSync(cwd, MS), real, "status without a repository");
+    for (const dir of [...checked, ...ignored]) {
+      // Install one marker at a time so another ancestor cannot mask a skipped check.
+      const file = path.join(at(dir), ".git");
+      fs.writeFileSync(file, "gitdir: ../elsewhere\n");
+      try {
+        if (checked.includes(dir)) {
+          const message = `gitask topLevel in ${cwd}: found a repository at ${at(dir)}; use git: "real"`;
+          assert.throws(() => answerForTest("topLevel", cwd), { message });
+          caught.push(message);
+        } else {
+          assert.deepEqual(answerForTest("topLevel", cwd), substitute, `must not check ${dir}`);
+        }
+      } finally {
+        fs.unlinkSync(file);
+      }
+    }
+  });
+}
+
 test("the last-only r11Rig callback shuts down, waits, removes its folders and restores the environment before reporting", async () => {
   let teardown: (() => void | Promise<void>) | undefined;
   let callbacks = 0;
