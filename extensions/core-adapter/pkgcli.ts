@@ -10,7 +10,7 @@ import { handOver, startLine } from "./pkghandover.ts";
 import { attemptedToday, currentUpdates, interruptedText, isOffline, offerText, readUpdateState, updatePackages } from "./pkgupdates.ts";
 import type { CurrentUpdates, InterruptedRun, RowStatus, SkipReason, UpdateState } from "./pkgupdates.ts";
 import { resolvePython } from "./python.ts";
-import { defaultSpawner } from "./spawn.ts";
+import { defaultSpawner, type Spawner } from "./spawn.ts";
 
 const PKG_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const USAGE = "usage: foreman update-check --packages [--now] [--json] [--hand-over <name>]";
@@ -36,13 +36,14 @@ export interface CliDeps {
 }
 
 export function realDeps(env: Env = process.env): CliDeps {
-  const spawner = defaultSpawner;
   return {
     env,
     out: (text) => void process.stdout.write(`${text}\n`),
     err: (text) => void process.stderr.write(`${text}\n`),
     // no provider and no project: only the user's own layers may name packages
     loadConfig: async (agentDir) => {
+      // not where the command was started: Windows searches a bare `python` there first
+      const spawner: Spawner = (command, args, options) => defaultSpawner(command, args, { cwd: agentDir, ...options });
       const python = await resolvePython({ configPath: pythonPathHint(PKG_ROOT, agentDir), envPath: env.PI_FOREMAN_PYTHON, platform: process.platform, spawner });
       return loadMergedConfig({ python: python.ok ? python.info.executable : null, pkgRoot: PKG_ROOT, agentDir, projectDir: agentDir, trusted: false, spawner });
     },

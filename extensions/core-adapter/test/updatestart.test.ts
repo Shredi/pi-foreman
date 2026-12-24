@@ -3,10 +3,10 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { DAY, pkgRig, refs, sha, T0 } from "./_pkgrig.ts";
+import { DAY, pkgRig, plantProgram, refs, sha, T0 } from "./_pkgrig.ts";
 import { probeSpawner } from "./_probe-memo.ts";
 import { r11Rig } from "./_r11rig.ts";
-import { RUN_DIR, RUN_PHASE_FILE, updateDirName, updatesDir, updatesStateFile } from "../pkgupdates.ts";
+import { RUN_DIR, RUN_PHASE_FILE, updateDirName, updatesCwd, updatesDir, updatesStateFile } from "../pkgupdates.ts";
 import type { SpawnOptions } from "../spawn.ts";
 import { updateCheckReport, updatesAtStart, type StartInput } from "../updatestart.ts";
 
@@ -154,4 +154,23 @@ test("in the adapter: a new main session shows the line once and sends no messag
   assert.ok(!JSON.stringify(sent).includes("Update available"));
   await command!("update-check", r.ctx);
   assert.match(shown.at(-1)!, /^Pi and bundled packages\nran foreman_update_check\.py\n\nYour packages\nran foreman_pkg_updates\.mjs/);
+});
+
+test("a git planted in the project folder does not run at session start, and the reader makes no folder", { skip: process.platform === "win32" }, async (t) => {
+  const s = await withUpdates(t);
+  const clone = s.rig.entries[1]!.installedPath!;
+  for (const d of ["objects", "refs"]) fs.mkdirSync(path.join(clone, ".git", d), { recursive: true });
+  fs.writeFileSync(path.join(clone, ".git", "HEAD"), `${sha("a")}\n`);
+  const planted = plantProgram(t, s.rig.base, "git");
+  const reader = { now: s.rig.now }; // the real git
+  await s.start({ reader });
+  assert.equal(planted(), false);
+  assert.match(s.lines[0]![1], /pkg-b: new commits on main/, "the git of PATH answered");
+  fs.rmSync(updatesCwd(s.rig.agentDir), { recursive: true });
+  for (const names of [["pkg-b"], []]) {
+    await s.start({ reader, session: { isChild: false, agentDir: s.rig.agentDir, config: cfg(names) } });
+    assert.equal(s.lines.length, names.length, "the row shows without that folder; an empty setting shows nothing");
+  }
+  assert.equal(planted(), false);
+  assert.ok(!fs.existsSync(updatesCwd(s.rig.agentDir)));
 });

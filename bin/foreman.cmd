@@ -272,6 +272,8 @@ goto collecttr
 node "%PF_HERE%..\scripts\foreman_test_run.mjs" --generic %PF_ARGS%
 exit /b %ERRORLEVEL%
 :updatepackages
+rem cmd searches the current folder first: a node.exe in an untrusted project must not run
+set "NoDefaultCurrentDirectoryInExePath=1"
 node -e "const [a,b]=process.versions.node.split('.').map(Number);process.exit(a>22||(a===22&&b>=6)?0:1)" >nul 2>nul
 if errorlevel 1 (echo foreman update-check --packages needs Node ^>= 22.6 ^(--experimental-strip-types^) 1>&2 & exit /b 1)
 shift

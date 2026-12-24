@@ -18,7 +18,7 @@ export interface ProgramLaunch {
   windowsVerbatimArguments?: true;
 }
 
-/** The file `name` starts, searched on the PATH as Python's shutil.which does (Windows: the current directory first, then PATHEXT), or null. */
+/** The file `name` starts, searched on the PATH as Python's shutil.which does (Windows: the current directory first; PATHEXT unless `name` ends with one of it), or null. */
 export function whichProgram(name: string, io: WhichIo, platform: string = process.platform): string | null {
   const win = platform === "win32";
   const search = envGet(io.env, "PATH", platform) ?? (win ? ".;C:\\bin" : "/bin:/usr/bin");
@@ -26,6 +26,7 @@ export function whichProgram(name: string, io: WhichIo, platform: string = proce
   const dirs = search.split(win ? ";" : ":");
   if (win && envGet(io.env, "NoDefaultCurrentDirectoryInExePath", platform) === undefined) dirs.unshift(".");
   const exts = win ? (envGet(io.env, "PATHEXT", platform) || ".COM;.EXE;.BAT;.CMD;.VBS;.JS;.WS;.MSC").split(";").filter(Boolean).map((ext) => ext.replace(/\.+$/, "")) : [""];
+  if (win && exts.some((ext) => name.toLowerCase().endsWith(ext.toLowerCase()))) exts.unshift("");
   const seen = new Set<string>();
   for (const dir of dirs) {
     const key = pyPathFor(platform).normcase(dir);
@@ -49,8 +50,8 @@ export function cmdQuoted(arg: string): string {
   // a backslash before the closing quote would escape it for the program that reads the line
   return `"${arg.replace(/\\+$/, (tail) => tail + tail)}"`;
 }
-/** One argument on a cmd.exe line: a plain word as it is, anything else in quotes. */
-const batchArg = (arg: string): string => (/^[\w@./:=\\-]+$/.test(arg) ? arg : cmdQuoted(arg));
+/** One argument on a cmd.exe line: a plain word as it is, anything else in quotes, also `=`, which separates a batch file's arguments. */
+const batchArg = (arg: string): string => (/^[\w@./:\\-]+$/.test(arg) ? arg : cmdQuoted(arg));
 
 /** The spawn arguments for the program file `command` (from `whichNpm` on Windows). Throws when a batch file's path or argument cannot be quoted safely. */
 export function programLaunch(command: string, args: readonly string[], env: Record<string, string>, platform: string = process.platform): ProgramLaunch {

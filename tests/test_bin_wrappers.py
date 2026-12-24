@@ -201,6 +201,18 @@ class UpdateCheckDispatch(unittest.TestCase):
                 self.assertEqual(r.returncode, 2)
                 self.assertIn("usage: foreman update-check --packages [--now] [--json]", r.stderr)
 
+    def test_cmd_does_not_search_the_current_folder_for_node(self):
+        body = text("foreman.cmd").split(":updatepackages\n", 1)[1].split(":run\n", 1)[0]
+        self.assertLess(body.index('set "NoDefaultCurrentDirectoryInExePath=1"'), body.index("node "))
+
+    @unittest.skipUnless(os.name == "nt" and shutil.which("node"), "runs foreman.cmd")
+    def test_cmd_does_not_run_a_planted_node(self):
+        with tempfile.TemporaryDirectory() as project:
+            Path(project, "node.cmd").write_text("@echo planted\n", encoding="utf-8")
+            r = subprocess.run([str(ROOT / "bin" / "foreman.cmd"), "update-check", "--packages", "--json"], cwd=project, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=dict(os.environ, PI_CODING_AGENT_DIR=str(Path(project, "agent"))))
+        self.assertIn("once inside Pi", r.stdout, r.stderr)
+
     def test_any_other_update_check_goes_to_python(self):
         for launcher in self.launchers():
             for args in (["--nope"], ["--json", "--packages"]):

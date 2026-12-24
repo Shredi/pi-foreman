@@ -20,6 +20,8 @@ export const updatesStateFile = (agentDir: string): string => path.join(agentDir
 export const updatesStateLock = (agentDir: string): string => `${updatesStateFile(agentDir)}.lock`;
 /** The neutral working directory of the check: no project settings, no planted program. */
 export const updatesCwd = (agentDir: string): string => path.join(agentDir, "pi-foreman", "state", "updates-cwd");
+/** Where the readers of the result run git: like `updatesCwd` no project's folder, and it exists whenever there is a row, so a reader makes none. */
+export const updatesReadCwd = (agentDir: string): string => path.dirname(updatesStateFile(agentDir));
 
 // Update runs (written by the hand-over and the update script): <agentDir>/pi-foreman/updates/<slug>-<stamp>/run/{phase,old.json,update-<slug>.sh}
 export const updatesDir = (agentDir: string): string => path.join(agentDir, "pi-foreman", "updates");
@@ -167,9 +169,10 @@ export interface ReaderDeps {
   platform?: string;
 }
 
-export function gitHead(spawner: Spawner = defaultSpawner, env: Record<string, string | undefined> = process.env): (dir: string) => Promise<string | null> {
+/** Asks the git of PATH: not started in the project's folder, which Windows searches first. */
+export function gitHead(agentDir: string, spawner: Spawner = defaultSpawner, env: Record<string, string | undefined> = process.env): (dir: string) => Promise<string | null> {
   return async (dir) => {
-    const r = await spawner("git", ["-C", dir, "rev-parse", "HEAD"], { env: quietEnv(env), timeoutMs: 5000 });
+    const r = await spawner("git", ["-C", dir, "rev-parse", "HEAD"], { env: quietEnv(env), cwd: updatesReadCwd(agentDir), timeoutMs: 5000 });
     const head = r.stdout.trim();
     return r.code === 0 && isCommit(head) ? head : null;
   };
@@ -243,7 +246,7 @@ export interface CurrentUpdates {
 
 /** What to show now for the packages in `names` (`updatePackages`), from local files only. */
 export async function currentUpdates(agentDir: string, names: readonly string[], d: ReaderDeps = {}, state: UpdateState | null = readUpdateState(agentDir)): Promise<CurrentUpdates> {
-  const deps = { now: d.now ?? Date.now(), headOf: d.headOf ?? gitHead() };
+  const deps = { now: d.now ?? Date.now(), headOf: d.headOf ?? gitHead(agentDir) };
   const sources = userSources(agentDir);
   const rows = await Promise.all((state?.packages ?? []).filter((r) => names.includes(r.name)).map((r) => statusOf(r, sources, deps)));
   return {

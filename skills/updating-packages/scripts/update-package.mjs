@@ -331,7 +331,8 @@ export function otherSessions(facts, own, b, platform = process.platform) {
   const line = (command, folder, args) => {
     if (platform !== "win32") return `${folder ? `cd ${quoteWord(folder)} && ` : ""}${dir ? `PI_CODING_AGENT_DIR=${quoteWord(dir)} ` : ""}${[command, ...args].map((w) => quoteWord(w)).join(" ")}`;
     try {
-      return `${folder ? `cd /d ${cmdQuoted(folder)} && ` : ""}${dir ? `set ${cmdQuoted(`PI_CODING_AGENT_DIR=${dir}`)}&& ` : ""}${command === "pi" ? "pi" : cmdQuoted(`${command}.cmd`)} ${args.map((a) => (/^[\w.-]+$/.test(a) ? a : cmdQuoted(a))).join(" ")}`;
+      // after the cd a bare pi would be searched in the project folder first
+      return `${folder ? `cd /d ${cmdQuoted(folder)} && ` : ""}${dir ? `set ${cmdQuoted(`PI_CODING_AGENT_DIR=${dir}`)}&& ` : ""}${command === "pi" ? `${cmdQuoted(b.node)} ${cmdQuoted(b.piCli)}` : cmdQuoted(`${command}.cmd`)} ${args.map((a) => (/^[\w.-]+$/.test(a) ? a : cmdQuoted(a))).join(" ")}`;
     } catch {
       return "";
     }

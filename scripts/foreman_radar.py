@@ -345,9 +345,15 @@ def update_row_ok(r):
     return full(REF_NAME_RE, r["branch"]) and full(COMMIT_RE, r.get("headCommit")) and full(COMMIT_RE, r.get("localHead"))
 
 
-def git_head(path):
+def git_head(path, platform=sys.platform):
+    git = "git"
+    if platform == "win32":  # a bare name is searched in the current folder first: git.exe by its path from PATH
+        from pr_ops import find_program
+        git = find_program("git", path, {"PATH": os.environ.get("PATH"), "PATHEXT": ".EXE"}, platform)
+        if not git:
+            return None
     try:
-        r = subprocess.run(["git", "-C", path, "rev-parse", "HEAD"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5.0, stdin=subprocess.DEVNULL)
+        r = subprocess.run([git, "-C", path, "rev-parse", "HEAD"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5.0, stdin=subprocess.DEVNULL)
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
     return r.stdout.strip() if r.returncode == 0 else None

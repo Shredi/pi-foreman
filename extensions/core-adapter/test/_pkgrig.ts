@@ -76,3 +76,19 @@ export function pkgRig(t: TestContext) {
 
 /** `git ls-remote` output. */
 export const refs = (list: Record<string, string>): string => Object.entries(list).map(([ref, commit]) => `${commit}\t${ref}\n`).join("");
+
+/** A project folder with a planted `program`, made the current folder and searched first, as Windows does. Returns whether the planted one ran. POSIX only. */
+export function plantProgram(t: TestContext, base: string, program: string): () => boolean {
+  const project = path.join(base, "project");
+  const mark = path.join(base, "planted-ran");
+  fs.mkdirSync(project);
+  fs.writeFileSync(path.join(project, program), `#!/bin/sh\n: > '${mark}'\nexit 1\n`, { mode: 0o755 });
+  const [cwd, before] = [process.cwd(), process.env.PATH];
+  t.after(() => {
+    process.chdir(cwd);
+    process.env.PATH = before;
+  });
+  process.chdir(project);
+  process.env.PATH = `.${path.delimiter}${before}`;
+  return () => fs.existsSync(mark);
+}

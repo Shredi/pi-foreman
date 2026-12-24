@@ -10,7 +10,7 @@ import { pkgRig, refs, sha, T0 } from "./_pkgrig.ts";
 import { gateDecide } from "../gate.ts";
 import { main, USAGE } from "../pkgcli.ts";
 import { BRIEF_FILE, briefText, PROMPT, startLine } from "../pkghandover.ts";
-import { RUN_DIR, RUN_OLD_FILE, RUN_PHASE_FILE, updateDirName, updateLock, updatesDir, updatesStateFile } from "../pkgupdates.ts";
+import { RUN_DIR, RUN_OLD_FILE, RUN_PHASE_FILE, updateDirName, updateLock, updatesDir, updatesReadCwd, updatesStateFile } from "../pkgupdates.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "..", "..", "..");
 
@@ -225,4 +225,11 @@ test("the update session may write in its folder and scratch folder; its neighbo
   for (const f of ["target.json", path.join(String(c.data("pkg-a").scratch), "update.sh"), path.join("run", "phase")]) assert.equal(rule(f), "path-write-worktree", f);
   assert.equal(rule(path.join(agentDir, "settings.json")), "selfmod-agent-settings");
   assert.equal(rule(path.join(agentDir, "pi-foreman", "state", "updates-state.json")), "selfmod-state");
+});
+
+test("a hand-over runs git in a neutral folder, not where it was started", async (t) => {
+  const c = await rigOf(t).ready();
+  c.rig.calls.length = 0;
+  assert.equal((await c.run("--hand-over", "@scope/Pkg.B")).code, 0);
+  assert.deepEqual(c.rig.calls.map(({ command, options }) => [command, options.cwd]), Array(2).fill(["git", updatesReadCwd(c.rig.agentDir)]));
 });

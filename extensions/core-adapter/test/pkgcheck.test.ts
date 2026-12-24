@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { piPackages, runCheck } from "../pkgcheck.ts";
+import { piPackages, runCheck, runsNpm } from "../pkgcheck.ts";
 import { readUpdateState, updatesCwd, updatesStateFile, updatesStateLock } from "../pkgupdates.ts";
 import { DAY, pkgRig, refs, sha, T0 } from "./_pkgrig.ts";
 
@@ -243,4 +243,22 @@ test("a run that ends after a later one was started does not overwrite its resul
   assert.equal(await slow, "superseded");
   assert.equal(rig.stateText(), later);
   assert.deepEqual(fs.readdirSync(path.dirname(updatesStateFile(rig.agentDir))).sort(), ["updates-cwd", "updates-state.json"], "no lock or temp file stays");
+});
+
+test("on Windows the name of the package manager counts in any case, elsewhere as written", () => {
+  for (const command of [["NPM.CMD"], ["C:\\Tools\\Npm.Cmd"], ["mise", "exec", "--", "NPM"], ["npm"]]) assert.equal(runsNpm(command, "win32"), true, command.join(" "));
+  for (const command of [["PNPM.CMD"], ["C:\\npm\\Bun.exe"], ["NPM", "PNPM"]]) assert.equal(runsNpm(command, "win32"), false, command.join(" "));
+  assert.equal(runsNpm(["NPM"], "linux"), false);
+  assert.equal(runsNpm(["/opt/npm"], "linux"), true);
+});
+
+test("a package is checked with npmCommand NPM.CMD on Windows", { skip: process.platform === "win32" }, async (t) => {
+  const rig = pkgRig(t);
+  rig.install("npm:plain", { name: "plain", version: "1.0.0" });
+  const bin = path.join(rig.base, "bin");
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, "NPM.CMD"), "");
+  rig.npmCommand = ["NPM.CMD"];
+  await rig.check(["plain"], { platform: "win32", env: { Path: bin, PATHEXT: ".CMD" } });
+  assert.ok(rig.calls[0]?.args[3]?.startsWith(`""${path.join(bin, "NPM.CMD")}" view plain@latest version`), rig.calls[0]?.args[3]);
 });

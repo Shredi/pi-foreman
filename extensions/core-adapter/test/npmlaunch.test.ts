@@ -33,3 +33,15 @@ test("the lookup takes any program name and searches the current directory first
   assert.match(whichProgram("mise", io, "win32")!, /tools.mise\.CMD$/);
   assert.equal(seen.length, 2);
 });
+
+test("an argument with = is quoted, because cmd.exe splits a batch file's arguments there; the worktree hook's line stays", () => {
+  const npm = '""C:\\Program Files\\nodejs\\npm.cmd"';
+  assert.equal(line(["view", "x@=1.0.0", "--prefix=C:\\a=b\\"]), `${npm} view "x@=1.0.0" "--prefix=C:\\a=b\\\\""`);
+  assert.equal(line(["ci"]), `${npm} ci"`);
+});
+
+test("on Windows a name that already has a program extension is looked up as it is", () => {
+  const find = (name: string) => whichProgram(name, { env: { Path: "tools", PATHEXT: ".EXE;.CMD" }, fs: { isExecutable: (p: string) => /tools.(NPM\.CMD|npm\.CMD)$/.test(p) } }, "win32");
+  assert.match(find("NPM.CMD")!, /tools.NPM\.CMD$/);
+  assert.match(find("npm")!, /tools.npm\.CMD$/);
+});

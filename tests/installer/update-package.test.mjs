@@ -186,7 +186,8 @@ test("the other sessions: running ones only, never the own one, each with a line
   assert.match(custom[1].line, /^PI_CODING_AGENT_DIR=\S+ \S+ session restart my-round --agent-dir \S+$/);
   const win = otherSessions(facts({ defaultAgentDir: false }), "session-1", { ...b, foremanBin: "C:\\pf\\bin\\foreman", agentDir: "C:\\my agent" }, "win32");
   assert.equal(win[1].line, 'set "PI_CODING_AGENT_DIR=C:\\my agent"&& "C:\\pf\\bin\\foreman.cmd" session restart my-round --agent-dir "C:\\my agent"');
-  assert.match(win[0].line, /^cd \/d ".*folder 2" && set "PI_CODING_AGENT_DIR=C:\\my agent"&& pi --session session-2$/);
+  assert.ok(win[0].line.endsWith(`folder 2" && set "PI_CODING_AGENT_DIR=C:\\my agent"&& "${b.node}" "${b.piCli}" --session session-2`), win[0].line);
+  assert.match(win[0].line, /^cd \/d "/, "after this cd a bare pi would be searched in the project folder first");
   assert.equal(otherSessions(facts({ defaultAgentDir: false }), "session-1", { ...b, agentDir: "C:\\100%x" }, "win32")[0].line, "", "a folder cmd.exe would change gets no line");
 });
 

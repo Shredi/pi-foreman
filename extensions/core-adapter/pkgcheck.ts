@@ -95,11 +95,12 @@ export function selectPackages(entries: readonly PackageEntry[], names: readonly
   return { targets, skipped };
 }
 
-/** True when `npmCommand` runs npm, itself or through a wrapper (`mise exec -- npm`); pnpm and bun answer other commands. */
-export function runsNpm(command: readonly string[]): boolean {
+/** True when `npmCommand` runs npm, itself or through a wrapper (`mise exec -- npm`); pnpm and bun answer other commands. Windows ignores the case of a name. */
+export function runsNpm(command: readonly string[], platform: string = process.platform): boolean {
   const sep = command.lastIndexOf("--");
   const words = sep > 0 && command[sep + 1] ? [command[sep + 1]!] : command;
-  const managers = words.map((w) => path.basename(w).replace(/\.(cmd|exe)$/i, "")).filter((w) => ["npm", "pnpm", "bun"].includes(w));
+  const nameOf = (w: string): string => (platform === "win32" ? path.win32.basename(w).toLowerCase() : path.basename(w));
+  const managers = words.map((w) => nameOf(w).replace(/\.(cmd|exe)$/i, "")).filter((w) => ["npm", "pnpm", "bun"].includes(w));
   return managers.length > 0 && managers.every((m) => m === "npm");
 }
 
@@ -146,7 +147,7 @@ class Asker {
   }
 
   private async npm(t: Target): Promise<Found | SkipReason> {
-    if (!runsNpm(this.npmCommand)) return "package-manager";
+    if (!runsNpm(this.npmCommand, this.platform)) return "package-manager";
     const { name, spec } = npmSpecOf(t.source)!;
     // an alias folder or a renamed manifest: the feed would answer for another package
     if (name !== t.name) return "no-manifest";

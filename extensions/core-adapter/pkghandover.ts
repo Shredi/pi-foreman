@@ -11,7 +11,7 @@ import { realDeep } from "./pathnorm.ts";
 import { findPiRoot } from "./piroot.ts";
 import { bundledNames } from "./pkgcheck.ts";
 import { isPackageName, quietEnv } from "./pkgfeed.ts";
-import { currentUpdates, gitHead, interruptedRuns, interruptedText, readJsonObject, updateDirName, updatePackages, updateRunning, updatesDir, type UpdateRow } from "./pkgupdates.ts";
+import { currentUpdates, gitHead, interruptedRuns, interruptedText, readJsonObject, updateDirName, updatePackages, updateRunning, updatesDir, updatesReadCwd, type UpdateRow } from "./pkgupdates.ts";
 import { workspaceOf } from "./python.ts";
 import type { Spawner } from "./spawn.ts";
 import { quoteWord } from "./testruntool.ts";
@@ -94,11 +94,11 @@ export async function handOver(name: string, i: HandOverInput): Promise<HandOver
   if (bundledNames(i.pkgRoot).has(name)) return refuse(`${name} is part of pi-foreman and updated with it`);
   if (i.merged.safetyFallback || i.merged.errors.length) return refuse("the config has an error (foreman config validate)");
   if (!updatePackages(i.merged).includes(name)) return refuse(`${name} is not in updates.packages`);
-  const row = (await currentUpdates(i.agentDir, [name], { now: i.now, headOf: gitHead(i.spawner, i.env) })).updates[0];
+  const row = (await currentUpdates(i.agentDir, [name], { now: i.now, headOf: gitHead(i.agentDir, i.spawner, i.env) })).updates[0];
   const again = "check again with: foreman update-check --packages --now";
   if (!row) return refuse(`no update of ${name} waits; ${again}`);
   if (!row.feed.startsWith("npm:")) {
-    const origin = await i.spawner("git", ["-C", row.installedPath, "config", "--get", "remote.origin.url"], { env: quietEnv(i.env), timeoutMs: 5000 });
+    const origin = await i.spawner("git", ["-C", row.installedPath, "config", "--get", "remote.origin.url"], { env: quietEnv(i.env), cwd: updatesReadCwd(i.agentDir), timeoutMs: 5000 });
     if (origin.code !== 0 || origin.stdout.trim() !== row.feed) return refuse(`the git address of ${name} changed since the last check; ${again}`);
   }
   let cli: string | null = null;

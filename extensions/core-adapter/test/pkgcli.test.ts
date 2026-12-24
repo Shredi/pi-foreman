@@ -3,8 +3,8 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { DAY, pkgRig, refs, sha, T0 } from "./_pkgrig.ts";
-import { main, USAGE } from "../pkgcli.ts";
+import { DAY, pkgRig, plantProgram, refs, sha, T0 } from "./_pkgrig.ts";
+import { main, realDeps, USAGE } from "../pkgcli.ts";
 import { readUpdateState, RUN_DIR, RUN_PHASE_FILE, updateDirName, updatesDir, updatesStateFile } from "../pkgupdates.ts";
 
 function cli(t: TestContext) {
@@ -135,4 +135,11 @@ test("--daily is silent and stops before the config read when offline, checked t
   assert.deepEqual(await c.run(["--daily", ...ROOT]), quiet);
   assert.equal(c.rig.network().length, 1);
   assert.equal(c.configReads, 2);
+});
+
+test("the config read does not run a Python planted in the folder the command was started in", { skip: process.platform === "win32" }, async (t) => {
+  const rig = pkgRig(t);
+  const planted = plantProgram(t, rig.base, "python3");
+  await realDeps({}).loadConfig(rig.agentDir);
+  assert.equal(planted(), false);
 });
