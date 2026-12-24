@@ -16,6 +16,8 @@ import { get } from "./config.ts";
 import { subagentAgents } from "./payload.ts";
 import { groupEntryObjects } from "./usage.ts";
 import type { DialogSpec } from "./ownerdialog.ts";
+import { noteSwapSample } from "./swapcause.ts";
+import { swapMB } from "./swaplines.ts";
 
 export type PressureLevel = "ok" | "high" | "critical";
 export interface PressureState {
@@ -98,6 +100,8 @@ export class PressureSampler {
   private failed = false;
   private stopped = false;
   private inflight: { done: Promise<void>; abort: AbortController } | null = null;
+  private readonly causeAbort = new AbortController();
+  private causeDone = Promise.resolve();
   private readonly d: SamplerDeps;
 
   constructor(d: SamplerDeps) {
@@ -115,36 +119,42 @@ export class PressureSampler {
     this.handle = every(() => void this.tick(), sampleSecondsOf(this.d.config()) * 1000);
   }
 
-  /** Stops the timer, aborts the in-flight sample and resolves once its child has exited: nothing writes after this. */
-  stop(): Promise<void> {
+  /** Stop the timer and drain both the sampler and cause recordings: nothing writes after this. */
+  async stop(): Promise<void> {
     this.stopped = true;
     if (this.handle !== null) {
       (this.d.clearInterval ?? ((h) => clearInterval(h as ReturnType<typeof setInterval>)))(this.handle);
       this.handle = null;
     }
     this.inflight?.abort.abort();
-    return this.inflight?.done ?? Promise.resolve();
+    this.causeAbort.abort();
+    await Promise.all([this.inflight?.done, this.causeDone]);
   }
 
   tick(): Promise<void> {
     if (this.busy || this.stopped) return Promise.resolve();
     this.busy = true;
     const abort = new AbortController();
-    const done = this.sample(abort.signal).finally(() => {
+    const done = this.sample(abort.signal).then((text) => {
       this.busy = false;
       this.inflight = null;
+      if (text === undefined) return;
+      const measure = noteSwapSample(this.d.file, text, this.causeAbort.signal);
+      if (measure) this.causeDone = this.causeDone.then(measure);
     });
     this.inflight = { done, abort };
     return done;
   }
 
-  private async sample(signal: AbortSignal): Promise<void> {
+  private async sample(signal: AbortSignal): Promise<string | undefined> {
     try {
       const cfg = this.d.config();
       const args = ["sample", "--workspace", this.d.workspace, "--state", this.d.file, "--limits", JSON.stringify(limitsOf(cfg)), "--sample-seconds", String(sampleSecondsOf(cfg))];
       if (this.d.fixture) args.push("--fixture", this.d.fixture);
       const r = await this.d.run(args, signal);
-      if (!r.ok && !signal.aborted) this.fail("sampler_failed");
+      if (signal.aborted) return;
+      if (r.ok) return r.text;
+      this.fail("sampler_failed");
     } catch {
       if (!signal.aborted) this.fail("sampler_error");
     }
@@ -164,7 +174,7 @@ export class PressureSampler {
 /** The text of a refused launch under critical pressure. */
 export const criticalReason = (reasons: string[]): string => `pressure critical (${reasons.join(", ") || "unknown"}): launch deferred; you will be woken when it drops`;
 
-/** The launch field with which the foreman asks the owner to let one deferred launch start at critical load. */
+/** The launch field with which the foreman asks the owner to let one deferred launch start at critical load or swap pressure. */
 export const OVERRIDE_FIELD = "pressureOverride";
 
 /**
@@ -209,12 +219,14 @@ export function overrideShape(call: Json): OverrideShape {
   return none && typeof call.agent === "string" && call.agent !== "" && typeof call.task === "string" ? "single" : "group";
 }
 
+export const overrideCauseAllowed = (reasons: string[]): boolean => reasons.length > 0 && reasons.every((r) => r === "load" || r === "swap");
+
 /**
  * Whether the owner can be asked to approve this deferred launch: "ok" or the first code that fails (cause, shape, no_ui, declined_recently).
- * Only a critical level that is the load alone can be overridden; `nested`: the field was found only inside an entry.
+ * Only load and swap can be overridden; `nested`: the field was found only inside an entry.
  */
 export function overrideAvailability(a: { reasons: string[]; call: Json; nested: boolean; ui: boolean; declinedRecently: boolean }): "ok" | OverrideCode {
-  if (a.reasons.length !== 1 || a.reasons[0] !== "load") return "cause";
+  if (!overrideCauseAllowed(a.reasons)) return "cause";
   if (a.nested || overrideShape(a.call) !== "single") return "shape";
   if (!a.ui) return "no_ui";
   if (a.declinedRecently) return "declined_recently";
@@ -229,16 +241,20 @@ export const OVERRIDE_UNAVAILABLE: Record<OverrideCode, string> = {
   declined_recently: "the user declined or dismissed an approval; do not ask again until the user writes",
 };
 
+const hasMemoryOrDisk = (reasons: string[]): boolean => reasons.includes("mem") || reasons.includes("disk");
+
 /** The refusal of a launch whose approval was requested but is not possible. */
-export const overrideUnavailableReason = (reasons: string[], code: OverrideCode): string => `${criticalReason(reasons)} (${OVERRIDE_FIELD}: ${OVERRIDE_UNAVAILABLE[code]})`;
+export const overrideUnavailableReason = (reasons: string[], code: OverrideCode): string => `${criticalReason(reasons)} (${OVERRIDE_FIELD}: ${code === "cause" && !hasMemoryOrDisk(reasons) ? "the cause is unknown; no approval is possible; wait" : OVERRIDE_UNAVAILABLE[code]})`;
 
 /** The refusal of a launch whose approval the owner declined or dismissed. */
 export const overrideDeclinedReason = (reasons: string[]): string => `${criticalReason(reasons)} (the user did not approve this launch; do not ask again unless the user says so)`;
 
 /** The one sentence the refusal of a deferred launch without the field adds, by the availability code (declined_recently counts as ok). */
-export function overrideHint(code: "ok" | OverrideCode, shape: OverrideShape): string {
+export function overrideHint(code: "ok" | OverrideCode, shape: OverrideShape, reasons: string[]): string {
   if (code === "no_ui") return "No user can approve it at this pane; wait.";
-  if (code === "cause") return "The cause is memory or disk; an approval from the user cannot help; wait.";
+  if (code === "cause") return hasMemoryOrDisk(reasons)
+    ? "The cause is memory or disk; an approval from the user cannot help; wait."
+    : "The cause is unknown; no approval is possible; wait.";
   if (code === "shape") {
     return shape === "resume"
       ? "A resume cannot get an approval from the user; wait."
@@ -257,14 +273,17 @@ export function cutLine(text: string, max: number, firstLineOnly = false): strin
   return one.length > max ? `${one.slice(0, max - 1)}…` : one;
 }
 
-/** The owner dialog of an override request: agent, task head, reason and the load with its limit. */
-export function overrideSpec(a: { agent: string; task: string; reason: string; host: Record<string, unknown>; maxLoadPerCore: unknown }): DialogSpec {
-  const load = `1 min ${num(a.host.load1PerCore, 2)}/core, 5 min ${num(a.host.loadPerCore, 2)}/core, limit ${num(a.maxLoadPerCore, 2)}/core`;
+/** The owner dialog of an override request: agent, task head, reason and the readings for the causes. */
+export function overrideSpec(a: { agent: string; task: string; reason: string; reasons: string[]; host: Record<string, unknown>; maxLoadPerCore: unknown }): DialogSpec {
+  const load = a.reasons.includes("load"), swap = a.reasons.includes("swap");
+  const facts: [string, string][] = [["Agent", cutLine(a.agent, 80)], ["Task", cutLine(a.task, 300, true)], ["Reason", cutLine(a.reason, 300)]];
+  if (load) facts.push(["Load", `1 min ${num(a.host.load1PerCore, 2)}/core, 5 min ${num(a.host.loadPerCore, 2)}/core, limit ${num(a.maxLoadPerCore, 2)}/core`]);
+  if (swap) facts.push(["Swap", `${num(a.host.swapUsedMB, 0)} MB used, ${num(a.host.totalMemMB, 0)} MB RAM, ${num(a.host.freeMemMB, 0)} MB free`]);
   return {
-    ask: "Start this launch despite high load?",
+    ask: `Start this launch despite high ${swap ? (load ? "load and swap pressure" : "swap pressure") : "load"}?`,
     summary: "The host is overloaded, so launches wait. Yes starts this one launch now; No keeps it waiting.",
-    facts: [["Agent", cutLine(a.agent, 80)], ["Task", cutLine(a.task, 300, true)], ["Reason", cutLine(a.reason, 300)], ["Load", load]],
-    answers: "Yes: this one launch starts now   No: it waits until the load drops",
+    facts,
+    answers: `Yes: this one launch starts now   No: it waits until ${swap ? "the pressure drops" : "the load drops"}`,
   };
 }
 
@@ -306,7 +325,7 @@ const num = (v: unknown, digits: number): string => (typeof v === "number" && Nu
 /** The `foreman doctor` line: INFO only, an unknown probe prints `unknown`. */
 export function pressureDoctorLine(p: PressureState): string {
   const h = p.host;
-  return `INFO pressure: ${p.level} (${p.reasons.join(", ") || "none"}) load5/core=${num(h.loadPerCore, 2)} load1/core=${num(h.load1PerCore, 2)} freeMem=${typeof h.freeMemMB === "number" && Number.isFinite(h.freeMemMB) ? `${num(h.freeMemMB, 0)}MB` : "unknown"} freeDisk=${typeof h.freeDiskGB === "number" && Number.isFinite(h.freeDiskGB) ? `${num(h.freeDiskGB, 1)}GB` : "unknown"}`;
+  return `INFO pressure: ${p.level} (${p.reasons.join(", ") || "none"}) load5/core=${num(h.loadPerCore, 2)} load1/core=${num(h.load1PerCore, 2)} freeMem=${typeof h.freeMemMB === "number" && Number.isFinite(h.freeMemMB) ? `${num(h.freeMemMB, 0)}MB` : "unknown"} freeDisk=${typeof h.freeDiskGB === "number" && Number.isFinite(h.freeDiskGB) ? `${num(h.freeDiskGB, 1)}GB` : "unknown"} swap=${swapMB(h.swapUsedMB) ? `${num(h.swapUsedMB / 1024, 1)}GB` : "unknown"}`;
 }
 
 /** The `/foreman status` pressure line. */

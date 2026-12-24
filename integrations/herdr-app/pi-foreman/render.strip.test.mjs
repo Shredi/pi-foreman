@@ -167,6 +167,27 @@ test("strip: the head is found by field, so a strip of only disks or only quotas
   assert.match(texts(onlyQuotas.find((e) => idOf(e) === "strip-head")).join(""), /Status/);
 });
 
+test("strip: Swap's unfolded GB cell and folded GB text use the same amber or red as its bar", () => {
+  const inks = [];
+  for (const [swapTone, swapUsedMB, pct, gb] of [["amber", 8192, "25%", "8.0 GB"], ["red", 16384, "50%", "16 GB"]]) {
+    const m = view({ ...strip, mem: { ...strip.mem, swapUsedMB, swapTone } });
+    const all = walk(m.render({}));
+    const row = all.find((e) => idOf(e) === "strip-swap");
+    assert.ok(row);
+    const ink = (el, text) => walk(el).find((e) => (e.kids ?? []).includes(text))?.props.text_color;
+    const pctInk = ink(row, pct);
+    assert.ok(pctInk && pctInk !== row.props.text_color);
+    assert.equal(ink(row, gb), pctInk);
+    assert.equal(walk(row).find((e) => e.props?.h === 6 && e.props?.bg)?.kids[0]?.props.bg, pctInk);
+    const memory = all.find((e) => idOf(e) === "strip-mem");
+    assert.equal(ink(memory, "26 / 32 GB"), undefined, "memory extra still inherits muted");
+    m.folded.add("strip");
+    assert.equal(ink(m.render({}), gb), pctInk);
+    inks.push(pctInk);
+  }
+  assert.notEqual(...inks);
+});
+
 test("strip: traffic lights, a calm value draws green, dashes, a missing disk and the stale line stay dim", () => {
   const doc = { ...strip, level: { level: "ok", reasons: [] }, disks: [{ label: "/", usedPct: 78, freeGB: 52, tone: "neutral" }, { label: "/gone", missing: true, usedPct: null, freeGB: null, tone: "neutral" }],
     quotas: [{ key: "a", label: "Week", used: 0.3, pace: 0.5, resetsAt: null, tone: "neutral" }, { key: "b", label: "Five", used: null, pace: null, resetsAt: null, tone: "neutral" }] };

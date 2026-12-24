@@ -99,6 +99,7 @@ limit is spent.
  ● high   load
  CPU           [spark]          66%
  Memory        [bar]            80%  26 / 32 GB
+ Swap          [bar]            27%  8.6 GB
  Disk          [bar]            87%  124 GB free
  Claude week   [bar|marker]     61%  Fri 21:00
  Fable week    [bar|marker]     13%  Fri 21:00
@@ -106,7 +107,7 @@ limit is spent.
 
 Every row is laid out in the same columns: name, bar (the CPU row a sparkline), percent, and one extra text. Bars start and end at the same
 place and the percentages line up on the right; a name or extra text that is too long ends with "…" and never leaves the row. The head line holds only the load
-dot, the load word and its reason (with the dot turned off it reads "Status"). Folded, the strip is one line: the dot, `CPU`, `Mem` and the first disk.
+dot, the pressure level and its reason (with the dot turned off it reads "Status"). Folded, the strip is one line: the dot, `CPU`, `Mem`, `Swap` when amber or red, and the first disk.
 The spark line, the bars and the pace marker are drawn as small boxes, not as text characters; `[bar]` stands for a bar.
 
 Only one session fills the strip at a time. `/foreman strip take` makes the session you type it in the one that fills it, and it measures at once. Use it to check a strip change live before it is merged, or when the wrong session fills the strip. The session that filled it before stands by on its next step; when the new one closes, it gives the strip back and another open session takes over.
@@ -122,7 +123,7 @@ an agent dir, one holds a lease (`strip.lease`) and measures; the others stand b
 |---|---|---|
 | `sidebar.strip.enabled` | `true` | `false` starts no sampler and drops `strip` from the radar output |
 | `sidebar.strip.cpu` | `true` | CPU % with sparkline |
-| `sidebar.strip.memory` | `true` | memory used % |
+| `sidebar.strip.memory` | `true` | memory used %, and used swap when known; `false` hides both rows |
 | `sidebar.strip.level` | `true` | the load guard's dot (reason shown at high or critical) |
 | `sidebar.strip.disks` | `null` | paths whose disk is shown; `null` = the disk of the measuring session's folder, drawn as "Disk" (it can change when another session takes over), `[]` = none |
 | `sidebar.strip.sampleSeconds` | `10` | seconds between measurements (at least 5) |
@@ -142,6 +143,9 @@ an agent dir, one holds a lease (`strip.lease`) and measures; the others stand b
   `1 - available/total`, where available is the load guard's own number when its sample is fresh, else the operating system's free memory.
   Green while the load guard is calm (traffic-light colours: the herdr-app strip draws a calm cpu, memory, disk, level and usage value green; dashes, a missing disk, the stale line and the labels stay grey), amber past `resources.maxLoadPerCore`, red past twice that; memory and disks turn amber below
   `resources.minFreeMemMB` / `minFreeDiskGB` and red below half of it.
+- **Swap.** The bar (capped at full) and percent show used swap compared with total RAM, not the swap file size. The GB
+  value turns amber at 25% of RAM and red at 50%. Swap is shown only when the pressure sample is fresh and has both readings.
+  The color is not a launch-stop signal by itself: the [pressure gate](resources.md#levels) also looks at free memory.
 - **Disks.** The free space comes from the system's free-space call for each path (on btrfs the figure is what the system reports).
   A drive letter (`C:`, `c:`, `C:\`, `C:/`) is read as `C:\` on Windows and as `/mnt/c`, the WSL drive mount, everywhere else; a longer
   Windows path is not mapped. A row is named "Disk" for the default disk, "Disk C:" for a drive, "Disk /" for the root, else "Disk" and the last folder

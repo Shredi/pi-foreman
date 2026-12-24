@@ -1,0 +1,6 @@
+Name:	Fern
+VmRSS:	   14536 kB
+RssAnon:	    3880 kB
+RssFile:	   10656 kB
+RssShmem:	       0 kB
+VmSwap:	       0 kB

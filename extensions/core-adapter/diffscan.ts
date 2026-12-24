@@ -264,6 +264,17 @@ export function git(cwd: string, args: string[]): Promise<string | null> {
   });
 }
 
+/** Count paths of a whole-change review from the checkout root, without opening any of the files. */
+export async function wholeChangeFileCount(cwd: string, base: string | null): Promise<number | undefined> {
+  if (!base) return undefined;
+  const [tracked, untracked] = await Promise.all([
+    git(cwd, ["diff", "--no-ext-diff", "--no-relative", "--name-only", "-z", base, "--"]),
+    git(cwd, ["ls-files", "--others", "--exclude-standard", "-z"]),
+  ]);
+  if (tracked === null || untracked === null) return undefined;
+  return new Set([...tracked.split("\0"), ...untracked.split("\0")].filter((f) => f && !f.startsWith(".workflow/"))).size;
+}
+
 /** Facts for `cwd` against `base` (a commit; default HEAD): working tree and index changes included. */
 export async function collectFacts(cwd: string, base: string | null): Promise<{ block: string; base: string; count: number }> {
   return factsSummary(await diffWithFacts(cwd, base), cwd);

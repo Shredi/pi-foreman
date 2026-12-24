@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { test } from "node:test";
 import { main, memLinux } from "../foreman-pressure.ts";
 import { isSandboxRefusal } from "../hookio.ts";
-import { moduleData, opOfRecord, PORTS } from "../parity-ports.ts";
+import { moduleData, opOfRecord, PORTS, portHash } from "../parity-ports.ts";
 import { emptyRecord, guardedIo } from "../paritykit.ts";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 
@@ -19,6 +19,19 @@ test("registered pressure ops use argparse and carry no global masks or roots", 
   }
   const { volatile, roots } = moduleData("foreman_pressure");
   assert.deepEqual([volatile, roots], [[], []]);
+});
+
+test("changing swaplines changes the pressure port hash", (t) => {
+  const root = mkTestTmp("pf-pressure-port-hash-");
+  t.after(() => rmTestTmp(root));
+  for (const file of PORTS.foreman_pressure!.files) {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.writeFileSync(path.join(root, file), "test contents");
+  }
+  const swaplines = path.join(root, "extensions/core-adapter/swaplines.ts");
+  const before = portHash("foreman_pressure", root);
+  fs.writeFileSync(swaplines, "changed swap line");
+  assert.notEqual(portHash("foreman_pressure", root), before);
 });
 
 test("state, fixture and workspace escape refuse; proc meminfo alone degrades", async (t) => {
@@ -42,6 +55,8 @@ test("state, fixture and workspace escape refuse; proc meminfo alone degrades", 
   const out = await main(sampleArgs, io, { platform: "linux" });
   assert.equal(out.exit, 0);
   assert.equal(JSON.parse(out.stdout).host.freeMemMB, null);
+  assert.equal(JSON.parse(out.stdout).host.swapUsedMB, null);
+  assert.equal(JSON.parse(out.stdout).host.totalMemMB, null);
   assert.equal(fs.readFileSync(path.join(root, "new", "state.json"), "utf8"), out.stdout.trimEnd());
 });
 

@@ -53,6 +53,7 @@ export const NEVER_FOLD_MESSAGES: readonly string[] = [
   "pi-foreman-ceremony-gate",
   "pi-foreman-ledger-tier",
   "pi-foreman-parts-not-done",
+  "pi-foreman-claim-check-note",
   "pi-foreman-review-loop",
   "pi-foreman-review-record-rejected",
   "pi-foreman-plan-review-lost",

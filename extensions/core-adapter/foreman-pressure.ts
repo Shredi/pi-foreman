@@ -7,12 +7,14 @@ import { LoneSurrogatePathError, type PortIo, type PortOutput } from "./parityki
 import { dict, pyEq, pyJsonDumps, pyJsonParse, pyJsonReadFile, pyTruthy, ValueError, type PyDict, type PyValue } from "./pyjson.ts";
 import { pyAbspath, pyPathFor } from "./pypath.ts";
 import { PyOSError, PyUncaught, PyUnicodeDecodeError, pyIntParse, pyRepr } from "./pytext.ts";
+import { SWAP_ENTER_FREE, SWAP_EXIT_FREE, SWAP_HOLD, SWAP_RED } from "./swaplines.ts";
 
 interface Probes {
   platform?: string;
   cpus?: () => readonly unknown[];
   loadavg?: () => readonly number[];
   freemem?: () => number;
+  totalmem?: () => number;
 }
 
 const MIB = 1024 ** 2;
@@ -47,16 +49,20 @@ export function memLinux(io: PortIo): bigint | null {
   return null;
 }
 
-export async function memMacos(io: PortIo): Promise<bigint> {
+export async function memMacos(io: PortIo): Promise<bigint | null> {
+  if (io.signal?.aborted) return null;
   const r = await io.spawn("vm_stat", [], { cwd: io.cwd, env: io.env, timeoutMs: 5000, signal: io.signal });
   if (r.error) throw r.error;
   if (r.timedOut) throw new PyUncaught("TimeoutExpired", "vm_stat");
+  if (r.code !== 0) return null;
   // Python captures only stdout; invalid bytes in the discarded stderr are immaterial.
   const stdout = pyChildText(r.rawStdout ?? r.stdout);
+  const free = /^Pages free:[ \t]+(\d+)/m.exec(stdout)?.[1];
+  if (free === undefined) return null;
   const page = BigInt(/page size of (\d+) bytes/.exec(stdout)?.[1] ?? "4096");
-  let pages = 0n;
-  for (const key of ["Pages free", "Pages inactive", "Pages speculative"]) {
-    pages += BigInt(new RegExp(`^${key}:\\s+(\\d+)`, "m").exec(stdout)?.[1] ?? "0");
+  let pages = BigInt(free);
+  for (const key of ["Pages inactive", "Pages speculative"]) {
+    pages += BigInt(new RegExp(`^${key}:[ \\t]+(\\d+)`, "m").exec(stdout)?.[1] ?? "0");
   }
   return pages * page / BigInt(MIB);
 }
@@ -88,11 +94,53 @@ export function freeDiskGb(workspace: string, io: PortIo): number | null {
   }
 }
 
+async function swapAndTotalMb(io: PortIo, probes?: Probes): Promise<[bigint | null, bigint | null]> {
+  if (io.signal?.aborted) return [null, null];
+  const platform = probes?.platform ?? process.platform;
+  let total: bigint | null = null;
+  try {
+    if (platform.startsWith("linux")) {
+      let text: string;
+      try { text = io.fs.readFile("/proc/meminfo").toString("latin1"); } catch { return [null, null]; }
+      const values = new Map(Array.from(text.matchAll(/^(MemTotal|SwapTotal|SwapFree):[ \t]+([0-9]+) kB$/gm), (m) => [m[1], BigInt(m[2]!)]));
+      const ram = values.get("MemTotal"), size = values.get("SwapTotal"), free = values.get("SwapFree");
+      return [size !== undefined && free !== undefined && size >= free ? (size - free) / 1024n : null, ram ? ram / 1024n : null];
+    }
+    if (platform === "darwin") {
+      const r = await io.spawn("/usr/sbin/sysctl", ["-n", "hw.memsize", "vm.swapusage"], { cwd: io.cwd, env: { ...io.env, LC_ALL: "C" }, timeoutMs: 5000, signal: io.signal });
+      if (r.error || r.timedOut || r.code !== 0) return [null, null];
+      const text = pyChildText(r.rawStdout ?? r.stdout);
+      const ram = /^([0-9]+)[ \t]*\n/.exec(text)?.[1];
+      total = ram === undefined ? null : BigInt(ram) / BigInt(MIB);
+      const used = /\bused[ \t]*=[ \t]*([0-9]+)(?:[.,]([0-9]+))?([BKMGT])\b/.exec(text);
+      if (!used) return [null, total];
+      const [, whole = "0", decimals = "", unit = "B"] = used;
+      return [BigInt(whole + decimals) * 1024n ** BigInt("BKMGT".indexOf(unit)) / (10n ** BigInt(decimals.length) * BigInt(MIB)), total];
+    }
+    if (platform === "win32") {
+      try {
+        const bytes = (probes?.totalmem ?? os.totalmem)();
+        if (bytes > 0) total = BigInt(Math.floor(bytes / MIB));
+      } catch { /* still try the page-file probe */ }
+      const r = await io.spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "(Get-CimInstance Win32_PageFileUsage -ErrorAction Stop | Measure-Object -Property CurrentUsage -Sum).Sum"],
+        { cwd: io.cwd, env: io.env, timeoutMs: 5000, signal: io.signal });
+      if (r.error || r.timedOut || r.code !== 0) return [null, total];
+      const text = pyChildText(r.rawStdout ?? r.stdout).trim();
+      return [/^[0-9]*$/.test(text) ? BigInt(text || "0") : null, total];
+    }
+  } catch (e) {
+    if (isSandboxRefusal(e)) throw e;
+  }
+  return [null, total];
+}
+
 export async function sample(workspace: string, io: PortIo, probes?: Probes): Promise<PyDict> {
-  return dict([
+  const host = dict([
     ["loadPerCore", loadPerCore(1, probes)], ["load1PerCore", loadPerCore(0, probes)],
     ["freeMemMB", await freeMemMb(io, probes)], ["freeDiskGB", freeDiskGb(workspace, io)],
   ]);
+  const [swap, ram] = await swapAndTotalMb(io, probes);
+  return host.set("swapUsedMB", swap).set("totalMemMB", ram);
 }
 
 const iso = (now: Date): string => now.toISOString().replace(/\.\d{3}Z$/, "Z");
@@ -192,6 +240,14 @@ export function classify(host: PyValue, limits: PyDict, now = new Date(), prev?:
     if (value !== null && min !== null) {
       hit(token, compare("<", value, min), compare("<", value, scaled(min, 0.5)), compare("<", value, scaled(min, 0.75)));
     }
+  }
+  const swap = numeric(host.get("swapUsedMB") ?? null);
+  const ram = numeric(host.get("totalMemMB") ?? null);
+  const free = numeric(host.get("freeMemMB") ?? null);
+  if (swap !== null && ram !== null && ram > 0 && free !== null) {
+    const enter = swap >= SWAP_RED * Number(ram) && free < SWAP_ENTER_FREE * Number(ram);
+    const hold = held.includes("swap") && swap >= SWAP_HOLD * Number(ram) && free < SWAP_EXIT_FREE * Number(ram);
+    if (enter || hold) hit("swap", true, true, true);
   }
   return dict([["level", severe.length ? "critical" : reasons.length ? "high" : "ok"], ["reasons", reasons], ["severe", severe], ["at", iso(now)], ["host", host]]);
 }

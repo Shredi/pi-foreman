@@ -394,6 +394,13 @@ export function parseStrip(raw) {
     : null;
   const mb = (v) => { const n = finite(v); return n === null ? null : Math.max(0, n); };
   const mem = isObj(raw.mem) ? { pct: pct(raw.mem.pct), usedMB: mb(raw.mem.usedMB), totalMB: mb(raw.mem.totalMB), tone: tone(raw.mem.tone, LOAD_TONES) } : null;
+  if (mem && mem.totalMB > 0) {
+    const used = finite(raw.mem.swapUsedMB);
+    if (used !== null && used >= 0 && LOAD_TONES.includes(raw.mem.swapTone)) {
+      mem.swapUsedMB = used;
+      mem.swapTone = raw.mem.swapTone;
+    }
+  }
   const level = isObj(raw.level)
     ? { level: label(raw.level.level, 12) || "ok", reasons: listOf(raw.level.reasons).filter((r) => typeof r === "string").map((r) => label(r, 40)).filter(Boolean).slice(0, STRIP_MAX_REASONS) }
     : null;
@@ -465,10 +472,11 @@ const diskRowName = (d) => { const n = diskName(d.label, d.auto); return n ? `Di
 const STALE_TEXT = "● no session measuring";
 const levelTone = (level) => (level.level === "critical" ? "red" : level.level === "high" ? "amber" : "neutral");
 const gbText = (mb) => `${Math.round(mb / 1024)}`;
+const swapText = (mb) => `${mb < 10240 ? (mb / 1024).toFixed(1) : gbText(mb)} GB`;
 
 /** The unfolded strip as `{head, rows}`; null draws nothing.
  *  `head`: `{level: {text, tone} | null, reasons, stale}` (level off: null, the head reads "Status"; stale: the "no session measuring" level, no rows).
- *  `rows`: `{id, kind: "cpu" | "mem" | "disk" | "quota", name, bar: {frac, marker} | null, spark: [heights in px] | null, value: {text, tone, measured}, extra}`:
+ *  `rows`: `{id, kind: "cpu" | "mem" | "swap" | "disk" | "quota", name, bar: {frac, marker} | null, spark: [heights in px] | null, value: {text, tone, measured}, extra, extraTone?}`:
  *  the columns name, bar (or spark), percent, one extra text ("" for none). A dash row has no bar; `measured` is false for a dash, so it stays dim. */
 export function stripRows(strip, now = Date.now()) {
   if (!isObj(strip)) return null;
@@ -483,6 +491,11 @@ export function stripRows(strip, now = Date.now()) {
     const m = strip.mem;
     const sized = m.usedMB !== null && m.usedMB !== undefined && m.totalMB !== null && m.totalMB !== undefined;
     rows.push({ id: "mem", kind: "mem", name: "Memory", bar: m.pct === null ? null : { frac: fillFraction(m.pct), marker: null }, spark: null, value: value(pctText(m.pct), m.tone, m.pct !== null), extra: sized ? `${gbText(m.usedMB)} / ${gbText(m.totalMB)} GB` : "" });
+    if (m.swapUsedMB !== undefined) {
+      const pct = 100 * (m.swapUsedMB / m.totalMB);
+      rows.push({ id: "swap", kind: "swap", name: "Swap", bar: { frac: fillFraction(pct), marker: null }, spark: null,
+        value: value(pctText(pct), m.swapTone, true), extra: swapText(m.swapUsedMB), extraTone: m.swapTone });
+    }
   }
   strip.disks.forEach((d, i) => {
     const dash = d.missing || d.usedPct === null;
@@ -510,7 +523,7 @@ export function stripRows(strip, now = Date.now()) {
   return { head: { level, reasons, stale: false }, rows };
 }
 
-/** The folded strip as segments of one line "● level  CPU N%  Mem N%  Disk N%" (the level and the first disk only when on); "Status" for none of them. */
+/** The folded strip: level, CPU, Mem, amber/red Swap and the first disk, when present; "Status" for none of them. */
 export function stripSummary(strip) {
   if (!isObj(strip)) return [];
   if (strip.stale) return [{ text: STALE_TEXT, tone: "neutral" }];
@@ -524,7 +537,13 @@ export function stripSummary(strip) {
     segs.push({ text: `${lead()}${name} `, tone: "neutral", group }, { text: pctText(pct), tone: toneName, group, ...(pct !== null && pct !== undefined ? { value: true } : {}) });
   };
   if (strip.cpu) add("cpu", "CPU", strip.cpu.pct, strip.cpu.tone);
-  if (strip.mem) add("mem", "Mem", strip.mem.pct, strip.mem.tone);
+  if (strip.mem) {
+    const m = strip.mem;
+    add("mem", "Mem", m.pct, m.tone);
+    if (m.swapUsedMB !== undefined && (m.swapTone === "amber" || m.swapTone === "red")) {
+      segs.push({ text: `${lead()}Swap `, tone: "neutral", group: "swap" }, { text: swapText(m.swapUsedMB), tone: m.swapTone, group: "swap", value: true });
+    }
+  }
   const d = strip.disks[0];
   if (d) add("disk", "Disk", d.missing ? null : d.usedPct, d.tone ?? "neutral");
   return segs.length ? segs : [{ text: "Status", tone: "neutral" }];

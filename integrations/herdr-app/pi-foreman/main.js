@@ -1702,7 +1702,7 @@ export default class ForemanAgents extends View {
   }
 
   // The status strip above the list (local radar's `strip`): one header row (chevron; the load dot, level and reasons, folded the summary) and, unfolded,
-  // one grid row per CPU, memory, disk and usage row in a Collapsible: name, bar (or sparkline), percent, one extra text. The names and the cells are two stacks of the same rows, so every row lines up.
+  // one grid row per CPU, memory, swap, disk and usage row in a Collapsible: name, bar (or sparkline), percent, one extra text. The names and the cells are two stacks of the same rows, so every row lines up.
   // Tones: a neutral measured value is the PR green, other neutral text is muted, the rest from the PR palette. No strip, no element.
   statusStrip(t, now) {
     const strip = this.radar.get("local")?.ok ? this.radar.get("local").strip : null;
@@ -1731,10 +1731,11 @@ export default class ForemanAgents extends View {
     // The cells: the bar (or sparkline, or an empty bar cell), the value and the extra text, in a 16 px row with the row's id.
     const cellRow = (r) => {
       const ink = inkOf(r.value.tone, r.value.measured);
+      const extra = div().flex_none().w(STRIP_EXTRA_W).truncate().whitespace_nowrap();
       return h_flex().id(`strip-${r.id}`).flex_none().min_w(0).overflow_hidden().h(16).gap(STRIP_GAP).items_center().text_size(10.5).text_color(t.muted)
         .child(r.bar ? bar(r.bar, ink) : r.spark ? spark(r.spark, ink) : div().flex_1().min_w(STRIP_BAR_MIN))
         .child(div().flex_none().w(STRIP_VALUE_W).flex().justify_end().whitespace_nowrap().text_color(ink).child(r.value.text))
-        .child(div().flex_none().w(STRIP_EXTRA_W).truncate().whitespace_nowrap().child(r.extra));
+        .child((r.extraTone ? extra.text_color(inkOf(r.extraTone, true)) : extra).child(r.extra));
     };
     // The two stacks side by side, one STRIP_GAP apart: the names take the widest name and shrink to their floor, the cells take the rest.
     const names = () => v_flex().id("strip-names").min_w(STRIP_NAME_MIN_W).gap(3).text_size(10.5).text_color(t.muted).children(rows.map(nameRow));

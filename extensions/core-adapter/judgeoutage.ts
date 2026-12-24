@@ -17,7 +17,7 @@ type Helper = { role: string; launchId: string };
 type OutageRecord = JudgeOutage & Helper & { at: number };
 
 export function outageCategory(message: string): Category {
-  if (PROVIDER_AUTH_ERROR.test(message)) return "login";
+  if (PROVIDER_AUTH_ERROR.test(message) || /oauth session expired|sign-in is no longer valid|run \/login\b/i.test(message)) return "login";
   if (/\b429\b|rate.?limit|quota|usage limit|weekly limit|resource.?exhausted|too many requests/i.test(message)) return "limit";
   if (/\b413\b|too large|too long|context length|maximum context|context window/i.test(message)) return "too-large";
   if (/ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EPIPE|socket hang up|fetch failed|network|websocket/i.test(message)) return "network";

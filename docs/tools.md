@@ -263,7 +263,7 @@ A session opens its own PR as a draft and the watch takes it out of draft once a
 
 **The readiness rule.** A PR is ready (the ready line, the pill and the [ready label](#ready-label)) when all of these hold:
 
-- a standing `[pre-pr]` review PASS is recorded for the head that is pushed, with no FAIL on that head after it (an `item` review PASS alone is not enough; a later `item` or second-opinion PASS does not end it, a later FAIL on that head takes the PR out of ready; see [review](review.md#readiness-of-a-pr));
+- a standing `[pre-pr]` review PASS is recorded for the pushed head, with no counting code FAIL on that head after it (`item` PASS alone is not enough; second opinions do not enter this check, and high-stakes FAILs are checked separately; see [review](review.md#readiness-of-a-pr));
 - that head was not sent back since (see [sessions](sessions.md#send-work-back)); only a new `[pre-pr]` PASS on the same head clears the mark, a PASS on another head does not;
 - the checks have settled green, or no checks are confirmed on the head (see below);
 - the host says the PR is mergeable, and its merge state is not blocked, behind, in conflict or unknown.

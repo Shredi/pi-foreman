@@ -62,5 +62,5 @@ export function roleModelBlock(input: Json, res: RoleResolution): string | undef
     return !r || typeof r !== "object" || typeof r.model !== "string" || r.model === "";
   });
   if (missing === undefined) return undefined;
-  return `pi-foreman: role '${missing}' has no model for provider '${p}' and no fallback; add providers.${p}.roles.${missing}.model to foreman.json (or a providers.${p}.fallback) and restart the session.`;
+  return `pi-foreman: role '${missing}' has no model for provider '${p}' and no fallback; add providers.${p}.roles.${missing}.model to foreman.json (or a providers.${p}.fallback) and ${missing === "reviewer" ? "launch again" : "restart the session"}.`;
 }

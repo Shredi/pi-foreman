@@ -137,7 +137,7 @@ test("6: claim-check launch refusals, the prepended instructions, and no researc
   const ok = await a.agentLaunch("explorer", CHECK, { occasion: "claim-check" });
   assert.equal(ok.blocked, null);
   const sent = a.inputOf(ok.id)!;
-  assert.match(String(sent.task), /^Read .*plan-widget\.md\. List every claim it makes about code/);
+  assert.match(String(sent.task), /^Read .*plan-widget\.md\. A claim check ends when you cover its scope\./);
   assert.ok(String(sent.task).includes(`\n\n${CHECK}`), String(sent.task));
   assert.equal(sent.occasion, undefined);
   // [research] raises a plain explorer to its strong rung (precondition), not a claim check
@@ -285,11 +285,14 @@ test("13: a plan review that names no readable plan passes this gate", async (t)
   await tick(1);
 });
 
-test("14: the claim-check text keeps its three sentences and adds the three lists, the ledger lookup and the run bound", () => {
+test("14: claim-check instructions define scope, completion and when to report stuck", () => {
   const text = claimCheckInstructions(".workflow/scratch/plan-widget.md");
-  const old = "Read .workflow/scratch/plan-widget.md. List every claim it makes about code (file:line, symbol, caller, consumer, test named) and check each against the code with file:line. Report claims that are wrong, unverifiable or unread; if the plan makes no claim about code, say so.";
-  assert.ok(text.startsWith(old), "the current three sentences stay byte-identical at the head");
-  assert.match(text, / Then report three lists, each "none" when empty:/);
+  assert.match(text, /A claim check ends when you cover its scope\./);
+  assert.match(text, /If the task names questions, those are the whole scope\. Answer each named question for every plan the task names/);
+  assert.match(text, /"not decidable from the code" with the reason is an answer; skipping a question is not/);
+  assert.match(text, /If the task names no questions, do the general inventory\. Start with the claims the plan's parts depend on/);
+  assert.match(text, /In the general inventory, list claims, names or premises you did not reach under `unread`\. A report with that list is complete/);
+  assert.match(text, /Start with `STATUS: stuck` only if you could not read the plan or the code, or left a named question of any plan unanswered/);
   assert.match(text, /\(a\) Summary against parts:[^]*Summary section says something its later parts, or the ledger, do not say or say otherwise/);
   assert.match(text, /the ledger is the LEDGER-\*\.md file the task names, else the only LEDGER-\*\.md in the plan's \.workflow folder/);
   assert.match(text, /\(b\) Changed names:[^]*callers, consumers and pinning tests found by a search \(file:line\), marking each one the plan does not name/);

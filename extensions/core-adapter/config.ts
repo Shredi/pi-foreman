@@ -8,7 +8,11 @@ import type { Spawner } from "./spawn.ts";
 
 export type Json = Record<string, unknown>;
 
+/** The reloadable layers' fingerprint before this merged config was read. */
+export const configLoadFingerprint = Symbol("configLoadFingerprint");
+
 export interface MergedConfig {
+  [configLoadFingerprint]?: string;
   config: Json;
   warnings: string[];
   errors: string[];
@@ -100,11 +104,70 @@ export function configCliArgs(input: LoadInput): string[] {
   return pythonArgv(configScript(input.pkgRoot), mergedScriptArgs(input), { agentDir: input.agentDir });
 }
 
+/** Stats one file as `mtimeMs:size`, or "missing" (a missing file is its own state). */
+function statPrint(file: string): string {
+  try {
+    const st = fs.statSync(file);
+    return `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return "missing";
+  }
+}
+
+/** Same file as `d / rel` in Python's discover_l3. Never fold `..` across a POSIX symlink. */
+function overlayConfigPath(d: string, rel: string): string {
+  if (process.platform === "win32") return path.resolve(d, rel);
+  const file = path.isAbsolute(rel) ? rel : `${d}/${rel}`;
+  // pathlib drops trailing separators and `.`; POSIX would otherwise require a directory there.
+  const parts = file.split("/");
+  while (parts.at(-1) === "" || parts.at(-1) === ".") parts.pop();
+  return parts.join("/") || file;
+}
+
+/**
+ * A stat fingerprint of the live config layers: `<agentDir>/foreman.json` and the overlay layer
+ * (`<agentDir>/npm/node_modules`, each scoped `@*` directory, each `package.json` with
+ * `pi.foreman.config` and the file it points to, as scripts/foreman_config.py `discover_l3` finds them).
+ */
+export function configFingerprint(agentDir: string): string {
+  const parts = [`L2 ${statPrint(path.join(agentDir, "foreman.json"))}`];
+  const nm = path.join(agentDir, "npm", "node_modules");
+  parts.push(`nm ${statPrint(nm)}`);
+  const dirs: string[] = [];
+  const subdirs = (dir: string): string[] => {
+    try {
+      return fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory() || e.isSymbolicLink()).map((e) => path.join(dir, e.name)).sort();
+    } catch {
+      return [];
+    }
+  };
+  for (const d of subdirs(nm)) {
+    if (path.basename(d).startsWith("@")) {
+      parts.push(`scope ${d} ${statPrint(d)}`);
+      dirs.push(...subdirs(d));
+    } else dirs.push(d);
+  }
+  for (const d of dirs) {
+    const pj = path.join(d, "package.json");
+    let rel: unknown;
+    try {
+      rel = JSON.parse(fs.readFileSync(pj, "utf8"))?.pi?.foreman?.config;
+    } catch {
+      continue;
+    }
+    if (typeof rel !== "string") continue;
+    const file = overlayConfigPath(d, rel);
+    parts.push(`pj ${pj} ${statPrint(pj)}`, `cfg ${file} ${statPrint(file)}`);
+  }
+  return parts.join("\n");
+}
+
 /** The L1 defaults with presence forced off: a failed config CLI must not turn the away-mode deny on by itself. */
-function fallback(pkgRoot: string, why: string): MergedConfig {
+function fallback(pkgRoot: string, why: string, print: string): MergedConfig {
   const defaults = readDefaults(pkgRoot);
   const presence = defaults.presence && typeof defaults.presence === "object" ? (defaults.presence as Json) : {};
   return {
+    [configLoadFingerprint]: print,
     config: { ...defaults, presence: { ...presence, enabled: false } },
     warnings: [],
     errors: [`pi-foreman: config CLI failed (${why}); using the built-in L1 defaults.`],
@@ -116,20 +179,22 @@ function fallback(pkgRoot: string, why: string): MergedConfig {
 }
 
 export async function loadMergedConfig(input: LoadInput): Promise<MergedConfig> {
-  if (!input.python) return fallback(input.pkgRoot, "no Python ≥ 3.13");
+  const print = configFingerprint(input.agentDir);
+  if (!input.python) return fallback(input.pkgRoot, "no Python ≥ 3.13", print);
   const r = await spawnScript({ spawner: input.spawner, python: input.python, script: configScript(input.pkgRoot), args: mergedScriptArgs(input), agentDir: input.agentDir, options: { timeoutMs: CONFIG_TIMEOUT_MS, env: input.env, cwd: input.projectDir } });
-  if (r.error) return fallback(input.pkgRoot, r.error.message);
-  if (r.timedOut) return fallback(input.pkgRoot, "timed out");
+  if (r.error) return fallback(input.pkgRoot, r.error.message, print);
+  if (r.timedOut) return fallback(input.pkgRoot, "timed out", print);
   let data: Json;
   try {
     data = JSON.parse(r.stdout) as Json;
   } catch {
     const err = r.stderr.trim().split(/\r?\n/).slice(-1)[0] ?? "";
-    return fallback(input.pkgRoot, `exit ${r.code}, unreadable output${err ? `: ${err.slice(0, 200)}` : ""}`);
+    return fallback(input.pkgRoot, `exit ${r.code}, unreadable output${err ? `: ${err.slice(0, 200)}` : ""}`, print);
   }
-  if (!data || typeof data.config !== "object" || data.config === null) return fallback(input.pkgRoot, "no config in output");
+  if (!data || typeof data.config !== "object" || data.config === null) return fallback(input.pkgRoot, "no config in output", print);
   const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
   return {
+    [configLoadFingerprint]: print,
     config: data.config as Json,
     warnings: strs(data.warnings),
     errors: strs(data.errors),
