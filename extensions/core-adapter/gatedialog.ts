@@ -10,7 +10,7 @@ import * as path from "node:path";
 import type { PresenceLike, WaitTimers } from "./presencewait.ts";
 import { customSelect, dialogStyle } from "./ownerdialog.ts";
 import type { DialogParts } from "./ownerdialog.ts";
-import type { GateKind, GateLayer } from "./gatelog.ts";
+import type { GateAnswer, GateKind, GateLayer } from "./gatelog.ts";
 import type { JudgeLimitRule } from "./judgelimit.ts";
 import type { GateRoots } from "./pathrules.ts";
 
@@ -31,8 +31,8 @@ export interface DialogCall {
   limitRule?: JudgeLimitRule;
   segments?: import("./shellast.ts").ShellSegment[];
   roots?: GateRoots;
-  allowed: (rule: string, layer: GateLayer, label: string, folder?: boolean, reason?: string) => undefined;
-  denied: (rule: string, layer: GateLayer, reason: string) => { block: true; reason: string };
+  allowed: (rule: string, layer: GateLayer, label: string, folder?: boolean, reason?: string, answer?: GateAnswer) => undefined;
+  denied: (rule: string, layer: GateLayer, reason: string, answer?: GateAnswer) => { block: true; reason: string };
 }
 
 export const DIALOG_OPTIONS = ["allow once", "deny with comment", "deny and stop"] as const;

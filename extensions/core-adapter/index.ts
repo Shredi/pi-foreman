@@ -36,7 +36,7 @@ import type { GitFacts } from "./defaults.ts";
 import type { Resolved } from "./permconfig.ts";
 import { readToolsOf, warnUnknownReadTools } from "./readtools.ts";
 import { openGateLog } from "./gatelog.ts";
-import type { GateKind, GateLog, GateLayer } from "./gatelog.ts";
+import type { GateAnswer, GateKind, GateLog, GateLayer } from "./gatelog.ts";
 import { ChildAskWatch, childAskDir, childAskParentDir, awaitChildRuling, inputHash, writeChildAsk } from "./childask.ts";
 import { ChildAskPark, parkKey } from "./childaskpark.ts";
 import type { ChildAnswer, ChildAsk, ChildAskEvent } from "./childask.ts";
@@ -4933,7 +4933,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const role = gs?.isChild ? gs.usage.line.role : "foreman";
     const kind: GateKind = gs?.isChild ? "child" : ctx.hasUI ? "owner" : "headless";
     const payload = gatePayload(gview.toolName, gview.input);
-    const note = (layer: GateLayer, verdict: string, rule: string, reason?: string, fragment?: string): void => void rt?.log.record({ tool: gview.toolName, layer, verdict, rule, ...(reason ? { reason } : {}), ...(fragment ? { fragment } : {}), input: payload, role, kind });
+    const note = (layer: GateLayer, verdict: string, rule: string, reason?: string, fragment?: string, answer?: GateAnswer): void => void rt?.log.record({ tool: gview.toolName, layer, verdict, rule, reason, fragment, answer, input: payload, role, kind });
     if (r && "block" in r) {
       gs?.trace?.emit({ event: "guard", guard: "gate", toolFamily: event.toolName, ...via, decision: "blocked", rule: r.rule, ...denyFields(r.reason, gview.toolName, gview.input, role, [PKG_ROOT, ctx.cwd]) });
       note(r.layer ?? "floor", "deny", r.rule, r.reason, denialFragment(r));
@@ -4941,15 +4941,15 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
     // no session: no dialog, classifier or log to decide with; floors and rules ran above
     if (!gs || !rt || !resolved) return { block: true as const, reason: startErrors.get(ctx.sessionManager.getSessionId()) ?? "pi-foreman: this tool call has no session to decide it in, so it is denied. Report this to the user." };
-    const allowed = (rule: string, layer: GateLayer, label: string, folder = false, reason?: string): undefined => {
+    const allowed = (rule: string, layer: GateLayer, label: string, folder = false, reason?: string, answer?: GateAnswer): undefined => {
       gs.judgeLimit.allow();
       gs.trace?.emit({ event: "guard", guard: "gate", toolFamily: event.toolName, ...via, decision: "allowed", rule: label, role, ...(folder ? { mode: "auto", source: "workFolder" } : {}) });
-      if (layer !== "classifier" && layer !== "cache") note(layer, "allow", rule, reason); // the classifier logs its own record
+      if (layer !== "classifier" && layer !== "cache") note(layer, "allow", rule, reason, undefined, answer); // the classifier logs its own record
       return undefined;
     };
-    const denied = (rule: string, layer: GateLayer, reason: string): { block: true; reason: string } => {
+    const denied = (rule: string, layer: GateLayer, reason: string, answer?: GateAnswer): { block: true; reason: string } => {
       gs.trace?.emit({ event: "guard", guard: "gate", toolFamily: event.toolName, ...via, decision: "blocked", rule, ...denyFields(reason, gview.toolName, gview.input, role, [PKG_ROOT, ctx.cwd]) });
-      if (layer !== "classifier" && layer !== "cache") note(layer, "deny", rule, reason);
+      if (layer !== "classifier" && layer !== "cache") note(layer, "deny", rule, reason, undefined, answer);
       return { block: true as const, reason };
     };
     // Record a final refusal. `repeat` names the kind that counts towards a child's repeat stop (not a judge failure).
@@ -5172,17 +5172,17 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   async function decideByDialog(gs: Session, ctx: ExtensionContext, rt: GateRuntime, _resolved: Resolved, a: DialogCall): Promise<{ block: true; reason: string } | undefined> {
     const { kind, role, tool, input, payload, cause } = a;
     const rule = a.limitRule ?? a.dangerName ?? (cause.startsWith("rule ") ? cause : cause.split(/[:\s]/, 1)[0] || cause);
-    const done = (answer: string, allow: boolean, reason?: string): { block: true; reason: string } | undefined => {
+    const done = (answer: GateAnswer, allow: boolean, reason?: string): { block: true; reason: string } | undefined => {
       // the trace's field list is pinned (trace.ts): the answer goes in `decision`, the cause detail in `reason`
       const df = denyFields(cause, tool, input, role, [PKG_ROOT, ctx.cwd]);
       // cause class: danger (dangerous class), selfmod, rule (an ask rule), mode (mode ask), floor (an ask-kind floor)
       const causeClass = a.dangerName ? "danger" : cause.startsWith("self-modification") ? "selfmod" : cause.startsWith("rule ") ? "rule" : cause === "no rule matches" ? "mode" : "floor";
       gs.trace?.emit({ event: "dialog", guard: "gate", cause: causeClass, kind, decision: answer, rule, toolFamily: tool, ...df, ...dialogFields(df.command) });
       askFlag.overlay({ command: df.command, rule, approved: allow, session: gs.id });
-      return allow ? (a.allowed(rule, "dialog", `dialog:${answer}`, false, answer), undefined) : a.denied(rule, "dialog", reason ?? "pi-foreman: denied.");
+      return allow ? a.allowed(rule, "dialog", `dialog:${answer}`, false, answer, answer) : a.denied(rule, "dialog", reason ?? "pi-foreman: denied.", answer);
     };
     // a refusal of a child's ask that counts towards the repeat stop: no parent to ask, or the parent's deny (a gone or aborted parent never counts)
-    const denyCounted = (answer: string, reason: string, repeat: string): { block: true; reason: string } | undefined => {
+    const denyCounted = (answer: GateAnswer, reason: string, repeat: string): { block: true; reason: string } | undefined => {
       const d = done(answer, false, reason);
       return (d ? refusalRepeat(gs, ctx, reason, repeat, tool, input) : undefined) ?? d;
     };

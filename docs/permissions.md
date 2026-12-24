@@ -606,7 +606,7 @@ A production note example: `{"host": "prod-db", "note": "production: reads and d
 
 ## Decision log
 
-One JSON line per gate decision in `<agentDir>/pi-foreman/state/gate/log.jsonl`: `id, ts, session, kind (owner|child|headless), role, tool, layer, verdict, rule, reason, shape, cwdHash`, plus `fragment` on a floor denial (the matched text, redacted), and `latencyMs`, `model` and `cached` when a model decided; a judge row also has `reasoning` (the level used), `promptChars` (the length of the request text) and `timeoutMs`. For a dialog the `reason` of an allow holds the answer (for example `allow-once`, `parent-allow` on the child's line); a deny keeps its deny text.
+One JSON line per gate decision in `<agentDir>/pi-foreman/state/gate/log.jsonl`: `id, ts, session, kind (owner|child|headless), role, tool, layer, verdict, rule, reason, shape, cwdHash`, plus `fragment` on a floor denial (the matched text, redacted), and `latencyMs`, `model` and `cached` when a model decided; a judge row also has `reasoning` (the level used), `promptChars` (the length of the request text) and `timeoutMs`. A dialog outcome adds `answer`: `allow-once`, `parent-allow`, `no-ui`, `no-parent`, `parent-gone`, `parent-timeout`, `parent-aborted`, `parent-deny`, `comment`, `stop`, `dismissed`, `cancelled`, `away` or `aborted` (`cancelled` and `away` are reserved, not written by any current path). It is for reporting only. An allow still repeats the word in `reason` for older readers; a deny keeps its deny text. `user-stop`, `gate-error` and parent `child-ask` copies have no `answer`.
 
 | Layer | Written when | `rule` holds |
 |---|---|---|
@@ -616,10 +616,12 @@ One JSON line per gate decision in `<agentDir>/pi-foreman/state/gate/log.jsonl`:
 | `protected` | the protected check allowed or denied | `protected:P2`, or `protected:P2;classifier.deny:D1` for a deny |
 | `cache` | the judge's cached clear was reused | `judge` (the trace label keeps `judge:<danger>[:sentence:A<n>]`) |
 | `mode` | no floor, built-in allow or judge-first entry named the call, so it ran | `mode:no-rule` |
-| `dialog` | an owner answered | the `danger-*` name or the cause |
+| `dialog` | a question ended, including one that could not be shown, or a call was refused after the owner stopped the run | the `danger-*` name or cause, `judge-limit-row` or `judge-limit-total` for a refusal-limit question, `user-stop` for a later refusal |
 | `child-ask` | a parent answered or timed out for a child | the run id and the outcome (an answer carries the dialog answer, for example `allow-once`) |
 
 Lines of the older gate (`review`, `autoreview` usage role) stay readable. `shape` is the normalised, redacted command: program and option words kept, literal paths reduced to a class (`<worktree>/...`, `<scratch>/...`, `<tmp>/...`, `<home>/...`, `<parent>/.workflow/...`, `<abs>`), URLs to the host, every quoted string and secret-like value replaced by `<v>`. The log rotates to `log.1.jsonl` at `gate.logMaxBytes` (default 20 MB). Classifier calls are logged to the usage log with role `classifier`; the trace carries `guard`, `dialog` and `review` events.
+
+The [reviewing-permissions skill](../skills/reviewing-permissions/SKILL.md) runs its `scripts/permission-counts.mjs` reader for the steward. The table uses fixed labels rather than log text and reports waits only for dialogs with a unique earlier question. It does not infer a shown dialog from an unknown answer or replay the judge refusal limits.
 
 ## Config keys
 
