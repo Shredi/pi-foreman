@@ -168,6 +168,7 @@ test("sync git questions against both checkouts, outside git, and in a missing f
   for (const [cwd, branchName] of [[repo, "main"], [linked, "linked"]]) {
     assert.equal(real(stdout(ask.topLevelSync(cwd, MS)).trimEnd()), real(cwd));
     const common = stdout(ask.commonDir(cwd, MS));
+    assert.equal(common, git(cwd, "rev-parse", "--git-common-dir"));
     assert.ok(common.endsWith("\n"));
     assert.equal(real(path.resolve(cwd, common.trimEnd())), real(path.join(repo, ".git")));
     assert.deepEqual(ask.superproject(cwd, MS), { ok: true, out: "" });
@@ -180,8 +181,8 @@ test("sync git questions against both checkouts, outside git, and in a missing f
     assert.equal(stdout(ask.mergeHead(cwd, MS)), `${sha}\n`);
     fs.unlinkSync(merge);
     const short = stdout(ask.shortHead(cwd, MS));
-    assert.match(short, /^[a-f0-9]{4,}\n$/);
-    assert.ok(sha.startsWith(short.trimEnd()));
+    assert.equal(short, git(cwd, "rev-parse", "--short", "HEAD"));
+    assert.ok(short.trimEnd().length < sha.length, "short HEAD must be shorter than the full object ID");
     assert.equal(stdout(ask.upstreamNameSync(cwd, MS)), "origin/main\n");
     assert.equal(stdout(ask.remoteNames(cwd, MS)), "origin\n");
     const listing = stdout(ask.worktrees(cwd, MS));
@@ -217,6 +218,64 @@ test("sync git questions against both checkouts, outside git, and in a missing f
   }
   git(linked, "switch", "-q", "--detach", sha);
   assert.deepEqual(ask.branchSync(linked, MS), { ok: false, status: 1 });
+});
+
+test("superproject returns a nonempty path from a submodule", () => {
+  const parent = fs.mkdtempSync(path.join(root, "superproject-"));
+  git(parent, "init", "-q", "--template=");
+  git(parent, "-c", "protocol.file.allow=always", "submodule", "add", "-q", "--", repo, "module");
+  const cwd = path.join(parent, "module");
+  const top = stdout(ask.superproject(cwd, MS));
+  assert.equal(top, git(cwd, "rev-parse", "--show-superproject-working-tree"));
+  assert.equal(real(top.trimEnd()), real(parent));
+});
+
+test("ref questions verify refs and peel an annotated tag other than HEAD", async () => {
+  const cwd = fs.mkdtempSync(path.join(root, "verify-refs-"));
+  git(cwd, "init", "-q", "--template=");
+  const invalid = { ok: false, status: 1 };
+  assert.deepEqual(ask.head(cwd, MS), invalid);
+  assert.deepEqual(await ask.commit(cwd, MS, "missing-ref"), invalid);
+  assert.deepEqual(await ask.tree(cwd, MS, "missing-ref"), invalid);
+
+  const author = ["-c", "user.name=Git Contract", "-c", "user.email=test@example.invalid"];
+  git(cwd, ...author, "commit", "-qm", "empty", "--allow-empty");
+  const first = git(cwd, "rev-parse", "HEAD");
+  const firstTree = git(cwd, "rev-parse", "HEAD^{tree}");
+  git(cwd, ...author, "tag", "-am", "first release", "release");
+  fs.writeFileSync(path.join(cwd, "file.txt"), "contents");
+  git(cwd, "add", "--", "file.txt");
+  git(cwd, ...author, "commit", "-qm", "nonempty");
+  assert.equal(stdout(await ask.commit(cwd, MS, "release")), first);
+  assert.equal(stdout(await ask.tree(cwd, MS, first.trimEnd())), firstTree);
+  git(cwd, "update-ref", "refs/remotes/origin/HEAD", first.trimEnd());
+  assert.deepEqual(ask.remoteHead(cwd, MS), invalid);
+});
+
+test("an explicit branch selects its own upstream and merge ref", async () => {
+  git(repo, "update-ref", "refs/remotes/origin/other", sha);
+  git(repo, "branch", "--track", "other", "origin/other");
+  assert.equal(stdout(await ask.upstreamName(repo, MS, "other")), "origin/other\n");
+  assert.equal(stdout(await ask.branchMerge(repo, MS, "other")), "refs/heads/other\n");
+});
+
+test("tracked and ignored treat a leading dash as part of the path", () => {
+  const cwd = fs.mkdtempSync(path.join(root, "dash-paths-"));
+  git(cwd, "init", "-q", "--template=");
+  fs.writeFileSync(path.join(cwd, "-tracked.txt"), "");
+  git(cwd, "add", "--", "-tracked.txt");
+  fs.writeFileSync(path.join(cwd, ".gitignore"), "-ignored.txt\n");
+  assert.equal(stdout(ask.tracked(cwd, MS, "-tracked.txt")), "-tracked.txt\n");
+  assert.deepEqual(ask.ignored(cwd, MS, "-ignored.txt"), { ok: true, out: "" });
+});
+
+test("push config includes a branch push remote and excludes similarly named keys", () => {
+  const cwd = fs.mkdtempSync(path.join(root, "push-config-"));
+  git(cwd, "init", "-q", "--template=");
+  git(cwd, "config", "branch.main.pushRemote", "origin");
+  git(cwd, "config", "prefix.remote.origin.push", "not-a-remote");
+  git(cwd, "config", "remote.origin.pushurl", URL);
+  assert.equal(stdout(ask.pushConfig(cwd, MS)), "branch.main.pushremote origin\n");
 });
 
 test("immediate sync start errors in an argument and cwd throw", () => {
