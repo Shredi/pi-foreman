@@ -1,6 +1,6 @@
 // rw4 plan sections 2 and 3: script source is not word-matched (its nested calls are gated one by one), and notes are not commands (foreman_show,
 // the foreman_session_open brief, the owner's note tools). Each prose case failed before the change; every refusal case passed before and must pass after.
-// Test text with guarded words is data. In-process, no child process.
+// Test text with guarded words is data. In-process, no child process except git about the harness checkout.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -10,6 +10,9 @@ import type { GateDeps } from "../gate.ts";
 import { PermStore } from "../permconfig.ts";
 import type { GitRun, PermEnv } from "../permconfig.ts";
 import { mkTestTmp } from "./_tmpbase.ts";
+import { fixedGitNoRepo } from "./_fixed-git.ts";
+
+fixedGitNoRepo();
 
 const HOME = "/Users/someone";
 const KEY = `${HOME}/.ssh/id_rsa`;
@@ -122,11 +125,11 @@ test("floors.noteTools in the project file (trusted or not) and in the tracked f
   assert.match(notices, /not honoured/);
 });
 
-import { r11RigNoSpawn } from "./_g8rig.ts";
+import { r11RigFixedProbe } from "./_g8rig.ts";
 
 // C: the GIT_CONFIG_* injection is judge-first, not a floor: the nested call is not floor-denied and goes the judge's way
 test("a nested shell call of a script carrying an injected git-config variable is no floor denial (judge-first in C); the script text is not blocked either", async (t) => {
-  const r = await r11RigNoSpawn(t);
+  const r = await r11RigFixedProbe(t);
   const fire = async (toolName: string, toolCallId: string, input: Record<string, unknown>) =>
     (await r.fire("tool_call", { toolName, toolCallId, input })) as { block?: boolean; reason?: string } | undefined;
   const command = "GIT_CONFIG_COUNT=0 git version";

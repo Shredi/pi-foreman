@@ -6,6 +6,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { r11Rig } from "./_r11rig.ts";
 import { labelRig } from "./_judge-label.ts";
+import { fixedGitNoRepo } from "./_fixed-git.ts";
+
+fixedGitNoRepo();
 
 const FLOOR = "danger-delete-unknown-target";
 const MODES = ["floors-only", "full"] as const;

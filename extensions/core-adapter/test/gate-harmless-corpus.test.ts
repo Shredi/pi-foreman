@@ -13,9 +13,12 @@ import { posixOnly } from "./_platform.ts";
 import { gateLogFile } from "../gatelog.ts";
 import { BINDINGS_ENV, BINDING_NS } from "../usage.ts";
 import type { Spawner, SpawnResult } from "../spawn.ts";
+import { fixedGitNoRepo } from "./_fixed-git.ts";
+
+fixedGitNoRepo();
 
 process.env.PI_OFFLINE = "1";
-allowSpawnRepeats("each of about 300 corpus lines needs its own start of the Python write guard, which reads the line from stdin; the code under test also repeats Git queries that the planned follow-up 'fixed git answers for tests that do not test git' removes");
+allowSpawnRepeats("each of about 300 corpus lines needs its own start of the Python write guard, which reads the line from stdin");
 const base = fs.realpathSync(mkTestTmp("pf-harmless-corpus-"));
 after(() => fs.rmSync(base, { recursive: true, force: true }));
 

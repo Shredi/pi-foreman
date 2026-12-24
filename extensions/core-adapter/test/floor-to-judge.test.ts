@@ -14,6 +14,9 @@ import { posixOnly } from "./_platform.ts";
 import { MATRIX_PAYLOADS, WRAPS, buildCommand, letterOf, makeLayout, matrixOracle } from "./_gate-gen.ts";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 import * as path from "node:path";
+import { fixedGitNoRepo } from "./_fixed-git.ts";
+
+fixedGitNoRepo();
 
 const env: FloorEnv = { cwd: "/w/repo", home: "/h/me", agentDir: "/h/me/.pi/agent", writeRoots: ["/w/repo", "/s/scr", "/tmp"], protectedBranches: ["release"], currentBranch: () => "feature/x", remoteHead: () => "trunk" };
 const floor = (line: string, e: FloorEnv = env) => lineFloors(line, parseShell(line, { cwd: e.cwd }), e);

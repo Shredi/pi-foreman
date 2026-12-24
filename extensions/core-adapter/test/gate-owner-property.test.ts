@@ -12,6 +12,9 @@ import { posixOnly } from "./_platform.ts";
 import { REPEAT_REFUSAL_ERROR } from "../launchwait.ts";
 import { BINDINGS_ENV, BINDING_NS } from "../usage.ts";
 import { DANGEROUS, WRAPS, CONSTRUCTS, buildCommand, gateOracle, mainOracle, sampleChains, type Cls, type Layout } from "./_gate-gen.ts";
+import { fixedGitNoRepo } from "./_fixed-git.ts";
+
+fixedGitNoRepo();
 
 process.env.PI_OFFLINE = "1";
 const SEED = Number(process.env.FOREMAN_GATE_GEN_SEED ?? 1) || 1;

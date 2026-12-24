@@ -10,6 +10,9 @@ import { mkTestTmp } from "./_tmpbase.ts";
 import { r11Rig } from "./_r11rig.ts";
 import { BINDINGS_ENV, BINDING_NS } from "../usage.ts";
 import { posixOnly } from "./_platform.ts";
+import { fixedGitNoRepo } from "./_fixed-git.ts";
+
+fixedGitNoRepo();
 
 process.env.PI_OFFLINE = "1";
 

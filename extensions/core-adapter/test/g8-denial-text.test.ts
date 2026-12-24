@@ -1,6 +1,6 @@
 // rw4 plan section 4: a floor denial names the tool and the matched fragment. The floor's own sentence stays byte-identical in front; the fragment is cut to
 // 80 characters with control characters removed; a secret-path fragment is the path as written, never file content; the gate log carries both through the
-// redacting field writer. Test text with guarded words is data. In-process, no child process.
+// redacting field writer. Test text with guarded words is data. In-process, no child process except git about the harness checkout.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -9,7 +9,10 @@ import type { GateResult } from "../gate.ts";
 import { cutFragment, lineFloors } from "../floors.ts";
 import { parseShell } from "../shellast.ts";
 import { gateLogFile } from "../gatelog.ts";
-import { r11RigNoSpawn } from "./_g8rig.ts";
+import { r11RigFixedProbe } from "./_g8rig.ts";
+import { fixedGitNoRepo } from "./_fixed-git.ts";
+
+fixedGitNoRepo();
 
 const HOME = "/Users/someone";
 const deps = { env: (cwd: string) => baseFloorEnv(cwd, { home: HOME }) };
@@ -63,7 +66,7 @@ test("a secret-path denial names the path as written, never the file content", (
 });
 
 test("the gate log carries the tool and the redacted fragment", async (t) => {
-  const r = await r11RigNoSpawn(t);
+  const r = await r11RigFixedProbe(t);
   const res = await r.call("bash", { command: "API_TOKEN=abcDEF1234567890xyz sudo ls" });
   assert.ok(res?.block);
   assert.match(res.reason ?? "", /\(tool: bash; matched: API_TOKEN=\[redacted\] sudo\)$/, "the agent sees the redacted text");
