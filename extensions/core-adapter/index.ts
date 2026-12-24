@@ -146,7 +146,7 @@ import { PushNotice } from "./pushnotice.ts";
 import { containRefsOf } from "./containrefs.ts";
 import { Where, originRepo } from "./where.ts";
 import { ClaudeUsageHook, StripSampler } from "./strip.ts";
-import { registerSafeOps, runSafeOp } from "./safeops.ts";
+import { parityCopySources, registerSafeOps, runSafeOp } from "./safeops.ts";
 import { defaultSpawner } from "./spawn.ts";
 import type { Spawner } from "./spawn.ts";
 import { ADDON_BG_TOOL, isShellTool, mapTool } from "./toolmap.ts";
@@ -8418,10 +8418,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     return [...ownHandoffDirs(handoffsRoot(s), intercomIdOf(process.env, s.agentDir, s.id)), ...(own && path.isAbsolute(own) ? [own] : []), ...(keptOwn ? [keptOwn] : [])];
   }
 
-  // The orientation read-only roots (orient.ts): the Pi install root and bundled package roots, as real paths.
-  async function safeOpChildSources(): Promise<string[]> {
+  const safeOpParitySources = () => parityCopySources(piAgentDir(process.env, os.homedir()));
+  async function safeOpChildSources(includeParity = true): Promise<string[]> {
     const roots = [await installRootOfPi(), ...BUNDLED_PACKAGE_ROOTS.map((r) => path.join(PKG_ROOT, r))];
-    return [...roots.flatMap((r) => {
+    return [...(includeParity ? safeOpParitySources() : []), ...roots.flatMap((r) => {
       const real = r ? nativeResolver(r) : null;
       return real ? [real] : [];
     }), ...childCopySources(launchBinding?.scratch, launchBinding?.out)]; // D281: its own scratch dir and the kept output of its parent session
@@ -8435,7 +8435,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     },
     script: path.join(PKG_ROOT, "scripts", "safe_ops.py"),
     childDstRoots: () => childScratchDirs,
-    childSrcRoots: safeOpChildSources,
+    childSrcRoots: () => safeOpChildSources(false), childPinnedSrcRoots: safeOpParitySources,
     preflight: async (ctx, op, callId, params) => {
       const s = await ensureSession(ctx);
       const pre = await safeOpDriftPreflight(s.gitDrift, s.isChild, ctx.cwd, os.homedir(), op, driftAsk(ctx, s.trace), (r) => s.trace?.emit(r), callId);

@@ -37,4 +37,3 @@ export function ownsBlockText(c: Pick<JudgeCall, "owns" | "withhold" | "harnessC
   while (kept.length && !kept[kept.length - 1]!.startsWith("- ")) kept.pop();
   return kept.length ? `${kept.join("\n")}\n${OWNS_MORE}` : OWNS_MORE;
 }
-
