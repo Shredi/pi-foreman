@@ -1,11 +1,13 @@
 // The update script of the skill updating-packages, end to end (see fixtures/update-rig.mjs). The rules of the helper have their own tests in
-// update-package.test.mjs. Git feeds and stopped processes need a POSIX system; the npm run at the end of this file is for Windows too.
+// update-package.test.mjs. Git feeds and stopped processes need a POSIX system; the tests without a skip run on Windows too.
 import "./_hermetic-env.mjs";
 import { describe, test as nodeTest } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { updateSlug } from "../../extensions/core-adapter/pkgupdates.ts";
+import { beginRun, beginUndo, decideScript, newScriptState, proposeScript, recordRealRun, recordRun } from "../../extensions/core-adapter/scriptapproval.ts";
+import { runScript } from "../../extensions/core-adapter/scriptrun.ts";
 import { createGitFeed } from "./fixtures/pkg-feed.mjs";
 import { fakeForeman, updateRig } from "./fixtures/update-rig.mjs";
 
@@ -83,6 +85,37 @@ test("npm entry with filters: the dry run changes nothing, the update installs e
   assert.deepEqual(rig.read("foreman.json").upnpm, { own: true, gone: 9 });
   assert.equal(u.phase(), "undone");
   assert.match(rig.ok(await u.undo()).stdout, /already undone/);
+});
+
+test("through foreman_script: proposed from a scratch dir of the owner's choice, run from its private copy, undone by the tool", { skip: !POSIX }, async (t) => {
+  const rig = await npmRig(t, "up-tool");
+  rig.edit("foreman.json", (c) => (c.ceremony = { scratchDir: "notes/tmp" }));
+  const u = await rig.handOver();
+  const text = await u.write();
+  assert.equal(path.dirname(u.script), path.join(u.dir, "notes", "tmp"));
+  const o = { cwd: u.dir, home: rig.env.HOME, platform: process.platform, scratchDir: "notes/tmp" };
+  const state = newScriptState();
+  const texts = Object.fromEntries(["description", "risk", "undo"].map((k) => [k, new RegExp(`^${k}: (.*)$`, "m").exec(text)[1]]));
+  const { proposal } = proposeScript(state, { path: u.script, ...texts }, o);
+  assert.ok(proposal?.undoSupported);
+  decideScript(state, { kind: "approve" }, o, Date.now());
+  const step = async (kind, plan) => {
+    assert.ok(plan.bytes, plan.error);
+    const r = await runScript({ bytes: plan.bytes, kind, cwd: u.dir, logPath: plan.logPath, env: rig.env, tmpDir: rig.base });
+    assert.equal(r.exitCode, 0, r.tail);
+    return r.tail;
+  };
+  const dry = beginRun(state, "dry", o, Date.now());
+  assert.match(await step("dry", dry), /^Update up-tool: 1\.0\.0 -> 1\.1\.0\n[\s\S]*Dry run: nothing was changed$/, "the owner's agent sees the whole dry run, not a cut tail");
+  assert.equal(version(rig, "up-tool"), "1.0.0");
+  recordRun(state, "dry", dry.hash, 0);
+  const real = beginRun(state, "run", o, Date.now());
+  await step("run", real);
+  recordRealRun(state, real.hash, Date.now());
+  assert.equal(version(rig, "up-tool"), "1.1.0");
+  assert.deepEqual(fs.readFileSync(path.join(u.run, path.basename(u.script))), proposal.approvedBytes, "the copy for the undo by hand holds the approved bytes");
+  await step("undo", beginUndo(state, o, Date.now()));
+  assert.deepEqual([version(rig, "up-tool"), u.phase()], ["1.0.0", "undone"]);
 });
 
 for (const [kind, source, left] of [["npm-exact", "npm:up-exact@1.0.0", "npm:up-exact@1.1.0"], ["npm-other", "npm:up-other@^1.0.0", "npm:up-other@^1.0.0"]]) {

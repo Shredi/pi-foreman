@@ -17,10 +17,11 @@ const PKG = "@acme/pi-overlay";
 const SLUG = "-acme-pi-overlay-aa4b27";
 const CAP = 256 * 1024;
 
+const temps = [];
+process.on("exit", () => temps.forEach((dir) => fs.rmSync(dir, { recursive: true, force: true })));
 function temp() {
-  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pf-after-update-pkg-")));
-  process.on("exit", () => fs.rmSync(base, { recursive: true, force: true }));
-  return base;
+  temps.push(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pf-after-update-pkg-"))));
+  return temps.at(-1);
 }
 function put(file, body) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
