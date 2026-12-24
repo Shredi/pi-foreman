@@ -114,6 +114,16 @@ function statPrint(file: string): string {
   }
 }
 
+/** Same file as `d / rel` in Python's discover_l3. Never fold `..` across a POSIX symlink. */
+function overlayConfigPath(d: string, rel: string): string {
+  if (process.platform === "win32") return path.resolve(d, rel);
+  const file = path.isAbsolute(rel) ? rel : `${d}/${rel}`;
+  // pathlib drops trailing separators and `.`; POSIX would otherwise require a directory there.
+  const parts = file.split("/");
+  while (parts.at(-1) === "" || parts.at(-1) === ".") parts.pop();
+  return parts.join("/") || file;
+}
+
 /**
  * A stat fingerprint of the live config layers: `<agentDir>/foreman.json` and the overlay layer
  * (`<agentDir>/npm/node_modules`, each scoped `@*` directory, each `package.json` with
@@ -146,7 +156,8 @@ export function configFingerprint(agentDir: string): string {
       continue;
     }
     if (typeof rel !== "string") continue;
-    parts.push(`pj ${pj} ${statPrint(pj)}`, `cfg ${path.join(d, rel)} ${statPrint(path.join(d, rel))}`);
+    const file = overlayConfigPath(d, rel);
+    parts.push(`pj ${pj} ${statPrint(pj)}`, `cfg ${file} ${statPrint(file)}`);
   }
   return parts.join("\n");
 }

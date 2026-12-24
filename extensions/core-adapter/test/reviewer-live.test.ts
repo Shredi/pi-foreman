@@ -110,6 +110,36 @@ for (const when of ["startup", "first provider switch", "return provider switch"
   });
 }
 
+for (const form of ["absolute", "linked with ../", "relative"]) {
+  test(`the next review uses a saved overlay list (${form})`, async (t) => {
+    const win = process.platform === "win32";
+    const linked = form === "linked with ../";
+    let file: string;
+    const save = (model: string) => fs.writeFileSync(file, JSON.stringify({ providers: { fake: { roles: { reviewer: { model: [model] } } } } }));
+    const { a } = await setup(t, {
+      cfg: { radar: { openPrs: { enabled: false } }, providers: { fake: { roles: { foreman: { model: "fake/foreman" }, builder: { model: "fake/builder" } } } } },
+      ceremony: { highStakes: {}, reviewPerRevision: false },
+      before(project) {
+        const installed = path.resolve(project, "../agent/npm/node_modules/team");
+        const pkg = linked ? path.resolve(project, "../local/team") : installed;
+        fs.mkdirSync(pkg, { recursive: true });
+        if (linked) {
+          fs.mkdirSync(path.dirname(installed), { recursive: true });
+          fs.symlinkSync(pkg, installed, win ? "junction" : "dir");
+        }
+        // Windows handles .. before following the directory link; POSIX handles it after.
+        file = path.join(linked ? path.dirname(win ? installed : pkg) : pkg, "overlay.json");
+        const config = linked ? "../overlay.json" : form === "absolute" ? file : "overlay.json";
+        fs.writeFileSync(path.join(pkg, "package.json"), JSON.stringify({ name: "team", pi: { foreman: { config } } }));
+        save("fake/before");
+      },
+    });
+    await model(a, "fake/before");
+    save("fake/after-save");
+    await model(a, "fake/after-save");
+  });
+}
+
 test("broken file retains the accepted reviewer and adds one receipt note, including when a rejected load is retried", async (t) => {
   const { a, broken, loads } = await fixture(t);
   broken();
