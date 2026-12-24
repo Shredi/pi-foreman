@@ -2,7 +2,7 @@
 // deterministic jargon rule shared by the plan-review facts and the question hint, and the context prefix of
 // ask_user_question questions. Jargon is advice only; the plan form (planFormIssues: presence, position) is what a
 // `[plan-review]` launch is refused for (index.ts).
-import { execFileSync } from "node:child_process";
+import { commonDir } from "./gitask.ts";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { clean, planBody, readPlan } from "./checkpoint.ts";
@@ -201,7 +201,8 @@ export function projectNameOf(cwd: string): string {
   if (known) return known;
   let name = "";
   try {
-    const common = execFileSync("git", ["rev-parse", "--git-common-dir"], { cwd, encoding: "utf8", timeout: 2000, stdio: ["ignore", "pipe", "ignore"], windowsHide: true }).trim();
+    const r = commonDir(cwd, 2000);
+    const common = r.ok ? r.out.trim() : "";
     if (common) {
       const abs = path.resolve(cwd, common);
       name = path.basename(abs) === ".git" ? path.basename(path.dirname(abs)) : path.basename(abs).replace(/\.git$/, "");

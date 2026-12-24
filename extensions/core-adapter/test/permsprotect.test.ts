@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { PermStore, cleanProtected, userFilePath } from "../permconfig.ts";
-import type { GitRun, PermEnv } from "../permconfig.ts";
+import type { PermEnv } from "../permconfig.ts";
 import { sanitizeTrace } from "../trace.ts";
 import { mkTestTmp } from "./_tmpbase.ts";
 
@@ -19,11 +19,10 @@ function world(opts: { trusted?: boolean } = {}) {
   const wt = path.join(base, "wt");
   for (const d of [path.join(agentDir, "pi-foreman"), path.join(main, ".workflow"), path.join(wt, ".pi")]) fs.mkdirSync(d, { recursive: true });
   const trusted = opts.trusted !== false;
-  const git: GitRun = (args) => {
-    if (args[0] === "worktree") return { status: 0, stdout: `worktree ${main}\nHEAD abc\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD abc\n` };
-    if (args[0] === "ls-files") return { status: trusted ? 1 : 0, stdout: "" };
-    if (args[0] === "check-ignore") return { status: trusted ? 0 : 1, stdout: "" };
-    return { status: 1, stdout: "" };
+  const git: NonNullable<PermEnv["git"]> = {
+    worktrees: () => ({ ok: true, out: `worktree ${main}\nHEAD abc\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD abc\n` }),
+    tracked: () => trusted ? { ok: false, status: 1 } : { ok: true, out: "" },
+    ignored: () => trusted ? { ok: true, out: "" } : { ok: false, status: 1 },
   };
   const env: PermEnv = { agentDir, cwd: wt, home: path.join(base, "home"), git };
   return { store: new PermStore(env), projectFile: path.join(main, ".workflow", "permissions.json"), userFile: userFilePath(agentDir) };

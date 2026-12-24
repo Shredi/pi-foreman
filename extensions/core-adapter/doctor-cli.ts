@@ -13,7 +13,8 @@ import { intercomHcDoctor } from "./intercomhc.ts";
 import { dormantDoctorLine } from "./features.ts";
 import { npmRootOnce } from "./owned.ts";
 import { pageServerDoctorLine } from "./pageserver.ts";
-import { PermStore, realGit, type GitRun } from "./permconfig.ts";
+import { PermStore } from "./permconfig.ts";
+import { shortHead } from "./gitask.ts";
 import { spawnScript } from "./board.ts";
 import { resolvePython } from "./python.ts";
 import type { PythonResolution } from "./python.ts";
@@ -40,7 +41,7 @@ export interface DoctorDeps {
   /** The global npm root (a protected root of the worktree-root check); null when unknown. */
   npmRoot(): Promise<string | null>;
   /** The git read for the package checkout's version line. */
-  git: GitRun;
+  git: typeof shortHead;
   now: () => number;
   /** The pressure sampler call; unset runs foreman_pressure.py with the resolved Python. */
   pressureRun?: (args: string[]) => Promise<unknown>;
@@ -60,7 +61,7 @@ export function realDeps(env: NodeJS.ProcessEnv = process.env): DoctorDeps {
     spawner,
     resolve: (configPath) => resolvePython({ configPath, envPath: env.PI_FOREMAN_PYTHON, platform: process.platform, spawner, cwd }),
     npmRoot: () => npmRootOnce({ spawn: spawner, env, platform: process.platform, execPath: process.execPath }),
-    git: realGit,
+    git: shortHead,
     now: Date.now,
   };
 }

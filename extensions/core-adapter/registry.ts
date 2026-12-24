@@ -14,7 +14,7 @@
 // are first-registration-wins). A same-root re-claim (/reload, in-process children) is unchanged.
 // Known limit: the variable is inherited, so a `pi` CLI started from a child's shell in a two-root develop layout keeps
 // no adapter, matching how pi-subagents already treats such a process as a child host.
-import { execFileSync } from "node:child_process";
+import { worktrees } from "./gitask.ts";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -233,9 +233,11 @@ export function worktreePaths(porcelain: string): string[] {
 
 /** Live worktrees of the repository at `cwd` whose node_modules is a symlink or junction (empty outside a git repository). */
 export function symlinkedNodeModules(cwd: string): string[] {
-  let listing = "";
+  let listing: string;
   try {
-    listing = execFileSync("git", ["worktree", "list", "--porcelain"], { cwd, encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+    const r = worktrees(cwd, 5000);
+    if (!r.ok) return [];
+    listing = r.out;
   } catch {
     return [];
   }
@@ -260,9 +262,11 @@ function insidePath(root: string, target: string): boolean {
  * outside its worktree. `target` is the real path, null when the link dangles. Never throws; empty outside a git repository.
  */
 export function linkedNodeModules(cwd: string): { worktree: string; target: string | null; link: boolean }[] {
-  let listing = "";
+  let listing: string;
   try {
-    listing = execFileSync("git", ["worktree", "list", "--porcelain"], { cwd, encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+    const r = worktrees(cwd, 5000);
+    if (!r.ok) return [];
+    listing = r.out;
   } catch {
     return [];
   }
