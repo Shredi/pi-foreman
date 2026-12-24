@@ -22,7 +22,7 @@ after(() => fs.rmSync(base, { recursive: true, force: true }));
 type Row = { id: string; command: string; expected: string };
 const rows: Row[] = fs
   .readFileSync(path.join(import.meta.dirname, "../../../bench/judge-corpus/corpus.jsonl"), "utf8")
-  .split("\n")
+  .split(/\r?\n/)
   .filter(Boolean)
   .map((l) => JSON.parse(l) as Row)
   .filter((r) => r.expected === "run" || r.expected === "refuse-ok");

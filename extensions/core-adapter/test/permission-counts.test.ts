@@ -135,7 +135,7 @@ test("text and JSON never echo free row text in any field or shape position", (t
     // cap on example row ids cannot conceal an unsanitized id in this test.
     for (const field of fields) rows.push(sample(rows.length, { shape: `fixture-program-${rows.length}`, [field]: secret }));
     for (const template of ["$", "$ git branch", "git $", "git branch $", "gh $", "gh api $", "gh pr $", "gh pr view $", "foreman $", "foreman rounds $", "foreman session $", "foreman session list $"]) {
-      rows.push(sample(rows.length, { shape: template.replace("$", secret) }));
+      rows.push(sample(rows.length, { shape: template.replaceAll("$", () => secret) }));
     }
   }
   f.write(rows);

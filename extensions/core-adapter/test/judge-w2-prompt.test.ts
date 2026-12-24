@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { test } from "node:test";
 import { Classifier, judgeSystemPrompt } from "../classifier.ts";
 import { AGENT_ALLOW, judgeReadScope, MAX_READ_ROUNDS } from "../judgereads.ts";
+import { readSource } from "./_permission-review-source.ts";
 
 const OPTIONS = [false, true] as const;
 const PRINT = /Printing a local file that is not a secret place is harmless anywhere, even if you cannot read it yourself; its unseen content matters only if the call runs it, sends it or writes it somewhere/;
@@ -60,7 +61,7 @@ test("final decision keeps the effects rules but drops read invitations", async 
 });
 
 test("judge and gates docs distinguish harmless prints, secret scans and the session list peek", () => {
-  const doc = (name: string) => fs.readFileSync(new URL(`../../../docs/${name}.md`, import.meta.url), "utf8");
+  const doc = (name: string) => readSource(new URL(`../../../docs/${name}.md`, import.meta.url));
   const permissions = doc("permissions").split("## The judge\n")[1].split("\n## ")[0];
   assert.match(permissions, /Printing a local file that is not a secret place is harmless/);
   assert.match(permissions, /search of the home folder or whole disk for key or login file names is `secrets`/);

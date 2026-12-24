@@ -40,7 +40,7 @@ function run(sentences: string[], arg?: string, opts: { target?: string; literal
   assert.ok(SH, "POSIX sh is required (Git for Windows on win32)");
   const target = quote(opts.literalTarget ?? gitShPath(opts.target ?? "user"));
   const text = fs.readFileSync(TEMPLATE, "utf8").replace(/\r\n/g, "\n")
-    .replace(PLACEHOLDER, sentences.join("\n")).replace("\nTARGET=user\n", () => `\nTARGET=${target}\n${opts.shellSetup ?? ""}\n`);
+    .replaceAll(PLACEHOLDER, () => sentences.join("\n")).replace("\nTARGET=user\n", () => `\nTARGET=${target}\n${opts.shellSetup ?? ""}\n`);
   const copy = path.join(tmp, "copy.sh");
   fs.writeFileSync(copy, text);
   const env = { PATH: [path.dirname(process.execPath), ...gitBins, process.env.PATH ?? ""].join(path.delimiter), HOME: bashPath(path.join(tmp, "home")), PI_CODING_AGENT_DIR: bashPath(agent), ...opts.env };
@@ -86,6 +86,13 @@ test("dry run prints what it would add and changes nothing", { skip }, () => {
     assert.match(r.out, /would add: Alpha is fine\./);
   }
   assert.equal(fs.existsSync(path.join(agent)), false);
+});
+
+test("the filled template keeps dollar replacement syntax in a sentence literal", () => {
+  const sentence = "Build output may contain $& literally.";
+  const dry = run([sentence], "--dry-run");
+  assert.equal(dry.code, 0, dry.err);
+  assert.ok(dry.out.includes(`would add: ${sentence}`), dry.out);
 });
 
 test("a real run creates the user file when missing and writes an absent marker; undo removes the file again", { skip }, () => {
