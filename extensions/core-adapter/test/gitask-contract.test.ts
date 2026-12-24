@@ -21,7 +21,7 @@ let sha: string;
 let treeSha: string;
 
 function env(key: string, value: string | undefined): void {
-  priorEnv.set(key, process.env[key]);
+  if (!priorEnv.has(key)) priorEnv.set(key, process.env[key]);
   if (value === undefined) delete process.env[key];
   else process.env[key] = value;
 }
@@ -31,18 +31,19 @@ function git(cwd: string, ...args: string[]): string {
 }
 
 before(() => {
-  for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"]) env(key, undefined);
-  env("GIT_CONFIG_GLOBAL", path.join(root, "empty-config"));
+  for (const key of Object.keys(process.env)) if (key.toUpperCase().startsWith("GIT_")) env(key, undefined);
+  const config = path.join(root, "git-config");
+  env("GIT_CONFIG_GLOBAL", config);
   env("GIT_CONFIG_NOSYSTEM", "1");
   env("GIT_CEILING_DIRECTORIES", root);
   env("LC_ALL", "C");
-  fs.writeFileSync(path.join(root, "empty-config"), "");
+  // Clearing GIT_CONFIG_* drops the hermetic preload's housekeeping settings.
+  fs.writeFileSync(config, "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n");
   fs.mkdirSync(outside);
   fs.mkdirSync(checkouts);
   fs.mkdirSync(repo);
   git(repo, "init", "-q", "--initial-branch=main", "--template=");
-  git(repo, "-c", "user.name=Git Contract", "-c", "user.email=test@example.invalid", "-c", "maintenance.auto=false",
-    "-c", "gc.auto=0", "commit", "-qm", "initial", "--allow-empty");
+  git(repo, "-c", "user.name=Git Contract", "-c", "user.email=test@example.invalid", "commit", "-qm", "initial", "--allow-empty");
   sha = git(repo, "rev-parse", "HEAD").trim();
   treeSha = git(repo, "rev-parse", "HEAD^{tree}").trim();
   git(repo, "remote", "add", "origin", URL);
@@ -52,10 +53,9 @@ before(() => {
 });
 
 after(() => {
-  for (const [key, value] of priorEnv) {
-    if (value === undefined) delete process.env[key];
-    else process.env[key] = value;
-  }
+  // Delete fixture-only names before restoring inherited names that can differ only in case on Windows.
+  for (const [key, value] of priorEnv) if (value === undefined) delete process.env[key];
+  for (const [key, value] of priorEnv) if (value !== undefined) process.env[key] = value;
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });
 });
 
