@@ -439,6 +439,8 @@ export class Rig {
       TEMP: this.tmp,
       TMP: this.tmp,
       PI_FOREMAN_PRESSURE_FIXTURE: this.okHost,
+      // no network, and no detached package check (updatestart.ts) that would outlive the rig and write into the shared compile cache; a case that wants it passes "0"
+      PI_OFFLINE: "1",
     });
     Object.assign(env, extra);
     const preload = JSON.stringify(path.join(HERE, "_spawn-record.cjs"));

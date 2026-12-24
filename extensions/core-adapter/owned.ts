@@ -6,6 +6,8 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { SCRATCH_DIR_NAME } from "./childscratch.ts";
+import { longForm, type Resolver } from "./pathnorm.ts";
+import { updatesDir } from "./pkgupdates.ts";
 import type { Spawner } from "./spawn.ts";
 
 /** True when the session cwd is the package root or inside it (a dev checkout). Paths are resolved through symlinks; case-insensitive on win32/darwin. */
@@ -53,6 +55,9 @@ export interface OwnedInput {
   worktreeGlobs?: string[];
 }
 
+/** The agent state dir: read-only for every session, see `ledgerClosedRoots` for the one exception. */
+const stateRoot = (agentDir: string): string => path.join(agentDir, "pi-foreman");
+
 export function ownedRoots(i: OwnedInput): OwnedRoots {
   const ws = path.resolve(i.workspaceRoot);
   const readWrite = [
@@ -60,7 +65,7 @@ export function ownedRoots(i: OwnedInput): OwnedRoots {
     path.join(i.agentDir, "sessions", "*", "subagent-artifacts"),
     ...(i.worktreeRoot?.length ? [...new Set(i.worktreeRoot.map((r) => path.resolve(r)))] : [path.join(path.dirname(ws), `${path.basename(ws)}.worktrees`)]),
   ];
-  const readOnly = [path.join(i.agentDir, "pi-foreman"), path.join(i.agentDir, "foreman.json"), path.join(i.agentDir, "settings.json")];
+  const readOnly = [stateRoot(i.agentDir), path.join(i.agentDir, "foreman.json"), path.join(i.agentDir, "settings.json")];
   if (i.npmRoot) readOnly.push(path.resolve(i.npmRoot));
   const tmpScratchRoot = path.join(i.tmpRoot, SCRATCH_DIR_NAME);
   return { readWrite, readOnly, childScratchRoot: i.scratchBase ?? tmpScratchRoot, tmpScratchRoot, ...(i.npmRoot ? { npmRoot: path.resolve(i.npmRoot) } : {}), ...(i.worktreeGlobs?.length ? { worktreeGlobs: i.worktreeGlobs } : {}) };
@@ -185,6 +190,30 @@ export function underOwned(root: string, p: string, platform: string = process.p
   const t = fold(impl.resolve(p)).split(impl.sep);
   if (t.length < r.length) return false;
   return r.every((seg, n) => (seg === "*" ? t[n] !== "" : seg === t[n]));
+}
+
+export interface LedgerTarget {
+  agentDir: string;
+  /** Root of the session's workspace. */
+  workspaceRoot: string;
+  file: string;
+  /** The realpath of an existing path, null for a missing one (pathnorm.ts nativeResolver). */
+  real: Resolver;
+  platform: string;
+}
+
+/**
+ * The owned roots in which `file` is no ledger of this session: all of them, but without `<agentDir>/pi-foreman` when the workspace root is one update
+ * folder (`<agentDir>/pi-foreman/updates/<name>`, pkghandover.ts) and `file` lies in it. Real paths decide, so any spelling matches and a link out does not.
+ */
+export function ledgerClosedRoots(owned: OwnedRoots, i: LedgerTarget): string[] {
+  const impl = i.platform === "win32" ? path.win32 : path.posix;
+  const realOf = (p: string): string => longForm(i.platform, impl.resolve(p), i.real);
+  const ws = realOf(i.workspaceRoot);
+  const parent = impl.dirname(ws);
+  const updates = realOf(updatesDir(i.agentDir));
+  const ownFolder = underOwned(updates, parent, i.platform) && underOwned(parent, updates, i.platform) && underOwned(ws, realOf(i.file), i.platform);
+  return [...owned.readWrite, ...owned.readOnly.filter((r) => !ownFolder || r !== stateRoot(i.agentDir))];
 }
 
 export interface NpmRootInput {

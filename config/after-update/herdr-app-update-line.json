@@ -1,0 +1,6 @@
+{
+  "id": "herdr-app-update-line",
+  "kind": "manual",
+  "text": "Skip this if you do not use the optional Herdr app sidebar. Run `foreman setup --mods` in a terminal to refresh the installed sidebar copy, so the sidebar shows a line for each package with an update. If `foreman` is not on PATH, run `node setup.mjs --mods` from the installed pi-foreman package directory instead.",
+  "release": ""
+}

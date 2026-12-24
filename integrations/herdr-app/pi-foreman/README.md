@@ -103,6 +103,12 @@ whitespace, no `& | ^ < > " '`, no control characters. The URL is taken from rad
 URL>/pull/<number>` from an `https://` `repoUrl`/`repo` that radar provides. The mod never derives a URL from a git remote. An opener that exits non-zero or cannot run raises an error notice "Could not open the link" with the exit code and the first error line.
 A PR line opens the PR page when the installed pi-foreman reports PR URLs (the `url` of a PR dot in `foreman radar --json`); with an older pi-foreman that gives neither, lines stay plain.
 
+## Package updates
+
+A quiet line under the title names each Pi package with a waiting update (`updates` of the radar document). `Hand to agent` on a line of this
+computer runs `foreman update-check --packages --hand-over <name>` and starts the printed argv with `hc run`; on Windows a notice shows the
+command instead. See [Package updates](../../../docs/herdr.md#package-updates).
+
 ## Watch window
 
 A bell in the title row opens a floating window (`openOverlay`, kind window, kept across restarts until its × closes it) with four parts: CI failures, Issues (sources with `kind: "issues"`) (from the programs of foreman's `sidebar.watch.sources`, user or overlay config only), Bot PRs and Open PRs. The bell shows the count of items new since the window was last opened; in the window a new or changed row has a `new`/`changed` badge and a reason line, and Open PRs leaves out the PRs a session row of the sidebar already shows. The window is a second copy of this mod (props `{"view": "watch"}`): it reads the shared keys `pi-foreman.watch`, `pi-foreman.watch-clock` and `pi-foreman.watch-seen`, starts no program, writes no radar, watch or clock key, sets no Agents order and posts no notice; only the sidebar copy polls (`foreman watch poll --json` on a machine whose radar has `watchSources` above 0, 30 s after the previous run) and publishes. Only the window copy writes `pi-foreman.watch-seen`. The app command `pi-foreman.watch` (bind e.g. `"alt-w": "pi-foreman.watch"` in `keys.json`) opens the window like a bell click; only the sidebar copy listens. See [Watch window](../../../docs/herdr.md#watch-window).

@@ -1,9 +1,11 @@
 """bin/foreman, foreman.ps1 and foreman.cmd expose the same subcommands."""
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -169,3 +171,67 @@ class DoctorDispatch(unittest.TestCase):
             self.assertIn("usage: foreman doctor", r.stderr)
         r = subprocess.run([str(ROOT / "bin" / "foreman"), "doctor", "--help"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.assertEqual((r.returncode, r.stdout.strip()), (0, "usage: foreman doctor"), r.stderr)
+
+
+class UpdateCheckDispatch(unittest.TestCase):
+    """`foreman update-check --packages` runs scripts/foreman_pkg_updates.mjs in all three wrappers; any other update-check stays the Python report."""
+
+    def launchers(self):
+        if os.name != "nt":
+            return [[str(ROOT / "bin" / "foreman")]]
+        found = [[str(ROOT / "bin" / "foreman.cmd")]]
+        for shell in ("powershell", "pwsh"):
+            if shutil.which(shell):
+                found.append([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ROOT / "bin" / "foreman.ps1")])
+        return found
+
+    def run_launcher(self, launcher, args, env=None):
+        with tempfile.TemporaryDirectory() as agent:
+            env = dict(env or os.environ, PI_CODING_AGENT_DIR=agent)
+            return subprocess.run(launcher + args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_packages_goes_to_the_node_script_with_every_argument(self):
+        for launcher in self.launchers():
+            with self.subTest(launcher=launcher):
+                r = self.run_launcher(launcher, ["update-check", "--packages", "--json"])
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn("once inside Pi", json.loads(r.stdout)["note"])
+                r = self.run_launcher(launcher, ["update-check", "--packages", "--now", "--nope"])
+                self.assertEqual(r.returncode, 2)
+                self.assertIn("usage: foreman update-check --packages [--now] [--json]", r.stderr)
+
+    def test_cmd_does_not_search_the_current_folder_for_node(self):
+        body = text("foreman.cmd").split(":updatepackages\n", 1)[1].split(":run\n", 1)[0]
+        self.assertLess(body.index('set "NoDefaultCurrentDirectoryInExePath=1"'), body.index("node "))
+
+    @unittest.skipUnless(os.name == "nt" and shutil.which("node"), "runs foreman.cmd")
+    def test_cmd_does_not_run_a_planted_node(self):
+        with tempfile.TemporaryDirectory() as project:
+            Path(project, "node.cmd").write_text("@echo planted\n", encoding="utf-8")
+            r = subprocess.run([str(ROOT / "bin" / "foreman.cmd"), "update-check", "--packages", "--json"], cwd=project, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=dict(os.environ, PI_CODING_AGENT_DIR=str(Path(project, "agent"))))
+        self.assertIn("once inside Pi", r.stdout, r.stderr)
+
+    def test_any_other_update_check_goes_to_python(self):
+        for launcher in self.launchers():
+            for args in (["--nope"], ["--json", "--packages"]):
+                with self.subTest(launcher=launcher, args=args):
+                    r = self.run_launcher(launcher, ["update-check"] + args)
+                    self.assertEqual(r.returncode, 2)
+                    self.assertIn("foreman_update_check.py", r.stderr)
+
+    @unittest.skipIf(os.name == "nt" or not shutil.which("node"), "needs sh and node")
+    def test_node_is_found_through_the_record_of_the_last_session(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp, "pi-foreman", "state")
+            state.mkdir(parents=True)
+            (state / "node-path").write_text(os.path.realpath(shutil.which("node")) + "\n", encoding="utf-8")
+            tools = Path(tmp, "bin")
+            tools.mkdir()
+            for name in ("sh", "dirname"):  # a PATH without node
+                (tools / name).symlink_to(shutil.which(name))
+            env = dict(os.environ, PATH=str(tools), PI_CODING_AGENT_DIR=tmp)
+            r = subprocess.run([str(ROOT / "bin" / "foreman"), "update-check", "--packages"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("once inside Pi", r.stdout)
