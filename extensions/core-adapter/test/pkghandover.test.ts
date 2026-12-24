@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 import { pkgRig, refs, sha, T0 } from "./_pkgrig.ts";
 import { gateDecide } from "../gate.ts";
 import { main, USAGE } from "../pkgcli.ts";
@@ -69,6 +70,19 @@ test("an npm update: the brief holds every field, the start names Node and Pi by
     installedPath: path.join(c.rig.base, "installed", "0"), foremanBin: path.join(c.rig.pkgRoot, "bin", "foreman"), scratch: path.join(cwd, ".workflow", "scratch"),
     agentDir: c.rig.agentDir, node: process.execPath, piCli: path.join(c.piRoot, "dist", "cli.js"), pathDirs: [path.dirname(process.execPath), c.bin],
   });
+});
+
+test("the sidebar turns the printed start into its hc run arguments", { skip: process.platform === "win32" }, async (t) => {
+  const { handOverRun } = (await import(pathToFileURL(path.join(ROOT, "integrations", "herdr-app", "pi-foreman", "model.js")).href)) as { handOverRun: (text: string) => string[] | null };
+  const c = await rigOf(t).ready();
+  for (const name of c.names) {
+    const r = await c.run("--hand-over", name, "--json");
+    const args = handOverRun(r.out);
+    assert.ok(args, r.out);
+    assert.equal(args[args.indexOf("--cwd") + 1], c.dir(name));
+    assert.match(args[args.indexOf("--name") + 1]!, /^update-[a-z0-9-]{1,25}$/);
+    assert.deepEqual(args.slice(-3), [process.execPath, path.join(c.piRoot, "dist", "cli.js"), PROMPT]);
+  }
 });
 
 test("a followed git branch: its name and head are in the brief, and the folder of a scoped name is file-safe", async (t) => {

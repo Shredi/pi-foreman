@@ -3,8 +3,9 @@
 // pi-subagents), joins on hcTerminal, never writes; `foreman prs poll` fetches.
 // At start it runs `foreman pages ensure` once (the page server of docs/pages.md; the answer is ignored). The other execs are `foreman prs poll --json` per machine,
 // the platform opener on a PR chip click (after the URL passed the https rule, model.js) and, for the page buttons, `foreman pages url <page file>` and the page
-// opener of opener.js (the herdr-web-browser plugin when found, else the platform opener). It reads <show dir>/pages/pages.json of each session and writes the
-// page copies of opener.js, its log, and the shared keys pi-foreman.seen, pi-foreman.pageRoots and pi-foreman.browserOwner.
+// opener of opener.js (the herdr-web-browser plugin when found, else the platform opener). The button of a waiting package update runs
+// `foreman update-check --packages --hand-over <name>` and, on macOS and Linux, starts the printed argv with `hc run`. It reads
+// <show dir>/pages/pages.json of each session and writes the page copies of opener.js, its log, and the shared keys pi-foreman.seen, pi-foreman.pageRoots and pi-foreman.browserOwner.
 
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Collapsible, HoverCard } from "gpui-base";
@@ -13,6 +14,7 @@ import {
   parseRadarDoc, buildTree, joinAgents, joinChildren, nestedAgents, sessionTree, hcChildItems, bareChildren, displayStatus, urgentStatus, detailLine, statusLine, prDotState, prGateText, splitPrs, prCard, prCardHeight, prCardKey, prTooltip, radarKey, PR_LEGEND, placeCardBox, prTones, enrichPrs, openPrGroups, openPrsAge, shownSet,
   ORPHANS, adoptOrphans, itemSessionCount,
   radarBinary, foremanArgvFor, hasForemanProp, parseRecords, hcAnswerOk, recsKey, parseAttachTarget, remoteClick, attachNests, agentStatus, glyphSpec, isSafeHttpsUrl, openerArgv, openFailure, prUrl, fmtSince, workerStatus, childTerminals,
+  updateGroups, updateText, handOverRun, handOverRefusal,
   stripRows, stripSummary, stripStale, lastUpdateText, joinPath, allSessions, findPanelBlock, clashingTabs, agentLabel, remoteNodesOf, endedRemoteNodesOf, remoteTwins, remoteTarget, drawnRemoteTargets, dropDrawnEndedMirrors, spaceGroups, mergeFeeds, blockNeedsYou, needsYouItems, idleHour,
 } from "./model.js";
 import { maskSecret, prsStaleText, PR_STALE_WORDS, isBotPr, mergeWatch, watchEntries, newKeys, nextSeen, updateCleared, prWatchKey, watchMarks, watchBases, sessionsKey } from "./model.js";
@@ -62,6 +64,8 @@ const T_ATTACH = 15000;
 const T_PAGES = 5000; // `foreman pages ensure` at start
 const T_OPEN = 10000;
 const T_URL = 5000; // `foreman pages url <file>`
+const T_HAND_OVER = 30000; // reads the config and asks git for two local values
+const T_START = 15000; // `hc run --bg`
 const T_RESTART = 120000; // a remote restart probes and starts on the other machine
 const BELL = "mods/pi-foreman/bell.svg";
 const SPINNER = "mods/workspace-chrome/spinner.svg";
@@ -223,7 +227,7 @@ export default class ForemanAgents extends View {
     this.idleHour = !this.needsMe && (this.sample && typeof given.idleHour === "boolean" ? given.idleHour : savedFilter?.idleHour) === true;
     if (this.sample) {
       const doc = parseRadarDoc(JSON.stringify(this.manyPrs ? SAMPLE_MANY.radar : SAMPLE.radar));
-      this.radar.set("local", { ok: true, tree: buildTree(doc.nodes), nodes: doc.nodes, openPrs: doc.openPrs, openPrsAt: Date.now() - 60000, watch: doc.watch ?? {}, watchSources: doc.watchSources ?? 0, prAuthors: doc.prAuthors ?? [], tried: Date.now() });
+      this.radar.set("local", { ok: true, tree: buildTree(doc.nodes), nodes: doc.nodes, openPrs: doc.openPrs, openPrsAt: Date.now() - 60000, watch: doc.watch ?? {}, watchSources: doc.watchSources ?? 0, prAuthors: doc.prAuthors ?? [], updates: doc.updates ?? [], updatesBlocked: doc.updatesBlocked === true, tried: Date.now() });
     }
     // The sample sidebar gives the window something to tag: its seen list is written at every start (the sample's times are relative to the start, so an older list would tag more rows).
     if (this.sample && this.view !== "watch" && !this.manyPrs) guard(() => setShared("pi-foreman.watch-seen", sampleSeen()));
@@ -528,7 +532,7 @@ export default class ForemanAgents extends View {
           if (r.watchdog) undo = this.giveUp(key, token, machine, handle);
           const doc = r.code === 0 ? parseRadarDoc(r.stdout, machine) : null;
           if (doc && !machine) this.localMachines = doc.machines ?? {}; // a good local doc without `machines` clears the kept list
-          next = doc ? { ok: true, tree: buildTree(doc.nodes), nodes: doc.nodes, openPrs: doc.openPrs, openPrsAt: doc.openPrsAt ?? null, trackedAt: doc.trackedAt, trackedN: doc.trackedN, trackedOff: doc.trackedOff, strip: doc.strip ?? null, watch: doc.watch ?? {}, watchSources: doc.watchSources ?? 0, prAuthors: doc.prAuthors ?? [], tried: Date.now(), okAt: Date.now() } : null;
+          next = doc ? { ok: true, tree: buildTree(doc.nodes), nodes: doc.nodes, openPrs: doc.openPrs, openPrsAt: doc.openPrsAt ?? null, trackedAt: doc.trackedAt, trackedN: doc.trackedN, trackedOff: doc.trackedOff, strip: doc.strip ?? null, watch: doc.watch ?? {}, watchSources: doc.watchSources ?? 0, prAuthors: doc.prAuthors ?? [], updates: doc.updates ?? [], updatesBlocked: doc.updatesBlocked === true, tried: Date.now(), okAt: Date.now() } : null;
         } catch {
           next = null;
         }
@@ -1154,6 +1158,57 @@ export default class ForemanAgents extends View {
         if (r && typeof r.code === "number" && r.code !== 0) guard(() => notify({ title: "Could not restart the session", body: String(r.stderr || r.stdout || "").trim().split("\n")[0].slice(0, 200) || `exit ${r.code}`, level: "error" }));
       } catch (e) { guard(() => notify({ title: "Could not restart the session", body: why(e), level: "error" })); }
     });
+  }
+
+  // The button of a waiting package update: `foreman update-check --hand-over` writes the brief and prints how to start Pi; on macOS and Linux that
+  // argv then runs in a kept terminal of its own, elsewhere the notice shows the command to run by hand. One start at a time.
+  handToAgent(name, cx) {
+    if (checking() || this.sample || this.handing) return;
+    this.handing = name;
+    cx.notify();
+    const launches = ["macos", "linux"].includes(guard(() => window().platform, ""));
+    const fail = (body) => guard(() => notify({ title: `Could not start the update of ${name}`, body, level: "error" }));
+    cx.spawn(async (cx) => {
+      try {
+        const r = await this.execForeman(null, ["update-check", "--packages", "--hand-over", name, ...(launches ? ["--json"] : [])], {}, T_HAND_OVER);
+        if (!launches) {
+          if (r?.code === 0 && r.stdout) guard(() => notify({ title: `Update ${name}: run this in a terminal`, body: String(r.stdout).trim(), level: "info" }));
+          else fail(handOverRefusal(r));
+          return;
+        }
+        const args = r?.code === 0 ? handOverRun(r.stdout) : null;
+        if (!args) { fail(handOverRefusal(r)); return; }
+        const bad = openFailure(await this.execT(radarBinary(this.hcProp, null, "hc"), args, {}, T_START));
+        if (bad) fail(bad);
+      } catch (e) { fail(why(e)); } finally {
+        this.handing = null;
+        cx.notify();
+      }
+    });
+  }
+
+  // The package updates under the title: a muted line each, under the machine's name when more than this computer has some.
+  updateLines(t) {
+    return updateGroups(this.radar).flatMap((g) => [
+      ...(g.title ? [div().id(`updates:${g.key}`).flex_none().px(14).text_size(10).text_color(t.dim).child(g.title)] : []),
+      ...g.entries.map((u, i) => (u.interrupted ? this.interruptedLine(t, u, `update:${g.key}:${i}`) : this.updateLine(t, u, `update:${g.key}:${i}`))),
+    ]);
+  }
+
+  updateLine(t, u, id) {
+    const text = `Update: ${updateText(u)}`;
+    const starting = this.handing === u.name;
+    return h_flex().id(id).flex_none().h(18).px(14).gap(6).items_center().text_size(10.5).text_color(t.muted)
+      .child(div().id(`${id}:text`).flex_1().min_w(0).truncate().tooltip(text).child(text))
+      .when(u.handOver, (el) => el.child(div().id(`hand-over:${u.name}`).flex_none().cursor_pointer().text_color(this.handing ? t.dim : t.working).child(starting ? "Starting …" : "Hand to agent")
+        .on_click((_e, cx) => { cx.stop_propagation?.(); this.handToAgent(u.name, cx); })));
+  }
+
+  // The undo line wraps: it is there to be read and typed as a whole.
+  interruptedLine(t, u, id) {
+    return v_flex().id(id).flex_none().px(14).pb(2).text_size(10.5).text_color(t.muted)
+      .child(div().child(`update of ${u.name} stopped halfway`))
+      .when(u.undoLine !== "", (el) => el.child(div().w_full().text_color(t.dim).child(`Close Pi and run: ${u.undoLine}`)));
   }
 
   openUrl(url, cx) {
@@ -2059,6 +2114,7 @@ export default class ForemanAgents extends View {
     // The age line under the title (D3: the local radar data only). A clock: it reads the record when the tick asks, so a good read clears it.
     const updated = this.clock("last-update", (n) => lastUpdateText(this.radar.get("local"), n), now);
     if (updated) body.push(div().id("last-update").flex_none().px(14).pb(4).text_size(10).text_color(t.dim).child(updated));
+    body.push(...guard(() => this.updateLines(t), []));
     if (totalAgents === 0) body.push(empty);
     const strip = this.prGuard(() => this.statusStrip(t, now), null);
     if (strip) body.push(strip);

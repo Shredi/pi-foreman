@@ -295,12 +295,72 @@ export function parseRadarDoc(text, machine = null) {
   const watchSources = int(doc.watchSources) > 0 ? doc.watchSources : 0;
   const prAuthors = (Array.isArray(doc.prAuthors) ? doc.prAuthors : []).filter((a) => typeof a === "string" && a.trim()).slice(0, 50).map((a) => a.slice(0, 80));
   const machines = parseMachines(doc.machines);
-  return { nodes, openPrs, ...(Object.keys(machines).length ? { machines } : {}), ...(Object.keys(watch).length ? { watch } : {}), ...(watchSources ? { watchSources } : {}), ...(prAuthors.length ? { prAuthors } : {}), ...(Number.isFinite(at) ? { openPrsAt: at } : {}), ...(trackedN ? { trackedN } : {}), ...(doc.trackedOff === true ? { trackedOff: true } : {}), ...(Number.isFinite(trackedAt) ? { trackedAt } : {}), ...(strip ? { strip } : {}) };
+  const updates = normUpdates(doc.updates);
+  return { nodes, openPrs, ...(updates.length ? { updates } : {}), ...(doc.updatesBlocked === true ? { updatesBlocked: true } : {}), ...(Object.keys(machines).length ? { machines } : {}), ...(Object.keys(watch).length ? { watch } : {}), ...(watchSources ? { watchSources } : {}), ...(prAuthors.length ? { prAuthors } : {}), ...(Number.isFinite(at) ? { openPrsAt: at } : {}), ...(trackedN ? { trackedN } : {}), ...(doc.trackedOff === true ? { trackedOff: true } : {}), ...(Number.isFinite(trackedAt) ? { trackedAt } : {}), ...(strip ? { strip } : {}) };
 }
 
 /** The root nodes of the radar document, normalized; [] for anything else. */
 export function parseRadar(text) {
   return parseRadarDoc(text)?.nodes ?? [];
+}
+
+// ---- package updates -----------------------------------------------------------------------------------------
+// `updates` and `updatesBlocked` of the radar document (docs/herdr.md "Package updates"): the waiting updates of a machine's own Pi packages and its
+// update runs that stopped halfway. Names, versions and branches come from registries and git servers: data to show, checked here again.
+
+const MAX_UPDATES = 20;
+const MAX_UNDO = 4000;
+const PACKAGE_NAME = /^(?:@[a-z0-9~][a-z0-9._~-]*\/)?[a-z0-9~][a-z0-9._~-]*$/i;
+
+function normUpdates(v) {
+  return listOf(v).filter(isObj).slice(0, MAX_UPDATES).flatMap((u) => {
+    if (u.interrupted === true) {
+      const undo = str(u.undoLine);
+      // a cut or altered command must never be shown as one to run
+      const undoLine = undo.length <= MAX_UNDO && !/[\u0000-\u001f\u007f-\u009f]/.test(undo) ? undo : "";
+      return [{ name: label(u.name, 214) || "a package", interrupted: true, undoLine }];
+    }
+    if (typeof u.name !== "string" || u.name.length > 214 || !PACKAGE_NAME.test(u.name)) return [];
+    const branch = label(u.branch, 200);
+    const latest = label(u.latest, 64);
+    return branch || latest ? [{ name: u.name, installed: label(u.installed, 64), latest, ...(branch ? { branch } : {}) }] : [];
+  });
+}
+
+/** The line of one waiting update. */
+export function updateText(u) {
+  const installed = u.installed ? ` (installed ${u.installed})` : "";
+  return u.branch ? `${u.name}: new commits on ${u.branch}${installed}` : `${u.name} ${u.latest}${installed}`;
+}
+
+/** What the sidebar draws, from the radar records ([key, record] pairs): one group per machine with entries. `title` is "" when only this computer
+ *  has some. `handOver`: the entry may start an agent; only on this computer, and never while an update run there is interrupted or running. */
+export function updateGroups(records) {
+  const groups = [...records].filter(([, rec]) => isObj(rec) && rec.ok && listOf(rec.updates).length > 0)
+    .map(([key, rec]) => ({ key, entries: rec.updates.map((u) => ({ ...u, handOver: key === "local" && rec.updatesBlocked !== true && u.interrupted !== true })) }));
+  const titled = groups.length > 1 || groups.some((g) => g.key !== "local");
+  return groups.map((g) => ({ ...g, title: !titled ? "" : g.key === "local" ? "This computer" : g.key }));
+}
+
+/** The arguments of `hc run` for the start `foreman update-check --hand-over --json` printed, or null for anything else. A kept terminal without a
+ *  parent; its name comes from the update folder (`<slug>-<6 hex>-<stamp>`) and has at most 32 characters. */
+export function handOverRun(text) {
+  let doc;
+  try { doc = JSON.parse(text); } catch { return null; }
+  const word = (v) => typeof v === "string" && v !== "" && !v.includes("\0");
+  if (!isObj(doc) || !word(doc.cwd) || !isObj(doc.env) || !word(doc.env.PATH) || !word(doc.env.PI_CODING_AGENT_DIR)) return null;
+  if (!Array.isArray(doc.argv) || doc.argv.length < 2 || !doc.argv.every(word)) return null;
+  const m = /([a-z0-9-]+)-([0-9a-f]{6})-[0-9TZ]+$/.exec(doc.cwd);
+  if (!m) return null;
+  return ["run", "--json", "--bg", "--no-notify", "--keep", "--no-parent", "--cwd", doc.cwd, "--name", `update-${m[1].slice(0, 18)}-${m[2]}`,
+    "--", "env", "-u", "HERDR_ENV", "-u", "HERDR_PANE_ID", `PATH=${doc.env.PATH}`, `PI_CODING_AGENT_DIR=${doc.env.PI_CODING_AGENT_DIR}`, ...doc.argv];
+}
+
+/** Why a hand-over gave no start: the refusal foreman printed, else what `openFailure` says. */
+export function handOverRefusal(r) {
+  let error;
+  try { error = JSON.parse(r?.stdout)?.error; } catch { /* no JSON: an older foreman, or it did not run */ }
+  return (typeof error === "string" ? plainLine(error).slice(0, 600) : "") || openFailure(r) || "foreman gave no usable answer";
 }
 
 // ---- status strip --------------------------------------------------------------------------------------------
@@ -654,10 +714,10 @@ export function fmtSince(ms) {
 }
 
 /** What a radar record shows, as a string: its parsed document with every age replaced by the label the sidebar draws for it (`fmtAge`), plus
- *  `ok`, the open PRs and their time. Two polls with an equal key draw the same, so the second one needs no redraw. */
+ *  `ok`, the open PRs and their time, the strip and the package updates. Two polls with an equal key draw the same, so the second one needs no redraw. */
 export function radarKey(rec) {
   if (!isObj(rec) || !rec.ok) return "off";
-  return JSON.stringify([stripNodes(rec), rec.openPrs ?? null, rec.openPrsAt ?? null, rec.strip ?? null]);
+  return JSON.stringify([stripNodes(rec), rec.openPrs ?? null, rec.openPrsAt ?? null, rec.strip ?? null, rec.updates ?? [], rec.updatesBlocked === true]);
 }
 
 /** The nodes of a radar record as `radarKey` has them (every age as its `fmtAge` label, ended runs left out: the mod draws only runs
