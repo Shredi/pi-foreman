@@ -23,7 +23,7 @@ const commit = (project: string) => {
 };
 
 async function setup(t: Parameters<typeof world>[0]) {
-  const w = world(t, { ceremony: { default: "standard" } });
+  const w = world(t, { git: "real", ceremony: { default: "standard" } });
   fs.rmSync(path.join(w.project, ".git"), { recursive: true });
   git(w.project, "init", "-q", "-b", "main");
   fs.writeFileSync(path.join(w.project, ".gitignore"), ".workflow/\n");

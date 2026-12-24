@@ -45,7 +45,7 @@ async function ownEdit(w: W, a: A, rel: string, text = "x\n"): Promise<void> {
 const BOUNDED = { default: "trivial", foremanEdits: "bounded" };
 
 test("a trivial session with no work is not checked: a schema file it did not touch raises nothing", async (t) => {
-  const w = world(t, { ceremony: { default: "trivial" } });
+  const w = world(t, { git: "real", ceremony: { default: "trivial" } });
   repo(w);
   const a = await w.adapter("startup");
   await triage(a, { tier: "trivial" });
@@ -56,7 +56,7 @@ test("a trivial session with no work is not checked: a schema file it did not to
 });
 
 test("a schema file raises a trivial session after a builder ran", async (t) => {
-  const w = world(t, { ceremony: { default: "trivial" } });
+  const w = world(t, { git: "real", ceremony: { default: "trivial" } });
   repo(w);
   const a = await w.adapter("startup");
   await triage(a, { tier: "trivial" });
@@ -68,7 +68,7 @@ test("a schema file raises a trivial session after a builder ran", async (t) => 
 });
 
 test("a schema file still raises after a foreman lowering to trivial", async (t) => {
-  const w = world(t, { ceremony: { default: "standard" } });
+  const w = world(t, { git: "real", ceremony: { default: "standard" } });
   repo(w);
   const a = await w.adapter("startup");
   await triage(a, { tier: "standard" });
@@ -83,7 +83,7 @@ test("a schema file still raises after a foreman lowering to trivial", async (t)
 });
 
 test("a schema file raises after the foreman's own edits in bounded mode (no builder ran)", async (t) => {
-  const w = world(t, { ceremony: BOUNDED });
+  const w = world(t, { git: "real", ceremony: BOUNDED });
   repo(w);
   const a = await w.adapter("startup");
   await triage(a, { tier: "trivial" });
@@ -113,7 +113,7 @@ test("without a git work tree `unmeasured` raises only when a builder ran, not f
 
 test("the no-change finish reads s.work.edits: an edit that left the tree clean is still work", async (t) => {
   const run = async (edit: boolean) => {
-    const w = world(t, { ceremony: BOUNDED });
+    const w = world(t, { git: "real", ceremony: BOUNDED });
     repo(w);
     const a = await w.adapter("startup");
     await triage(a, { tier: "trivial" }); // the foreman edits only at trivial; the task then turns out to be standard

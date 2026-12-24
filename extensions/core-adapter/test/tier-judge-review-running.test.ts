@@ -48,7 +48,7 @@ import * as path from "node:path";
 const git = (cwd: string, ...a: string[]) => execFileSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...a], { encoding: "utf8" }).trim();
 const settle = (a: A) => a.fire("agent_before_settle", { outcome: "completed", entries: [] }) as Promise<{ entries?: { content?: string }[] } | undefined>;
 async function base(t: Parameters<typeof world>[0]) {
-  const w = world(t, { ceremony: { default: "standard" } });
+  const w = world(t, { git: "real", ceremony: { default: "standard" } });
   fs.rmSync(path.join(w.project, ".git"), { recursive: true });
   git(w.project, "init", "-q", "-b", "main");
   fs.writeFileSync(path.join(w.project, ".gitignore"), ".workflow/\n");

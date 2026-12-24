@@ -17,8 +17,8 @@ type World = ReturnType<typeof world>;
 
 const settle = async (a: Rig): Promise<Settle> => (await a.fire("agent_before_settle", { outcome: "completed", entries: [] })) as Settle;
 const refusal = (r: Settle): string => (r?.entries ?? []).find((e) => e.customType === "pi-foreman-ceremony-gate")?.content ?? "";
-const standard = async (t: Parameters<typeof world>[0]) => {
-  const w = world(t, { ceremony: { default: "standard" } });
+const standard = async (t: Parameters<typeof world>[0], git?: "real") => {
+  const w = world(t, { git, ceremony: { default: "standard" } });
   const a = await w.adapter("startup");
   await a.command("ceremony", "standard");
   await a.writeLedger("# Ledger: x\nTier: standard\n\n- [x] 1. item\n- [x] V. fresh-eyes verification passed\n");
@@ -160,7 +160,7 @@ async function within<T>(what: string, p: Promise<T>, ms = 20_000): Promise<T> {
 const gate = async (w: World, session: string, sib: string) => prGateRefusal({ tool: "pr_create", isChild: false, gateOn: true, reviewed: [], cwd: session, input: {}, checkout: { cwd: sib, records: reviewsOfEntry(lastEntry(w).reviews) } });
 
 test("#129: a PASS in a sibling checkout survives the reload: same head allowed, new head cwd_stale, other session cwd_unreviewed", async (t) => {
-  const { w, a } = await standard(t);
+  const { w, a } = await standard(t, "real");
   const sib = repo("pf-gsr-sib-", w.project); // a nested checkout: its own git toplevel, inside the project so a launch there needs no dialog
   // launched under the project's own spelling (the world's realpath, short names kept on Windows): a textual match of the workspace root, no dialog; the record keeps sib.dir (native)
   const rl = await within("the sibling reviewer launch", a.agentLaunch("reviewer", "[pre-pr] review the sibling", { cwd: path.join(w.project, path.basename(sib.dir)) }));

@@ -25,7 +25,7 @@ const git = (cwd: string, ...a: string[]) => execFileSync("git", ["-C", cwd, "-c
 const lines = (n: number) => "x\n".repeat(n);
 
 async function setup(t: Parameters<typeof world>[0], ceremony: Record<string, unknown> = {}, ledger = "# Ledger: x\nTier: standard\n\n- [x] 1. item\n- [x] V. fresh-eyes verification passed\n", seedFiles: Record<string, string> = {}) {
-  const w = world(t, { ceremony: { default: "standard", highStakes: { model: MODEL }, ...ceremony } });
+  const w = world(t, { git: "real", ceremony: { default: "standard", highStakes: { model: MODEL }, ...ceremony } });
   fs.rmSync(path.join(w.project, ".git"), { recursive: true });
   git(w.project, "init", "-q", "-b", "main");
   fs.writeFileSync(path.join(w.project, ".gitignore"), ".workflow/\n");
