@@ -141,15 +141,46 @@ function npmCountOf(code: string): number {
   }
 }
 
+function npmProbeEnv(dir: string, extra: NodeJS.ProcessEnv = {}) {
+  const bin = path.join(dir, "bin");
+  const cwd = path.join(dir, "cwd");
+  const counts = path.join(dir, "counts");
+  for (const d of [bin, cwd, counts]) fs.mkdirSync(d);
+  const log = path.join(dir, "fallback.log");
+  const npm = path.join(bin, "npm");
+  fs.writeFileSync(npm, '#!/bin/sh\nprintf "%s\\n" "$*" >> "$FOREMAN_NPM_PROBE_LOG"\nexit 1\n', { mode: 0o755 });
+  const env = countedEnv(counts, { ...extra, PATH: bin, FOREMAN_TEST_REAL_NPM: npm, FOREMAN_NPM_PROBE_LOG: log });
+  return { cwd, env, counts, log };
+}
+
+test("the adapter preload refuses a temp path containing the PATH delimiter before running code", { skip: posixOnly }, () => {
+  const dir = mkTestTmp("pf-fake-npm-delimiter-");
+  try {
+    const tmp = path.join(dir, `bad${path.delimiter}tmp`);
+    fs.mkdirSync(tmp);
+    const { cwd, env, log } = npmProbeEnv(dir, { TMPDIR: tmp, FOREMAN_TEST_TMP_ROOT: dir });
+    const r = spawnSync(process.execPath, ["--import", HERMETIC, "-e", 'console.log("probe ran")'], { cwd, env, encoding: "utf8" });
+    assert.notEqual(r.status, 0, r.stdout + r.stderr);
+    assert.equal(r.stdout, "");
+    assert.match(r.stderr, /PATH delimiter.*use a temp directory without/i);
+    assert.ok(r.stderr.includes(JSON.stringify(path.delimiter)));
+    assert.deepEqual(fs.readdirSync(tmp), []);
+    assert.equal(fs.existsSync(log), false);
+  } finally {
+    rmTestTmp(dir);
+  }
+});
+
 test("an npm started through a shell is counted from the fake npm log; ci gets worktree recovery steps", { skip: posixOnly }, () => {
   const dir = mkTestTmp("pf-fake-npm-ci-");
   try {
+    const { cwd, env, counts, log: fallbackLog } = npmProbeEnv(dir);
     const code = `const { spawnSync } = require("node:child_process"), fs = require("node:fs");
-const viaShell = spawnSync("sh", ["-c", "npm root -g"], { encoding: "utf8" });
+const viaShell = spawnSync("/bin/sh", ["-c", "npm root -g"], { encoding: "utf8" });
 const ci = spawnSync("npm", ["ci"], { encoding: "utf8" });
 const other = spawnSync("npm", ["--version"], { encoding: "utf8" });
 console.log(JSON.stringify({ viaShell, ci, other, log: fs.readFileSync(process.env.FOREMAN_FAKE_NPM_LOG, "utf8") }));`;
-    const r = spawnSync(process.execPath, ["--import", HERMETIC, "-e", code], { env: countedEnv(dir), encoding: "utf8" });
+    const r = spawnSync(process.execPath, ["--import", HERMETIC, "-e", code], { cwd, env, encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
     const { viaShell, ci, other, log } = JSON.parse(r.stdout);
     assert.equal(viaShell.status, 1);
@@ -159,7 +190,8 @@ console.log(JSON.stringify({ viaShell, ci, other, log: fs.readFileSync(process.e
     assert.equal(other.status, 1);
     assert.equal(other.stderr, "");
     assert.equal(log, "root -g\nci\n--version\n");
-    assert.equal(sumSpawnCounts(readSpawnCounts(dir)).npm, 3);
+    assert.equal(sumSpawnCounts(readSpawnCounts(counts)).npm, 3);
+    assert.equal(fs.existsSync(fallbackLog), false);
   } finally {
     rmTestTmp(dir);
   }

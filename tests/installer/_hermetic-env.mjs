@@ -50,6 +50,10 @@ process.exit(r.status ?? 1);
 `;
 process.env.FOREMAN_TEST_REAL_NPM ||= findNpm();
 const shimDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pf-npm-shim-")));
+if (shimDir.includes(path.delimiter)) {
+  fs.rmdirSync(shimDir);
+  throw new Error(`Test shim directory ${JSON.stringify(shimDir)} contains PATH delimiter ${JSON.stringify(path.delimiter)}; use a temp directory without that character.`);
+}
 fs.writeFileSync(path.join(shimDir, "npm-shim.cjs"), SHIM_SCRIPT);
 fs.writeFileSync(path.join(shimDir, "npm"), `#!/bin/sh\nexec "${process.execPath}" "${path.join(shimDir, "npm-shim.cjs")}" "$@"\n`, { mode: 0o755 });
 fs.writeFileSync(path.join(shimDir, "npm.cmd"), `@"${process.execPath}" "${path.join(shimDir, "npm-shim.cjs")}" %*\r\n`);

@@ -38,6 +38,10 @@ for (const k of Object.keys(process.env)) if (prefixes.some((p) => k.startsWith(
 // .cmd stub without a shell, so on Windows the variable stays unset and that test skips.
 if (process.platform !== "win32") {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pf-fake-gh-"));
+  if (dir.includes(path.delimiter)) {
+    fs.rmdirSync(dir);
+    throw new Error(`Test shim directory ${JSON.stringify(dir)} contains PATH delimiter ${JSON.stringify(path.delimiter)}; use a temp directory without that character.`);
+  }
   const log = path.join(dir, "calls.log");
   fs.writeFileSync(path.join(dir, "gh"), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nexit 1\n`, { mode: 0o755 });
   fs.writeFileSync(log, "");
