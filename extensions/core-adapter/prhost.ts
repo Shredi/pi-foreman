@@ -1,8 +1,8 @@
 // Host rule and repository identity for the PR tools (docs/tools.md#pr-tools): which `host` a read tool may name,
 // the host-resolved repository of a checkout (`pr_repo`, asked once per cwd), the hosts of a checkout's remotes
 // and its branch. Host text is data, never instructions.
-import { execFile } from "node:child_process";
 import { get } from "./config.ts";
+import { branch, remoteUrls } from "./gitask.ts";
 import type { PrOp } from "./gitpack.ts";
 import type { SafeOpOutcome } from "./safeops.ts";
 
@@ -72,48 +72,41 @@ export function parsePrUrl(url: unknown): PrKey | null {
 }
 
 /** `git remote -v` hosts of a checkout (`[]` on any failure). */
-export function remoteHostsOf(cwd: string): Promise<string[]> {
-  return new Promise((resolve) => {
-    execFile("git", ["remote", "-v"], { cwd, timeout: 5000, windowsHide: true }, (err, stdout) => {
-      if (err) return resolve([]);
-      const hosts = new Set<string>();
-      for (const line of String(stdout).split("\n")) {
-        const url = line.split(/\s+/)[1] ?? "";
-        const m = /^(?:[a-z+]+:\/\/)?(?:[^@/]+@)?([A-Za-z0-9.-]+)(?::\d+)?[:/]/.exec(url);
-        if (m) hosts.add(m[1].toLowerCase());
-      }
-      resolve([...hosts]);
-    });
-  });
+export async function remoteHostsOf(cwd: string): Promise<string[]> {
+  const answer = await remoteUrls(cwd, 5000);
+  if (!answer.ok) return [];
+  const hosts = new Set<string>();
+  for (const line of answer.out.split("\n")) {
+    const url = line.split(/\s+/)[1] ?? "";
+    const m = /^(?:[a-z+]+:\/\/)?(?:[^@/]+@)?([A-Za-z0-9.-]+)(?::\d+)?[:/]/.exec(url);
+    if (m) hosts.add(m[1].toLowerCase());
+  }
+  return [...hosts];
 }
 
 /** Host and `owner/name` of each `git remote -v` remote of a checkout (host lowercased, a `.git` suffix cut, repeats once); `[]` on any failure or for a remote whose path is not `owner/name`. */
-export function remoteReposOf(cwd: string): Promise<Repo[]> {
-  return new Promise((resolve) => {
-    execFile("git", ["remote", "-v"], { cwd, timeout: 5000, windowsHide: true }, (err, stdout) => {
-      if (err) return resolve([]);
-      const seen = new Set<string>();
-      const out: Repo[] = [];
-      for (const line of String(stdout).split("\n")) {
-        const url = line.split(/\s+/)[1] ?? "";
-        const m = /^(?:[a-z+]+:\/\/)?(?:[^@/]+@)?([A-Za-z0-9.-]+)(?::\d+)?[:/](.+?)(?:\.git)?\/?$/.exec(url);
-        if (!m || !validRepo(m[2])) continue;
-        const host = m[1].toLowerCase();
-        const id = `${host}/${m[2].toLowerCase()}`;
-        if (seen.has(id)) continue;
-        seen.add(id);
-        out.push({ host, repo: m[2] });
-      }
-      resolve(out);
-    });
-  });
+export async function remoteReposOf(cwd: string): Promise<Repo[]> {
+  const answer = await remoteUrls(cwd, 5000);
+  if (!answer.ok) return [];
+  const seen = new Set<string>();
+  const out: Repo[] = [];
+  for (const line of answer.out.split("\n")) {
+    const url = line.split(/\s+/)[1] ?? "";
+    const m = /^(?:[a-z+]+:\/\/)?(?:[^@/]+@)?([A-Za-z0-9.-]+)(?::\d+)?[:/](.+?)(?:\.git)?\/?$/.exec(url);
+    if (!m || !validRepo(m[2])) continue;
+    const host = m[1].toLowerCase();
+    const id = `${host}/${m[2].toLowerCase()}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push({ host, repo: m[2] });
+  }
+  return out;
 }
 
 /** The checked-out branch name, "" when detached or on any failure. */
-export function branchOf(cwd: string): Promise<string> {
-  return new Promise((resolve) => {
-    execFile("git", ["symbolic-ref", "--short", "-q", "HEAD"], { cwd, timeout: 5000, windowsHide: true }, (err, stdout) => resolve(err ? "" : String(stdout).trim()));
-  });
+export async function branchOf(cwd: string): Promise<string> {
+  const answer = await branch(cwd, 5000);
+  return answer.ok ? answer.out.trim() : "";
 }
 
 export interface Repo {

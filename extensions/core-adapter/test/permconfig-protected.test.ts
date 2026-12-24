@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { PermStore, protectedBlock, userFilePath } from "../permconfig.ts";
-import type { GitRun, PermEnv } from "../permconfig.ts";
+import type { PermEnv } from "../permconfig.ts";
 import { mkTestTmp } from "./_tmpbase.ts";
 
 const root = fs.realpathSync.native(mkTestTmp("pf-prot-perm-"));
@@ -18,12 +18,10 @@ function world() {
   const wt = path.join(base, "wt");
   for (const d of [path.join(agentDir, "pi-foreman"), path.join(main, ".workflow"), path.join(wt, ".pi")]) fs.mkdirSync(d, { recursive: true });
   const tracked = new Set<string>();
-  const git: GitRun = (args) => {
-    if (args[0] === "worktree") return { status: 0, stdout: `worktree ${main}\nHEAD abc\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD abc\n` };
-    const rel = args[args.length - 1];
-    if (args[0] === "ls-files") return { status: tracked.has(rel) ? 0 : 1, stdout: "" };
-    if (args[0] === "check-ignore") return { status: 0, stdout: "" };
-    return { status: 1, stdout: "" };
+  const git: NonNullable<PermEnv["git"]> = {
+    worktrees: () => ({ ok: true, out: `worktree ${main}\nHEAD abc\nbranch refs/heads/main\n\nworktree ${wt}\nHEAD abc\n` }),
+    tracked: (_cwd, _timeout, rel) => tracked.has(rel) ? { ok: true, out: "" } : { ok: false, status: 1 },
+    ignored: () => ({ ok: true, out: "" }),
   };
   const env: PermEnv = { agentDir, cwd: wt, home: path.join(base, "home"), git };
   const put = (file: string) => (v: unknown) => fs.writeFileSync(file, JSON.stringify(v));
@@ -84,7 +82,7 @@ test("an untrusted project file drops the key; a trusted one keeps it, numbered 
   x.user({ protected: [{ host: "u.example.net" }] });
   x.project({ protected: [{ path: "srv/**" }] });
   fs.mkdirSync(path.join(x.env.cwd), { recursive: true });
-  const tracked = new PermStore({ ...x.env, git: (args, cwd) => (args[0] === "ls-files" ? { status: 0, stdout: "" } : x.env.git!(args, cwd)) });
+  const tracked = new PermStore({ ...x.env, git: { ...x.env.git!, tracked: () => ({ ok: true, out: "" }) } });
   assert.deepEqual(tracked.resolve().protected.map((e) => e.id), ["P1"]);
   assert.match(tracked.drainNotices().join("\n"), /protected is not honoured/);
 });

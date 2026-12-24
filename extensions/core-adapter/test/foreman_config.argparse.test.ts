@@ -106,7 +106,7 @@ describe("foreman_config argparse parity", () => {
 
 describe("foreman_config port is io-only", () => {
   test("port files hold no direct fs, spawn or fetch access", () => {
-    for (const f of ["foreman-config-cli.ts", "configcore.ts", "configload.ts", "configvalue.ts", "fsroot-compat.ts", "pytext.ts", "pyjson.ts", "pynorm.ts", "pyshlex.ts", "ledgerargs.ts"]) {
+    for (const f of ["foreman-config-cli.ts", "configcore.ts", "configignored.ts", "configload.ts", "configvalue.ts", "fsroot-compat.ts", "pytext.ts", "pyjson.ts", "pynorm.ts", "pyshlex.ts", "ledgerargs.ts"]) {
       const hits = checkPortFile(path.join(PACKAGE_ROOT, "extensions", "core-adapter", f));
       // foreman-config-cli.ts names its own location with node:url and node:path (the package root); everything else must be clean
       const bad = hits.filter((h) => !(f === "foreman-config-cli.ts" && /node:(url|path)/.test(JSON.stringify(h))));

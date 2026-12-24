@@ -62,7 +62,7 @@ test("prLabel runs the pr_label op with repo, number, label, on and host; a fail
 const git = (cwd: string, ...a: string[]) => execFileSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...a], { encoding: "utf8" }).trim();
 
 test("reviewState gives a copy of the stored review record with head, checkout and risk; changing the copy leaves the state alone", async (t) => {
-  const rig = await r11Rig(t);
+  const rig = await r11Rig(t, {}, { git: "real" });
   fs.rmSync(path.join(rig.project, ".git"), { recursive: true, force: true });
   git(rig.project, "init", "-q", "-b", "main");
   fs.writeFileSync(path.join(rig.project, ".gitignore"), ".workflow/\n");

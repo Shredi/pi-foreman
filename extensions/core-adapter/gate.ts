@@ -2,7 +2,7 @@
 // index.ts adds the judge, the dialog and the log for what is left. A floor of kind `deny` blocks; a floor of kind `ask` (opaque-text word match) and a
 // self-modification rule go to the owner; a floor of kind `judge` and a judge-first list entry (defaults.ts JUDGE_FIRST) go to the judge first, and
 // a call nothing names is left to index.ts, which sends it to the judge under `gate.unclassified: judge` (the default) and runs it under `allow`. Shell, path and payload tools all pass through here. A handler failure denies (fail-safe).
-import { execFileSync } from "node:child_process";
+import * as gitask from "./gitask.ts";
 import * as os from "node:os";
 import { JUDGE_FIRST, OWN_TOOLS, braceWriteTargets, createsPullRequest, dangerMatch, mergesPullRequest, effectCtxOf, folderOwnsUnclassified, gitOutputWords, gitPlainSegment, gitWriteForm, outsideTarget, unknownCwdTarget, segmentDefault, shellWriteTargets, toolDefault, unresolvedShellWriteWords } from "./defaults.ts";
 import { FIND_BAD, segmentAlias } from "./effects.ts";
@@ -696,21 +696,24 @@ export function gateDecide(toolName: string, input: unknown, cwd: string, deps: 
 
 // ------------------------------------------------------------------ git lookups
 
-/** Trimmed stdout of `git <args>` in `cwd`, or null on any failure. */
-function gitOut(cwd: string, args: string[]): string | null {
+const GIT_TIMEOUT_MS = 3000;
+
+/** Trimmed stdout of a git question, or null on any failure. */
+function gitOut(cwd: string, ask: (cwd: string, timeout: number) => gitask.GitAnswer): string | null {
   try {
-    return execFileSync("git", args, { cwd, encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"], windowsHide: true }).trim();
+    const r = ask(cwd, GIT_TIMEOUT_MS);
+    return r.ok ? r.out.trim() : null;
   } catch {
     return null;
   }
 }
 
-const currentBranch = (cwd: string): string | null => gitOut(cwd, ["symbolic-ref", "--short", "-q", "HEAD"]) || null;
-const remoteHead = (cwd: string): string | null => gitOut(cwd, ["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"])?.replace(/^origin\//, "") || null;
+const currentBranch = (cwd: string): string | null => gitOut(cwd, gitask.branchSync) || null;
+const remoteHead = (cwd: string): string | null => gitOut(cwd, gitask.remoteHead)?.replace(/^origin\//, "") || null;
 
 /** The linked worktrees of the repo (`git worktree list --porcelain` without its first block, the main checkout): path and checked-out branch (null when detached). */
 export function linkedWorktrees(cwd: string): { path: string; branch: string | null }[] {
-  const blocks = (gitOut(cwd, ["worktree", "list", "--porcelain"]) ?? "").split(/\n\s*\n/).slice(1);
+  const blocks = (gitOut(cwd, gitask.worktrees) ?? "").split(/\n\s*\n/).slice(1);
   return blocks.flatMap((b) => {
     const p = /^worktree (.+)$/m.exec(b);
     if (!p) return [];
@@ -725,16 +728,17 @@ export const gitFacts: GitFacts = {
   protectedBranches: (cwd) => ["main", "master", ...(remoteHead(cwd) ? [remoteHead(cwd) as string] : [])],
   pushConfigured: (cwd) => {
     try {
-      return execFileSync("git", ["config", "--get-regexp", "^(remote\\..*\\.push|remote\\.pushDefault|branch\\..*\\.pushRemote)$"], { cwd, encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"], windowsHide: true }).trim() !== "";
+      const r = gitask.pushConfig(cwd, GIT_TIMEOUT_MS);
+      return r.ok ? r.out.trim() !== "" : r.status !== 1; // exit 1 = no such key; any other failure counts as configured (fail closed)
     } catch (e) {
-      return (e as { status?: number }).status !== 1; // exit 1 = no such key; any other failure counts as configured (fail closed)
+      return (e as { status?: number }).status !== 1;
     }
   },
   ownBranches: (cwd) => {
     // every linked worktree (made by `git worktree add`); index.ts narrows it to the session's own
     return linkedWorktrees(cwd).flatMap((w) => (w.branch !== null ? [w.branch] : []));
   },
-  hasUpstream: (cwd) => gitOut(cwd, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]) !== null,
+  hasUpstream: (cwd) => gitOut(cwd, gitask.upstreamNameSync) !== null,
 };
 
 /** Git facts for a classifier request: branch, default branch (`origin/HEAD`), HEAD, MERGE_HEAD and remote names (null / empty when git cannot say). */
@@ -742,9 +746,9 @@ export function reviewGitFacts(cwd: string): { branch: string | null; defaultBra
   return {
     branch: currentBranch(cwd),
     defaultBranch: remoteHead(cwd),
-    head: gitOut(cwd, ["rev-parse", "-q", "--verify", "HEAD"]) || null,
-    mergeHead: gitOut(cwd, ["rev-parse", "-q", "--verify", "MERGE_HEAD"]) || null,
-    remotes: (gitOut(cwd, ["remote"]) ?? "").split("\n").filter(Boolean),
+    head: gitOut(cwd, gitask.head) || null,
+    mergeHead: gitOut(cwd, gitask.mergeHead) || null,
+    remotes: (gitOut(cwd, gitask.remoteNames) ?? "").split("\n").filter(Boolean),
   };
 }
 

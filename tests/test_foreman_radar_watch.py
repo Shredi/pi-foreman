@@ -109,8 +109,9 @@ class RadarWatchTests(Fixture):
     def test_key_set_changes_only_by_the_new_keys(self):
         self.configure({})
         keys = set(self.doc())
-        self.assertEqual(keys - {"watch", "watchSources", "prAuthors"}, KEYS_BEFORE)
-        self.assertLessEqual({"watch", "watchSources", "prAuthors"}, keys)
+        added = {"watch", "watchSources", "prAuthors", "updates", "updatesBlocked"}
+        self.assertEqual(keys - added, KEYS_BEFORE)
+        self.assertLessEqual(added, keys)
 
 
 if __name__ == "__main__":

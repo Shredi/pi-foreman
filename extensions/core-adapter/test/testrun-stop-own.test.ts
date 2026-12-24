@@ -53,7 +53,7 @@ for (const mode of ["--generic", "--exec"]) {
   const generic = mode === "--generic";
   test(`${mode} foreground start ${generic ? "names" : "does not name"} stop-own`, async (t) => {
     const f = fixture(t);
-    const r = await f.call(["--", process.execPath, "--version"], "launch:own", false, mode);
+    const r = await f.call(["--", process.execPath, "-e", "process.stdout.write(process.version)"], "launch:own", false, mode);
     assert.equal(r.code, 0, r.out + r.err);
     assert.equal(r.out.trim(), process.version);
     const line = r.err.split("\n")[0];

@@ -59,7 +59,7 @@ test("a clean run exits 0, prints the heading, OK lines and the needs-a-running-
 });
 
 test("the CLI prints the package version directly after the doctor heading", async () => {
-  const h = rig({ git: () => ({ status: 0, stdout: "abc1234\n" }) });
+  const h = rig({ git: () => ({ ok: true, out: "abc1234\n" }) });
   try {
     const { version } = JSON.parse(fs.readFileSync(path.join(h.deps.pkgRoot, "package.json"), "utf8")) as { version: string };
     const { out } = await h.run();
@@ -82,15 +82,15 @@ test("doctor version reads git only for a package root that has its own .git dir
   }
   fs.writeFileSync(path.join(linked, ".git"), "gitdir: ../.git/worktrees/linked\n");
   for (const root of [checkout, linked]) {
-    const line = doctorVersionLine(root, (args, cwd) => {
-      assert.deepEqual(args, ["rev-parse", "--short", "HEAD"]);
+    const line = doctorVersionLine(root, (cwd, timeout) => {
       assert.equal(cwd, root);
-      return { status: 0, stdout: "abc1234\n" };
+      assert.equal(timeout, 3000);
+      return { ok: true, out: "abc1234\n" };
     });
     assert.equal(line, "version 1.2.3 (git abc1234)");
   }
   assert.equal(doctorVersionLine(installed, () => assert.fail("must not ask git in a package without its own .git")), "version 1.2.3");
-  assert.equal(doctorVersionLine(linked, () => ({ status: 1, stdout: "" })), "version 1.2.3");
+  assert.equal(doctorVersionLine(linked, () => ({ ok: false, status: 1 })), "version 1.2.3");
 });
 
 test("standalone doctor uses BOM user settings and declared project packages when trust is unknown", async () => {

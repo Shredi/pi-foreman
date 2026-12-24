@@ -21,6 +21,7 @@ async function prRig(t: T, branch: string, protectedBranches: string[]) {
     return { code: 0, stdout: JSON.stringify({ ok: true, action: "pr_create", number: 7, url: "https://github.com/acme/app/pull/7" }) + "\n", stderr: "", timedOut: false };
   };
   const c = await r11Rig(t, { reviewBeforePr: false }, {
+    git: "real",
     config: { tools: { pr: true }, safety: { git: { protectedBranches } } },
     piExtra: { registerTool: (def: unknown) => void tools.set((def as Tool).name, def as Tool) },
     deps: { spawner },

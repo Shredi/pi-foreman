@@ -13,7 +13,7 @@ type Rig = Awaited<ReturnType<typeof r11Rig>>;
 
 /** A rig whose project is a git repository with the session's baseline snapshot taken (the session start the rig runs again once the repository exists). */
 async function repoRig(t: T, opts: Parameters<typeof r11Rig>[2] = {}): Promise<Rig> {
-  const c = await r11Rig(t, {}, opts);
+  const c = await r11Rig(t, {}, { ...opts, git: "real" });
   execFileSync("git", ["init", "-q"], { cwd: c.project });
   await c.restart();
   return c;

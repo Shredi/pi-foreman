@@ -255,6 +255,23 @@ test("a normal setup without a terminal only reports the differing mod, never as
   assert.deepEqual(snapshot(env.home), before);
 });
 
+test("with stdin closed setup asks about the mods only under PI_FOREMAN_PICKER=force; unset and off never ask", () => {
+  for (const [picker, asks] of [[undefined, false], ["force", true], ["off", false]]) {
+    const env = fresh();
+    installMod(env.home, "pi-foreman");
+    fs.appendFileSync(path.join(modDir(env, "pi-foreman"), "model.js"), "// local edit\n");
+    const before = snapshot(env.home);
+    const r = spawnSync(process.execPath, [SETUP, ...OFFER_ARGS, "--agent-dir", env.agentDir], {
+      cwd: env.cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: envFor(env, { PI_FOREMAN_PICKER: picker }),
+    });
+    const out = `${r.stdout}${r.stderr}`;
+    assert.equal(r.status, 0, out);
+    assert.match(out, /herdr-app mod pi-foreman differs from the package: model\.js/);
+    assert.equal(out.includes("Refresh the installed herdr-app mods from this package?"), asks, `PI_FOREMAN_PICKER ${picker}: ${out}`);
+    assert.deepEqual(snapshot(env.home), before, "nothing is refreshed");
+  }
+});
+
 test("a normal --dry-run setup reports the differing mod and writes nothing to it", () => {
   const env = fresh();
   installMod(env.home, "pi-foreman");

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { PermStore, userFilePath } from "../permconfig.ts";
-import type { GitRun } from "../permconfig.ts";
+import type { PermEnv } from "../permconfig.ts";
 import { mkTestTmp } from "./_tmpbase.ts";
 
 const root = fs.realpathSync(mkTestTmp("pf-wf-perm-"));
@@ -18,10 +18,10 @@ function world() {
   const wt = path.join(base, "wt");
   const home = path.join(base, "home");
   for (const d of [path.join(agentDir, "pi-foreman"), path.join(main, ".workflow"), path.join(wt, ".pi"), home]) fs.mkdirSync(d, { recursive: true });
-  const git: GitRun = (args) => {
-    if (args[0] === "worktree") return { status: 0, stdout: `worktree ${main}\nHEAD abc\n\nworktree ${wt}\nHEAD abc\n` };
-    if (args[0] === "check-ignore") return { status: 0, stdout: "" };
-    return { status: 1, stdout: "" };
+  const git: NonNullable<PermEnv["git"]> = {
+    worktrees: () => ({ ok: true, out: `worktree ${main}\nHEAD abc\n\nworktree ${wt}\nHEAD abc\n` }),
+    tracked: () => ({ ok: false, status: 1 }),
+    ignored: () => ({ ok: true, out: "" }),
   };
   const put = (file: string) => (v: unknown) => fs.writeFileSync(file, JSON.stringify(v));
   return {

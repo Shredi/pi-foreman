@@ -4,6 +4,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { execFile } from "node:child_process";
+import { gitDirs, topLevel } from "./gitask.ts";
 import { mainCheckoutOf, resolveWorktreeRoot, rootCollision } from "./worktreeroot.ts";
 
 const LABEL_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
@@ -47,14 +48,20 @@ function git(cwd: string, args: string[], timeout: number = GIT_TIMEOUT_MS): Pro
 
 /** The top of the git checkout holding `cwd` when it is a primary checkout (not a linked worktree); null otherwise, or when git does not answer. */
 export async function primaryCheckout(cwd: string): Promise<string | null> {
-  const top = await git(cwd, ["rev-parse", "--show-toplevel"]);
-  if (top.code !== 0 || !top.out) return null;
-  const dirs = await git(cwd, ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"]);
-  const [gitDir, common] = dirs.out.split("\n");
-  if (dirs.code !== 0 || !gitDir || !common) return null;
-  const real = (p: string): string => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
-  // git prints the top with forward slashes (and the long name on Windows); the native real path is what the other adapter path compares use
-  return real(gitDir) === real(common) ? real(top.out) : null;
+  try {
+    const answer = await topLevel(cwd, GIT_TIMEOUT_MS);
+    const top = answer.ok ? answer.out.trim() : "";
+    if (!top) return null;
+    const dirs = await gitDirs(cwd, GIT_TIMEOUT_MS);
+    if (!dirs.ok) return null;
+    const [gitDir, common] = dirs.out.trim().split("\n");
+    if (!gitDir || !common) return null;
+    const real = (p: string): string => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
+    // git prints the top with forward slashes (and the long name on Windows); the native real path is what the other adapter path compares use
+    return real(gitDir) === real(common) ? real(top) : null;
+  } catch {
+    return null;
+  }
 }
 
 /** The slug of the session folder: the session name lowercased, runs outside `[a-z0-9-]` as `-`, at most 40 characters; `s-<first 8 of the id>` when empty or reserved. */

@@ -8,16 +8,10 @@ import * as os from "node:os";
 import * as path from "node:path";
 import coreAdapter from "../index.ts";
 import { probeSpawner } from "./_probe-memo.ts";
-import { allowSpawnRepeats } from "./_spawn-count.mjs";
+import { useGit } from "./_gitask.ts";
 import { dialogsJson } from "../dialogs.ts";
 import { overrideHint, pressurePath, takePressureOverride } from "../pressure.ts";
 import { strRaw } from "../strof.ts";
-
-allowSpawnRepeats(
-  "The product hooks ask git rev-parse --show-toplevel again on every run: primaryCheckout in sessionfolder.ts and toplevelOf in reviews.ts each use their own execFile. " +
-  "Each case using the shared rig runs those hooks in one shared project (208 starts measured on 2026-12-23). " +
-  "The planned follow-up 'fixed git answers for tests that do not test git' removes this allowance.",
-);
 
 type Handler = (event: unknown, ctx: unknown) => Promise<unknown>;
 type Answer = string | undefined;
@@ -29,7 +23,7 @@ const ROLES = ["explorer", "builder", "reviewer"];
 const HOST = { loadPerCore: 4, load1PerCore: 3.5, freeMemMB: 3000, freeDiskGB: 500, swapUsedMB: 16384, totalMemMB: 32768 };
 const BASE = "pressure critical (load): launch deferred; you will be woken when it drops";
 const FIELD = "pressureOverride";
-// One session serves the tests of this file (each rig costs about seven child processes): a test starts with reset(), which gives it a new
+// One session serves the tests of this file: a test starts with reset(), which gives it a new
 // id and task salt, an empty trace view, no dialogs or wakes and the owner prompt that clears a recent decline.
 let salt = 0;
 
@@ -58,13 +52,18 @@ async function makeRig(t: { after(fn: () => unknown): void }, o: { mode?: string
   const keys = ["PI_FOREMAN_PYTHON", "PI_FOREMAN_STATE_DIR", "PI_CODING_AGENT_DIR", "PI_SUBAGENT_CHILD", "PI_FOREMAN_PRESSURE_FIXTURE"];
   const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pf-press-ovr-")));
+  const endGit = useGit(t, root, "none");
   let shutdown: (() => Promise<unknown>) | undefined;
   t.after(async () => {
-    try { await shutdown?.(); } catch { /* best effort */ }
-    await waitQuiet(path.join(root, "agent", "pi-foreman", "state"));
-    rmTestTmp(root);
-    for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k];
-    else process.env[k] = v;
+    try {
+      try { await shutdown?.(); } catch { /* best effort */ }
+      await waitQuiet(path.join(root, "agent", "pi-foreman", "state"));
+      rmTestTmp(root);
+    } finally {
+      for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+      endGit();
+    }
   });
   const project = path.join(root, "project");
   const agentDir = path.join(root, "agent");

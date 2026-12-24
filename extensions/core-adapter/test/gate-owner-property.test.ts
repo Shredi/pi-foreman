@@ -9,7 +9,6 @@ import * as path from "node:path";
 import { mkTestTmp } from "./_tmpbase.ts";
 import { r11Rig } from "./_r11rig.ts";
 import { ChildAskWatch } from "../childask.ts";
-import { posixOnly } from "./_platform.ts";
 import { REPEAT_REFUSAL_ERROR } from "../launchwait.ts";
 import { BINDINGS_ENV, BINDING_NS } from "../usage.ts";
 import { DANGEROUS, WRAPS, CONSTRUCTS, buildCommand, gateOracle, mainOracle, sampleChains, type Cls, type Layout } from "./_gate-gen.ts";
@@ -80,7 +79,7 @@ function sample(classOf: (c: string) => Cls): { judge: string[]; ask: string[] }
 const REFUSED = /^pi-foreman: (refused: |denied \(danger-write-outside\))/;
 
 for (const kind of ["main", "child", "headless"] as const) {
-  test(`property O (${kind}): only owner+class or an eligible refusal at the limit goes to the dialog; other refusals carry their reason; clear runs`, { skip: posixOnly }, async (t) => {
+  test(`property O (${kind}): only owner+class or an eligible refusal at the limit goes to the dialog; other refusals carry their reason; clear runs`, async (t) => {
     const { rig, state, classOf, dialogs } = await setup(t, kind, true);
     const all = sample(classOf);
     // a cleared line is remembered by the judge, so the owner phase gets lines of its own
@@ -173,9 +172,9 @@ for (const kind of ["main", "child", "headless"] as const) {
 
 // repeatedDeny is keyed on the refusal kind and the input hash: the same judge refusal of the same call twice stops a child run; a refusal of another call, or a failure of the
 // judge (timeout, unreadable verdict, no model, provider error), never counts
-test("child: the same judge refusal of the same call twice stops the run; other calls and judge failures never count", { skip: posixOnly }, async (t) => {
+test("child: the same judge refusal of the same call twice stops the run; other calls and judge failures never count", async (t) => {
   const savedExit = process.exitCode;
-  t.after(() => void (process.exitCode = savedExit)); // the child's stop marks its process failed
+  t.after(() => void (process.exitCode = savedExit ?? 0)); // the child's stop marks its process failed
   const { rig, state, classOf } = await setup(t, "child");
   const lines = sample(classOf).judge;
   assert.ok(lines.length >= 4);

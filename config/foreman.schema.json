@@ -398,6 +398,13 @@
         }
       }
     },
+    "updates": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "packages": { "type": "array", "maxItems": 50, "items": { "type": "string", "maxLength": 214, "pattern": "^(?:@[A-Za-z0-9~][A-Za-z0-9._~-]*/)?[A-Za-z0-9~][A-Za-z0-9._~-]*$" }, "description": "Names of your own Pi packages (as in their package.json) that are checked for a newer version at most once a day, each at the npm registry or git repository it was installed from, in a background process with your own npm and git (docs/install.md#update-notice). Default [\"pi-foreman\"]; [] turns the check off. User or overlay config only: a project or session value is ignored." }
+      }
+    },
     "retro": {
       "type": "object",
       "additionalProperties": false,

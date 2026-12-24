@@ -131,7 +131,7 @@ test("preBash: a hook sees the test_run command as the bash command and blocks i
 
 /** A rig whose project is a git repository with the session's baseline snapshot taken. */
 async function repoRig(t: T, opts: Parameters<typeof r11Rig>[2] = {}): Promise<Rig> {
-  const c = await r11Rig(t, {}, opts);
+  const c = await r11Rig(t, {}, { ...opts, git: "real" });
   execFileSync("git", ["init", "-q"], { cwd: c.project });
   await c.restart();
   return c;

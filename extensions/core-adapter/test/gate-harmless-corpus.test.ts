@@ -9,14 +9,13 @@ import { mkTestTmp } from "./_tmpbase.ts";
 import { r11Rig } from "./_r11rig.ts";
 import { probeSpawner } from "./_probe-memo.ts";
 import { allowSpawnRepeats } from "./_spawn-count.mjs";
-import { posixOnly } from "./_platform.ts";
 import { gateLogFile } from "../gatelog.ts";
 import { traceFile } from "../trace.ts";
 import { BINDINGS_ENV, BINDING_NS } from "../usage.ts";
 import type { Spawner, SpawnResult } from "../spawn.ts";
 
 process.env.PI_OFFLINE = "1";
-allowSpawnRepeats("each of about 300 corpus lines needs its own start of the Python write guard, which reads the line from stdin; the code under test also repeats Git queries that the planned follow-up 'fixed git answers for tests that do not test git' removes");
+allowSpawnRepeats("each of about 300 corpus lines needs its own start of the Python write guard, which reads the line from stdin");
 const base = fs.realpathSync(mkTestTmp("pf-harmless-corpus-"));
 after(() => fs.rmSync(base, { recursive: true, force: true }));
 
@@ -50,12 +49,12 @@ function corpusSpawner(): Spawner {
 
 for (const role of ROLES) {
   for (const mode of ["allow", "judge"] as const) {
-    test(`harmless corpus (${role}, gate.unclassified ${mode}): no row reaches the owner; unsure refuses, clear runs`, { skip: posixOnly }, async (t) => {
+    test(`harmless corpus (${role}, gate.unclassified ${mode}): no row reaches the owner; unsure refuses, clear runs`, async (t) => {
       const savedEnv = { b: process.env[BINDINGS_ENV], x: process.exitCode };
       t.after(() => {
         if (savedEnv.b === undefined) delete process.env[BINDINGS_ENV];
         else process.env[BINDINGS_ENV] = savedEnv.b;
-        process.exitCode = savedEnv.x;
+        process.exitCode = savedEnv.x ?? 0;
       });
       const child = role === "builder" || role === "explorer" || role === "reviewer";
       if (child) process.env[BINDINGS_ENV] = JSON.stringify({ [BINDING_NS]: { foremanSession: "parent-session", role, launchId: "l1", kind: "first", workspace: "", perms: { mode: "auto", childDeny: true } } });

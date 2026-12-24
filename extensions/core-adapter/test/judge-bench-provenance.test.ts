@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { Classifier, JUDGE_ANSWERS_LINE, JUDGE_OWNS_LINE, JUDGE_PLAN_LINE, JUDGE_READONLY_LINE, judgeSystemPrompt } from "../classifier.ts";
 import type { JudgeCall } from "../classifier.ts";
@@ -64,25 +65,9 @@ const reportUrl = new URL("../judgebenchreport.ts", import.meta.url).href;
 const classifierUrl = new URL("../classifier.ts", import.meta.url).href;
 const ownsUrl = new URL("../judgeowns.ts", import.meta.url).href;
 
-function childHash(sourceUrl = classifierUrl, anchor = "", replacement = "", cwd = root): string {
-  const script = `
-import assert from "node:assert/strict";
-import { registerHooks } from "node:module";
-const [reportUrl, sourceUrl, anchor, replacement] = process.argv.slice(1);
-let changed = false;
-if (anchor) registerHooks({ load(url, ctx, next) {
-  const result = next(url, ctx);
-  if (url !== sourceUrl) return result;
-  const source = Buffer.from(result.source).toString("utf8").replaceAll("\\r\\n", "\\n");
-  if (anchor !== "CRLF") assert.equal(source.split(anchor).length, 2, anchor);
-  changed = true;
-  return { ...result, source: anchor === "CRLF" ? source.replaceAll("\\n", "\\r\\n") : source.replace(anchor, () => replacement) };
-} });
-const { benchIdentity } = await import(reportUrl);
-console.log((await benchIdentity()).judgePromptSha256);
-if (anchor) assert.ok(changed, sourceUrl);
-`;
-  const r = spawnSync(process.execPath, ["--input-type=module", "--eval", script, reportUrl, sourceUrl, anchor, replacement], { cwd, encoding: "utf8" });
+function childHash(url = reportUrl, cwd = root): string {
+  const script = `const { benchIdentity } = await import(${JSON.stringify(url)}); console.log((await benchIdentity()).judgePromptSha256);`;
+  const r = spawnSync(process.execPath, ["--input-type=module", "--eval", script], { cwd, encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
   return r.stdout.trim();
 }
@@ -93,11 +78,26 @@ function temp(t: { after(f: () => void): void }): string {
   return dir;
 }
 
+// Use a disposable source tree so both runtimes load the mutation through ordinary imports.
+function mutatedReport(t: Parameters<typeof temp>[0], sourceUrl: string, mutate: (source: string) => string): string {
+  const dir = temp(t);
+  const adapter = path.join("extensions", "core-adapter");
+  fs.cpSync(path.join(root, adapter), path.join(dir, adapter), { recursive: true, filter: (p) => p !== path.join(root, adapter, "test") });
+  const bench = path.join("bench", "judge-corpus");
+  fs.cpSync(path.join(root, bench), path.join(dir, bench), { recursive: true });
+  fs.copyFileSync(path.join(root, "package.json"), path.join(dir, "package.json"));
+  fs.symlinkSync(path.join(root, "node_modules"), path.join(dir, "node_modules"), "junction");
+  const copy = (url: string): string => path.join(dir, adapter, path.basename(fileURLToPath(url)));
+  const source = copy(sourceUrl);
+  fs.writeFileSync(source, mutate(fs.readFileSync(source, "utf8").replaceAll("\r\n", "\n")));
+  return pathToFileURL(copy(reportUrl)).href;
+}
+
 test("independent processes agree with different cwd and CRLF prompt source", async (t) => {
   const expected = (await benchIdentity()).judgePromptSha256;
   assert.match(expected, /^[a-f0-9]{64}$/);
   assert.equal(childHash(), expected);
-  assert.equal(childHash(classifierUrl, "CRLF", "", temp(t)), expected);
+  assert.equal(childHash(mutatedReport(t, classifierUrl, (source) => source.replaceAll("\n", "\r\n")), temp(t)), expected);
 });
 
 for (const [name, source, anchor, replacement] of [
@@ -113,9 +113,12 @@ for (const [name, source, anchor, replacement] of [
     ["approved plan", classifierUrl, 'const JUDGE_PLAN_LINE = "'],
   ].map(([label, url, start]) => [label, url, start, `${start}Fingerprint test. `]),
   ["new system line reached through a tracked fixture", classifierUrl, ' + (approvedPlanText(call) ? `\\n${JUDGE_PLAN_LINE}` : ""), sent,', ' + (approvedPlanText(call) ? `\\n${JUDGE_PLAN_LINE}` : "") + (call.harnessCli ? "\\nNew fixture-only line." : ""), sent,'],
-]) test(`changing ${name} changes the fingerprint`, async () => {
+]) test(`changing ${name} changes the fingerprint`, async (t) => {
   const previous = (await benchIdentity()).judgePromptSha256;
-  const changed = childHash(source, anchor, replacement);
+  const changed = childHash(mutatedReport(t, source, (text) => {
+    assert.equal(text.split(anchor).length, 2, anchor);
+    return text.replace(anchor, () => replacement);
+  }));
   assert.match(changed, /^[a-f0-9]{64}$/);
   assert.notEqual(changed, previous);
 });

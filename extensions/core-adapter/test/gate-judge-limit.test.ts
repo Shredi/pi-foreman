@@ -32,7 +32,7 @@ async function setup(t: TestContext, o: { child?: boolean; route?: Route; asksOf
   t.after(() => {
     if (saved.binding === undefined) delete process.env[BINDINGS_ENV];
     else process.env[BINDINGS_ENV] = saved.binding;
-    process.exitCode = saved.exitCode;
+    process.exitCode = saved.exitCode ?? 0;
   });
   const state = { reply: "refuse" as Reply, judged: 0, titles: [] as string[] };
   const modelRegistry = {

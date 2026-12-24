@@ -65,7 +65,7 @@ const verdictText = (verdict: string, cls?: string): string => JSON.stringify({ 
 
 for (const kind of ["main", "child"] as const) {
   for (const mode of ["owner", "unsure", "clear", "no-model", "error", "timeout"] as const) {
-    test(`end to end: ${kind}, judge ${mode}`, { skip: posixOnly }, async (t: T) => {
+    test(`end to end: ${kind}, judge ${mode}`, async (t: T) => {
       const saved = { b: process.env[BINDINGS_ENV] };
       t.after(() => {
         if (saved.b === undefined) delete process.env[BINDINGS_ENV]; else process.env[BINDINGS_ENV] = saved.b;

@@ -20,6 +20,35 @@ Python rule: a new `.py` file is allowed only as a test (`tests/**/test_*.py`), 
 
 Running from a checkout instead of the installed package: [install](install.md#developing).
 
+## Bun
+
+Target: pi-foreman runs on Bun only, inside the official standalone Pi program. Keep the program and its files together in their folder; pi-foreman will need no second runtime. Today pi-foreman still runs on Node, and users change nothing yet.
+
+Steps 2–6 are targets, not done. Each is a separate round with its own plan:
+
+2. Make pi-foreman run inside the official Pi program.
+3. Make installation, setup and commands work without Node or npm.
+4. Add an end-to-end test of a fresh install and session on Linux, Windows and macOS without Node or npm.
+5. Move the remaining tests to Bun.
+6. Remove Node only after the end-to-end test passes again on all three systems with that change.
+
+For the planned Pi-program path, set `BUN_BE_BUN=1` only for the call that starts a helper through Pi. The helper deletes it first: if inherited, it turns `pi` into plain Bun. A call that starts Pi itself never carries it. If code cannot find a runtime, report the failure instead of silently carrying on with less.
+
+Bun gaps against Node, measured on macOS, Linux and Windows with Bun 1.5.0 and Pi 1.11.0 with Bun 1.4.4 inside:
+
+- In standalone Pi, `process.argv[1]` is a virtual path that `realpath` cannot resolve. `process.execPath` is Pi, not a script runner; use the helper rule above.
+- Pi's npm package files are not on disk. Use Pi's public API rather than reading package internals.
+- `module.registerHooks` and `stripTypeScriptTypes` are missing; `module.register` is ignored. Don't rely on these APIs; use a Bun test preload for test setup.
+- `readdirSync` with `withFileTypes` and `opendirSync` give entries without names with buffer encoding. Use string encoding for names known to be text; test raw-byte paths separately.
+- On macOS, `fs.realpathSync` returns the case on disk; Node keeps the given case. Don't assume the result preserves the input case.
+- On macOS and Linux, `os.homedir()` does not follow a changed `HOME`. Pass the home path explicitly or start a fresh test process with that `HOME`.
+- `process.exitCode = undefined` does not reset the code. Set `0` explicitly if you mean success.
+- On macOS and Linux, recursive `mkdirSync` through `missing/..` onto a file does not throw. Test that case directly; don't rely on the throw.
+- `bun test` does not set `NODE_TEST_CONTEXT`. Set it in the test preload so setup's guard for the real home folder stays on.
+- On Windows, pass a path, not a file URL, to `--import`.
+
+No compiled helpers (`bun build --compile`): about 5 ms saved per start does not justify distributing 140–163 MB per helper binary.
+
 ## Tests
 
 ```sh
@@ -89,6 +118,8 @@ To look at the sample view without touching your own app window (macOS, see [Her
 
 The shims are Node scripts in `tests/installer/rig/shims/` (`pi` is `fixtures/fake-pi.mjs`), started through `process.execPath` by a `#!/bin/sh` wrapper, or a `.cmd` wrapper on Windows. The shims other than `pi` write only to the log; the `pi` shim (`fixtures/fake-pi.mjs`) also writes `settings.json` in the sandbox agent dir. `SHIM_VERSIONS` is a JSON map the shims answer from: `npm view <pkg> version` returns `map[pkg]`, `herdr --version` returns `map.herdr`, `herdr-app --version` returns `map["herdr-app"]`, `hc --version` returns `map.hc`, `python --version` returns `map.python`; a missing key exits 1. `npm install` and `npm ci` exit 0. No test touches the network or the real agent dir.
 
+Real package installs: `tests/installer/fixtures/pkg-feed.mjs` is for a test that runs the real `pi` and npm. `startRegistry()` is an npm registry on 127.0.0.1, `createPkgSandbox({ registry })` a temp agent dir with its own `HOME`, npm and git config, and `createGitFeed(sandbox, repo)` a local git repository behind an `https://git.example.invalid/` address. The sandbox passes only a few variables of the test's environment on, so the spawn guard does not see its npm processes; use it in `tests/installer` only. `pi-install-behaviour.test.mjs` pins the install and update behaviour of Pi that pi-foreman builds on.
+
 Screen snapshots: `tests/installer/screens.test.mjs` draws each setup screen from `setup/fixtures/preview.json` through the frame-capture terminal at 100x30 and 80x24 (key scripts drive navigation) and compares to `tests/installer/screens/*.snap.txt`. After an intended change, rewrite them with `UPDATE_SNAPSHOTS=1 node --test tests/installer/screens.test.mjs` and review the diff. To see a screen yourself, run `node setup.mjs --preview <screen>` (same sample data, so you see the snapshot bytes live). Rig tests: `tests/installer/rig.test.mjs`.
 
 ## Replay rig
@@ -96,7 +127,7 @@ Screen snapshots: `tests/installer/screens.test.mjs` draws each setup screen fro
 `node scripts/replay_run.mjs` runs each scenario as its own process, in parallel: `tests/replay/test_<name>.py` with `unittest`, `tests/replay/test_<name>.test.ts` with `node --test` (a TypeScript scenario takes the stem of the Python file it replaces, so the `SERIAL` list and the shard order keep working; a stem present as both kinds is refused with exit 2, so a conversion deletes the Python file in the same change). It prints `replay scenarios: <P> python, <T> typescript (<N> total)` first, before the shard is chosen (stdout; stderr with `--list`, so the stems stay clean). TypeScript scenarios use `tests/replay/driver.ts`, the camelCase twin of `driver.py` (name map in its header; process-facing methods are async). Workers: `FOREMAN_REPLAY_JOBS` (default `min(4, availableParallelism)`), then the modules in its `SERIAL` list one by one. It prints a PASS or FAIL line per module, the 15 slowest, the wall time, and the last 80 lines of each failing module; exit 1 on a failure, 2 when no module is found or the arguments are bad. `--shard i/n` (or `FOREMAN_REPLAY_SHARD=i/n`; the flag wins) runs only shard i of n: the sorted modules are dealt round-robin, pool first, then the serial ones continue the count, so the n shards are disjoint and cover every module. `--list` prints the stems a selection runs and exits without running any scenario. One shard locally: `node scripts/replay_run.mjs --shard 2/4` (preview with `--list --shard 2/4`). Each module starts `pi --mode rpc` with
 a temp `PI_CODING_AGENT_DIR` and temp project against a scripted fake provider and compares the trace to golden
 sequences. No real model calls. The Pi CLI comes from `FOREMAN_PI_CLI` when set. Otherwise the TypeScript driver tries Node's global `node_modules` (`<prefix>/lib/node_modules` on POSIX; `%APPDATA%\npm\node_modules` then `node_modules` beside Node on Windows), then Pi's managed install (`~/.pi/agent/install/current-version`), and only then `npm root -g`. The Python driver still tries `npm root -g` before the managed install. A missing CLI is an error naming the paths tried, not a skip. pi-subagents, the permission system and pi-intercom come from the repo's `node_modules` (run `npm install` first); the rig
-adds only this repo as a package and filters intercom out for non-intercom rigs. Rigs wait with `driver.wait_until(pred)`: it polls the asserted condition and raises with the last state seen on timeout; do not add fixed sleeps before assertions. `FOREMAN_FAKE_DELAY=<tag>:<step>:<ms>` (`fake_provider.ts`) delays the fake model's answer to that script step (the step `locate()` computes), so a test can force a timer to fire inside a run (`test_replay_wait_race.py`). When `driver.py` times out waiting for an RPC record, the `TimeoutError` message (prefix `no RPC record in time`) carries the stderr tail, the last 25 records seen as (type, customType, role) and the count and last 5 unparseable stdout lines (each cut to 300 characters). `FOREMAN_REPLAY_UPDATE_GOLDEN=1` regenerates the replay goldens; run it only for the rigs you intend to change and review the diff. Design: `design/architecture.md`
+adds only this repo as a package and filters intercom out for non-intercom rigs. The rig env sets `PI_OFFLINE=1`: Pi downloads nothing, pi-subagents does not run `npm root -g`, and no session starts the detached package check, which would outlive the rig (a scenario that wants the check passes `PI_OFFLINE: "0"` to `start`). Rigs wait with `driver.wait_until(pred)`: it polls the asserted condition and raises with the last state seen on timeout; do not add fixed sleeps before assertions. `FOREMAN_FAKE_DELAY=<tag>:<step>:<ms>` (`fake_provider.ts`) delays the fake model's answer to that script step (the step `locate()` computes), so a test can force a timer to fire inside a run (`test_replay_wait_race.py`). When `driver.py` times out waiting for an RPC record, the `TimeoutError` message (prefix `no RPC record in time`) carries the stderr tail, the last 25 records seen as (type, customType, role) and the count and last 5 unparseable stdout lines (each cut to 300 characters). `FOREMAN_REPLAY_UPDATE_GOLDEN=1` regenerates the replay goldens; run it only for the rigs you intend to change and review the diff. Design: `design/architecture.md`
 [section 10](../design/architecture.md#10-replay-rig-and-tests), installer: [section 11](../design/architecture.md#11-installer).
 
 Each replay run shares temporary Node and jiti caches and removes them on exit. The default run warms them with one Pi start before the pool (`--dir` and `--list` skip warm-up); one scenario still checks the 60 s cold-start deadline. Record timeouts in both drivers also report Pi's process age and whether it is still running.
@@ -140,7 +171,7 @@ Order of a release: (1) a small release PR that stamps the after-update steps (`
 
 **Guarding the tags.** A tag ruleset on the repository protects `refs/tags/v*`: tags cannot be deleted, moved or force-updated, and the ruleset has no bypass. Creating a tag stays allowed. So a wrong tag is never moved: cut the next version instead, or the owner switches the ruleset off first.
 
-**Adding an after-update step.** A PR that needs the user to do something after an update adds one file `config/after-update/<id>.json` (no shared list, so parallel PRs do not conflict): `{"id": "<id>", "kind": "setup|config|restart|reload|manual", "text": "...", "settings": [{"key": "a.b", "default": 1}]}`. `id` equals the file name without `.json`; `settings` is optional; leave `release` out (the release PR fills it). `foreman setup` prints the steps an install has not seen yet and records them in `<agentDir>/pi-foreman/state/after-update.json`; `foreman doctor` prints them and records nothing. `node scripts/foreman_release_steps.mjs check` validates the files and runs in CI (`tests/installer/after-update-steps.test.mjs`).
+**Adding an after-update step.** A PR that needs the user to do something after an update adds one file `config/after-update/<id>.json` (no shared list, so parallel PRs do not conflict): `{"id": "<id>", "kind": "setup|config|restart|reload|manual", "text": "...", "settings": [{"key": "a.b", "default": 1}]}`. `id` equals the file name without `.json`; `settings` is optional, and so is `removed`, a list of setting keys the release no longer reads (`["a.b"]`); leave `release` out (the release PR fills it). `foreman setup` prints the steps an install has not seen yet and records them in `<agentDir>/pi-foreman/state/after-update.json`; `foreman doctor` prints them and records nothing. `node scripts/foreman_release_steps.mjs check` validates the files and runs in CI (`tests/installer/after-update-steps.test.mjs`).
 
 Stable install directions use the release GitHub marks [Latest](https://github.com/Shredi/pi-foreman/releases/latest), not the most recently published release by date; drafts and prereleases do not count. At 0.2.0 publication, explicitly mark that final release Latest; never mark an rc or later 0.1.x security release Latest. Check the selected tag's Pi requirements (which can differ from main) before telling users to install or switch. Unpinned install instructions explicitly mean main and may include unreleased changes. The 0.1.x line receives security fixes for one month after 0.2.0 ships, per existing support policy.
 
@@ -180,6 +211,10 @@ Use `path.resolve` on drive-letter paths before comparing, `realpathSync.native`
 forward-slash paths interpolated into shell strings, simulate win32 in unit tests by injecting platform and
 separator, never `shutil.rmtree` a `.git` dir (rename it), and keep POSIX-only mechanics in skip-marked tests.
 Every child process the shipped code starts (`extensions/`, `bin/`, `scripts/`, `setup.mjs`, `setup/`) passes `windowsHide: true` in its options, so no console window pops up in the foreground; `extensions/core-adapter/test/windowshide-scan.test.ts` parses those sources and fails on a call without it (its `ALLOW` list names the exceptions, none today).
+
+**Git questions.** Use `extensions/core-adapter/gitask.ts` for adapter lookups: named questions, with a timeout supplied by the caller and untrimmed stdout on success. A synchronous question exists only for a synchronous caller. A start error is a failure even if Git reports an exit code; a timeout reports no exit status. Parse the answer at the call site. Tests can install an answer function with `setGitAnswerForTest`; a `null` answer asks real Git, and `setGitAnswerForTest(null)` restores all real answers. The contract test uses real Git. If a call must stay direct (for example, dependent writes or a standalone script), list its file, function, count and reason in `extensions/core-adapter/test/gitask-scan.test.ts`. The source check fails on new literal Git starts or stale exceptions and keeps the test setter out of product callers.
+
+`test/_r11rig.ts` defaults to fixed no-repository answers for named Git questions inside its temp root. Pass `git: "real"` in the rig options when using a repository there. Questions outside registered roots and direct Git calls still use real Git. An unexpected repository marker (`.git` file or `.git/HEAD`) or an unknown question throws with the question, folder and fix. Teardown reports every violation after cleanup, even if adapter code caught the original error.
 
 ## Public-repo rule
 

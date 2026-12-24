@@ -161,7 +161,7 @@ test("a protected allow goes on to the main judge: an owner answer asks the owne
   assert.equal(res?.block, true);
 });
 
-test("a protected allow and a main judge that clears runs the call; the main judge may read files", { skip: posixOnly }, async (t) => {
+test("a protected allow and a main judge that clears runs the call; the main judge may read files", async (t) => {
   const r = await rig(t, { mode: "model", main: CLEAR });
   assert.equal((await r.run(`rt exec --on ${HOST} -- rm -rf /srv/app`)).res, undefined);
   assert.equal(r.main.length, 1);
