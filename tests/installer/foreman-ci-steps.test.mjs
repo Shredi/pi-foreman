@@ -161,9 +161,10 @@ function removeCheckout(cwd) {
 
 // Run the actual CLI and wrapper from a tiny checkout so --only installer has just one test.
 function fixture(t) {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pf-ci-steps-"));
+  const cwd = fs.mkdtempSync(path.resolve(os.tmpdir(), "pf-ci-steps-"));
   const checkout = { cwd };
   t.after(async () => {
+    await checkout.waitUntilSafeToRemove?.();
     try {
       await checkout.beforeRemove?.();
     } finally {
@@ -384,32 +385,52 @@ test("CI in a delayed child takes a new lock after its real outer holder exits",
   const f = fixture(t);
   const lock = path.join(f.env.FOREMAN_TEST_LOCK_DIR, "test-lock");
   const result = path.join(f.cwd, "result.json");
-  fs.writeFileSync(path.join(f.cwd, "late.mjs"), `
+  const late = path.join(f.cwd, "late.mjs");
+  const outside = path.resolve(os.tmpdir());
+  fs.writeFileSync(late, `
     import { spawn, spawnSync } from "node:child_process";
     import * as fs from "node:fs";
     import { setTimeout as sleep } from "node:timers/promises";
+    const inherited = process.env.FOREMAN_TEST_OUTER_RUN;
+    const result = ${JSON.stringify(result)};
+    const tmp = ${JSON.stringify(path.join(f.cwd, "result.tmp"))};
+    const done = (outcome) => {
+      fs.writeFileSync(tmp, JSON.stringify({ ...outcome, inherited }));
+      fs.renameSync(tmp, result); // Last access to the fixture.
+    };
     if (process.argv[2] === "start") {
       // detached: on Windows a non-detached child sits in libuv's kill-on-close job object and dies with this launcher.
-      const child = spawn(process.execPath, ["late.mjs"], { detached: true, stdio: "ignore", windowsHide: true });
+      const child = spawn(process.execPath, [${JSON.stringify(late)}], { detached: true, stdio: "ignore", windowsHide: true });
+      child.once("error", (e) => {
+        console.error(e);
+        process.exitCode = 1;
+        done({ error: String(e) });
+      });
       child.unref();
     } else {
-      const inherited = process.env.FOREMAN_TEST_OUTER_RUN;
-      const done = (result) => {
-        fs.writeFileSync("result.tmp", JSON.stringify({ ...result, inherited }));
-        fs.renameSync("result.tmp", "result.json");
-      };
-      try {
-        for (let i = 0; i < 200 && fs.existsSync(${JSON.stringify(lock)}); i++) await sleep(25);
-        if (fs.existsSync(${JSON.stringify(lock)})) throw new Error("outer lock was not released");
-        const r = spawnSync(process.execPath, ${JSON.stringify(ciArgs)}, { encoding: "utf8", timeout: 10_000 });
-        if (r.error) throw r.error;
-        done({ status: r.status, out: r.stdout + r.stderr });
-      } catch (e) {
-        done({ error: String(e?.stack ?? e) });
+      for (let i = 0; i < 200 && fs.existsSync(${JSON.stringify(lock)}); i++) await sleep(25);
+      if (fs.existsSync(${JSON.stringify(lock)})) {
+        done({ error: "outer lock was not released" });
+      } else {
+        const r = spawnSync(process.execPath, ${JSON.stringify(ciArgs)}, { cwd: ${JSON.stringify(f.cwd)}, encoding: "utf8", timeout: 10_000 });
+        // A normal exit has joined the CI wrapper and installer. A timeout or signal can leave those descendants behind.
+        if (!r.error && !r.signal) done({ status: r.status, out: r.stdout + r.stderr });
       }
     }
   `);
-  const outer = runFixture(f, {}, wrap("late.mjs", "start"));
+  const [wrapper, ...args] = wrap(late, "start");
+  // Arm before invoking the launcher: even a failed outer run may have spawned the late child.
+  f.waitUntilSafeToRemove = async () => {
+    for (const end = Date.now() + 20_000; !fs.existsSync(result); await sleep(25)) {
+      if (Date.now() >= end) {
+        const message = `no result.json from the late CI after 20 seconds; leaving fixture at ${f.cwd}`;
+        t.diagnostic(message); // A body assertion can hide the hook error in the test report.
+        assert.fail(message);
+      }
+    }
+  };
+  // Neither the launcher nor the late child should hold the fixture as its cwd.
+  const outer = runFixture({ ...f, cwd: outside }, {}, [path.join(f.cwd, wrapper), ...args]);
   assert.equal(outer.status, 0, outer.out);
   const outerIds = queueIds(outer.out);
   assert.equal(outerIds.length, 1, outer.out);
