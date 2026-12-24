@@ -434,6 +434,25 @@ The Open PRs header shows an amber `stale` mark next to its age when tracked PRs
 legend card (`pr-legend`) ends with a line that explains the mark. A poll that exits non-zero raises one error notice ("Foreman PR poll failed"
 with the first stderr line); the next run that exits 0 clears it.
 
+### Package updates
+
+Under the Agents title the sidebar has one quiet line per Pi package with a waiting update (see [Update notice](install.md#update-notice)):
+`Update: pi-foreman 0.3.0 (installed 0.2.0)`, or `new commits on <branch>` for a git package that follows a branch. When a remote
+machine reports some too, the lines are grouped under the machine names. The lines come from two fields of `foreman radar --json`,
+which reads the stored result and asks no network:
+
+- `updates`: a list of `{name, installed, latest, branch?}` for a waiting update and `{name, interrupted: true, undoLine}` for an update run that stopped halfway.
+- `updatesBlocked`: `true` while an update run is going on or one stopped halfway.
+
+**Hand to agent.** A line of this computer has this button. On macOS and Linux it runs `foreman update-check --packages --hand-over <name> --json`,
+which writes a brief into a new folder below `<agentDir>/pi-foreman/updates/`, and then starts Pi there in a kept terminal without a parent
+(`hc run --json --bg --no-notify --keep --no-parent --cwd <folder> --name update-<package>-<hash> -- env -u HERDR_ENV -u HERDR_PANE_ID PATH=… PI_CODING_AGENT_DIR=… <node> <pi> <prompt>`).
+On Windows a notice shows the command to run in a terminal. One start runs at a time; one that fails raises the notice
+"Could not start the update of <name>" with the reason. The button installs nothing itself: the session it starts asks you first, see [Update with an agent](install.md#update-with-an-agent).
+
+Remote lines have no button: update there on that machine. No line has a button while `updatesBlocked` is true. An update run that stopped
+halfway shows as `update of <name> stopped halfway` with the command that undoes it, to run with Pi closed. A machine with an older pi-foreman sends neither field and shows no line.
+
 ### Watch window
 
 A bell in the Agents title bar opens a floating window (a `window` overlay: no dimming, draggable, it stays where it was dropped and reopens at the next start until its × closes it). The window lists **CI failures** (the items of the watch sources, per source), **Issues** (the items of sources with `kind: "issues"`, one heading per source, between CI failures and Bot PRs), **Bot PRs** (open PRs whose author is on `radar.openPrs.authors`, `[bot]` ignored, case-insensitive; the PRs of a `hideRepos` repository are left out) and **Open PRs** (the former sidebar section with the same rows, folding, `+N more`, age and `stale` mark; it lists the non-bot PRs that no session row of the sidebar draws, headed "not tracked by a session": a PR on a drawn session row stays out of the window and the bell, the PRs of ended or undrawn sessions and untracked PRs stay). The sidebar no longer has an Open PRs section; session chips stay on the session lines.

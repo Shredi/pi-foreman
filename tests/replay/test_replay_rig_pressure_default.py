@@ -28,6 +28,11 @@ class TestRigPressureDefault(ReplayCase):
         self.assertLess(host["loadPerCore"], 1.0)
         self.assertEqual(rig.env({"PI_FOREMAN_PRESSURE_FIXTURE": "/x/own.json"})["PI_FOREMAN_PRESSURE_FIXTURE"], "/x/own.json")
 
+    def test_env_is_offline_and_a_case_can_override(self):
+        rig = self.rig("offline-default-env", {})
+        self.assertEqual(rig.env()["PI_OFFLINE"], "1")  # else each start leaves a detached package check behind (updatestart.ts)
+        self.assertEqual(rig.env({"PI_OFFLINE": "0"})["PI_OFFLINE"], "0")
+
     def test_a_rig_without_a_fixture_never_reports_a_non_ok_level(self):
         rig = self.rig("pressure-default-ok", load_fixture("pressure"), config=CONFIG)
         rig.start()

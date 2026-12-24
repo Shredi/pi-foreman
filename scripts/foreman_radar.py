@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -265,6 +266,173 @@ def read_watch(adir):
             ent["kind"] = "issues"
         out[name] = ent
     return out
+
+
+# --- package updates: the reader rule of extensions/core-adapter/pkgupdates.ts (`currentUpdates`, `interruptedRuns`), kept equal by pkgupdates.radar.test.ts.
+# Every field of the state file is checked again: it holds text from package servers.
+UPDATES_READ_CAP = 256 * 1024
+UPDATES_MAX_AGE_MS = 14 * 86400 * 1000
+PKG_NAME_RE = re.compile(r"(?:@[a-z0-9~][a-z0-9._~-]*/)?[a-z0-9~][a-z0-9._~-]*", re.I | re.A)
+REF_NAME_RE = re.compile(r"[\w.+@#=,][\w./+@#=,-]{0,199}", re.A)
+TAG_NAME_RE = re.compile(r"[\w.+-]{1,64}", re.A)
+COMMIT_RE = re.compile(r"[0-9a-f]{40}")
+FEED_HOST_RE = re.compile(r"(?:[A-Za-z0-9][A-Za-z0-9.-]*|\[[0-9A-Fa-f:.]+\])(?::[0-9]+)?")
+_NUM = r"(?:0|[1-9][0-9]*)"
+_PRE = r"(?:%s|[0-9]*[A-Za-z-][0-9A-Za-z-]*)" % _NUM
+SEMVER_RE = re.compile(r"(%s)\.(%s)\.(%s)(?:-(%s(?:\.%s)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?" % (_NUM, _NUM, _NUM, _PRE, _PRE))
+UPDATE_DIR_RE = re.compile(r"([a-z0-9-]+-[0-9a-f]{6})-[0-9TZ]+")
+UPDATE_PINS = ("none", "git-ref", "git-branch", "npm-exact", "npm-other")
+
+
+def full(rx, value, cap=2048):
+    return isinstance(value, str) and len(value) <= cap and rx.fullmatch(value) is not None
+
+
+def semver_key(text):
+    """A sort key by semver 2.0 precedence, or None for anything but a semver string of at most 64 characters."""
+    m = SEMVER_RE.fullmatch(text) if isinstance(text, str) and len(text) <= 64 else None
+    if not m:
+        return None
+    pre = tuple((0, int(i), "") if i.isdigit() else (1, 0, i) for i in m.group(4).split(".")) if m.group(4) else ()
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)), not pre, pre)
+
+
+def is_feed_url(url):
+    if not (isinstance(url, str) and re.fullmatch(r"[\x21-\x7e]{1,2048}", url)):
+        return False
+    if re.match(r"git@[A-Za-z0-9][A-Za-z0-9.-]*:[^:]", url):
+        return "::" not in url
+    m = re.match(r"(https|ssh)://([^/?#\\]+)[/?#]", url)
+    if not m:
+        return False
+    user, at, host = m.group(2).rpartition("@")
+    if at and (m.group(1) == "https" or not re.fullmatch(r"[A-Za-z0-9._][A-Za-z0-9._-]*", user)):
+        return False
+    return FEED_HOST_RE.fullmatch(host) is not None
+
+
+def is_plain_source(source):
+    if not (isinstance(source, str) and re.fullmatch(r"[\x20-\x7e]{1,2048}", source)):
+        return False
+    if source.startswith("npm:"):
+        m = re.fullmatch(r"npm:\s*(@?[^@]+)(?:@(.+))?", source.strip())
+        spec = (m.group(2) or "").strip() if m else ""
+        return bool(m) and full(PKG_NAME_RE, m.group(1).strip(), 214) and re.fullmatch(r"(?!-)[\w .*+<>=~^|-]{0,128}", spec, re.A) is not None
+    url = re.sub(r"^git:(?!//)\s*", "", source.strip())
+    return is_feed_url(url if re.match(r"[a-z][a-z0-9+.-]*:|git@", url, re.I) else "https://" + url)
+
+
+def read_capped_object(path, cap=UPDATES_READ_CAP):
+    try:
+        if cap is not None and os.stat(path).st_size > cap:
+            return None
+        doc = json.loads(Path(path).read_text("utf-8-sig", errors="replace"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def update_row_ok(r):
+    if not isinstance(r, dict):
+        return False
+    name, checked, version = r.get("name"), r.get("checkedAt"), lambda v: v == "" or semver_key(v) is not None
+    if not (full(PKG_NAME_RE, name, 214) and is_plain_source(r.get("source")) and isinstance(r.get("installedPath"), str) and os.path.isabs(r["installedPath"])
+            and version(r.get("installed")) and version(r.get("latest")) and (r.get("tag") == "" or full(TAG_NAME_RE, r.get("tag"))) and r.get("pin") in UPDATE_PINS
+            and (r.get("feed") == "npm:" + name or is_feed_url(r.get("feed"))) and isinstance(checked, (int, float)) and not isinstance(checked, bool) and abs(checked) < 1e18):
+        return False
+    if "branch" not in r:
+        return r["installed"] != ""
+    return full(REF_NAME_RE, r["branch"]) and full(COMMIT_RE, r.get("headCommit")) and full(COMMIT_RE, r.get("localHead"))
+
+
+def git_head(path, platform=sys.platform):
+    git = "git"
+    if platform == "win32":  # a bare name is searched in the current folder first: git.exe by its path from PATH
+        from pr_ops import find_program
+        git = find_program("git", path, {"PATH": os.environ.get("PATH"), "PATHEXT": ".EXE"}, platform)
+        if not git:
+            return None
+    try:
+        r = subprocess.run([git, "-C", path, "rev-parse", "HEAD"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5.0, stdin=subprocess.DEVNULL)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def waiting_update(row, sources, now):
+    """The sidebar's fields of a stored row when its update still waits, else None. git is asked only for a branch that had new commits."""
+    if now * 1000 - row["checkedAt"] > UPDATES_MAX_AGE_MS or row["source"] not in sources:
+        return None
+    manifest = read_capped_object(os.path.join(row["installedPath"], "package.json"))
+    if not manifest or manifest.get("name") != row["name"]:
+        return None
+    version = manifest.get("version")
+    installed = semver_key(version)
+    if "branch" in row:
+        if row["headCommit"] == row["localHead"] or git_head(row["installedPath"]) != row["localHead"]:
+            return None
+        return {"name": row["name"], "installed": version if installed else "", "latest": row["latest"], "branch": row["branch"]}
+    latest = semver_key(row["latest"])
+    return {"name": row["name"], "installed": version, "latest": row["latest"]} if installed and latest and installed < latest else None
+
+
+def update_running(adir):
+    """True while a running process holds the update lock (`<pid>-<milliseconds>`)."""
+    pid = read_line(Path(adir) / "pi-foreman" / "updates" / ".lock").split("-")[0]
+    return re.fullmatch(r"[0-9]{1,15}", pid) is not None and process_alive(int(pid))
+
+
+def interrupted_updates(adir):
+    """The update runs that stopped halfway, each with the line that undoes it. The caller has checked that no update runs."""
+    base = os.path.join(adir, "pi-foreman", "updates")
+    try:
+        dirs = sorted(os.listdir(base))
+    except OSError:
+        return []
+    out = []
+    for d in dirs:
+        m = UPDATE_DIR_RE.fullmatch(d)
+        run = os.path.join(base, d, "run")
+        try:
+            if not m or Path(run, "phase").read_text("utf-8", errors="replace").strip() in ("done", "undone"):
+                continue
+        except OSError:
+            continue  # a run without a phase has changed nothing yet
+        slug = m.group(1)
+        name = (read_capped_object(os.path.join(run, "old.json")) or {}).get("name")
+        if not (full(PKG_NAME_RE, name, 214) and re.sub(r"[^a-z0-9-]", "-", name) + "-" + hashlib.sha256(name.encode("utf-8")).hexdigest()[:6] == slug):
+            name = slug[:-7]
+        script = os.path.join(run, "update-%s.sh" % slug)
+        if os.name == "nt":
+            script = script.replace("\\", "/")
+        quoted = "'%s'" % script.replace("'", "'\\''") if re.search(r'["$`\\!]', script) else '"%s"' % script
+        out.append({"name": name, "installed": "", "latest": "", "interrupted": True, "undoLine": "sh %s undo" % quoted})
+    return out
+
+
+def config_updates(adir):
+    """The names of `updates.packages`; none when the config has an error, so a broken file cannot bring the default back."""
+    try:
+        import foreman_config
+        r = foreman_config.load_config(agent_dir=str(adir))
+        names = [] if r["errors"] or r["safetyFallback"] else (r["config"].get("updates") or {}).get("packages")
+        return [n for n in names if full(PKG_NAME_RE, n, 214)] if isinstance(names, list) else []
+    except Exception:  # noqa: BLE001 - display tool: a broken config must not stop the radar
+        return []
+
+
+def read_updates(adir, names, now):
+    """(entries, blocked): the user's packages with an update and the runs that stopped halfway; blocked while one of these or a running update exists."""
+    running = update_running(adir)
+    entries = [] if running else interrupted_updates(adir)
+    blocked = running or bool(entries)
+    state = read_capped_object(Path(adir) / "pi-foreman" / "state" / "updates-state.json") if names else None
+    rows = [r for r in state["packages"] if update_row_ok(r) and r["name"] in names] if state and isinstance(state.get("packages"), list) else []
+    if rows:
+        packages = (read_capped_object(Path(adir) / "settings.json", None) or {}).get("packages")
+        sources = [p.get("source") if isinstance(p, dict) else p for p in packages] if isinstance(packages, list) else []
+        entries += [u for u in (waiting_update(r, sources, now) for r in rows) if u]
+    return entries, blocked
 
 
 STRIP_SECONDS = 10
@@ -1424,7 +1592,7 @@ def to_json_node(n, now, symbols):
     return out
 
 
-def json_doc(roots, now, sym_name, symbols, recent=RECENT_RUN_SECONDS, open_prs=None, strip=None, watch=None, machines=None):
+def json_doc(roots, now, sym_name, symbols, recent=RECENT_RUN_SECONDS, open_prs=None, strip=None, watch=None, machines=None, updates=None):
     stamp = datetime.datetime.fromtimestamp(now, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     doc = {"v": 1, "now": stamp, "symbols": sym_name, "recentRunSeconds": recent,
            "roots": [to_json_node(r, now, symbols) for r in roots]}
@@ -1442,11 +1610,13 @@ def json_doc(roots, now, sym_name, symbols, recent=RECENT_RUN_SECONDS, open_prs=
         doc["watch"], doc["watchSources"], doc["prAuthors"] = watch
     if machines:
         doc["machines"] = machines
+    if updates is not None:
+        doc["updates"], doc["updatesBlocked"] = updates
     return doc
 
 
-def json_line(roots, now, sym_name, symbols, recent=RECENT_RUN_SECONDS, open_prs=None, strip=None, watch=None, machines=None):
-    return json.dumps(json_doc(roots, now, sym_name, symbols, recent, open_prs, strip, watch, machines), separators=(",", ":"))
+def json_line(roots, now, sym_name, symbols, recent=RECENT_RUN_SECONDS, open_prs=None, strip=None, watch=None, machines=None, updates=None):
+    return json.dumps(json_doc(roots, now, sym_name, symbols, recent, open_prs, strip, watch, machines, updates), separators=(",", ":"))
 
 
 def watch_part(adir, n, authors):
@@ -1454,7 +1624,7 @@ def watch_part(adir, n, authors):
     return (read_watch(adir) if n > 0 else {}, n, authors)
 
 
-def follow(adir, interval, since_h, done_ttl, sym_name, symbols, max_ticks=None, recent=RECENT_RUN_SECONDS, closed=None, open_prs=False, strip=False, watch_cfg=(0, []), machines=None):
+def follow(adir, interval, since_h, done_ttl, sym_name, symbols, max_ticks=None, recent=RECENT_RUN_SECONDS, closed=None, open_prs=False, strip=False, watch_cfg=(0, []), machines=None, update_names=()):
     """One JSON line per refresh, flushed; quiet exit 0 on a closed pipe or Ctrl-C. No TTY handling."""
     cache = UsageCache()
     tick = 0
@@ -1463,7 +1633,7 @@ def follow(adir, interval, since_h, done_ttl, sym_name, symbols, max_ticks=None,
             now = time.time()
             print(json_line(snapshot(adir, now, since_h, cache, done_ttl, closed=closed), now, sym_name, symbols, recent,
                             read_pr_feed(adir, now) if open_prs else None, read_strip(adir, now) if strip else None,
-                            watch_part(adir, *watch_cfg), machines))
+                            watch_part(adir, *watch_cfg), machines, read_updates(adir, update_names, now)))
             sys.stdout.flush()
             tick += 1
             if max_ticks is None or tick < max_ticks:
@@ -1561,13 +1731,14 @@ def main(argv=None):
         with_prs = config_open_prs(adir)
         with_strip, n_watch, pr_authors = config_sidebar(adir)
         machines = config_machines(adir)
+        update_names = config_updates(adir)
     if a.follow:
-        return follow(adir, a.interval, a.since, ttl, sym_name, symbols, a.max_ticks, recent, provably_closed, with_prs, with_strip, (n_watch, pr_authors), machines)
+        return follow(adir, a.interval, a.since, ttl, sym_name, symbols, a.max_ticks, recent, provably_closed, with_prs, with_strip, (n_watch, pr_authors), machines, update_names)
     if a.json:
         now = time.time()
         print(json_line(snapshot(adir, now, a.since, None, ttl, closed=provably_closed), now, sym_name, symbols, recent,
                         read_pr_feed(adir, now) if with_prs else None, read_strip(adir, now) if with_strip else None,
-                        watch_part(adir, n_watch, pr_authors), machines))
+                        watch_part(adir, n_watch, pr_authors), machines, read_updates(adir, update_names, now)))
         return 0
     if a.once or not sys.stdout.isatty():
         now = time.time()

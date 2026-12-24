@@ -66,6 +66,7 @@ export const SAMPLE = {
   spaces: [{ id: 1, machine: null }],
   radar: {
     v: 1,
+    updates: [{ name: "pi-foreman", installed: "0.2.0", latest: "0.3.0" }, { name: "sample-overlay", installed: "1.4.0", latest: "", branch: "main" }],
     roots: [
       session("s-own", "sample own agents", { pid: 303, hcTerminal: "t3", children: [{ key: "run:s-own:1", kind: "run", name: "builder", role: "builder", state: "working", sym: "working", own, age_s: 30, children: [] }] }),
       session("s-bg", "sample background", { pid: 305, hcTerminal: "t5", tasks: [{ id: "task-1", label: "npm test", ageSeconds: 90 }] }),

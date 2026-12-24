@@ -1,11 +1,14 @@
 // The pi-subagents post-create hook (scripts/foreman_worktree_setup.py), before launcher cutover.
 import { constants } from "node:os";
 import { chmod, isDir, lexists, mode, realpathRaw, symlink } from "./fsroot-compat.ts";
-import { envGet, isSandboxRefusal, pyFsError, pyOutput, pyPathPredicate } from "./hookio.ts";
+import { isSandboxRefusal, pyFsError, pyOutput, pyPathPredicate } from "./hookio.ts";
+import { programLaunch, whichNpm } from "./npmlaunch.ts";
 import type { PortIo, PortOutput } from "./paritykit.ts";
 import { isDict, pyJsonParse, pyTruthy, type PyDict } from "./pyjson.ts";
 import { pyAbspath, pyPathFor } from "./pypath.ts";
 import { PyOSError, pyOSError, pyRepr } from "./pytext.ts";
+
+export { whichNpm };
 
 const pyPath = pyPathFor(process.platform);
 
@@ -25,26 +28,6 @@ export function readInput(io: PortIo): PyDict {
     // Empty, malformed or unreadable input is not a reason to skip the worktree.
   }
   return new Map();
-}
-
-export function whichNpm(io: PortIo, platform = process.platform): string | null {
-  const win = platform === "win32";
-  const search = envGet(io.env, "PATH", platform) ?? (win ? ".;C:\\bin" : "/bin:/usr/bin");
-  if (!search) return null;
-  const dirs = search.split(win ? ";" : ":");
-  if (win && envGet(io.env, "NoDefaultCurrentDirectoryInExePath", platform) === undefined) dirs.unshift(".");
-  const exts = win ? (envGet(io.env, "PATHEXT", platform) || ".COM;.EXE;.BAT;.CMD;.VBS;.JS;.WS;.MSC").split(";").filter(Boolean).map((ext) => ext.replace(/\.+$/, "")) : [""];
-  const seen = new Set<string>();
-  for (const dir of dirs) {
-    const key = pyPathFor(platform).normcase(dir);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    for (const ext of exts) {
-      const candidate = pyPath.join(dir, `npm${ext}`);
-      if (pyPathPredicate(() => io.fs.isExecutable?.(candidate) ?? false, false)) return candidate;
-    }
-  }
-  return null;
 }
 
 function fileExists(p: string, platform: NodeJS.Platform): Error {
@@ -199,11 +182,8 @@ export async function materialise(worktree: string, repoRoot: string | null, io:
   if (!npm) return `node_modules link removed in ${worktree} but the target has none and npm is missing`;
   // Unlike POSIX, CreateProcess locates the executable before switching the child's cwd.
   const command = platform === "win32" ? fs.resolve(npm) : npm;
-  const batch = platform === "win32" && /\.(cmd|bat)$/i.test(command);
-  if (batch && /["<>|&^%!\r\n]/.test(command)) throw new Error("unsafe metacharacter in npm batch path");
-  const res = await io.spawn(batch ? envGet(io.env, "ComSpec", platform) || "cmd.exe" : command,
-    batch ? ["/d", "/s", "/c", `""${command}" ci"`] : ["ci"],
-    { cwd: worktree, timeoutMs: NPM_TIMEOUT * 1000, env: io.env, discardOutput: true, ...(batch ? { windowsVerbatimArguments: true } : {}) });
+  const { command: file, args, ...verbatim } = programLaunch(command, ["ci"], io.env, platform);
+  const res = await io.spawn(file, args, { cwd: worktree, timeoutMs: NPM_TIMEOUT * 1000, env: io.env, discardOutput: true, ...verbatim });
   if (res.timedOut) throw new Error(`Command '[${pyRepr(npm)}, 'ci']' timed out after ${NPM_TIMEOUT} seconds`);
   if (res.error) {
     if (platform !== "win32" && (res.error as NodeJS.ErrnoException).code === "ENOEXEC") {

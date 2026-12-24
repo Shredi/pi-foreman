@@ -1,0 +1,15 @@
+{
+  "about": "Real output of the package update check's npm and git calls on each system, recorded on 2026-12-24. stdout was the same everywhere (LF only), so it is stored once per kind; \"started\" is the program the check started.",
+  "stdout": {
+    "npm": "[\n  \"0.1.0\",\n  \"0.1.1\",\n  \"1.0.0\",\n  \"1.1.0\",\n  \"1.1.1\",\n  \"1.1.2\",\n  \"2.0.0\",\n  \"2.0.1\",\n  \"2.0.2\",\n  \"2.1.0\",\n  \"3.0.0\",\n  \"4.0.0\",\n  \"5.0.0\",\n  \"6.0.0\",\n  \"7.0.0\"\n]\n",
+    "git": "22f9d51f275e7b517fd94d032821f36760a7478d\trefs/tags/v0.1.0\n85ccf472720a842e59ce9273fc6bff2e9262b479\trefs/tags/v0.1.1\n90d666a442a95960641778f69ce348934eeaf13e\trefs/tags/v0.1.2\n84ebe79735eb11cfe5384a8bd7a5137c9b80fd15\trefs/tags/v0.1.3\n8df6998def983680314db539c6ed70f7a92779d8\trefs/tags/v0.1.4\n629b131f57a11968f4176cc291a5e6ed72d9a243\trefs/tags/v0.1.5\nd58335740f4379a4e518d586814a73fe45bc9055\trefs/tags/v0.1.6\n8b7af73217915f7834240991e914cc43114423cb\trefs/tags/v0.1.7\n287258b2079b3add013b498b3b3b83365f7bb666\trefs/tags/v0.2.0-rc.1\n75ebb17fb704b41bd1f180b6bb7c93b7953e99fb\trefs/tags/v0.2.0-rc.2\nba58b83bd6e2feaf452b83d01924bc41cdb11643\trefs/tags/v0.2.0-rc.3\n4f2da823554395efe846b2677536742878627414\trefs/tags/v0.2.0-rc.4\n"
+  },
+  "records": [
+    {"platform":"darwin","node":"26.13.1","kind":"npm","call":"npm view is-number versions --json","started":"npm","exit":0,"row":{"pin":"npm-exact","installed":"6.0.0","latest":"7.0.0","tag":""}},
+    {"platform":"darwin","node":"26.13.1","kind":"git","call":"git ls-remote --tags --refs -- https://github.com/Shredi/pi-foreman","started":"git","exit":0,"row":{"pin":"git-ref","installed":"0.1.0","latest":"0.1.7","tag":"v0.1.7"}},
+    {"platform":"linux","node":"22.24.0","kind":"npm","call":"npm view is-number versions --json","started":"npm","exit":0,"row":{"pin":"npm-exact","installed":"6.0.0","latest":"7.0.0","tag":""}},
+    {"platform":"linux","node":"22.24.0","kind":"git","call":"git ls-remote --tags --refs -- https://github.com/Shredi/pi-foreman","started":"git","exit":0,"row":{"pin":"git-ref","installed":"0.1.0","latest":"0.1.7","tag":"v0.1.7"}},
+    {"platform":"win32","node":"22.24.0","kind":"npm","call":"npm view is-number versions --json","started":"cmd.exe","exit":0,"row":{"pin":"npm-exact","installed":"6.0.0","latest":"7.0.0","tag":""}},
+    {"platform":"win32","node":"22.24.0","kind":"git","call":"git ls-remote --tags --refs -- https://github.com/Shredi/pi-foreman","started":"git","exit":0,"row":{"pin":"git-ref","installed":"0.1.0","latest":"0.1.7","tag":"v0.1.7"}}
+  ]
+}
