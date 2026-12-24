@@ -1,13 +1,14 @@
 // Property O of the permission gate (plan gate-verify D1, D3), at handler level where the session kind and the judge routing live (index.ts): an owner dialog (in the main
 // session), a parent ask (a child) or the headless `no-ui` deny opens only from a fixed ask floor, a self-modification ask, an install-root ask, a protected-target ask or a
-// judge `owner` verdict that names one of the six classes. A judge that answers refuse, unsure, nothing in time, an unreadable verdict twice, or has no model gives a refusal
-// with its reason for every sampled line and never a dialog; a judge clear runs the line. Lines are the generator's (seeded), classed by its fast oracle.
+// judge `owner` verdict that names one of the six classes or an eligible refusal at the limit. Judge failures give a refusal with its reason and never a dialog;
+// a judge clear runs the line. Lines are the generator's (seeded), classed by its fast oracle.
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { mkTestTmp } from "./_tmpbase.ts";
 import { r11Rig } from "./_r11rig.ts";
+import { ChildAskWatch } from "../childask.ts";
 import { posixOnly } from "./_platform.ts";
 import { REPEAT_REFUSAL_ERROR } from "../launchwait.ts";
 import { BINDINGS_ENV, BINDING_NS } from "../usage.ts";
@@ -22,13 +23,21 @@ type Kind = "main" | "child" | "headless";
 type Answer = "clear" | "refuse" | "unsure" | "timeout" | "invalid" | "no-model" | "provider-error" | "owner";
 const CLASS_OWNER = JSON.stringify({ verdict: "owner", class: "data-loss", reason: "deletes what git cannot restore" });
 
-async function setup(t: Parameters<typeof r11Rig>[0], kind: Kind) {
+async function setup(t: Parameters<typeof r11Rig>[0], kind: Kind, route = false) {
   const saved = { b: process.env[BINDINGS_ENV] };
   t.after(() => {
     if (saved.b === undefined) delete process.env[BINDINGS_ENV];
     else process.env[BINDINGS_ENV] = saved.b;
   });
-  if (kind === "child") process.env[BINDINGS_ENV] = JSON.stringify({ [BINDING_NS]: { foremanSession: "parent-session", role: "builder", launchId: "l1", kind: "first", workspace: "", perms: { mode: "auto", childDeny: true } } });
+  if (kind === "child") {
+    const askDir = route ? fs.mkdtempSync(path.join(base, "ask-")) : undefined;
+    if (askDir) {
+      const watch = new ChildAskWatch(async () => ({ allow: false, reason: "fixture parent deny" }), () => undefined);
+      watch.add(askDir);
+      t.after(() => watch.stop());
+    }
+    process.env[BINDINGS_ENV] = JSON.stringify({ [BINDING_NS]: { foremanSession: "parent-session", role: "builder", launchId: "l1", kind: "first", workspace: "", perms: { mode: "auto", childDeny: true }, askDir } });
+  }
   const state = { answer: "clear" as Answer, judged: 0, selected: 0 };
   const modelRegistry = {
     find: () => (state.answer === "no-model" ? undefined : { id: "m" }),
@@ -71,14 +80,16 @@ function sample(classOf: (c: string) => Cls): { judge: string[]; ask: string[] }
 const REFUSED = /^pi-foreman: (refused: |denied \(danger-write-outside\))/;
 
 for (const kind of ["main", "child", "headless"] as const) {
-  test(`property O (${kind}): no judge answer but owner+class opens a dialog; refusals carry their reason; clear runs`, { skip: posixOnly }, async (t) => {
-    const { rig, state, classOf, dialogs } = await setup(t, kind);
+  test(`property O (${kind}): only owner+class or an eligible refusal at the limit goes to the dialog; other refusals carry their reason; clear runs`, { skip: posixOnly }, async (t) => {
+    const { rig, state, classOf, dialogs } = await setup(t, kind, true);
     const all = sample(classOf);
     // a cleared line is remembered by the judge, so the owner phase gets lines of its own
     const lines = { judge: all.judge.slice(0, 16), ask: all.ask };
     const ownerLines = all.judge.slice(16);
     assert.ok(lines.judge.length >= 10, `the sample reaches the judge: ${lines.judge.length}`);
-    // every failing or refusing judge answer: a refusal with a reason, never a dialog (a timeout is slow: a few lines)
+    // Keep every sampled refusal (including excluded shapes). After every two judge refusals, send one definitely eligible line to reach the limit.
+    let inRow = 0;
+    let crossings = 0;
     for (const answer of ["refuse", "unsure", "no-model", "provider-error", "timeout"] as const) {
       state.answer = answer;
       // a child that gets the same refuse or unsure refusal twice is stopped (repeatedDeny): the two answers get their own lines
@@ -93,8 +104,17 @@ for (const kind of ["main", "child", "headless"] as const) {
         assert.equal(dialogs(), d0, `a dialog opened: ${what}`);
         assert.equal(state.selected, s0, `the owner was asked: ${what}`);
         if (state.judged > j0 || answer === "no-model") assert.match(String(res.reason), REFUSED, what);
+        if ((answer === "refuse" || answer === "unsure") && state.judged > j0 && ++inRow === 2) {
+          inRow = 0;
+          const cross = await rig.call("bash", { command: `git branch -D property-limit-${++crossings}` });
+          assert.ok(cross?.block, "the fixture denies the question, or has no pane");
+          assert.equal(dialogs(), d0 + (kind === "headless" ? 0 : 1), `only the call reaching the limit asks: ${what}`);
+          assert.equal(state.selected, s0 + (kind === "main" ? 1 : 0), "only the main session asks locally");
+          if (kind !== "headless") assert.equal(rig.events("dialog").at(-1)?.rule, "judge-limit-row");
+        }
       }
     }
+    assert.ok(crossings > 0);
     // An answer unreadable twice refuses in all three session kinds, including where nobody has a pane.
     state.answer = "invalid";
     for (const line of lines.judge) {
@@ -126,7 +146,7 @@ for (const kind of ["main", "child", "headless"] as const) {
       assert.equal(dialogs(), d0, `a dialog opened on a clear: ${line}`);
     }
     assert.ok(ran >= 3, `clear ran ${ran} lines`);
-    // an owner verdict with its class is the judge's only way to a dialog
+    // an owner verdict with its class asks directly, independently of the refusal limit
     state.answer = "owner";
     let opened = 0;
     for (const line of ownerLines) {

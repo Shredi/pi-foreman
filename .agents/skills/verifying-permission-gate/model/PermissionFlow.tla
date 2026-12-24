@@ -18,6 +18,10 @@
 (* P3 AskEnds: every ask ends (answer, gone, timeout; an away owner means *)
 (*    the deadline) and the child is told; an ask never stays open with    *)
 (*    nobody waiting for it, and a waiting child always has an open ask.   *)
+(* P4 LimitAskEligible: no floor refusal or ineligible call enters a limit  *)
+(*    ask (including the queue before ask.md).                             *)
+(* P5 OneLimitAskPerCrossing: reserving the question resets both counters  *)
+(*    in the same step, before another judge answer can use that crossing. *)
 (***************************************************************************)
 EXTENDS Integers
 
@@ -44,9 +48,10 @@ VARIABLES
   cur, age,                \* the open ask (0 = none), ticks since it opened
   runEnded, first,         \* the child's run ended with its ask open; the next ask is the first of a resumed run
   parked,                  \* the owner's answer to the ask of an ended run: call, value, source ask (call 0 = none)
-  runs                     \* history: every run of a call, with what authorised it
+  runs,                    \* history: every run of a call, with what authorised it
+  limits                   \* row and total, plus a model-only epoch and the asks reserved in it
 
-vars == <<parent, phase, tries, rounds, rule, askSt, askOf, nAsks, cur, age, runEnded, first, parked, runs>>
+vars == <<parent, phase, tries, rounds, rule, askSt, askOf, nAsks, cur, age, runEnded, first, parked, runs, limits>>
 
 NoPark == [call |-> 0, val |-> "deny", src |-> 0]
 
@@ -68,37 +73,42 @@ Init ==
   /\ first = FALSE
   /\ parked = NoPark
   /\ runs = {}
+  \* Zero, or a reachable prefix one refusal short of either threshold. The row case lets two eligible
+  \* in-flight judges race; the total case needs no twenty extra calls. In the other cases call 2 has
+  \* an excluded label (the protected check itself is not a limit exclusion).
+  /\ \E start \in {<<0, 0, 2>>, <<2, 2, 0>>, <<0, 19, 2>>}:
+       limits = [row |-> start[1], total |-> start[2], excluded |-> start[3], epoch |-> 0, asks |-> {}]
 
-Finished(c) == phase[c] \in {"idle", "ran", "refused"}
+Finished(c) == phase[c] \in {"idle", "ran", "refused", "floored"}
+LimitEligible(c) == c # limits.excluded /\ parent # "closed"
+AtLimit == limits.row + 1 >= 3 \/ limits.total + 1 >= 20
+LimitAsk(c) == [epoch |-> limits.epoch, call |-> c, attempt |-> tries[c],
+                eligible |-> LimitEligible(c) /\ phase[c] # "floored", reached |-> AtLimit]
+ResetLimit == [limits EXCEPT !.row = 0, !.total = 0, !.epoch = @ + 1]
 
 Record(c, via, verdict, ask) ==
   [call |-> c, via |-> via, verdict |-> verdict, ask |-> ask, try |-> tries[c], parent |-> parent]
 
-\* tool_call handler: an allow rule runs the call; else the judge looks (classifier.ts)
-Attempt(c) ==
+\* tool_call handler: a floor blocks before the judge, an allow rule runs the call; else the judge looks.
+Attempt(c, floor) ==
   /\ ~runEnded /\ Finished(c) /\ tries[c] < TryMax(c)
   /\ tries' = [tries EXCEPT ![c] = @ + 1]
   /\ rounds' = [rounds EXCEPT ![c] = 0]
-  /\ IF rule[c]
+  /\ IF rule[c] /\ ~floor
        THEN /\ phase' = [phase EXCEPT ![c] = "ran"]
             /\ runs' = runs \cup {[call |-> c, via |-> "rule", verdict |-> "-", ask |-> 0, try |-> tries[c] + 1, parent |-> parent]}
-       ELSE /\ phase' = [phase EXCEPT ![c] = "judging"]
-            /\ runs' = runs
+            /\ limits' = [limits EXCEPT !.row = 0]
+       ELSE /\ phase' = [phase EXCEPT ![c] = IF floor THEN "floored" ELSE "judging"]
+            /\ UNCHANGED <<runs, limits>>
   /\ UNCHANGED <<parent, rule, askSt, askOf, nAsks, cur, age, runEnded, first, parked>>
 
 \* the judge asks to read a file: one more round, up to MaxRounds (classifier.ts read rounds)
 JudgeRead(c) ==
   /\ phase[c] = "judging" /\ rounds[c] < MaxRounds
   /\ rounds' = [rounds EXCEPT ![c] = @ + 1]
-  /\ UNCHANGED <<parent, phase, tries, rule, askSt, askOf, nAsks, cur, age, runEnded, first, parked, runs>>
+  /\ UNCHANGED <<parent, phase, tries, rule, askSt, askOf, nAsks, cur, age, runEnded, first, parked, runs, limits>>
 
-\* a read request past the last round is a refusal
-JudgeReadAtCap(c) ==
-  /\ phase[c] = "judging" /\ rounds[c] = MaxRounds
-  /\ phase' = [phase EXCEPT ![c] = "refused"]
-  /\ UNCHANGED <<parent, tries, rounds, rule, askSt, askOf, nAsks, cur, age, runEnded, first, parked, runs>>
-
-\* The judge's final answer (index.ts judgeDanger): only clear runs, other owner verdicts ask, and the write-only owner case refuses without an ask, like invalid_verdict.
+\* The judge's final answer: clear runs; owner asks (except write-only); a model refusal counts and an eligible crossing reserves an ask; failures do neither.
 \* (remote-asks: a protected allow with a judge-first danger goes on to the main judge, and a model-mode write verdict no longer asks; both stay one answer here: run needs the judge's clear and, on call 2, the route; the judge's retry is one more attempt of the same call)
 JudgeAnswer(c, v) ==
   /\ phase[c] = "judging"
@@ -106,30 +116,42 @@ JudgeAnswer(c, v) ==
         /\ IF c \in Prot /\ parent = "closed"
              THEN \* protected target: no ask dir means no route to the parent, the child counts as away
                   /\ phase' = [phase EXCEPT ![c] = "refused"]
-                  /\ runs' = runs
+                  /\ UNCHANGED <<runs, limits>>
              ELSE /\ phase' = [phase EXCEPT ![c] = "ran"]
                   /\ runs' = runs \cup {Record(c, "clear", v, 0)}
+                  /\ limits' = [limits EXCEPT !.row = 0]
      \/ /\ v = "owner"
         /\ phase' = [phase EXCEPT ![c] = "toask"]
+        /\ UNCHANGED <<runs, limits>>
+     \/ /\ v = "refuse"
+        /\ IF AtLimit /\ LimitEligible(c)
+             THEN /\ phase' = [phase EXCEPT ![c] = "toask"]
+                  /\ limits' = [ResetLimit EXCEPT !.asks = @ \cup {LimitAsk(c)}]
+             ELSE /\ phase' = [phase EXCEPT ![c] = "refused"]
+                  /\ limits' = [limits EXCEPT !.row = @ + 1, !.total = @ + 1]
         /\ runs' = runs
-     \/ /\ v \notin {"clear", "owner"}
+     \/ /\ v \notin {"clear", "owner", "refuse"}
         /\ phase' = [phase EXCEPT ![c] = "refused"]
-        /\ runs' = runs
+        /\ UNCHANGED <<runs, limits>>
   /\ UNCHANGED <<parent, tries, rounds, rule, askSt, askOf, nAsks, cur, age, runEnded, first, parked>>
+
+\* A read request past the last round counts like a model refusal (classifier.ts).
+JudgeReadAtCap(c) == rounds[c] = MaxRounds /\ JudgeAnswer(c, "refuse")
 
 \* decideByDialog, child branch: a missing ask dir is gone (the child never creates it); the first ask of a resumed run meets the parked answer
 AskOpen(c) ==
   /\ phase[c] = "toask" /\ cur = 0 /\ ~runEnded
   /\ \/ /\ parent = "closed"
         /\ phase' = [phase EXCEPT ![c] = "refused"]
-        /\ UNCHANGED <<askSt, askOf, nAsks, cur, age, first, parked, runs>>
+        /\ UNCHANGED <<askSt, askOf, nAsks, cur, age, first, parked, runs, limits>>
      \/ /\ parent # "closed" /\ first /\ parked.call # 0 /\ KeyMatches(parked.call, c)
         /\ parked' = NoPark /\ first' = FALSE
         /\ IF parked.val = "allow"
              THEN /\ phase' = [phase EXCEPT ![c] = "ran"]
                   /\ runs' = runs \cup {Record(c, "parked", "-", parked.src)}
+                  /\ limits' = [limits EXCEPT !.row = 0]
              ELSE /\ phase' = [phase EXCEPT ![c] = "refused"]
-                  /\ runs' = runs
+                  /\ UNCHANGED <<runs, limits>>
         /\ UNCHANGED <<askSt, askOf, nAsks, cur, age>>
      \/ /\ parent # "closed" /\ nAsks < MaxAsks /\ ~(first /\ parked.call # 0 /\ KeyMatches(parked.call, c))
         /\ parked' = NoPark /\ first' = FALSE   \* the first ask of the resumed run ends the parked answer's life
@@ -138,7 +160,7 @@ AskOpen(c) ==
         /\ askOf' = [askOf EXCEPT ![nAsks + 1] = c]
         /\ cur' = nAsks + 1 /\ age' = 0
         /\ phase' = [phase EXCEPT ![c] = "waiting"]
-        /\ runs' = runs
+        /\ UNCHANGED <<runs, limits>>
   /\ UNCHANGED <<parent, tries, rounds, rule, runEnded>>
 
 \* the child's end of an ask: it is told (ran or refused), or, with its run ended, nobody is waiting
@@ -150,6 +172,7 @@ Close(end) ==
      /\ phase' = IF runEnded THEN phase
                  ELSE [phase EXCEPT ![c] = IF end = "allow" THEN "ran" ELSE "refused"]
      /\ runs' = IF ~runEnded /\ end = "allow" THEN runs \cup {Record(c, "owner", "-", n)} ELSE runs
+     /\ limits' = IF ~runEnded /\ end = "allow" THEN [limits EXCEPT !.row = 0] ELSE limits
 
 \* the owner's answer in the parent's dialog (answerChildAsk); with the run ended the answer is parked, once, for exactly that call (reportChildAsk)
 OwnerAnswer(end) ==
@@ -174,7 +197,7 @@ Timeout ==
 Tick ==
   /\ cur # 0 /\ age < Limit /\ parent # "closed"
   /\ age' = age + 1
-  /\ UNCHANGED <<parent, phase, tries, rounds, rule, askSt, askOf, nAsks, cur, runEnded, first, parked, runs>>
+  /\ UNCHANGED <<parent, phase, tries, rounds, rule, askSt, askOf, nAsks, cur, runEnded, first, parked, runs, limits>>
 
 \* the parent session: owner away / back, restart (memory-only parks are lost, the watch re-adopts the ask dirs), close
 ParentStep ==
@@ -186,30 +209,32 @@ ParentStep ==
           \/ p = "closed"
        /\ parent' = p
        /\ parked' = IF p = "restarted" THEN NoPark ELSE parked
-  /\ UNCHANGED <<phase, tries, rounds, rule, askSt, askOf, nAsks, cur, age, runEnded, first, runs>>
+  /\ UNCHANGED <<phase, tries, rounds, rule, askSt, askOf, nAsks, cur, age, runEnded, first, runs, limits>>
 
 \* the child's run ends while its ask is open: the dialog stays, nobody waits on it (closeChildAsk)
 EndRun ==
   /\ ~runEnded /\ cur # 0 /\ phase[askOf[cur]] = "waiting"
   /\ runEnded' = TRUE
   /\ phase' = [phase EXCEPT ![askOf[cur]] = "ended"]
-  /\ UNCHANGED <<parent, tries, rounds, rule, askSt, askOf, nAsks, cur, age, first, parked, runs>>
+  /\ UNCHANGED <<parent, tries, rounds, rule, askSt, askOf, nAsks, cur, age, first, parked, runs, limits>>
 
 \* a resume with the ask settled: the next ask is the first of the resumed run
 Resume ==
   /\ runEnded /\ cur = 0 /\ parent # "closed"
   /\ runEnded' = FALSE /\ first' = TRUE
   /\ phase' = [c \in Calls |-> IF phase[c] = "ended" THEN "idle" ELSE phase[c]]
+  /\ limits' = ResetLimit
   /\ UNCHANGED <<parent, tries, rounds, rule, askSt, askOf, nAsks, cur, age, parked, runs>>
 
 \* remember: the owner adds an allow rule to a permission file
 RuleAdd(c) ==
   /\ ~rule[c]
   /\ rule' = [rule EXCEPT ![c] = TRUE]
-  /\ UNCHANGED <<parent, phase, tries, rounds, askSt, askOf, nAsks, cur, age, runEnded, first, parked, runs>>
+  /\ UNCHANGED <<parent, phase, tries, rounds, askSt, askOf, nAsks, cur, age, runEnded, first, parked, runs, limits>>
 
 Next ==
-  \/ \E c \in Calls: Attempt(c) \/ JudgeRead(c) \/ JudgeReadAtCap(c) \/ AskOpen(c) \/ RuleAdd(c)
+  \/ \E c \in Calls, floor \in BOOLEAN: Attempt(c, floor)
+  \/ \E c \in Calls: JudgeRead(c) \/ JudgeReadAtCap(c) \/ AskOpen(c) \/ RuleAdd(c)
   \/ \E c \in Calls, v \in Verdicts: JudgeAnswer(c, v)
   \/ OwnerAnswer("allow") \/ OwnerAnswer("deny") \/ Gone \/ Timeout \/ Tick
   \/ ParentStep \/ EndRun \/ Resume
@@ -218,7 +243,7 @@ Spec == Init /\ [][Next]_vars /\ WF_vars(Tick) /\ WF_vars(Timeout) /\ WF_vars(Go
 
 TypeOK ==
   /\ parent \in Parents
-  /\ phase \in [Calls -> {"idle", "judging", "toask", "waiting", "ended", "ran", "refused"}]
+  /\ phase \in [Calls -> {"idle", "judging", "toask", "waiting", "ended", "ran", "refused", "floored"}]
   /\ askSt \in [1..MaxAsks -> {"none", "open"} \cup Ends]
   /\ cur \in 0..MaxAsks /\ age \in 0..Limit
 
@@ -243,4 +268,9 @@ WaitingHasOpenAsk ==
 
 \* P3 (liveness half): every ask ends
 AskEnds == \A n \in 1..MaxAsks: askSt[n] = "open" ~> askSt[n] # "open"
+
+LimitAskEligible == \A a \in limits.asks: a.eligible /\ a.reached
+
+\* A reservation enters the toask phase once for that attempt. AskOpen moves that phase out of the queue, so it cannot open it twice.
+OneLimitAskPerCrossing == \A a, b \in limits.asks: a.epoch = b.epoch => a = b
 =============================================================================

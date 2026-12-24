@@ -106,7 +106,7 @@ export type EscalateCause = "model" | "invalid_verdict" | "wrong_entry" | "timeo
 
 /**
  * The judge's answer: a clear (the call runs); `cause` `owner` with its `class` (the owner or the parent is asked); any other cause is a refusal with
- * its reason (`model` for a `refuse` or `unsure` answer, `invalid_verdict` for an unreadable answer after the retry; nobody is asked). A clear may carry `sentence`, the id of the owner's allow sentence the judge cited (logged; on a call with a never-cover label a clear that carries a `sentence` key, known or not, is voided: see `SENTENCE_NEVER_COVER`).
+ * its reason (`model` for a `refuse` or `unsure` answer, which may trigger the gate's refusal-limit question; `invalid_verdict` for an unreadable answer after the retry). A clear may carry `sentence`, the id of the owner's allow sentence the judge cited (logged; on a call with a never-cover label a clear that carries a `sentence` key, known or not, is voided: see `SENTENCE_NEVER_COVER`).
  */
 export type JudgeResult =
   | { clear: true; reason: string; cached: boolean; latencyMs: number; sentence?: string }

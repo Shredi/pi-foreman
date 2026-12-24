@@ -42,7 +42,8 @@ import { ChildAskPark, parkKey } from "./childaskpark.ts";
 import type { ChildAnswer, ChildAsk, ChildAskEvent } from "./childask.ts";
 import { askOwner, DEFAULT_ASK_TIMEOUT_MS, STOP_TEXT } from "./gatedialog.ts";
 import { childNpmNote } from "./childnpm.ts";
-import type { OwnerAnswer, OwnerDeps } from "./gatedialog.ts";
+import type { DialogCall, OwnerAnswer, OwnerDeps } from "./gatedialog.ts";
+import { JudgeLimit } from "./judgelimit.ts";
 import { parseShell } from "./shellast.ts";
 import { CHILD_ASK_TIMEOUT_TEXT, CHILD_CALL_ASK_TIMEOUT_TEXT, CHILD_GONE_TEXT, childAskOffText, NO_PANE_TEXT } from "./presencewait.ts";
 import { HANDOFF_CHILD_NAMES, PATH_TOOL_NAMES, readRootsOfGate, tmpRoots } from "./pathrules.ts";
@@ -450,6 +451,7 @@ interface Session {
   claudeCfg: ClaudeConfigWatch;
   /** Usage log (usage.ts): file and the fields every line of this session carries. */
   usage: { file: string; line: LineContext };
+  judgeLimit: JudgeLimit;
   /** Launches this session recorded (launch id -> binding), for later kinds (revision, strong-relaunch). */
   launches: Map<string, LaunchBinding>;
   /** Foreman only: last trigger of the current run and its cache tokens, for the `turn` trace event. */
@@ -1269,6 +1271,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       owned,
       npmRootPending: true,
       ceremony: initialCeremony(get(config.config, "ceremony.default")),
+      judgeLimit: new JudgeLimit(),
       childExtensions: [],
       stopContinued: false,
       startNoteDone: false,
@@ -4939,6 +4942,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     // no session: no dialog, classifier or log to decide with; floors and rules ran above
     if (!gs || !rt || !resolved) return { block: true as const, reason: startErrors.get(ctx.sessionManager.getSessionId()) ?? "pi-foreman: this tool call has no session to decide it in, so it is denied. Report this to the user." };
     const allowed = (rule: string, layer: GateLayer, label: string, folder = false, reason?: string): undefined => {
+      gs.judgeLimit.allow();
       gs.trace?.emit({ event: "guard", guard: "gate", toolFamily: event.toolName, ...via, decision: "allowed", rule: label, role, ...(folder ? { mode: "auto", source: "workFolder" } : {}) });
       if (layer !== "classifier" && layer !== "cache") note(layer, "allow", rule, reason); // the classifier logs its own record
       return undefined;
@@ -4948,7 +4952,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       if (layer !== "classifier" && layer !== "cache") note(layer, "deny", rule, reason);
       return { block: true as const, reason };
     };
-    // a refusal nobody is asked about; `repeat` names the refusal kind that counts towards a child's repeat stop (never a timeout, an invalid answer, a missing model, a provider error or an exception)
+    // Record a final refusal. `repeat` names the kind that counts towards a child's repeat stop (not a judge failure).
     const refused = (rule: string, layer: GateLayer, reason: string, repeat: string | null): { block: true; reason: string } => {
       const d = denied(rule, layer, reason);
       return (repeat ? refusalRepeat(gs, ctx, reason, repeat, gview.toolName, gview.input) : undefined) ?? d;
@@ -5006,7 +5010,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const helper = gs.isChild || process.env.PI_SUBAGENT_CHILD === "1";
         const ownerAnswers = helper ? [] : gateOwnerAnswers.get(gs.id) ?? [];
         const ownCi = !helper && process.env.GH_REPO === undefined && process.env.GH_HOST === undefined;
-        // the judge reads the call first: a clear runs it; an owner answer naming one of six classes asks the owner (a child asks its parent); every refuse, unsure or failure (including an unreadable answer after the retry) goes back to the agent, without an ask
+        // A clear runs; an owner verdict asks; refusals go back to the agent unless they trigger a limit question. Failures never ask or count.
         // file reads: not for the withheld kinds (the judge sees no task text for them on purpose); a call on another machine or in a container may read the local files it names (the judge is told the read shows the local copy); a child adds its own output and scratch dirs
         const { readScope, declared } = declaredFor(labels, false, () => withSiblings(judgeReadScope({ cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, ...(gs.isChild && roots?.out ? { out: roots.out } : {}), ...(gs.isChild && roots?.scratch[0] ? { scratch: roots.scratch[0] } : {}), agentDir: gs.agentDir, home: os.homedir(), platform, config: gs.config.config as never, ...(roots ? { readRoots: readRootsOfGate(roots), install: roots.install, writeRoots: [roots.worktree, ...roots.scratch, ...(roots.out ? [roots.out] : [])] } : {}) })), workspaceOf(ctx.cwd).root);
         const owns = withhold || helper ? undefined : await sessionOwns({ piSessionId: gs.id, foremanSession: gs.usage.line.foremanSession, intercomId: openerIntercomId(process.env, gs.agentDir, gs.id), cwd: ctx.cwd, agentDir: gs.agentDir, env: process.env, watches: gs.prWatches.records(), failedRuns: (k, h) => gs.prWatches.failedRuns(k, h), ...(ownCi && readScope ? { cancellableRuns: () => gs.prWatches.cancellableRuns(ctx.cwd, facts, [...protectedSet(floorEnvOf(gs, ctx.cwd, sessionDirOf(ctx)))]) } : {}) });
@@ -5037,13 +5041,20 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           }
           return decideByDialog(gs, ctx, rt, resolved, { ...base, cause: `${cause} (judge: ${judged.class})`, classifierReason: judged.reason, dangerName: danger.name });
         }
-        // a refusal: nobody is asked. The judge logged its own `deny` row; only a refuse or unsure answer counts towards a child's repeat stop, not failures
-        const count = judged.cause === "model" ? "judge-refused" : null;
-        // a child's write the gate cannot read (and no other judge-first label on the line): the refusal names the way out
+        // A child's unreadable write keeps its special refusal. For other model refusals the repeat stop runs before the limit may reserve an ask.
         if (gs.isChild && labels.includes("danger-write-outside") && labels.every(writeLabel)) {
-          return refused("danger-write-outside", "rule", unreadableWriteText(judged.reason, role === "builder" && roots?.roundReadOnly !== true, roots), judged.cause === "model" ? "write-outside" : null);
+          const result = refused("danger-write-outside", "rule", unreadableWriteText(judged.reason, role === "builder" && roots?.roundReadOnly !== true, roots), judged.cause === "model" ? "write-outside" : null);
+          if (judged.cause === "model") gs.judgeLimit.refuse(false);
+          return result;
         }
-        return refused(`judge:${danger.name}`, "classifier", judgeRefusalText(judged.cause, judged.reason), count);
+        const reason = judgeRefusalText(judged.cause, judged.reason);
+        if (judged.cause !== "model") return denied(`judge:${danger.name}`, "classifier", reason);
+        const stop = refusalRepeat(gs, ctx, reason, "judge-refused", gview.toolName, gview.input);
+        const route = gs.isChild ? childAskRoute(gs) : undefined;
+        const limit = gs.judgeLimit.refuse(!stop && (gs.isChild ? !labels.includes("danger-write-outside") && !!route && fs.existsSync(route) : ctx.hasUI) && !withhold && !labels.includes("danger-git-push"));
+        if (limit) return decideByDialog(gs, ctx, rt, resolved, { ...base, cause: `The judge refused this call (${limit.text}). ${cause}`, classifierReason: judged.reason, dangerName: danger.name, limitRule: limit.limitRule });
+        const deniedCall = denied(`judge:${danger.name}`, "classifier", reason);
+        return stop ?? deniedCall;
       };
       // a protected-target match: the check (a small model, capped by the deterministic classes) decides allow / ask / refuse / deny; the owner is asked only
       // for a line the code reads in full (see PROTECTED_ASK_CAUSES), every failure and every line it cannot read is a refusal with its reason
@@ -5141,25 +5152,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     return repeatedDeny(rs, ctx, why) ?? { block: true, reason: `pi-foreman: ${why}.` };
   }
 
-  /** What the dialog step needs of one gated call (index.ts tool_call). */
-  interface DialogCall {
-    kind: GateKind;
-    role: string;
-    tool: string;
-    input: unknown;
-    payload: string;
-    /** The owner dialog's cause line: `danger-<name>: <reason>`, `<floor rule>: <reason>`, `self-modification <rule>: <reason>`, a protected-target line. */
-    cause: string;
-    /** A child `test_run` call's check deadline (epoch ms): the child's wait for the parent (the chain and the ask) ends with it. */
-    deadlineAt?: number;
-    classifierReason?: string;
-    /** The `danger-*` name, when the dialog opened for a judge-first call. */
-    dangerName?: string;
-    segments?: import("./shellast.ts").ShellSegment[];
-    roots?: GateRoots;
-    allowed: (rule: string, layer: GateLayer, label: string, folder?: boolean, reason?: string) => undefined;
-    denied: (rule: string, layer: GateLayer, reason: string) => { block: true; reason: string };
-  }
   /** The slice of the session the owner dialog needs: the pane, the presence and the state dir. */
   function ownerDeps(s: Session, ctx: ExtensionContext, rt: GateRuntime, callSignal?: AbortSignal): OwnerDeps {
     return {
@@ -5179,7 +5171,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
    */
   async function decideByDialog(gs: Session, ctx: ExtensionContext, rt: GateRuntime, _resolved: Resolved, a: DialogCall): Promise<{ block: true; reason: string } | undefined> {
     const { kind, role, tool, input, payload, cause } = a;
-    const rule = a.dangerName ?? (cause.startsWith("rule ") ? cause : cause.split(/[:\s]/, 1)[0] || cause);
+    const rule = a.limitRule ?? a.dangerName ?? (cause.startsWith("rule ") ? cause : cause.split(/[:\s]/, 1)[0] || cause);
     const done = (answer: string, allow: boolean, reason?: string): { block: true; reason: string } | undefined => {
       // the trace's field list is pinned (trace.ts): the answer goes in `decision`, the cause detail in `reason`
       const df = denyFields(cause, tool, input, role, [PKG_ROOT, ctx.cwd]);
@@ -5219,7 +5211,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       try {
         // the child never creates the ask dir: a missing one means the starting session ended or no longer watches this helper
         if (!fs.existsSync(askDir)) return done("parent-gone", false, CHILD_GONE_TEXT);
-        const askCause = a.dangerName ?? (cause === "no rule matches" || cause.startsWith("rule ") ? cause : cause.startsWith("self-modification") ? "selfmod" : cause);
+        const askCause = a.limitRule ? cause : a.dangerName ?? (cause === "no rule matches" || cause.startsWith("rule ") ? cause : cause.startsWith("self-modification") ? "selfmod" : cause);
         // owner decision (e): a child's ask ends after DEFAULT_ASK_TIMEOUT_MS on both sides (the deadline is in ask.md, the parent aborts its dialog at it)
         // a child `test_run` call's ask ends with the call (its deadline is in ask.md, so the parent's dialog closes with no ruling then)
         const deadline = a.deadlineAt ?? Date.now() + DEFAULT_ASK_TIMEOUT_MS;

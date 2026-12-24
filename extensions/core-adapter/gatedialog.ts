@@ -10,6 +10,30 @@ import * as path from "node:path";
 import type { PresenceLike, WaitTimers } from "./presencewait.ts";
 import { customSelect, dialogStyle } from "./ownerdialog.ts";
 import type { DialogParts } from "./ownerdialog.ts";
+import type { GateKind, GateLayer } from "./gatelog.ts";
+import type { JudgeLimitRule } from "./judgelimit.ts";
+import type { GateRoots } from "./pathrules.ts";
+
+/** What the dialog step needs of one gated call (index.ts tool_call). */
+export interface DialogCall {
+  kind: GateKind;
+  role: string;
+  tool: string;
+  input: unknown;
+  payload: string;
+  /** The owner dialog's cause line: `danger-<name>: <reason>`, `<floor rule>: <reason>`, `self-modification <rule>: <reason>`, a protected-target line. */
+  cause: string;
+  /** A child `test_run` call's check deadline (epoch ms): the child's wait for the parent (the chain and the ask) ends with it. */
+  deadlineAt?: number;
+  classifierReason?: string;
+  /** The `danger-*` name, when the dialog opened for a judge-first call. */
+  dangerName?: string;
+  limitRule?: JudgeLimitRule;
+  segments?: import("./shellast.ts").ShellSegment[];
+  roots?: GateRoots;
+  allowed: (rule: string, layer: GateLayer, label: string, folder?: boolean, reason?: string) => undefined;
+  denied: (rule: string, layer: GateLayer, reason: string) => { block: true; reason: string };
+}
 
 export const DIALOG_OPTIONS = ["allow once", "deny with comment", "deny and stop"] as const;
 export type DialogOption = (typeof DIALOG_OPTIONS)[number];
