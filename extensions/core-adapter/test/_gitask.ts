@@ -15,20 +15,25 @@ const statuses = new Map<string, number>(Object.entries({
   pushConfig: 1, branchMerge: 1,
 } satisfies Record<Question, number>));
 
+function appendComponent(dir: string, name: string): string {
+  return `${dir}${dir.endsWith(path.sep) ? "" : path.sep}${name}`;
+}
+
 function nativePath(dir: string): string {
+  // Let the OS follow links before interpreting a following parent segment.
   try { return fs.realpathSync.native(dir); } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
-    // Resolve the existing prefix, even if the leaf has not been made or has already been removed.
+    // Resolve the existing prefix without folding `..` across an absent component.
     const parent = path.dirname(dir);
-    return parent === dir ? dir : path.join(nativePath(parent), path.basename(dir));
+    return parent === dir ? dir : appendComponent(nativePath(parent), path.basename(dir));
   }
 }
 
 // Also called by the helper's tests to exercise a question not yet exposed by gitask.ts.
 export function answerForTest(question: string, cwd: string): GitAnswer | null {
   if (!roots.size) return null;
-  const dir = nativePath(path.resolve(cwd));
+  const dir = nativePath(cwd);
   let root: Root | undefined;
   for (const candidate of roots) {
     const rel = path.relative(candidate.dir, dir);
@@ -45,8 +50,8 @@ export function answerForTest(question: string, cwd: string): GitAnswer | null {
   const status = statuses.get(question);
   if (status === undefined) return fail("no fixed answer for this question");
   for (let folder = dir; ; folder = path.dirname(folder)) {
-    const dotGit = path.join(folder, ".git");
-    if (fs.statSync(dotGit, { throwIfNoEntry: false })?.isFile() || fs.existsSync(path.join(dotGit, "HEAD"))) fail(`found a repository at ${folder}`);
+    const dotGit = appendComponent(folder, ".git");
+    if (fs.statSync(dotGit, { throwIfNoEntry: false })?.isFile() || fs.existsSync(appendComponent(dotGit, "HEAD"))) fail(`found a repository at ${folder}`);
     if (path.relative(root.dir, folder) === "") break;
   }
   return { ok: false, status: fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory() ? status : null };
@@ -54,7 +59,7 @@ export function answerForTest(question: string, cwd: string): GitAnswer | null {
 
 /** Register a rig root; the rig must call the returned end function last in its own teardown. */
 export function useGit(_t: { after(fn: () => void | Promise<void>): void }, root: string, mode: Mode): () => void {
-  const entry: Root = { dir: nativePath(path.resolve(root)), mode, violations: [] };
+  const entry: Root = { dir: nativePath(root), mode, violations: [] };
   if (!roots.size) setGitAnswerForTest(answerForTest);
   roots.add(entry);
   return () => {

@@ -13,7 +13,10 @@ import { liftSizing, takeLaunchFlags } from "../sizing.ts";
 import { readDefaults } from "../config.ts";
 import { PROBE_CODE } from "../python.ts";
 import type { Spawner } from "../spawn.ts";
+import { isolateGitEnvForFile } from "./_gitask-env.ts";
 import { r11Rig, reviewAllowOpts } from "./_r11rig.ts";
+
+isolateGitEnvForFile();
 
 const PKG_ROOT = path.resolve(import.meta.dirname, "..", "..", "..");
 const ROLES = Object.fromEntries(["explorer", "builder", "reviewer"].map((r) => [r, { model: `fake/${r}` }]));

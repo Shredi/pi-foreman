@@ -5,13 +5,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { branch, topLevel, topLevelSync } from "../gitask.ts";
 import { answerForTest, useGit } from "./_gitask.ts";
+import { isolateGitEnvForFile } from "./_gitask-env.ts";
 import { r11Rig } from "./_r11rig.ts";
-import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
+import { rmTestTmp } from "./_tmpbase.ts";
 
 const MS = 5_000;
+const fixtures = isolateGitEnvForFile();
 
 function temp(t: TestContext): string {
-  const dir = mkTestTmp("pf-gitask-rig-");
+  const dir = fs.mkdtempSync(path.join(fixtures, "case-"));
   t.after(() => rmTestTmp(dir));
   return dir;
 }
@@ -139,6 +141,36 @@ test("an unknown question fails loudly even for a missing folder", (t) => {
     assert.throws(() => answerForTest("futureQuestion", path.join(root, "absent")), /futureQuestion.*absent.*git: "real"/);
   } finally {
     assert.throws(end, /futureQuestion.*absent.*git: "real"/);
+  }
+});
+
+test("a parent segment after a link follows real Git for the cwd and the registered root", (t) => {
+  const base = temp(t);
+  const root = path.join(base, "root");
+  const outside = path.join(base, "outside");
+  const sub = path.join(outside, "sub");
+  const link = path.join(root, "link");
+  fs.mkdirSync(root);
+  init(outside);
+  fs.mkdirSync(sub);
+  fs.symlinkSync(sub, link, process.platform === "win32" ? "junction" : "dir");
+  const viaLink = `${link}${path.sep}..`; // Do not collapse the parent before Git sees it.
+  const real = topLevelSync(viaLink, MS);
+  const end = useGit(t, root, "none");
+  try {
+    assert.deepEqual(topLevelSync(viaLink, MS), real, "cwd through the link and its parent");
+  } finally {
+    end();
+  }
+  // On Windows Git can see the lexical parent instead of the junction target's parent.
+  const actual = real.ok ? outside : root;
+  const parent = useGit(t, base, "none");
+  const nested = useGit(t, viaLink, "real");
+  try {
+    assert.equal(answerForTest("topLevel", actual), null, "the registered spelling covers the folder Git saw");
+  } finally {
+    nested();
+    parent();
   }
 });
 

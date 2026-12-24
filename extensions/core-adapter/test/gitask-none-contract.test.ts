@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import * as ask from "../gitask.ts";
 import { answerForTest, useGit } from "./_gitask.ts";
+import { isolateGitEnv } from "./_gitask-env.ts";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 
 const MS = 5_000;
@@ -34,26 +35,13 @@ const questions = {
   pushConfig: (cwd) => ask.pushConfig(cwd, MS),
 } satisfies Record<Exclude<keyof typeof ask, "setGitAnswerForTest">, (cwd: string) => ask.GitAnswer | Promise<ask.GitAnswer>>;
 
-function clearGitEnv(): void {
-  for (const key of Object.keys(process.env)) if (key.toUpperCase().startsWith("GIT_")) delete process.env[key];
-}
-
 test('every "none" answer matches real git outside a repository, including in a missing cwd', async (t) => {
   const root = fs.realpathSync.native(mkTestTmp("pf-gitask-none-"));
-  const saved = Object.entries(process.env).filter(([key]) => key.toUpperCase().startsWith("GIT_"));
-  t.after(() => {
-    clearGitEnv();
-    for (const [key, value] of saved) if (value !== undefined) process.env[key] = value;
-    rmTestTmp(root);
-  });
-  clearGitEnv();
+  t.after(() => rmTestTmp(root));
+  t.after(isolateGitEnv(root));
   const empty = path.join(root, "empty");
   const missing = path.join(empty, "missing");
   fs.mkdirSync(empty);
-  process.env.GIT_CEILING_DIRECTORIES = root;
-  process.env.GIT_CONFIG_NOSYSTEM = "1";
-  process.env.GIT_CONFIG_GLOBAL = path.join(root, "git-config");
-  fs.writeFileSync(process.env.GIT_CONFIG_GLOBAL, "");
 
   const real = [];
   for (const [name, get] of Object.entries(questions)) real.push({ name, get, empty: await get(empty), missing: await get(missing) });
