@@ -1,5 +1,5 @@
 name: ci
-# Probe branch only, never merged: Bun as the runtime on Windows, background tasks and a PATH without node. Manual start only; no secrets.
+# Probe branch only, never merged: the official standalone Pi program on Windows, no node on PATH. Manual start only; no secrets.
 on:
   workflow_dispatch:
 permissions:
@@ -13,8 +13,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [background, nonode]
-    name: ${{ matrix.part }}
+        shard: ["1/4", "2/4", "3/4", "4/4"]
+    name: pi program ${{ matrix.shard }}
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
@@ -28,18 +28,6 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - shell: bash
         run: bash probe/shim.sh
-      - name: preloads as plain paths
-        run: node probe/patch.mjs
-      - name: background tasks, Node then Bun
-        if: matrix.part == 'background'
+      - name: session tests in the Pi program, no node on PATH
         shell: bash
-        run: |
-          set +e
-          node probe/bgprobe.mjs node .; a=$?
-          PATH="$PWD/probe/shim:$PATH" node probe/bgprobe.mjs "$PWD/probe/shim/bun.exe" .; b=$?
-          echo "node exit $a, bun exit $b"
-          [ $a = 0 ] && [ $b = 0 ]
-      - name: no node on PATH
-        if: matrix.part == 'nonode'
-        shell: bash
-        run: bash probe/nonode.sh
+        run: bash probe/pibin.sh ${{ matrix.shard }}
