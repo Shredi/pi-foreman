@@ -1,18 +1,19 @@
 // The package part of `foreman update-check` (scripts/foreman_pkg_updates.mjs). Exit 0: the result was printed; 1: the config or Pi's package list could
-// not be read; 2: a usage error. Every text is printed only: the state file never holds an error text.
+// not be read, or the hand-over was refused; 2: a usage error. Every text is printed only: the state file never holds an error text.
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { loadMergedConfig, pythonPathHint, type MergedConfig } from "./config.ts";
 import { homeFor, piAgentDir, type Env } from "./env.ts";
 import { bundledNames, runCheck, type CheckInput } from "./pkgcheck.ts";
+import { handOver, startLine } from "./pkghandover.ts";
 import { attemptedToday, currentUpdates, interruptedText, isOffline, offerText, readUpdateState, updatePackages } from "./pkgupdates.ts";
 import type { CurrentUpdates, InterruptedRun, RowStatus, SkipReason, UpdateState } from "./pkgupdates.ts";
 import { resolvePython } from "./python.ts";
 import { defaultSpawner } from "./spawn.ts";
 
 const PKG_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
-export const USAGE = "usage: foreman update-check --packages [--now] [--json]";
+export const USAGE = "usage: foreman update-check --packages [--now] [--json] [--hand-over <name>]";
 
 const REASONS: Record<SkipReason, string> = {
   "local-path": "not checked: installed from a local path",
@@ -53,12 +54,14 @@ interface Args {
   now: boolean;
   json: boolean;
   piRoot: string;
+  handOver?: string;
 }
 function argsOf(argv: string[]): Args | null {
   try {
-    const { values: v } = parseArgs({ args: argv, options: { daily: { type: "boolean" }, packages: { type: "boolean" }, now: { type: "boolean" }, json: { type: "boolean" }, "pi-root": { type: "string" } } });
-    if (!!v.daily === !!v.packages || (v.daily && (v.now || v.json))) return null;
-    return { daily: !!v.daily, now: !!v.now, json: !!v.json, piRoot: v["pi-root"] ? path.resolve(v["pi-root"]) : "" };
+    const { values: v } = parseArgs({ args: argv, options: { daily: { type: "boolean" }, packages: { type: "boolean" }, now: { type: "boolean" }, json: { type: "boolean" }, "pi-root": { type: "string" }, "hand-over": { type: "string" } } });
+    const name = v["hand-over"];
+    if (!!v.daily === !!v.packages || (v.daily && (v.now || v.json)) || (name !== undefined && (v.daily || v.now))) return null;
+    return { daily: !!v.daily, now: !!v.now, json: !!v.json, piRoot: v["pi-root"] ? path.resolve(v["pi-root"]) : "", ...(name !== undefined && { handOver: name }) };
   } catch {
     return null;
   }
@@ -117,6 +120,22 @@ async function check(input: CheckInput, env: Env): Promise<{ note?: string; fail
   }
 }
 
+/** `--hand-over`: prints the start (`--json`: `{cwd, argv, env}`, or `{error}` when refused) or the command for a shell. */
+async function printHandOver(name: string, json: boolean, agentDir: string, piRoot: string, d: CliDeps): Promise<number> {
+  const platform = d.check?.platform ?? process.platform;
+  const done = await handOver(name, {
+    agentDir, piRoot, merged: await d.loadConfig(agentDir), env: d.env, platform,
+    pkgRoot: d.check?.pkgRoot ?? PKG_ROOT, spawner: d.check?.spawner ?? defaultSpawner, now: (d.check?.now ?? Date.now)(),
+  });
+  if ("refused" in done) {
+    if (json) d.out(JSON.stringify({ error: done.refused }));
+    else d.err(done.refused);
+    return 1;
+  }
+  d.out(json ? JSON.stringify(done.start) : (startLine(done.start, platform) ?? `This folder name cannot be written into a command. Start Pi by hand in the folder of ${done.brief} and tell it to read the brief.`));
+  return 0;
+}
+
 export async function main(argv: string[], d: CliDeps = realDeps()): Promise<number> {
   const args = argsOf(argv);
   if (!args) {
@@ -128,6 +147,7 @@ export async function main(argv: string[], d: CliDeps = realDeps()): Promise<num
   const piRoot = args.piRoot || stored?.piRoot || "";
   const inputOf = (names: string[]): CheckInput => ({ agentDir, pkgRoot: PKG_ROOT, piRoot, names, env: d.env, ...d.check });
 
+  if (args.handOver !== undefined) return printHandOver(args.handOver, args.json, agentDir, piRoot, d);
   if (args.daily) {
     if (isOffline(d.env) || !piRoot || attemptedToday(stored, (d.check?.now ?? Date.now)())) return 0;
     try {

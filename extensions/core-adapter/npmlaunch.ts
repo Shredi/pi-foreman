@@ -43,13 +43,14 @@ export function whichNpm(io: WhichIo, platform: string = process.platform): stri
   return whichProgram("npm", io, platform);
 }
 
-/** One argument on a cmd.exe line: a plain word as it is, anything else in quotes. `"`, `%`, `!` and line breaks act inside quotes too: refused. */
-function batchArg(arg: string): string {
-  if (/^[\w@./:=\\-]+$/.test(arg)) return arg;
+/** `arg` in quotes for a cmd.exe line. `"`, `%`, `!` and line breaks act inside quotes too: refused. */
+export function cmdQuoted(arg: string): string {
   if (/["%!\r\n\0]/.test(arg)) throw new Error("unsafe metacharacter in npm batch argument");
   // a backslash before the closing quote would escape it for the program that reads the line
   return `"${arg.replace(/\\+$/, (tail) => tail + tail)}"`;
 }
+/** One argument on a cmd.exe line: a plain word as it is, anything else in quotes. */
+const batchArg = (arg: string): string => (/^[\w@./:=\\-]+$/.test(arg) ? arg : cmdQuoted(arg));
 
 /** The spawn arguments for the program file `command` (from `whichNpm` on Windows). Throws when a batch file's path or argument cannot be quoted safely. */
 export function programLaunch(command: string, args: readonly string[], env: Record<string, string>, platform: string = process.platform): ProgramLaunch {
