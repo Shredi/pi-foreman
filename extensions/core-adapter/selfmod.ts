@@ -27,7 +27,7 @@ const HITS = {
   "selfmod-agent-harness": "this writes a harness folder or file of the Pi agent dir (extensions, npm, agents, intercom, claude-config, foreman.json, claude-bridge.json), which changes what Pi loads and runs",
   "selfmod-user-config": "this writes the user's git config or Claude folder (~/.gitconfig, ~/.config/git, $XDG_CONFIG_HOME/git, ~/.claude), which change how git and Claude run commands as the user",
   "selfmod-agent-dir": "this removes or renames the Pi agent dir, the folder that holds it, or its pi-foreman folder, which breaks every running session",
-  "selfmod-state-read": "this reads pi-foreman state, which a child does not read, except its own handoff and scratch dirs, the parity corpus and blobs folders, hook-errors.log and record.on under state/parity, and the test-history folder",
+  "selfmod-state-read": "this reads pi-foreman state, which a child does not read, except its own handoff and scratch dirs, the parity corpus and blobs folders, hook-errors.log and record.on under state/parity, and the test-history and test-map folders",
 } as const;
 type SelfmodRule = keyof typeof HITS;
 const hit = (rule: SelfmodRule): SelfmodHit => ({ rule, reason: HITS[rule] });
@@ -110,10 +110,10 @@ function parityReadable(platform: string, states: string[], c: string): boolean 
   });
 }
 
-/** The test-history folder a helper child may read: `<state>/test-history` and everything below. Reads only; every spelling is judged on its own, so a link out of it is caught by its real path. */
-function testHistoryReadable(platform: string, states: string[], c: string): boolean {
+/** The test-history and test-map read exceptions for one path spelling; the caller checks each spelling separately. */
+function testStateReadable(platform: string, states: string[], c: string): boolean {
   const x = platform === "win32" ? path.win32 : path.posix;
-  return states.some((s) => under(platform, x.join(s, "test-history"), c));
+  return states.some((s) => ["test-history", "test-map"].some((d) => under(platform, x.join(s, d), c)));
 }
 
 function classify(abs: string, dir: Dir, cwd: string, r: GateRoots, platform: string): SelfmodHit | undefined {
@@ -139,7 +139,7 @@ function classify(abs: string, dir: Dir, cwd: string, r: GateRoots, platform: st
   const real_ = spellings(platform, abs, real).flatMap((s) => [...new Set([s, dotFold(platform, s)])]);
   for (const c of [...real_, ...real_.flatMap((s) => shortNameSpellings(platform, s, RULE_NAMES))]) {
     if (dir === "read") {
-      if (r.child && states.some((s) => under(platform, s, c)) && !own.some((d) => under(platform, d, c)) && !parityReadable(platform, states, c) && !testHistoryReadable(platform, states, c)) return hit("selfmod-state-read");
+      if (r.child && states.some((s) => under(platform, s, c)) && !own.some((d) => under(platform, d, c)) && !parityReadable(platform, states, c) && !testStateReadable(platform, states, c)) return hit("selfmod-state-read");
       continue;
     }
     if (sessionDirs.includes(c)) return hit("selfmod-session-dir");
@@ -209,12 +209,19 @@ function writtenWords(s: ShellSegment): string[] {
   return out;
 }
 
+const readWords = (s: ShellSegment): string[] => [s.program, ...s.argv, ...s.redirects.map((rd) => rd.target)];
+
 /** The self-modification hit of a shell line, or undefined. A child also hits on any word that names another session's state. */
 export function shellSelfmod(lines: ShellSegment[], cwd: string, roots: GateRoots, platform: string): SelfmodHit | undefined {
   // a word that is `~` or starts `~/` names the home folder, as Pi's file tools read it (`toolPath`); the segments are copied with those words expanded
   const home = roots.home;
   const tilde = (w: string): boolean => w === "~" || w.startsWith("~/") || (platform === "win32" && w.startsWith("~\\"));
   const expand = (w: string): string => (home && tilde(w) ? (toolPath(w, cwd, home, platform) ?? w) : w);
+  // Use the original word here: toolPath already collapsed the parents in a home-relative path.
+  const throughParents = (w: string, at: string | null, dir: Dir): SelfmodHit | undefined => {
+    const other = physicalTarget(platform, at, home && tilde(w) ? home + w.slice(1) : w, roots.realpath);
+    return other ? classify(other, dir, cwd, roots, platform) : undefined;
+  };
   const segs = home ? lines.map((s) => carryFacts({ ...s, argv: s.argv.map(expand), redirects: s.redirects.map((rd) => ({ ...rd, target: expand(rd.target) })) }, s)) : lines;
   // the named targets of the write-target code (in-place `sed -i`, `perl -i`, `dd of=` ...) join the fixed word list
   const targets = shellWriteTargets(segs, platform, cwd, roots.realpath).filter((t) => t.named);
@@ -226,8 +233,7 @@ export function shellSelfmod(lines: ShellSegment[], cwd: string, roots: GateRoot
       if (h) return h;
     }
     for (const w of writtenWords(lines[i])) {
-      const other = physicalTarget(platform, s.cwd, home && tilde(w) ? home + w.slice(1) : w, roots.realpath);
-      const h = other ? classify(other, "write", cwd, roots, platform) : undefined;
+      const h = throughParents(w, s.cwd, "write");
       if (h) return h;
     }
     for (const t of targets) {
@@ -236,20 +242,23 @@ export function shellSelfmod(lines: ShellSegment[], cwd: string, roots: GateRoot
       if (h) return h;
     }
     if (roots.child) {
-      for (const w of [s.program, ...s.argv, ...s.redirects.map((rd) => rd.target)]) {
+      for (const w of readWords(s)) {
         const abs = resolveWord(platform, at, w);
         const h = abs ? classify(abs, "read", cwd, roots, platform) : undefined;
         if (h) return h;
       }
+      for (const w of readWords(lines[i])) {
+        const h = throughParents(w, s.cwd, "read");
+        if (h) return h;
+      }
     }
   }
-  // toolPath already collapsed the parents in the text pass. Expand home after extracting each original named operand (also `dd of=~/...`).
+  // Extract named operands from the original segments before expanding home (also `dd of=~/...`).
   if (home) for (const s of lines) {
     if (!s.program) continue;
     for (const { w, any } of segWriteWords(s)) {
       if (any || !tilde(w) || /[$`]/.test(w)) continue;
-      const other = physicalTarget(platform, s.cwd, home + w.slice(1), roots.realpath);
-      const h = other ? classify(other, "write", cwd, roots, platform) : undefined;
+      const h = throughParents(w, s.cwd, "write");
       if (h) return h;
     }
   }

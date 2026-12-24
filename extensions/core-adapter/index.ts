@@ -21,7 +21,7 @@ import { childHandoffDirs, isSelfHost, openedHandoffDirs, literalOwnedDirs, npmR
 import { recheckExempt } from "./recheckexempt.ts";
 import type { OwnedRoots } from "./owned.ts";
 import { launchNeedsNestedRefusal, mainCheckoutOf, sessionRootInputs, sessionScratchRoot, treeCeilingOf, treeRootOf } from "./worktreeroot.ts";
-import { baseFloorEnv, unreadableWriteText, denialFragment, denialSentence, gateEvaluate, gitFacts, reviewGitFacts } from "./gate.ts";
+import { baseFloorEnv, unreadableWriteText, judgeRefusalText, denialFragment, denialSentence, gateEvaluate, gitFacts, reviewGitFacts } from "./gate.ts";
 import { protectedBranchHit, protectedSet } from "./floors.ts";
 import type { FloorEnv } from "./floors.ts";
 import { ownWorktreeCheck, sessionGitFacts } from "./ownworktree.ts";
@@ -5030,11 +5030,17 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           },
         );
         if (judged.clear) return allowed(danger.name, judged.cached ? "cache" : "classifier", `judge:${danger.name}${judged.sentence ? `:sentence:${judged.sentence}` : ""}`);
-        if (judged.cause === "owner") return decideByDialog(gs, ctx, rt, resolved, { ...base, cause: `${cause} (judge: ${judged.class})`, classifierReason: judged.reason, dangerName: danger.name });
+        const writeLabel = (n: string): boolean => n === "danger-write-outside" || n === "danger-unknown-write-target";
+        if (judged.cause === "owner") {
+          if (gs.isChild && judged.class === "outside-write" && labels.every(writeLabel)) {
+            return refused("danger-write-outside", "rule", unreadableWriteText(judged.reason, role === "builder" && roots?.roundReadOnly !== true, roots), null);
+          }
+          return decideByDialog(gs, ctx, rt, resolved, { ...base, cause: `${cause} (judge: ${judged.class})`, classifierReason: judged.reason, dangerName: danger.name });
+        }
         // a refusal: nobody is asked. The judge logged its own `deny` row; only a refuse or unsure answer counts towards a child's repeat stop, not failures
         const count = judged.cause === "model" ? "judge-refused" : null;
         // a child's write the gate cannot read (and no other judge-first label on the line): the refusal names the way out
-        if (gs.isChild && labels.includes("danger-write-outside") && labels.every((n) => n === "danger-write-outside" || n === "danger-unknown-write-target")) {
+        if (gs.isChild && labels.includes("danger-write-outside") && labels.every(writeLabel)) {
           return refused("danger-write-outside", "rule", unreadableWriteText(judged.reason, role === "builder" && roots?.roundReadOnly !== true, roots), judged.cause === "model" ? "write-outside" : null);
         }
         return refused(`judge:${danger.name}`, "classifier", judgeRefusalText(judged.cause, judged.reason), count);
@@ -5166,21 +5172,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   /** A child's route to its parent: the ask dir its launch binding names, when its own `gate.childAsk` is `parent`; undefined when it has none (the child is away). */
   function childAskRoute(gs: Session): string | undefined {
     return launchBinding?.askDir && get(gs.config.config, "gate.childAsk") === "parent" ? launchBinding.askDir : undefined;
-  }
-  /** The refusal text of a judge answer that is no clear and no owner: why, the judge's reason and the way out. */
-  function judgeRefusalText(cause: string, judgeReason: string): string {
-    const why = cause === "model" ? "the permission judge refused it" : cause === "timeout" ? "the permission judge did not answer in time" : cause === "invalid_verdict" ? "the permission judge's answer could not be read" : cause === "no_model" ? "no permission judge model is configured" : "the permission judge failed";
-    if (cause === "no_model") {
-      const way = "Nobody is asked. No call on the judge-first list can run until the session has a working review model";
-      const report = "Report it to the foreman or the user.";
-      // callModel's not-found detail names the configured model; the other no_model detail means no review model is set at all
-      const missing = /^classifier model \S+ not found$/.exec(judgeReason);
-      if (missing) return `pi-foreman: refused: no permission judge model: the configured model ${judgeReason.slice("classifier model ".length, -" not found".length)} was not found in the model registry. ${way}: fix the model id in providers.<p>.roles.review.model in foreman.json and restart the session (the config is read at session start), or switch back to a provider that has a working one. ${report}`;
-      // noModelDetail (classifier.ts) names the provider: "... for provider <name>: it has no review model ..."
-      const prov = /for provider (\S+?): /.exec(judgeReason)?.[1];
-      return `pi-foreman: refused: no permission judge model: no review role model is set for ${prov ? `provider ${prov}` : "the current provider"}, so there is no permission judge. ${way}: set providers.<p>.roles.review.model in foreman.json and restart the session (the config is read at session start), or switch back to a provider that has one. ${report}`;
-    }
-    return `pi-foreman: refused: ${why}${judgeReason ? `: ${judgeReason}` : "."} Nobody is asked. Rewrite the call (split it, use a tool, use paths the gate can read) or report it to the foreman.`;
   }
   /**
    * The dialog step of the gate (r79 items 5, 7). A child asks its parent through ask.md; a headless session denies at once; the owner pane opens

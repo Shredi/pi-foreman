@@ -17,7 +17,9 @@ import { childHandoffWrite, folderProtected, inAutoFolder, inOneAutoFolder, PATH
 import type { GateRoots } from "./pathrules.ts";
 import { nullDevice } from "./pathnorm.ts";
 import { carryFacts, type ShellSegment } from "./shellast.ts";
-import type { Redirect, Segment } from "./shellchain.ts";
+import type { Segment } from "./shellchain.ts";
+import { redirectContained, toChain } from "./shellredirect.ts";
+export { toChain } from "./shellredirect.ts";
 
 /** Git facts the push and switch rules need; injected so tests stay hermetic. */
 export interface GitFacts {
@@ -96,8 +98,6 @@ function isRoleLaunch(input: unknown): boolean {
   if (i.tasks !== undefined || i.chain !== undefined || i.workflow !== undefined) return false;
   return typeof i.agent === "string" && LAUNCH_ROLES.has(i.agent);
 }
-
-const quote = (w: string): string => (/^[A-Za-z0-9_./,:@%+=^-]+$/.test(w) ? w : `'${w.replace(/'/g, "'\\''")}'`);
 
 /** The effect context of the session: the worktree root, scratch, tmp (when allowed) and the extra read roots of its role. */
 export function effectCtxOf(c: Pick<DefaultCtx, "roots" | "platform" | "cwd">): EffectCtx {
@@ -440,12 +440,6 @@ function ghDefault(prog: string, argv: string[], cwd: string, ec: EffectCtx): bo
 }
 
 // ------------------------------------------------------------------ segments
-
-export function toChain(seg: ShellSegment): Segment | null {
-  if (seg.redirects.some((r) => r.op === ">|" || r.op === "<>")) return null;
-  const words = [seg.program, ...seg.argv];
-  return { words, redirects: seg.redirects as Redirect[], text: words.map(quote).join(" ") };
-}
 
 const RULING_PROGRAMS: ReadonlySet<string> = new Set(["echo", "printf", "cat", "cp", "mv"]);
 
@@ -1304,7 +1298,7 @@ function shellOutside(c: DangerCall, env: DangerEnv): { target: string | null; u
     const cwd = s.cwd ?? env.cwd;
     const chain = toChain(s);
     if (!chain) continue;
-    for (const r of chain.redirects) if (r.op !== "<" && r.op !== "dup" && !redirectOk(r, ec, cwd, ec.scratch ?? [], env.platform) && !contained(ec, cwd, r.target, true)) return { target: shown(env, cwd, r.target) };
+    for (const r of s.redirects) if (r.op !== "<" && r.op !== "dup" && !redirectContained(r, s, ec, env)) return { target: shown(env, cwd, r.target) };
     // the redirects are judged above; the effect class of the words alone (a redirect into the worktree is write-out to segmentEffect)
     if (segmentEffect(ec, cwd, { ...chain, redirects: [] }).cls === "write-out") {
       // a cp / mv refused for its destination names it; the cwd only when the cwd is what was refused
@@ -1318,7 +1312,7 @@ function shellOutside(c: DangerCall, env: DangerEnv): { target: string | null; u
   for (const s of c.segments ?? []) {
     if (s.opaque !== "shell_builtin" || s.program === "") continue;
     const cwd = s.cwd ?? env.cwd;
-    for (const r of s.redirects) if (r.op !== "<" && r.op !== "dup" && !redirectOk(r as Redirect, ec, cwd, ec.scratch ?? [], env.platform) && !contained(ec, cwd, r.target, true)) return { target: shown(env, cwd, r.target) };
+    for (const r of s.redirects) if (r.op !== "<" && r.op !== "dup" && !redirectContained(r, s, ec, env)) return { target: shown(env, cwd, r.target) };
   }
   return { target: null };
 }

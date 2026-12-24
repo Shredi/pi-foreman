@@ -30,7 +30,8 @@ CONSTANTS
 Calls == {1, 2}            \* a call is its input hash: call 2 is the one on a protected target
 Prot == {2}
 TryMax(c) == IF c = 1 THEN MaxTry ELSE 1   \* the second attempt is only needed on the call that is asked, parked and asked again
-Verdicts == {"clear", "refuse", "owner", "invalid_verdict", "other", "timeout"}   \* unsure and invalid_verdict (unreadable after retry) take the refuse branch
+\* owner_outside_write_only abbreviates a child's outside-write owner verdict with only danger-write-outside or danger-unknown-write-target labels.
+Verdicts == {"clear", "refuse", "owner", "owner_outside_write_only", "invalid_verdict", "other", "timeout"}
 Parents == {"present", "away", "restarted", "closed"}
 Ends == {"allow", "deny", "timeout", "gone"}
 
@@ -97,7 +98,7 @@ JudgeReadAtCap(c) ==
   /\ phase' = [phase EXCEPT ![c] = "refused"]
   /\ UNCHANGED <<parent, tries, rounds, rule, askSt, askOf, nAsks, cur, age, runEnded, first, parked, runs>>
 
-\* the judge's final answer and what the gate does with it (index.ts tool_call, judgeRefusalText): only clear runs, owner asks, anything else refuses (including invalid_verdict)
+\* The judge's final answer (index.ts judgeDanger): only clear runs, other owner verdicts ask, and the write-only owner case refuses without an ask, like invalid_verdict.
 \* (remote-asks: a protected allow with a judge-first danger goes on to the main judge, and a model-mode write verdict no longer asks; both stay one answer here: run needs the judge's clear and, on call 2, the route; the judge's retry is one more attempt of the same call)
 JudgeAnswer(c, v) ==
   /\ phase[c] = "judging"
