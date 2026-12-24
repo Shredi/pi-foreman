@@ -181,6 +181,8 @@ forward-slash paths interpolated into shell strings, simulate win32 in unit test
 separator, never `shutil.rmtree` a `.git` dir (rename it), and keep POSIX-only mechanics in skip-marked tests.
 Every child process the shipped code starts (`extensions/`, `bin/`, `scripts/`, `setup.mjs`, `setup/`) passes `windowsHide: true` in its options, so no console window pops up in the foreground; `extensions/core-adapter/test/windowshide-scan.test.ts` parses those sources and fails on a call without it (its `ALLOW` list names the exceptions, none today).
 
+**Git questions.** Use `extensions/core-adapter/gitask.ts` for adapter lookups: one function per question, with a timeout supplied by the caller and untrimmed stdout on success. Parse the answer at the call site. Tests can install an answer function with `setGitAnswerForTest`; a `null` answer asks real Git, and `setGitAnswerForTest(null)` restores all real answers. The contract test uses real Git. If a call must stay direct (for example, dependent writes or a standalone script), list its file, function, count and reason in `extensions/core-adapter/test/gitask-scan.test.ts`. The source check fails on new literal Git starts or stale exceptions and keeps the test setter out of product callers.
+
 ## Public-repo rule
 
 This repo is public: nothing private in files, commit messages or issues. See `AGENTS.md`.

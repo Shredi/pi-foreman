@@ -1,0 +1,80 @@
+{
+  "linux": {
+    "os": "linux",
+    "outside": {
+      "topLevel": 128, "gitDirs": 128, "branch": 128, "commit": 128, "tree": 128,
+      "upstreamName": 128, "remoteUrls": 128, "originUrl": 128, "branchMerge": 1
+    },
+    "missing": {
+      "topLevel": null, "gitDirs": null, "branch": null, "commit": null, "tree": null,
+      "upstreamName": null, "remoteUrls": null, "originUrl": null, "branchMerge": null
+    },
+    "paths": {
+      "main": {
+        "top": { "nativeSpelling": true, "forwardSlashes": true, "backSlashes": false, "nfc": true },
+        "gitDir": { "nativeSpelling": true, "forwardSlashes": true, "backSlashes": false, "nfc": true },
+        "commonDir": { "nativeSpelling": true, "forwardSlashes": true, "backSlashes": false, "nfc": true },
+        "crlf": false
+      },
+      "linked": {
+        "top": { "nativeSpelling": true, "forwardSlashes": true, "backSlashes": false, "nfc": true },
+        "gitDir": { "nativeSpelling": true, "forwardSlashes": true, "backSlashes": false, "nfc": true },
+        "commonDir": { "nativeSpelling": true, "forwardSlashes": true, "backSlashes": false, "nfc": true },
+        "crlf": false
+      }
+    },
+    "detachedBranch": 1
+  },
+  "win32": {
+    "os": "win32",
+    "outside": {
+      "topLevel": 128, "gitDirs": 128, "branch": 128, "commit": 128, "tree": 128,
+      "upstreamName": 128, "remoteUrls": 128, "originUrl": 128, "branchMerge": 1
+    },
+    "missing": {
+      "topLevel": null, "gitDirs": null, "branch": null, "commit": null, "tree": null,
+      "upstreamName": null, "remoteUrls": null, "originUrl": null, "branchMerge": null
+    },
+    "paths": {
+      "main": {
+        "top": { "nativeSpelling": false, "forwardSlashes": true, "backSlashes": false, "nfc": true },
+        "gitDir": { "nativeSpelling": false, "forwardSlashes": true, "backSlashes": false, "nfc": true },
+        "commonDir": { "nativeSpelling": false, "forwardSlashes": true, "backSlashes": false, "nfc": true },
+        "crlf": false
+      },
+      "linked": {
+        "top": { "nativeSpelling": false, "forwardSlashes": true, "backSlashes": false, "nfc": true },
+        "gitDir": { "nativeSpelling": false, "forwardSlashes": true, "backSlashes": false, "nfc": true },
+        "commonDir": { "nativeSpelling": false, "forwardSlashes": true, "backSlashes": false, "nfc": true },
+        "crlf": false
+      }
+    },
+    "detachedBranch": 1
+  },
+  "darwin": {
+    "os": "darwin",
+    "outside": {
+      "topLevel": 128, "gitDirs": 128, "branch": 128, "commit": 128, "tree": 128,
+      "upstreamName": 128, "remoteUrls": 128, "originUrl": 128, "branchMerge": 1
+    },
+    "missing": {
+      "topLevel": null, "gitDirs": null, "branch": null, "commit": null, "tree": null,
+      "upstreamName": null, "remoteUrls": null, "originUrl": null, "branchMerge": null
+    },
+    "paths": {
+      "main": {
+        "top": { "nativeSpelling": true, "forwardSlashes": true, "backSlashes": false, "nfc": true },
+        "gitDir": { "nativeSpelling": true, "forwardSlashes": true, "backSlashes": false, "nfc": true },
+        "commonDir": { "nativeSpelling": true, "forwardSlashes": true, "backSlashes": false, "nfc": true },
+        "crlf": false
+      },
+      "linked": {
+        "top": { "nativeSpelling": true, "forwardSlashes": true, "backSlashes": false, "nfc": true },
+        "gitDir": { "nativeSpelling": true, "forwardSlashes": true, "backSlashes": false, "nfc": true },
+        "commonDir": { "nativeSpelling": true, "forwardSlashes": true, "backSlashes": false, "nfc": true },
+        "crlf": false
+      }
+    },
+    "detachedBranch": 1
+  }
+}
