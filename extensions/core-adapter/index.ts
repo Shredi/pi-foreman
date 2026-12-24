@@ -69,7 +69,7 @@ import { BUNDLED_PACKAGE_ROOTS, collectOrientation } from "./orient.ts";
 import type { PiRoots } from "./orient.ts";
 import { applyRootsBlock } from "./childbrief.ts";
 import { ExplorerBrief } from "./builderbrief.ts";
-import { ChildReads, childReadLimits, launchReadAllowance, roleReadMax } from "./childreads.ts";
+import { ChildReads, childReadLimits, noteLaunchReadAllowance, roleReadMax } from "./childreads.ts";
 import { bgWaitLocations, coordinationCall, launchLocations, inRecorded, noticeLocations, isReadCall, ReadBudget, topLevelId, READ_CLASS, readLimits, recordFiles } from "./budget.ts";
 import { roleToolDenied } from "./roledeny.ts";
 import { McpChild, configuredServers, searchableOf } from "./mcpchild.ts";
@@ -90,15 +90,17 @@ import { RUN_END_EVENTS, SUPERVISOR_TOOL, SupervisorWindow, roleToolsFrom } from
 import { branchMergedFact, branchMove, chainHint, runShellWriteGuard, shellWriteGuardPayload, shellWriteVerdict } from "./shellwriteguard.ts";
 import { childRoleIds, roleLaunchBlock, roleModelBlock } from "./roles.ts";
 import { BRIDGE_PROVIDER, BridgeIsolation, IsolationLinkError, bridgeAuthNotice, bridgeConfigured, bridgeInstalled, bridgeSource, providersLine, isolationDir, isolationDoctor, isolationLinkFix, isolationReason, isolationWanted, loadOrderNotice, PROJECT_BRIDGE_FIX, PROJECT_CLAUDE_FIX, projectBridgeConfigRisks, projectClaudeRisks, type BridgeFs } from "./bridgeiso.ts";
-import { activeLimitLaunchNotice, activeLimitOf, applyActiveLimit, applyLaunchModels, applyLaunchTimeouts, cappedRung, childCallLimitSeconds, roleModelsOf, roleTimeoutMs, rowModelOf, splitLevel, STRENGTHS } from "./launchmodel.ts";
+import { activeLimitLaunchNotice, activeLimitOf, applyActiveLimit, applyLaunchModels, applyLaunchTimeouts, childCallLimitSeconds, roleModelsOf, roleTimeoutMs, rowModelOf, splitLevel, STRENGTHS } from "./launchmodel.ts";
 import { hubWorkflowDriftLines } from "./hubdrift.ts";
 import { userPromptOf } from "./review.ts";
 import { judgeOutageDir, judgeOutageKey, judgeOutageMarker, judgeOutageText, outageCategory, scanJudgeOutages, writeJudgeOutage, type JudgeOutage } from "./judgeoutage.ts";
-import { git, resolveDiffBase, ReviewFacts, setFactMergeBase } from "./diffscan.ts";
+import { git, resolveDiffBase, ReviewFacts, setFactMergeBase, wholeChangeFileCount } from "./diffscan.ts";
 import { applyFactCriticalRungs, applyResearchFloor, entryTraces, floorMarker, markedEntries, researchTraces } from "./research.ts";
 import { descendsFrom, routeFail, type HsRun, dueReasons, dueReminder, required as hsRequiredOf, findingsBlock, finishNeeds, HighStakes, HS_RISKS, launchRefusal, hsResumeRefusal, incompleteBlock, outputPathOf, mergeBaseOf, reviewBaseOf, repoKeyOf, holdFacts, prRefusal, readyOverride, stakesTrace, taskLine, unrevisedRefusal } from "./highstakes.ts";
-import { occasionThinking, pickReviewer, reviewerModels } from "./reviewerpick.ts";
-import type { RoleResolution } from "./roles.ts";
+import { occasionThinking, reviewerModels } from "./reviewerpick.ts";
+import { ReviewerLaunches, reviewRouteOf, reviewerConfirmationInput, reviewerPickTrace, reviewerResolution, type ReviewRoute, type ReviewerAdmission, type ReviewerEntry } from "./reviewerlaunch.ts";
+import { LiveReviewerRoles, type SnapshotRoles } from "./reviewerroles.ts";
+import { providerSessions } from "./providersession.ts";
 import { recordNodePath } from "./nodepath.ts";
 import { buildGuardEnv, msysEnv, patchShellEnv, piAgentDir } from "./env.ts";
 import { patchChildGitEnv, stripChildCdEnv, stripChildIntercomEnv } from "./childenv.ts";
@@ -111,9 +113,9 @@ import { GitDriftWatch, mainNeedsGitGuard, patchForemanGitEnv, safeOpDriftPrefli
 import { ClaudeConfigWatch } from "./claudedrift.ts";
 import { boundLedger, ensureSessionMarker, isLedgerTarget, isLiveLedgerName, markerPath } from "./marker.ts";
 import { filler, fromJsonText } from "./jsontext.ts";
-import { CLAIM_CHECK_ENTRY, CLAIM_CHECK_NO_PLAN_TEXT, CLAIM_CHECK_MODEL_TEXT, CLAIM_CHECK_ROLE_TEXT, CLAIM_CHECK_SINGLE_TEXT, ClaimChecks, claimCheckCompleted, claimCheckInstructions, claimCheckRequiredText, latestClaimChecks, takeClaimCheck } from "./claimcheck.ts";
+import { CLAIM_CHECK_ENTRY, ClaimChecks, claimCheckCompleted, claimCheckInstructions, claimCheckRequiredText, claimStuckCounts, latestClaimChecks, takeClaimCheck, type ClaimLaunch } from "./claimcheck.ts";
 import { checkParts, checkWorkCall, MAX_PARTS, NO_TOOL_FILE, partsLine, partsTaskLine, PART_STATUSES, writeNoToolMarker, writePartsFile, writeWork, WORK_TOOL } from "./worktool.ts";
-import { allowedItems, checkVerdictCall, consumeRecord, failedItemIds, FINDING_CLASSES, FINDING_KINDS, ITEM_RESULTS, itemIdOf, launchItemsLine, launchItemsOf, MAX_SUITES, PRE_PR_SUITES_LINE_CI, PRE_PR_SUITES_LINE_LOCAL, SUITE_COMMAND_MAX, SUITE_RESULTS, makeRecordDir, MAX_FINDINGS, MAX_ITEMS, noToolRecord, parseItemsField, readConsumed, readContextUse, readItemsSidecar, readRecordFile, recordDir, recordOf, recordSessionDir, sweepRecords, VERDICT_FILE, VERDICT_REMINDER, VERDICT_TOOL, VERDICT_VALUES, writeContextUse, writeItemsSidecar, writeRecord, type ItemId, type VerdictItem, type VerdictRecord } from "./verdict.ts";
+import { allowedItems, checkVerdictCall, consumeRecord, failedItemIds, FINDING_CLASSES, FINDING_KINDS, ITEM_RESULTS, launchItemsLine, launchItemsOf, MAX_SUITES, PRE_PR_SUITES_LINE_CI, PRE_PR_SUITES_LINE_LOCAL, SUITE_COMMAND_MAX, SUITE_RESULTS, makeRecordDir, MAX_FINDINGS, MAX_ITEMS, noToolRecord, parseItemsField, readConsumed, readContextUse, readItemsSidecar, readRecordFile, recordDir, recordOf, recordSessionDir, sweepRecords, VERDICT_FILE, VERDICT_REMINDER, VERDICT_TOOL, VERDICT_VALUES, writeContextUse, writeItemsSidecar, writeRecord, type ItemId, type VerdictItem, type VerdictRecord } from "./verdict.ts";
 import { extendSubagentDeclaration } from "./launchschema.ts";
 import { absent, applyVariants, findItemByText, isLedgerOnlyCommand, isPermissionDeny, ledgerCounts, LEDGER_TOOL, LEDGER_TOOL_ACTIONS, ledgerHelperMode, ledgerInitContent, marksVerifierCommand, mentionsLedger, planLedgerCall, planLedgerInit, retryLedgerRun, rewriteItemText, withLedgerRefs, withTier, withVItem } from "./ledgercall.ts";
 import { postToolPayload, preToolPayload, resolveToolPath, stopPayload, subagentAgents, subagentTaskText } from "./payload.ts";
@@ -151,8 +153,7 @@ import { ADDON_BG_TOOL, isShellTool, mapTool } from "./toolmap.ts";
 import type { GuardName } from "./toolmap.ts";
 import { evaluateRun, planModeOn, spawnPermissionMode, translateStop, translateToolCall } from "./translate.ts";
 import { reviewFactsFor } from "./prbody.ts";
-import { attachRefsOf, attachTaskBlock, checkAttach, parseAttachPaths, rehashAttach } from "./prattach.ts";
-import type { AttachFile, AttachRef } from "./prattach.ts";
+import { attachTaskBlock, checkAttach, parseAttachPaths, rehashAttach, type AttachFile } from "./prattach.ts";
 import { appendHeadLine, suitesLine, appendReview, capSet, startValueOf, checksLine, headlessPass, headOf, headsAt, isPrToolName, launchCwds, passHeads, prGateRefusal, reviewedHeadVia, reviewedTree, toplevelOf, treesAt, reviewsWithOutput, commitOf, prBranchRefs } from "./reviews.ts";
 import type { HighStakesGate, ReviewRecord } from "./reviews.ts";
 import { AttentionNotices, dedupeToolCallNotices, dropEndedRunNotices, dropSuppressedNotices, hideStaleNotice, isRepeatOpenNotice, noticeEvent, staleNoticeRunIds, stableNoticeFilter, trimNoticeMessage } from "./notices.ts";
@@ -296,7 +297,7 @@ import { topEntries, topRefusal } from "./topkeyword.ts";
 import { STEWARD_ENTRY, STEWARD_TEXT_TYPE, STEWARD_WAKE_TYPE, StewardWatch, stewardSettings } from "./steward.ts";
 import { allowedExplicitModels, equalKeySentence, equalOnStrongRisk, explicitModelAllowed, explicitModelReason, launchedModels, normalModelSentence, rankDoctorFindings, rankRefusalFor, rankTie, ranksOf, rolePolicy, topRoleEntry } from "./ranks.ts";
 import type { RegistryLike } from "./modelcheck.ts";
-import { countsForItems, launchOccasion, occasionLinesOf, occasionOf, reviewLaunchOf, OCCASIONS, reviewResultsOfRunEnd, runEndChildren, withOccasionMarker, type LaunchOccasion, type Occasion, type ReviewLaunch, type ReviewResult } from "./occasion.ts";
+import { countsForItems, launchOccasion, occasionLinesOf, occasionOf, reviewLaunchOf, reviewResultsOfRunEnd, runEndChildren, withOccasionMarker, type LaunchOccasion, type Occasion, type ReviewLaunch, type ReviewResult } from "./occasion.ts";
 import { panelConfig, PendingPanels, primaryPanel, shadowInstruction, shadowLaunch, type ShadowDecision } from "./panel.ts";
 import { closeLines } from "./reviewrounds.ts";
 import { currentBranch, repoOf, workspaceKeyOf } from "./workspacekey.ts";
@@ -370,7 +371,7 @@ const SESSION_FOLDER_ENTRY = "pi-foreman-session-folder";
 interface LedgerRoute {
   paths: (string | null)[];
   cited: string[][];
-  review?: { launch: string; items: ItemId[]; occasion: Occasion; shadow: boolean; failed?: boolean; attach?: AttachRef[]; risk?: string[] };
+  review?: ReviewRoute;
   /** A builder launch with `parts` (worktool.ts): the launch (its record folder is derived) and the part count the run end is checked against; survives a reload. */
   parts?: { launch: string; count: number };
   builders?: { checkout: string; model: string }[];
@@ -512,6 +513,8 @@ interface Session {
   attention: AttentionNotices;
   /** The most recent completed builder model per checkout, persisted with the ceremony state. */
   builderModels: Map<string, string>;
+  reviewerLaunches: ReviewerLaunches;
+  reviewerRoles: LiveReviewerRoles;
   /** Foreman only: the loop guard's stop (reviewloop.ts): builder and reviewer launches are refused while set; persisted in the ceremony-state entry (planstate.ts). */
   loopStop: LoopStop | null;
   cap: CapState;
@@ -966,6 +969,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   const explicitModelCalls = new Map<string, Set<string>>();
   /** Resumed review run id -> the one checkout its target ran in: a resumed run's end carries no cwd of its own, so its verdict is recorded for this checkout, not the session's. */
   const resumeCheckouts = new Map<string, string>();
+  const hsResumes = new Map<string, { model: string | null; checkout: string }>();
   /** Per launch call, the roles' rung phrase from the ladder's climbs and the sizing plans (launchreceipt.ts); read and deleted with bottomNotes. */
   const climbNotes = new Map<string, Map<string, string>>();
   /** Per launch call, the occasions its review children were recorded with (taken before any rewrite); read and deleted at the tool result for the occasion lines. */
@@ -1252,6 +1256,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       reply: (to, text, opts) => outboxSend(pi.events, to, text, "close", undefined, opts),
       trace: (r) => s.trace?.emit(r),
     });
+    const reviewerLaunches = new ReviewerLaunches();
     const s: Session = {
       id,
       cwd,
@@ -1400,7 +1405,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       inRun: false,
       customSeen: new CustomSeen(),
       attention: new AttentionNotices(),
-      builderModels: new Map(),
+      builderModels: new Map(), reviewerLaunches,
+      reviewerRoles: new LiveReviewerRoles(agentDir, provider, config, (p) => loadMergedConfig({ python: pyPath(s), pkgRoot: PKG_ROOT, provider: p, agentDir, projectDir: cwd, trusted, spawner }), () => reviewerLaunches.skips.listChanged()),
       loopStop: null,
       cap: capOfEntry({}),
       planPhase: !isChild && process.env.PI_FOREMAN_PLAN_PHASE === "1",
@@ -1787,10 +1793,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
 
   // ------------------------------------------------------------------ high stakes (highstakes.ts)
 
-  /** A reminder is useful only when the current role map can launch a reviewer. Recorded FAILs do not depend on this. */
-  async function hsCanLaunch(s: Session, ctx: ExtensionContext): Promise<boolean> {
+  async function hsCanLaunch(s: Session, ctx: ExtensionContext, mapped?: SnapshotRoles): Promise<boolean> {
     if (s.isChild) return false;
-    const r = await currentRoles(s, ctx);
+    const r = await liveReviewerRoles(s, ctx, mapped);
     return r.source === "cli" && !!r.provider && reviewerModels(r.roles.reviewer?.model).length > 0;
   }
 
@@ -1974,7 +1979,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
    * (a fresh normal reviewer is never refused: it gets the findings). Each refusal is traced. An accepted `[high-stakes]` launch fills `hsEntries` and returns its checkout
    * and the base its facts are collected against; null otherwise.
    */
-  async function hsLaunchGuard(s: Session, ctx: ExtensionContext, input: Record<string, unknown>, occasions: Map<Json, Occasion>, hsEntries: Set<Json>): Promise<string | { root: string; gateKey: string; base: string | null; from?: string } | null> {
+  async function hsLaunchGuard(s: Session, ctx: ExtensionContext, callId: string, input: Record<string, unknown>, occasions: Map<Json, Occasion>, hsEntries: Set<Json>): Promise<string | { root: string; gateKey: string; base: string | null; from?: string } | null> {
     const refused = (r: { reason: string; text: string }): string => {
       s.trace?.emit({ event: "review_high_stakes_refused", reason: r.reason });
       return r.text;
@@ -1996,6 +2001,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           if (here && (head !== here.head || tree !== here.tree) && s.hs.clearIncomplete()) persistCeremonyState(s); // changed: the run can no longer be resumed
           return refused(refusal);
         }
+        hsResumes.set(callId, { model: here!.model ?? null, checkout: here!.cwd });
         const top = await rootOf(here!.cwd);
         return { root: here!.cwd, gateKey: top ?? SESSION_WIDE, base: null, from: target };
       }
@@ -2018,7 +2024,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const top = await rootOf(dir);
     const root = top ?? ownKeyOf(s);
     // The role model gate already established that a reviewer can resolve.
-    const r = launchRefusal({ single: singleLaunchRole(input) !== null && !Array.isArray(input.parallel), resume: false, state: s.hs.state(), running: s.hs.isRunning(root), gate: gateOf(s.reviewGates, top), root });
+    const head = top ? await headOf(top) : null;
+    const r = launchRefusal({ single: singleLaunchRole(input) !== null && !Array.isArray(input.parallel), resume: false, state: s.hs.state(), running: s.hs.isRunning(root), gate: gateOf(s.reviewGates, top), root, head });
     if (r) return refused(r);
     // the whole change: the diff facts are collected against the merge-base (else the first HEAD the session saw in the repository), and the task names it
     const key = await repoKeyOf(root);
@@ -2307,18 +2314,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
   }
 
-  /** The `review` part of a route entry read back from a session file; undefined when it is not well formed. */
-  function reviewRouteOf(raw: unknown): LedgerRoute["review"] {
-    if (!raw || typeof raw !== "object") return undefined;
-    const r = raw as { launch?: unknown; items?: unknown; occasion?: unknown; shadow?: unknown; failed?: unknown; attach?: unknown; risk?: unknown };
-    if (typeof r.launch !== "string" || !r.launch || !Array.isArray(r.items) || !(OCCASIONS as readonly unknown[]).includes(r.occasion) && r.occasion !== "high-stakes") return undefined;
-    const items = r.items.map(itemIdOf);
-    if (items.some((i) => i === null)) return undefined;
-    const attach = attachRefsOf(r.attach);
-    const risk = Array.isArray(r.risk) && r.risk.length > 0 && r.risk.every((t) => typeof t === "string") ? (r.risk as string[]) : undefined;
-    return { launch: r.launch, items: items as ItemId[], occasion: r.occasion as Occasion, shadow: r.shadow === true, ...(r.failed === true ? { failed: true } : {}), ...(attach ? { attach } : {}), ...(risk ? { risk } : {}) };
-  }
-
   /** The `parts` part of a route entry read back from a session file; undefined when it is not well formed. */
   function partsRouteOf(raw: unknown): LedgerRoute["parts"] {
     if (!raw || typeof raw !== "object") return undefined;
@@ -2345,7 +2340,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       if (typeof run !== "string" || !Array.isArray(paths) || !Array.isArray(cited) || cited.length !== paths.length) continue;
       if (!paths.every((p) => p === null || typeof p === "string") || !cited.every((c) => Array.isArray(c) && c.every((x) => typeof x === "string"))) continue;
       const builderEntries = Array.isArray(builders) ? builders.filter((b): b is NonNullable<LedgerRoute["builders"]>[number] => !!b && typeof b.checkout === "string" && typeof b.model === "string") : [];
-      capSet(s.ledgerByRun, run, { paths: paths as (string | null)[], cited: cited as string[][], ...(reviewRouteOf(review) ? { review: reviewRouteOf(review) } : {}), ...(partsRouteOf(parts) ? { parts: partsRouteOf(parts) } : {}), ...(builderEntries.length ? { builders: builderEntries } : {}) });
+      const restored = reviewRouteOf(review);
+      capSet(s.ledgerByRun, run, { paths: paths as (string | null)[], cited: cited as string[][], ...(restored ? { review: restored } : {}), ...(partsRouteOf(parts) ? { parts: partsRouteOf(parts) } : {}), ...(builderEntries.length ? { builders: builderEntries } : {}) });
     }
   }
 
@@ -2920,21 +2916,19 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     return undefined;
   }
 
-  /**
-   * Role models for the provider the session is on now. The merged config is resolved for the
-   * provider at session start; after a model switch to another provider (user, or the foreman
-   * model itself) the roles are resolved again for the new one. A failed re-resolve fails closed.
-   */
-  async function currentRoles(s: Session, ctx: ExtensionContext): Promise<RoleResolution> {
+  /** Snapshot until a switch of the base provider; a failed provider switch fails closed. */
+  async function currentRoles(s: Session, ctx: ExtensionContext): Promise<SnapshotRoles> {
     const provider = idleModel.baseRef(ctx.model)?.provider; // the base model's map while downshifted: children and the finalizer keep it
     if (s.config.source === "cli" && provider !== s.configProvider) {
       const fresh = await loadMergedConfig({ python: pyPath(s), pkgRoot: PKG_ROOT, provider, agentDir: s.agentDir, projectDir: s.cwd, trusted: safeTrusted(ctx), spawner });
       if (fresh.source !== "cli") return { provider, roles: {}, source: "defaults" };
       s.config.roles = fresh.roles;
       s.configProvider = provider;
+      return { provider, roles: fresh.roles, source: fresh.source, loaded: fresh };
     }
     return { provider: s.configProvider, roles: s.config.roles, source: s.config.source };
   }
+  const liveReviewerRoles = async (s: Session, ctx: ExtensionContext, mapped?: SnapshotRoles) => s.reviewerRoles.read(mapped ?? await currentRoles(s, ctx));
 
   function payloadCtx(s: Session, ctx: ExtensionContext): PayloadContext {
     let transcriptPath: string | undefined;
@@ -4275,11 +4269,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
 
   for (const channel of RUN_END_EVENTS) {
     pi.events?.on(channel, (data) => {
-      launchWaits.onRunEnd(data);
+      const evidence = providerSessions(data);
+      const ended = launchWaits.onRunEnd(data, evidence);
+      const runId = ended?.runId;
       for (const s of sessions.values()) {
         s.supervisor.onRunEnd(data);
         endActive(s.activeRuns, data);
-        const runId = data && typeof data === "object" ? (data as { runId?: unknown }).runId : undefined;
         if (typeof runId === "string") s.attention.onRunEnd(runId);
         if (typeof runId === "string") s.hs.ended(runId); // a run that ended, with or without a verdict, no longer counts as running
         if (typeof runId === "string") {
@@ -4289,13 +4284,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           closeChildAskAtRunEnd(s, ended ?? resumedLaunch);
           if (!s.isChild) stopRunTests(s, runId, data, ended ?? resumedLaunch ?? launchOfRun(s, runId));
         }
-        // a completed claim check (claimcheck.ts) counts for the plan versions noted at its launch; any other end drops the note
-        if (typeof runId === "string" && !s.isChild) {
-          const recorded = s.claimChecks.onRunEnd(runId, claimCheckCompleted(data));
-          if (recorded.length > 0) {
-            persistClaimChecks(s);
-            s.trace?.emit({ event: "claim_check_recorded", plans: recorded.length });
-          }
+        const claimEnded = runId && !s.isChild ? s.claimChecks.onRunEnd(runId, claimCheckCompleted(data), data) : null;
+        if (claimEnded?.recorded) {
+          persistClaimChecks(s);
+          s.trace?.emit({ event: "claim_check_recorded", plans: claimEnded.recorded });
+          if (claimEnded.note) pi.sendMessage({ customType: "pi-foreman-claim-check-note", content: claimEnded.note, display: true }, { triggerTurn: false });
         }
         if (typeof runId === "string" && !s.isChild) {
           s.childRuns.onRunEnd(runId);
@@ -4303,7 +4296,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           // D27: a builder run that ends (any outcome) is work of the prompt it ends in, also when it was launched before that prompt
           if ((s.launchedRoles.get(runId) ?? []).includes("builder")) s.work.builders++;
           const builders = s.ledgerByRun.get(runId)?.builders;
-          const completed = !!builders?.length && runEndOf(data)?.status === "completed";
+          const completed = !!builders?.length && ended?.status === "completed";
           if (completed) for (const { checkout, model } of builders) s.builderModels.set(checkout, model);
           if (s.runningBuilders.delete(runId) || completed) persistCeremonyState(s);
         }
@@ -4313,29 +4306,23 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           const partsOpen = partCheckOf(s, runId);
           if (partsOpen) pi.sendMessage({ customType: "pi-foreman-parts-not-done", content: `pi-foreman: run ${runId.slice(0, 8)} (builder) ${partsLine(partsOpen)}`, display: true }, { triggerTurn: false });
         }
-        // a review run launched before a reload (restored route, no launched roles) that ends not completed: its record is ignored too (T7)
-        if (typeof runId === "string" && !s.isChild && !s.launchedRoles.has(runId) && s.ledgerByRun.get(runId)?.review) {
-          const status = runEndOf(data)?.status;
-          if (status !== undefined && status !== "completed") failedReviewRun(s, runId);
-        }
-        // a high-stakes run launched before a reload (no launched roles) that ends not completed: kept incomplete with the head and tree stored at its launch, so it can be resumed (a verdict after a reload is not recorded)
-        if (typeof runId === "string" && !s.isChild && !s.launchedRoles.has(runId)) {
+        // Before-reload launches have restored routes, not launched roles. T7 ignores failed records; D144 keeps an incomplete high-stakes run.
+        if (ended && typeof runId === "string" && ended.status !== "completed" && !s.isChild && !s.launchedRoles.has(runId)) {
+          if (s.ledgerByRun.get(runId)?.review) failedReviewRun(s, runId);
           const hsRoot = s.hs.ownerOf(runId);
           const stored = hsRoot !== null ? s.hs.launchStartOf(runId) : null;
-          const status = runEndOf(data)?.status;
-          if (hsRoot !== null && stored && status !== undefined && status !== "completed") keepHsIncomplete(s, runId, hsRoot, data, stored.head, stored.tree);
+          if (hsRoot !== null && stored) keepHsIncomplete(s, runId, hsRoot, data, stored.head, stored.tree);
         }
-        if (typeof runId === "string" && s.launchedRoles.has(runId)) {
-          const ended = runEndOf(data);
-          s.ladder.onRunEnd(ended, s.isChild ? null : partCheckOf(s, runId));
-          // policy_block (launchwait.ts): the stop record; the run is not climb-eligible and the harness never relaunches it.
-          if (ended?.policyBlock && !s.isChild) s.trace?.emit({ event: "child_policy_block", role: ended.role ?? (s.launchedRoles.get(runId) ?? [])[0] ?? "?", runId, kind: "policy_block", outcome: ended.status, exit: ended.status === "completed" ? 0 : 1, decision: "stopped" });
-          // repeat_refusal (launchwait.ts, R12 item 4): the child stopped itself after the same refusal twice; the same family, the parent's stop record
-          if (ended?.repeatRefusal && !s.isChild) s.trace?.emit({ event: "child_repeat_refusal", role: ended.role ?? (s.launchedRoles.get(runId) ?? [])[0] ?? "?", runId, kind: "repeat_refusal", outcome: ended.status, exit: ended.status === "completed" ? 0 : 1, decision: "stopped" });
-          // Review results with their occasion (occasion.ts); the verdict consumers see only the counting ones.
+        if (ended && typeof runId === "string" && s.launchedRoles.has(runId)) {
+          s.ladder.onRunEnd(ended, s.isChild ? null : partCheckOf(s, runId), !!claimEnded);
+          if (!s.isChild) for (const kind of [ended.policyBlock && "policy_block", ended.repeatRefusal && "repeat_refusal"]) if (kind) s.trace?.emit({ event: `child_${kind}`, role: ended.role ?? (s.launchedRoles.get(runId) ?? [])[0] ?? "?", runId, kind, outcome: ended.status, exit: 1, decision: "stopped" });
           const reviewLaunch = s.isChild ? undefined : s.reviewRuns.byRun.get(runId);
           const hsOwner = s.isChild ? null : s.hs.ownerOf(runId);
           const reviewResults = s.isChild ? [] : reviewResultsOfRun(s, runId, data);
+          const reviewer = !s.isChild && s.launchedRoles.get(runId)?.includes("reviewer");
+          const pick = reviewer ? s.launches.get(launchOfRun(s, runId) ?? "")?.reviewerEntry : undefined;
+          const note = reviewer && s.reviewerLaunches.finish(ended, pick, evidence, reviewResults.some((r) => r.verdict !== null), hsOwner ?? resumeCheckouts.get(runId));
+          if (note) pi.sendMessage({ customType: "pi-foreman-parts-not-done", content: note, display: true }, { triggerTurn: false });
           // a record of a run that did not complete is ignored (T7)
           if (!s.isChild && reviewResults.length === 0 && (s.launchedRoles.get(runId) ?? []).some((r) => REVIEW_ROLES.includes(r))) {
             if (s.reviewRecords.get(runId)) s.trace?.emit({ event: "review_record_ignored", runId, reason: "not_completed" });
@@ -4363,13 +4350,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             }
             // Lane 3g: the real end of each role of the run, with the run's priced cost and duration from the presence row.
             const info = s.childRuns.info(runId);
-            const status = runEndOf(data)?.status;
-            for (const role of roles) s.trace?.emit({ event: "role_result", role, runId, exit: status === "completed" ? 0 : 1, ...(info?.ms != null ? { ms: info.ms } : {}), ...(info ? { cost: Math.round(info.cost * 10000) / 10000 } : {}) });
+            for (const role of roles) s.trace?.emit({ event: "role_result", role, runId, exit: ended.status === "completed" ? 0 : 1, ...(info?.ms != null ? { ms: info.ms } : {}), ...(info ? { cost: Math.round(info.cost * 10000) / 10000 } : {}) });
           }
           // A panel shadow (panel.ts) reports to its pending panel, also without a result (null: not run).
           if (reviewLaunch?.bind) s.panels.ended(reviewLaunch.bind, reviewLaunch.panel?.shadows[0] ?? "", reviewResults.length > 0 ? (s.reviewRuns.findings.get(runId) ?? Promise.resolve([])).then((b) => b.find((x) => !x.result.primary)?.findings ?? null) : Promise.resolve(null));
           if (!s.isChild) recordPlanReviews(s, runId, reviewResults);
-          if (!s.isChild) s.brief.onRunEnd(runEndOf(data), s.launchedRoles.get(runId), (id, text) => storeBrief(s, id, text));
+          if (!s.isChild) s.brief.onRunEnd(ended, s.launchedRoles.get(runId), (id, text) => storeBrief(s, id, text));
           if (!shadowRun(reviewLaunch)) for (const step of stepsOfRunEnd(data, reviewResults)) s.steps[step]++;
           const verdicts = reviewVerdictsOfRunEnd(reviewResults);
           const roots = s.isChild ? null : (s.reviewRoots.get(runId) ?? null); // a launch whose checkout is unknown (or evicted) clears the session-wide entry only
@@ -5572,9 +5558,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       let folderNote = "";
       let primaryBuilder = false;
       let launchMcp: string[] | undefined;
-      let launchFlags: { reads?: number; install?: boolean; parts?: number } = {};
+      let launchFlags: { reads?: number; install?: boolean; parts?: number } = {}, wholeChangeReads = false;
       /** The valid claim-check launches of this call (claimcheck.ts): the explorer entry and the plan versions it names. */
-      const claimLaunch: { entry: Record<string, unknown>; plans: { path: string; hash: string; raw: string }[] }[] = [];
+      let claimLaunch: ClaimLaunch | undefined;
       let takenOccasions = new Map<Record<string, unknown>, LaunchOccasion>();
       let takenItems = new Map<Record<string, unknown>, unknown>();
       let takenAttach = new Map<Record<string, unknown>, unknown>();
@@ -5594,8 +5580,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       let climbs: Climb[] = [];
       let explicitOverrides = new Set<Json>();
       let rawLaunch: Record<string, unknown> = {};
+      let confirmationInput: Record<string, unknown> | undefined;
       let ladderRoles: Record<string, Json> | undefined;
       const reviewerTraces: Record<string, unknown>[] = [];
+      let reviewerAdmission: ReviewerAdmission | undefined, reviewerEntry: ReviewerEntry | undefined, roleSnapshot: SnapshotRoles | undefined;
       let sized: ReturnType<typeof takeSizing> | null = null;
       let sizedPlans: EntryPlan[] = [];
       let sizingRecords: Record<string, unknown>[] = [];
@@ -5640,6 +5628,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           s.trace?.emit({ event: "launch_refused", reason: "isolation_worktree" });
           return { block: true, reason: "pi-foreman: isolation worktrees are not used: create a foreman worktree (foreman_worktree_add) and launch with cwd set to it." };
         }
+        if (!s.isChild && singleLaunchRole(input) === "reviewer") confirmationInput = reviewerConfirmationInput(input);
         const folder = await sessionFolderFor(s, ctx, input);
         if ("refuse" in folder) return { block: true, reason: folder.refuse };
         folderNote = folder.line;
@@ -5649,7 +5638,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         // The owner-approval request of a deferred launch leaves every call here, before the copy: pi-subagents and a relaunch never carry it.
         override = takePressureOverride(input);
         if (override.text !== undefined && s.isChild) s.trace?.emit({ event: "pressure_override", decision: "not_needed", reason: "child" });
-        rawLaunch = JSON.parse(JSON.stringify(input)) as Record<string, unknown>; // the arguments as the model gave them, for a deferred or queued launch
+        rawLaunch = JSON.parse(JSON.stringify(input)) as Record<string, unknown>; // effective arguments for a deferred or queued launch
         // R39 launch sizing (sizing.ts): `size` and `risk` leave every launch here (after the copy, so a relaunch is sized again); malformed ones refuse only the foreman's own launches.
         const lifted = liftSizing(input);
         if (lifted.from.length > 0 || lifted.left) misplacedSizing.add(event.toolCallId);
@@ -5659,23 +5648,17 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           s.trace?.emit({ event: "launch_refused", reason: "sizing_invalid", tier: s.ceremony.tier, ...launchDeny(input) });
           return { block: true, reason: sized.error };
         }
-        // R46: `reads` and `install` leave every launch here; a single launch carries them in its binding (recordLaunchUsage).
         if (actionOf(input) === "resume" && input.items !== undefined && !filler(input.items)) resumeItemsRaw = fromJsonText(input.items, "array");
         // `occasion: "claim-check"` (claimcheck.ts) leaves the call before takeLaunchFlags: it is no review kind. Only the foreman's own launches are checked; a child's field is dropped.
         const claim = takeClaimCheck(input);
         if (claim.entries.length > 0 && !s.isChild && actionOf(input) === null) {
-          const refuse = (reason: string, text: string) => {
-            s.trace?.emit({ event: "launch_refused", reason, tier: s.ceremony.tier, ...launchDeny(input) });
-            return { block: true as const, reason: text };
-          };
-          if (claim.group) return refuse("claim_check_single", CLAIM_CHECK_SINGLE_TEXT);
-          for (const e of claim.entries) {
-            if (e.agent !== "explorer") return refuse("claim_check_role", CLAIM_CHECK_ROLE_TEXT);
-            if (e.model !== undefined && !filler(e.model)) return refuse("claim_check_model", CLAIM_CHECK_MODEL_TEXT);
-            const plans = readPlansFound(s, ctx.cwd, planPathsOf(planReviewFiles(strOf(e.task), null), editModeOfSession(s).scratchDir), hsDirOf(ctx, input, e));
-            if (plans.length === 0) return refuse("claim_check_no_plan", CLAIM_CHECK_NO_PLAN_TEXT);
-            claimLaunch.push({ entry: e, plans: plans.map((rp) => ({ path: rp.plan.path, hash: rp.plan.hash, raw: rp.raw })) });
+          const c = s.claimChecks.planLaunch(claim, (task) => planPathsOf(planReviewFiles(task, null), editModeOfSession(s).scratchDir),
+            (p, e) => readPlansFound(s, ctx.cwd, [p], hsDirOf(ctx, input, e))[0]?.plan);
+          if ("reason" in c) {
+            s.trace?.emit({ event: "launch_refused", reason: c.reason, tier: s.ceremony.tier, ...launchDeny(input) });
+            return { block: true, reason: c.text };
           }
+          claimLaunch = c;
         }
         const flags = takeLaunchFlags(input);
         if (flags.error && !s.isChild && actionOf(input) === null) {
@@ -5697,14 +5680,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         mcpNotes.push(...flags.notes);
         launchFlags = flags.entries.get(input) ?? {};
         const flagRole = singleLaunchRole(input);
-        if (flagRole) {
-          const a = launchReadAllowance(s.config.config, flagRole, { reads: launchFlags.reads, files: sized.entries.get(input)?.size?.files.length });
-          if (a.clamped) mcpNotes.push(`pi-foreman: reads ${launchFlags.reads} is above the maximum; the read allowance is ${a.allowance}.`);
-          launchFlags = { ...launchFlags, reads: a.allowance };
-          const rl = childReadLimits(s.config.config, flagRole, a.allowance);
-          if (rl) mcpNotes.push(`pi-foreman: reads: ${rl.deny} (warn at ${rl.warn})`);
-        }
-        const resolution = await currentRoles(s, ctx);
+        const readOcc = !s.isChild && flagRole === "reviewer" && launchFlags.reads === undefined ? launchOccasion(input, takenOccasions.get(input), input.reason) : null;
+        wholeChangeReads = !!readOcc && "occasion" in readOcc && (readOcc.occasion === "pre-pr" || readOcc.occasion === "high-stakes");
+        if (flagRole && !wholeChangeReads) launchFlags.reads = noteLaunchReadAllowance(s.config.config, flagRole, { reads: launchFlags.reads, files: sized.entries.get(input)?.size?.files.length }, mcpNotes);
+        roleSnapshot = await currentRoles(s, ctx);
+        const resolution = actionOf(input) === "resume" && !s.isChild ? await liveReviewerRoles(s, ctx, roleSnapshot) : roleSnapshot;
         const allowWorkflow = get(s.config.config, "safety.subagents.allowWorkflow") === true;
         const act = subagentActionCheck(input, { allowWorkflow, runs: s.runs, allowed: childRoleIds(get(s.config.config, "roles")), resolution, maxThinking: get(s.config.config, "maxThinking"), explicitAllowed: (role, m) => explicitModelAllowed(s.config.config, foremanBaseModel(ctx), m, role), hs: { run: (id) => s.hs.ownerOf(id) !== null, ranOn: (id) => (s.hs.incomplete()?.runId === id ? (s.hs.incomplete()?.model ?? null) : null) } });
         if (act.block) return { block: true, reason: act.block };
@@ -5805,20 +5785,16 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           s.trace?.emit({ event: "launch_refused", reason: "top_not_allowed", tier: s.ceremony.tier, ...launchDeny(input) });
           return { block: true, reason: topNo };
         }
-        const mapped = await currentRoles(s, ctx);
+        const mapped = roleSnapshot ?? await currentRoles(s, ctx);
         const reviewer = actionOf(input) === null ? launchEntries(input).find((e) => e.agent === "reviewer") : undefined;
-        let picked: ReturnType<typeof pickReviewer> = null;
-        if (reviewer && mapped.source === "cli" && mapped.provider) {
-          await s.reviewSync;
-          const dir = hsDirOf(ctx, input, reviewer);
-          const checkout = (await rootOf(dir)) ?? realDir(dir);
-          picked = pickReviewer(reviewerModels(mapped.roles.reviewer?.model), ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : null, s.builderModels.get(checkout) ?? null);
-        }
+        const live = reviewer && !s.isChild ? await liveReviewerRoles(s, ctx, mapped) : mapped;
+        const dir = reviewer && live.source === "cli" && live.provider ? hsDirOf(ctx, input, reviewer) : null;
+        const checkout = dir && ((await rootOf(dir)) ?? realDir(dir));
+        if (checkout) await s.reviewSync;
+        const pick = reviewer && checkout ? s.reviewerLaunches.plan(live, checkout, ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : null, s.builderModels.get(checkout) ?? null, reviewer.model ?? input.model, input, !s.isChild && singleLaunchRole(input) === "reviewer", () => ctx.modelRegistry.getAvailable(), confirmationInput) : null;
         const maxThinking = get(s.config.config, "maxThinking");
         const childMaxThinking = get(s.config.config, "childMaxThinking");
-        const reviewerModel = picked ? cappedRung(picked.model, maxThinking, childMaxThinking) : null;
-        const resolution = reviewer ? { ...mapped, roles: { ...mapped.roles, reviewer: { ...mapped.roles.reviewer, model: reviewerModel, thinking: (reviewerModel && splitLevel(reviewerModel).level) ?? mapped.roles.reviewer?.thinking } } } : mapped;
-        // Resume was checked against the actual stored run above; it does not resolve a fresh launch model.
+        const resolution = reviewer ? reviewerResolution(live, pick, maxThinking, childMaxThinking) : mapped;
         const noModel = actionOf(input) === "resume" ? undefined : roleModelBlock(input, resolution);
         if (noModel) return { block: true, reason: noModel };
         // A builder launch that names a risk kind raises the tier to that kind's floor (sizing on: only then does the launch carry the field); the tags are recorded.
@@ -5897,7 +5873,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             if (r.prepend && r.occasion !== "item" && typeof e.task === "string") e.task = withOccasionMarker(e.task, r.occasion);
           }
           // a claim check: the check instructions head the explorer's task (the occasion path above prepends for reviewers only)
-          for (const c of claimLaunch) if (typeof c.entry.task === "string") c.entry.task = `${c.plans.map((p) => claimCheckInstructions(p.path)).join("\n")}\n\n${c.entry.task}`;
+          if (claimLaunch && typeof claimLaunch.entry.task === "string") claimLaunch.entry.task = `${claimCheckInstructions(claimLaunch.plans.map((p) => p.path).join(", "))}\n\n${claimLaunch.entry.task}`;
         } else if (s.isChild && actionOf(input) === null) {
           for (const e of launchEntries(input)) {
             const kind = takenOccasions.get(e);
@@ -5960,17 +5936,18 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             if (reason) return { block: true, reason };
           }
         }
-        const reviewerNotes: string[] = [];
-        if (reviewer && picked && shadow.kind !== "launch") {
-          const asked = reviewer.model ?? input.model;
-          if (typeof asked === "string" && asked.trim()) reviewerNotes.push(`pi-foreman: reviewer model ${asked} was replaced by the reviewer list pick ${picked.model}.`);
-          if (picked.reason === "first_entry") reviewerNotes.push(`pi-foreman: no reviewer list entry differs from the foreman and last completed builder; using the first entry ${picked.model}.`);
-          delete reviewer.model; // no strength keyword, explicit model or explicit level can override the pick
-          reviewerTraces.push({ event: "reviewer_pick", role: "reviewer", model: splitLevel(picked.model).base, skipped: picked.skipped.map((id) => id.replaceAll("/", "|")).join(","), reason: picked.reason });
+        const reviewerNotes = shadow.kind !== "launch" ? pick?.picked.notes ?? [] : [];
+        if (reviewer && pick && shadow.kind !== "launch") {
+          const admission = s.reviewerLaunches.check(pick, s.launchBatch.generation);
+          if (typeof admission === "string") return { block: true, reason: admission };
+          reviewerAdmission = admission;
+          delete reviewer.model; // applyLaunchModels uses the chosen model through resolution
+          reviewerTraces.push(reviewerPickTrace(pick.picked));
         }
+        if (pick) reviewerEntry = { checkout: pick.checkout, entry: shadow.kind === "launch" ? shadow.model : pick.picked.model };
         // High stakes (highstakes.ts): the `[high-stakes]` launch's refusals, a reviewer resume while a high-stakes FAIL is uncleared (a fresh normal reviewer gets the findings).
         if (!s.isChild && shadow.kind !== "launch") {
-          const hs = await hsLaunchGuard(s, ctx, input, occasions, hsEntries);
+          const hs = await hsLaunchGuard(s, ctx, event.toolCallId, input, occasions, hsEntries);
           if (typeof hs === "string") return { block: true, reason: hs };
           hsLaunch = hs;
         }
@@ -5982,7 +5959,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const dupOn = !s.isChild && !ownOccasion && shadow.kind !== "launch" && get(s.config.config, "ceremony.reviewPerRevision") !== false;
         // an uncleared high-stakes FAIL whose findings this launch gets is a change in itself: no "nothing changed" refusal (a resume gets no findings)
         // the FAIL's record lands in reviewSync (hsRunEnd): a slow host (Windows git) must not read the state before it
-        if (dupOn && actionOf(input) === null && (reviewerModels(mapped.roles.reviewer?.model).length > 0 || s.hs.hasRuns())) await s.reviewSync;
+        if (dupOn && actionOf(input) === null && (reviewerModels(live.roles.reviewer?.model).length > 0 || s.hs.hasRuns())) await s.reviewSync;
         let gotFindings = false;
         if (actionOf(input) === null && s.hs.openFails().length > 0) {
           for (const d of reviewDirs(ctx, input)) {
@@ -6139,7 +6116,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             const plan = sizedPlans.find((p) => p.entry === e);
             return foremanAt !== null && splitLevel(strongModel).base === foremanAt && rankTie(s.config.config, foremanAt, strongModel, "builder") && equalOnStrongRisk(s.config.config) && plan?.role === "builder" && plan.target === "strong" && plan.probe.length > 0;
           };
-          const lp = s.ladder.plan(input, resolution.roles, { tier: s.ceremony.tier, preferStrong: revClimb !== null, revisionReason: revClimb ?? undefined, ranks: ranksOf(s.config.config), sizing: sizingClimbs, strongAllowed, sizingSource: (e) => { const p = sizedPlans.find((x) => x.entry === e); return p ? `sizing:${p.rule}` : undefined; }, explicitAllowed: (m) => explicitModelAllowed(s.config.config, foremanAt, m, "builder") });
+          const lp = s.ladder.plan(input, resolution.roles, { claimCheck: claimLaunch, tier: s.ceremony.tier, preferStrong: revClimb !== null, revisionReason: revClimb ?? undefined, ranks: ranksOf(s.config.config), sizing: sizingClimbs, strongAllowed, sizingSource: (e) => { const p = sizedPlans.find((x) => x.entry === e); return p ? `sizing:${p.rule}` : undefined; }, explicitAllowed: (m) => explicitModelAllowed(s.config.config, foremanAt, m, "builder") });
           if (lp.block) {
             s.trace?.emit({ event: "launch_refused", reason: "strong_no_reason", tier: s.ceremony.tier, ...launchDeny(input) });
             return { block: true, reason: lp.block };
@@ -6194,7 +6171,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             if (thinking || occasion === "high-stakes") reviewerTraces.push({ event: "review_occasion", role: "reviewer", occasion, thinking });
           }
           // Claim checks and reviewer picks keep their model; the research floor for other launches is rank-checked.
-          const marked = markedEntries(input, new Set(claimLaunch.map((c) => c.entry)));
+          const marked = markedEntries(input, new Set(claimLaunch ? [claimLaunch.entry] : []));
           const raised = applyResearchFloor(marked, resolution.roles, s.config.config, maxThinking, childMaxThinking);
           const foremanModel = foremanBaseModel(ctx);
           for (const m of launchedModels(input)) {
@@ -6315,6 +6292,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           const configured = get(s.config.config, "safety.ops.baseBranch");
           return reviewBaseOf(dir, { baseBranch: typeof configured === "string" ? configured : null });
         };
+        if (wholeChangeReads) {
+          const dir = hsLaunch?.root ?? await rootOf(hsDirOf(ctx, input, input));
+          const files = dir ? await wholeChangeFileCount(dir, hsLaunch ? hsLaunch.base : await reviewFacts.mergeBase(dir)) : undefined;
+          launchFlags.reads = noteLaunchReadAllowance(s.config.config, "reviewer", { files }, mcpNotes);
+        }
         await noteCheckouts(s, reviewFacts.builderDirs(input, ctx.cwd));
         await reviewFacts.noteBuilders(input, ctx.cwd);
         // `diffBase` of a reviewer launch: an ancestor of HEAD, else the launch is refused with the reason; it pins the entry's diff base
@@ -6438,6 +6420,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         s.budgetWarned = true;
         s.trace?.emit(pendingWarn);
       }
+      if (event.toolName === "subagent") s.reviewerRoles.takeNotice(mcpNotes);
       if (notices.length + budgetNotes.length + mcpNotes.length > 0 || folderNote) s.launchNotices.set(event.toolCallId, [...notices, ...budgetNotes, ...mcpNotes, ...(folderNote ? [folderNote] : [])]);
       if (event.toolName === "subagent" && !s.isChild && subagentAgents(input).includes("builder")) {
         const applied = s.critique.onBuilder();
@@ -6640,6 +6623,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const decision = revisionTrace.noStrong ? "no_strong" : revisionTrace.keyword ? "keyword" : rose ? "climb" : "unchanged";
         s.trace?.emit({ event: "revision", role: "builder", tier: s.ceremony.tier, decision, reason: revisionTrace.reason });
       }
+      const reviewerRefusal = reviewerAdmission && s.reviewerLaunches.consume(reviewerAdmission);
+      if (reviewerRefusal) return { block: true, reason: reviewerRefusal };
       if (event.toolName === "subagent") for (const r of reviewerTraces) s.trace?.emit(r);
       if (shadow.kind === "launch") {
         s.panels.launched(shadow.pending.id, shadow.base);
@@ -6658,7 +6643,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         }
       }
       // a valid claim-check launch notes the plan versions its explorer reads; the launch result binds the run, the run end records them (claimcheck.ts)
-      if (event.toolName === "subagent" && !s.isChild && claimLaunch.length > 0) s.claimChecks.noteLaunch(event.toolCallId, claimLaunch.flatMap((c) => c.plans), s.launchBatch.generation);
+      if (claimLaunch && ladderRoles) s.claimChecks.noteLaunch(event.toolCallId, claimLaunch.plans, s.launchBatch.generation, claimStuckCounts(s.config.config, ladderRoles, foremanBaseModel(ctx), claimLaunch));
       let limits: LadderLimits | undefined;
       const single = event.toolName === "subagent" && !s.isChild ? singleLaunchRole(input) : null;
       if (single && ladderRoles) {
@@ -6672,7 +6657,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         // High stakes: a builder's repository is seen (its first HEAD is the base fallback); a risk tag of the builder entries (read with the ladder or sizing off too) and a heavy task fire the review;
         // the findings of an uncleared FAIL go once into the next normal review task of that checkout,
         // as the last change to the task text, so no parser of the launch path reads them; the cited items are taken before.
-        if (launchRoles(s, input).includes("builder") && await hsCanLaunch(s, ctx)) {
+        if (launchRoles(s, input).includes("builder") && await hsCanLaunch(s, ctx, roleSnapshot)) {
           for (const d of builderDirs(ctx, input)) await hsSee(s, d);
           const tags = [...(sized?.entries ?? [])].filter(([e]) => e.agent === "builder").flatMap(([, d]) => d.risk ?? []).filter((t) => HS_RISKS.includes(t));
           hsFire(s, [...tags, ...(s.ceremony.tier === "heavy" ? ["heavy"] : [])]);
@@ -6698,6 +6683,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       }
       if (event.toolName === "subagent") {
         const b = recordLaunchUsage(s, ctx, input, event.toolCallId, kind, limits, launchMcp, { ...launchFlags, ...(hsLaunch ? { highStakes: true } : {}), verdictItems: verdictItems.get(input) ?? (launchEntries(input).length === 1 ? verdictItems.get(launchEntries(input)[0]) : undefined), resumeItems });
+        if (b && reviewerEntry) b.reviewerEntry = reviewerEntry; // parent registry only, not the serialized child binding
         if (b?.out && !s.isChild) s.launchNotices.set(event.toolCallId, [...(s.launchNotices.get(event.toolCallId) ?? []), `pi-foreman: the child's kept output folder is ${b.out} ($FOREMAN_OUT in its shell; it survives the run, swept after 7 days); read its logs there.`]);
         if (!s.isChild) s.childRuns.onLaunchCall(event.toolCallId, { launchId: b?.launchId ?? null, role: single ?? "", rung: single ? rungOf(ladderRoles, single, limits?.bottom === true) : null, model: rowModelOf(input, b?.model ?? null, actionOf(input) === "resume" ? s.launches.get(parkFor(s).launchFor(resumeTarget(input) ?? "") ?? "")?.model ?? null : null) });
       }
@@ -6714,7 +6700,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
     })();
     // a blocked call gets no tool_result, so it is not in flight
-    if (res) fileCalls.discard(event.toolCallId);
+    if (res) {
+      fileCalls.discard(event.toolCallId);
+      hsResumes.delete(event.toolCallId);
+    }
     if (res && ms) {
       ms.mutating.delete(event.toolCallId);
       ms.commandCalls.delete(event.toolCallId);
@@ -6744,6 +6733,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const unlocked = lockInput(event.toolName, event.input);
       if (unlocked !== null) {
         fileCalls.discard(event.toolCallId);
+        hsResumes.delete(event.toolCallId);
         return { block: true as const, reason: changedText(unlocked) };
       }
       // Write has no alternate pick, so take its identity just before Pi can run. During preflight the
@@ -7861,6 +7851,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       if (closed) s?.trace?.emit({ event: "supervisor_request", role: closed.role, decision: event.isError ? "closed_dead_run" : "replied" });
     }
     if (event.toolName === "subagent") {
+      const hsResume = hsResumes.get(event.toolCallId);
+      hsResumes.delete(event.toolCallId);
       const s = sessionFor(ctx);
       let askLine: string | null = null;
       if (s) {
@@ -7871,9 +7863,14 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const launchModelOf = (event.input as { model?: unknown } | undefined)?.model;
         recordLaunch(s.runs, event.input, event.details, event.isError, !!honoured && typeof launchModelOf === "string" && honoured.has(splitLevel(launchModelOf).base));
         recordLaunchRoles(s.launchedRoles, event.input, event.details, event.isError);
-        // a high-stakes resume allowed from the persisted incomplete record (after a reload the registry has no entry of the target): the new run is a high-stakes reviewer run like an in-process resume
-        const hsResumedId = launchId(event.input, event.details, event.isError);
-        if (hsResumedId && !s.isChild && !s.launchedRoles.has(hsResumedId) && actionOf(event.input as Record<string, unknown>) === "resume" && s.hs.ownerOf(resumeTarget(event.input as Record<string, unknown>) ?? "") !== null) s.launchedRoles.set(hsResumedId, ["reviewer"]);
+        const runId = launchId(event.input, event.details, event.isError);
+        const target = runId && !s.isChild && actionOf(event.input as Record<string, unknown>) === "resume" ? resumeTarget(event.input as Record<string, unknown>) : null;
+        if (runId && target) {
+          if (s.hs.ownerOf(target) !== null && !s.launchedRoles.has(runId)) s.launchedRoles.set(runId, ["reviewer"]);
+          if (hsResume?.model && !s.runs.has(runId)) capSet(s.runs, runId, { role: "reviewer", model: hsResume.model });
+          const run = s.runs.get(runId);
+          if (run?.role === "reviewer") s.reviewerLaunches.resume(runId, s.launches.get(launchOfRun(s, target) ?? "")?.reviewerEntry, hsResume?.model ?? run.model, hsResume?.checkout ?? s.reviewRoots.get(target)?.[0]);
+        }
         const heads = s.launchHeadsByCall.get(event.toolCallId);
         s.launchHeadsByCall.delete(event.toolCallId);
         const trees = s.launchTreesByCall.get(event.toolCallId);
@@ -7882,7 +7879,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         s.launchTreesWfByCall.delete(event.toolCallId);
         const launchAt = s.launchAtByCall.get(event.toolCallId);
         s.launchAtByCall.delete(event.toolCallId);
-        const runId = launchId(event.input, event.details, event.isError);
         if (!s.isChild) {
           if (runId) s.planReviews.bindRun(event.toolCallId, runId); // the plan text this launch's reviewer reads belongs to its run now
           else s.planReviews.dropLaunch(event.toolCallId); // a refused or failed launch read nothing
@@ -7890,10 +7886,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           else s.claimChecks.dropLaunch(event.toolCallId);
         }
         if (runId && s.reviewRootsByCall.has(event.toolCallId)) capSet(s.reviewRoots, runId, s.reviewRootsByCall.get(event.toolCallId) ?? null);
-        {
-          const resumedRoots = runId && !s.isChild && actionOf(event.input as Record<string, unknown>) === "resume" ? s.reviewRoots.get(runId) : null;
-          if (runId && resumedRoots && resumedRoots.length === 1) capSet(resumeCheckouts, runId, resumedRoots[0]);
-        }
+        const resumedRoots = runId && target ? s.reviewRoots.get(runId) : null;
+        if (runId && resumedRoots?.length === 1) capSet(resumeCheckouts, runId, resumedRoots[0]);
         s.reviewRootsByCall.delete(event.toolCallId);
         const namedItems = s.namedItemsByCall.get(event.toolCallId);
         s.namedItemsByCall.delete(event.toolCallId);
@@ -7910,7 +7904,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         s.ladder.onLaunched(event.toolCallId, runId);
         // a `[high-stakes]` launch: the run id is kept in the state (persisted); a failed launch drops the running mark
         if (!s.isChild) s.hs.settleHanded(event.toolCallId, runId, event.isError);
-        if (!s.isChild && s.hs.settle(event.toolCallId, runId, event.isError, (cwd) => ({ head: startValueOf(heads, cwd), tree: startValueOf(treesWf, cwd), model: runId ? (s.runs.get(runId)?.model ?? s.hs.incomplete()?.model ?? null) : null })) !== null && runId) persistCeremonyState(s);
+        if (!s.isChild && s.hs.settle(event.toolCallId, runId, event.isError, (cwd) => ({ head: startValueOf(heads, cwd), tree: startValueOf(treesWf, cwd), model: runId ? (hsResume?.model ?? s.runs.get(runId)?.model ?? (target ? null : s.hs.incomplete()?.model ?? null)) : null })) !== null && runId) persistCeremonyState(s);
         if (runId && !s.isChild) {
           const rowRoles = s.launchedRoles.get(runId) ?? [];
           if (actionOf(event.input as Record<string, unknown>) === "resume") s.childRuns.onResumed(event.toolCallId, runId, resumeTarget(event.input as Record<string, unknown>), rowRoles);
@@ -7932,7 +7926,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const namedLedger = s.ledgerByCall.get(event.toolCallId);
         s.ledgerByCall.delete(event.toolCallId);
         // a resume names no ledger: the resumed run's route carries over (same or new run id), persisted like the others
-        const resumedRoute = !namedLedger && runId && actionOf(event.input as Record<string, unknown>) === "resume" ? s.ledgerByRun.get(resumeTarget(event.input as Record<string, unknown>) ?? "") : undefined;
+        const resumedRoute = !namedLedger && target ? s.ledgerByRun.get(target) : undefined;
         // the resumed run is a new run: the earlier run's `failed` does not carry over
         const resumedFresh = resumedRoute?.review?.failed ? { ...resumedRoute, review: { ...resumedRoute.review, failed: undefined } } : resumedRoute;
         // the resume's items (its sidecar, written at the tool_call) replace the first launch's in the route that parses the record
@@ -7961,8 +7955,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         }
         if (rl && runId) capSet(s.reviewRuns.byRun, runId, rl);
         // a resumed review run is a new run id: it takes the occasion and shadow of the run it resumes (every run-end consumer reads `byRun`); a gate primary does not reopen its panel
-        else if (runId && !s.isChild && actionOf(event.input as Record<string, unknown>) === "resume") {
-          const earlier = s.reviewRuns.byRun.get(resumeTarget(event.input as Record<string, unknown>) ?? "");
+        else if (runId && target) {
+          const earlier = s.reviewRuns.byRun.get(target);
           if (earlier && !s.reviewRuns.byRun.has(runId)) capSet(s.reviewRuns.byRun, runId, earlier.bind ? earlier : { ...earlier, panel: null });
         }
         trackActive(s.activeRuns, event.input, event.details, event.isError);

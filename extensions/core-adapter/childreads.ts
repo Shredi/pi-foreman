@@ -26,7 +26,7 @@ export const CHILD_READ_TOOLS: ReadonlySet<string> = new Set(["read", "grep", "f
 
 const posInt = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 1;
 
-/** Per-launch allowance (R46): every file beyond 3 in `size.files` adds `perFile` to the deny, up to `max`. */
+/** Per-launch allowance (R46): every file beyond 3 adds `perFile` to the deny, up to `max`. */
 export const DEFAULT_PER_FILE: Record<string, number> = { builder: 5, reviewer: 2 };
 export const DEFAULT_MAX_READS = 120;
 const FREE_FILES = 3;
@@ -71,6 +71,15 @@ export function launchReadAllowance(config: Json | undefined, role: string, o: {
   const base = childReadLimits(config, role)!.deny;
   const perFile = posInt(e.perFile) ? e.perFile : DEFAULT_PER_FILE[role] ?? DEFAULT_PER_FILE.builder;
   return { allowance: Math.min(max, base + perFile * (files - FREE_FILES)) };
+}
+
+/** Resolve the launch allowance and add its receipts. The binding carries only the override, not the config defaults. */
+export function noteLaunchReadAllowance(config: Json | undefined, role: string, o: { files?: number; reads?: number }, notes: string[]): number | undefined {
+  const a = launchReadAllowance(config, role, o);
+  if (a.clamped) notes.push(`pi-foreman: reads ${o.reads} is above the maximum; the read allowance is ${a.allowance}.`);
+  const rl = childReadLimits(config, role, a.allowance);
+  if (rl) notes.push(`pi-foreman: reads: ${rl.deny} (warn at ${rl.warn})`);
+  return a.allowance;
 }
 
 // First words of commands that only read. Pipelines and && / ; chains count when every part is one.

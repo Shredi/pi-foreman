@@ -51,19 +51,19 @@ State is the fresh-install state with the package defaults: `on`, `off` (a switc
 | [codemode](#codemode) | tools | toggle | on | Gives a role the `codemode` tool, whose script calls each pass the guards and permissions on their own (on by default for every role: foreman, opened sessions, explorer, builder and reviewer). | on by default | [ceremony](ceremony.md#triage-and-delegation) |
 | [ladder](#ladder) | models |  | opt-in | A child climbs to its role's strong model through the foreman after a context, turns, stuck or review-FAIL handoff; with no strong rung mapped nothing climbs. | `{"providers": {"<provider>": {"roles": {"builder": {"strong": {"model": "<provider>/<stronger-model>"}}}}}}` | [ladder](ladder.md#rungs-and-the-live-rung) |
 | [idle-downshift](#idle-downshift) | models | toggle | opt-in | A notice turn (child, wake, intercom, other) that starts on a cold cache runs on the foreman's idle rung; the owner's next input restores the base model. The rung may name a model of another provider, whose own `providers.<q>.cache` entry then supplies TTL and warms. With no idle rung mapped nothing changes. | `{"providers": {"<provider>": {"roles": {"foreman": {"idle": {"model": "<provider>/<cheaper-model>"}}}}}}` | [ladder](ladder.md) |
-| [rank-policy](#rank-policy) | models |  | opt-in | Ranks models into tiers so checked children may only launch below (or at) the foreman's tier. The primary reviewer list is exempt. With no ranks anywhere the policy does nothing. | `{"providers": {"<provider>": {"ranks": [{"match": "*big*", "tier": 0}, {"match": "*mid*", "tier": 1}]}}, "ladder": {"childPolicy": "below"}}` | [roles](roles.md#role-ladder-rank-policy-and-presets) |
+| [rank-policy](#rank-policy) | models |  | opt-in | Ranks models into tiers so checked children may only launch below (or at) the foreman's tier. Primary reviewer picks (list or named) are exempt. With no ranks anywhere the policy does nothing. | `{"providers": {"<provider>": {"ranks": [{"match": "*big*", "tier": 0}, {"match": "*mid*", "tier": 1}]}}, "ladder": {"childPolicy": "below"}}` | [roles](roles.md#role-ladder-rank-policy-and-presets) |
 | [review-panel](#review-panel) | review |  | opt-in | Adds shadow reviewer models beside the primary on the named occasions; their findings are reported but never block, mark items or satisfy the PR gate. | `{"ladder": {"reviewPanel": {"shadows": ["<other-provider>/<other-model>"], "gates": ["pre-pr"]}}}` | [review](review.md#review-panel) |
-| [different-model-rule](#different-model-rule) | review |  | on | Picks the first reviewer list entry different from the live foreman and the checkout's last completed builder, or the first entry if none differs. The model and its provider fallback come from owner config, including session overrides, never from project config. | on by default | [review](review.md#different-model-rule) |
+| [different-model-rule](#different-model-rule) | review |  | on | Reads the reviewer list live and prefers a model line different from the foreman and the checkout's last completed builder. Recent provider or safety failures move the pick when the list offers another choice. A fresh single review can name a different model with a reason. The list and provider fallback come from owner config, never from project config. | on by default | [review](review.md#different-model-rule) |
 | [review-overrides](#review-overrides) | review |  | opt-in | Sets the thinking level of the picked reviewer model per occasion (`item`, `plan-review`, `pre-pr`, `second-opinion`). | `{"ceremony": {"reviewByOccasion": {"pre-pr": {"thinking": "high"}}}}` | [review](review.md#per-occasion-overrides) |
-| [review-high-stakes](#review-high-stakes) | review |  | on | An extra review after the normal PASS for a heavy task that built something, a risky builder launch, or the foreman's own request. It uses the same reviewer list. A due review only reminds; a FAIL blocks until a fresh normal reviewer clears it. At most two verdicts per checkout. | on by default | [review](review.md#high-stakes) |
+| [review-high-stakes](#review-high-stakes) | review |  | on | An extra review after the normal PASS for a heavy task that built something, a risky builder launch, or the foreman's own request. It uses the same reviewer list. A due review only reminds; an uncleared FAIL holds the PR and finish gates, and the failed head stays blocked unless cleared on that head. After one PASS, a different known HEAD permits one optional repeat after a normal PASS. At most two verdicts per checkout. | on by default | [review](review.md#high-stakes) |
 | [checkpoint-verdict](#checkpoint-verdict) | ceremony |  | on | The plan checkpoint is the owner's dialog in the session's own pane, also in a session opened by a parent; no file from a parent (`ruling.md`, `ruling-plan.md`) approves a plan, and `ceremony.checkpoint: parent` is refused. A plan phase that a parent's launch started (`--plan-first`) ends below tier heavy with the session's own plan-review PASS on the current plan version. Plan state, the user tier and the plan phase with its origin survive `/reload` and resume. | on by default | [ceremony](ceremony.md) |
-| [plan-review](#plan-review) | review | toggle | off | Refuses the owner checkpoint until a `[plan-review]` reviewer verdict exists for the current plan version (the body above any ruling, decision-log or addendum appendix, so an appended ruling needs no new review); on for heavy by default, opt-in for trivial and standard. Every plan review above the trivial tier also waits for a claim check (an explorer launched with occasion: "claim-check" that completed on the current plan version), whatever `ceremony.planReview` says. | `{"ceremony": {"planReview": {"standard": true}}}` | [review](review.md#plan-review) |
-| [findings](#findings) | review |  | on | Records every reviewer run's located findings locally, keyed by workspace, repository and branch, with `foreman findings` to list, dismiss or export them, `foreman rounds` to count the review rounds of a change and `foreman retro models` to compare reviewer models. | on by default | [review](review.md#findings-store) |
+| [plan-review](#plan-review) | review | toggle | off | Refuses the owner checkpoint until a `[plan-review]` reviewer verdict exists for the current plan version (the body above any ruling, decision-log or addendum appendix, so an appended ruling needs no new review); on for heavy by default, opt-in for trivial and standard. Every plan review above the trivial tier also waits for a claim check (an explorer launched with occasion: "claim-check" with a counted check on the current plan version; a stuck check can be retried on strong unless it already counts), whatever `ceremony.planReview` says. | `{"ceremony": {"planReview": {"standard": true}}}` | [review](review.md#plan-review) |
+| [findings](#findings) | review |  | on | Records completed reviewer runs' located findings locally when their launch facts are still in memory, keyed by workspace, repository and branch, with `foreman findings` to list, dismiss or export them, `foreman rounds` to count the review rounds of a change and `foreman retro models` to compare reviewer models. | on by default | [review](review.md#findings-store) |
 | [bench](#bench) | ops |  | opt-in | Measures harness changes over Harbor tasks in local Docker, and reviewer models over planted-defect diffs with `foreman bench review`. | `foreman bench review --tasks bench/review-samples --dry-run` | [bench](bench.md#running) |
 | [judge-bench](#judge-bench) | ops |  | opt-in | Runs the gate judge over a synthetic corpus of logged command shapes and reports false-allow in danger classes, unsure/refuse/owner on harmless rows, invalid rate, latency and tokens. | `node scripts/judge_bench.mjs --validate` | [bench](bench.md#judge-bench) |
 | [bench-climb](#bench-climb) | ops |  | opt-in | Explores cheap-to-strong reviewer climb policies offline over review-bench cells; the runtime has no climb on a finding. | `foreman bench review --tasks bench/review-samples --mode climb --rungs <cheap-model>,<strong-model> --dry-run` | [bench](bench.md#review-bench) |
 | [ceremony-tiers](#ceremony-tiers) | ceremony |  | on | The foreman records a tier (trivial, standard, heavy) that the adapter checks, and may only finish once the tier's required steps and review gate are met, or when the session changed nothing (no builder run, no foreman edit, a work tree clean of project files: the harness's own `.workflow/` and scratch files do not count). The loop guard stops builder and reviewer launches after two consecutive primary code FAILs in a checkout, or after a repeat or stalled plan review. An owner message, answered question, parent brief or owner tier change lifts the stop. | on by default | [ceremony](ceremony.md#triage-and-delegation) |
-| [read-budgets](#read-budgets) | ceremony |  | on | Reminds the foreman to delegate once its own reads pass a budget (never refuses a read; coordination calls do not count), and gives child roles their own read budgets. | on by default | [ceremony](ceremony.md#triage-and-delegation) |
+| [read-budgets](#read-budgets) | ceremony |  | on | Reminds the foreman to delegate once its own reads pass a budget (never refuses a read; coordination calls do not count), and gives child roles their own read budgets. Whole-change pre-PR and high-stakes reviews scale by changed paths within the configured maximum. | on by default | [ceremony](ceremony.md#triage-and-delegation) |
 | [launch-wait](#launch-wait) | ceremony |  | on | Returns a foreman launch at once with its receipt (the completion notice starts the next turn; "block" holds it until the child ends, for replay rigs and bench), drops duplicate completion notices and caps concurrent children. | on by default | [ceremony](ceremony.md#triage-and-delegation) |
 | [waits](#waits) | sessions |  | on | The foreman-only `foreman_wait` tool waits on timers (seconds, a clock time, or a repeating schedule that survives a reload or restart), files, processes, CI runs and child sessions within concurrency limits; the first notice wakes the agent at once, later ones inside the batch window are batched, and event waits open for a day are listed in a daily note. | on by default | [sessions](sessions.md#further-session-keys) |
 | [foreman-show](#foreman-show) | tools |  | on | The foreman-only `foreman_show` tool publishes a markdown or HTML note as a page (text, tables, code fences, mermaid diagrams) that the Herdr sidebar lists as a page button on the session card and opens in the browser; each call adds a page. | on by default | [herdr](herdr.md#notes) |
@@ -282,7 +282,7 @@ Switch: `providers.*.roles.foreman.idle` is set.
 
 ### rank-policy
 
-**Rank policy for child models.** Ranks models into tiers so checked children may only launch below (or at) the foreman's tier. The primary reviewer list is exempt. With no ranks anywhere the policy does nothing.
+**Rank policy for child models.** Ranks models into tiers so checked children may only launch below (or at) the foreman's tier. Primary reviewer picks (list or named) are exempt. With no ranks anywhere the policy does nothing.
 
 Switch: `providers.*.ranks` is non-empty.
 
@@ -308,7 +308,7 @@ Switch: `ladder.reviewPanel.shadows` is non-empty.
 
 ### different-model-rule
 
-**Different-model rule for reviews.** Picks the first reviewer list entry different from the live foreman and the checkout's last completed builder, or the first entry if none differs. The model and its provider fallback come from owner config, including session overrides, never from project config.
+**Different-model rule for reviews.** Reads the reviewer list live and prefers a model line different from the foreman and the checkout's last completed builder. Recent provider or safety failures move the pick when the list offers another choice. A fresh single review can name a different model with a reason. The list and provider fallback come from owner config, never from project config.
 
 | Key | Default | Layer |
 |---|---|---|
@@ -329,7 +329,7 @@ Switch: `ceremony.reviewByOccasion` is non-empty.
 
 ### review-high-stakes
 
-**High-stakes review.** An extra review after the normal PASS for a heavy task that built something, a risky builder launch, or the foreman's own request. It uses the same reviewer list. A due review only reminds; a FAIL blocks until a fresh normal reviewer clears it. At most two verdicts per checkout.
+**High-stakes review.** An extra review after the normal PASS for a heavy task that built something, a risky builder launch, or the foreman's own request. It uses the same reviewer list. A due review only reminds; an uncleared FAIL holds the PR and finish gates, and the failed head stays blocked unless cleared on that head. After one PASS, a different known HEAD permits one optional repeat after a normal PASS. At most two verdicts per checkout.
 
 | Key | Default | Layer |
 |---|---|---|
@@ -347,7 +347,7 @@ Switch: `ceremony.reviewByOccasion` is non-empty.
 
 ### plan-review
 
-**Plan review below heavy.** Refuses the owner checkpoint until a `[plan-review]` reviewer verdict exists for the current plan version (the body above any ruling, decision-log or addendum appendix, so an appended ruling needs no new review); on for heavy by default, opt-in for trivial and standard. Every plan review above the trivial tier also waits for a claim check (an explorer launched with occasion: "claim-check" that completed on the current plan version), whatever `ceremony.planReview` says.
+**Plan review below heavy.** Refuses the owner checkpoint until a `[plan-review]` reviewer verdict exists for the current plan version (the body above any ruling, decision-log or addendum appendix, so an appended ruling needs no new review); on for heavy by default, opt-in for trivial and standard. Every plan review above the trivial tier also waits for a claim check (an explorer launched with occasion: "claim-check" with a counted check on the current plan version; a stuck check can be retried on strong unless it already counts), whatever `ceremony.planReview` says.
 
 Switch: `ceremony.planReview.standard` is true.
 
@@ -360,7 +360,7 @@ Switch: `ceremony.planReview.standard` is true.
 
 ### findings
 
-**Findings store and reviewer model stats.** Records every reviewer run's located findings locally, keyed by workspace, repository and branch, with `foreman findings` to list, dismiss or export them, `foreman rounds` to count the review rounds of a change and `foreman retro models` to compare reviewer models.
+**Findings store and reviewer model stats.** Records completed reviewer runs' located findings locally when their launch facts are still in memory, keyed by workspace, repository and branch, with `foreman findings` to list, dismiss or export them, `foreman rounds` to count the review rounds of a change and `foreman retro models` to compare reviewer models.
 
 No config key.
 
@@ -404,7 +404,7 @@ No config key.
 
 ### read-budgets
 
-**Read budgets.** Reminds the foreman to delegate once its own reads pass a budget (never refuses a read; coordination calls do not count), and gives child roles their own read budgets.
+**Read budgets.** Reminds the foreman to delegate once its own reads pass a budget (never refuses a read; coordination calls do not count), and gives child roles their own read budgets. Whole-change pre-PR and high-stakes reviews scale by changed paths within the configured maximum.
 
 | Key | Default | Layer |
 |---|---|---|

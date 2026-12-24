@@ -350,6 +350,8 @@ export interface Climb {
   /** context | stuck | checks_failed | foreman | sizing | heavy | revision | review_fail | already above strong rung */
   reason: string;
   handoff?: Handoff;
+  /** Plan-scoped reports; not taken from or consumed in the role's handoff stores. */
+  claimHandoffs?: readonly Handoff[];
   /** The live model already is the strong rung: traced as rung_top, not rung_up. */
   top?: boolean;
   /** RANK_CAPPED_REASON: the strong rung model the climb would have gone to. */
@@ -380,6 +382,8 @@ export interface LadderOptions {
   sizingSource?: (entry: Json) => string | undefined;
   /** Whether applyLaunchModels passes this explicit builder model through (ranks.ts explicitModelAllowed); any other value of a capped entry (with no callback: a `/` model passes) runs on the live or bottom rung. */
   explicitAllowed?: (model: string) => boolean;
+  /** A validated claim-check launch. Its reports alone authorize and brief the strong retry. */
+  claimCheck?: { entry: Json; handoffs: readonly Handoff[] };
 }
 
 /** Whether model `a` ranks strictly above `b` (lower tier number); null when either is unranked. */
@@ -424,11 +428,11 @@ export class LadderState {
    * the run (worktool.ts: the numbers not done, `no part report` or `part check lost`); it counts as `stuck` when the report itself asks for no climb (not the setup line `NO_TOOL_LINE`: a stronger model lacks the same tool). It adds
    * no reading of the report text.
    */
-  onRunEnd(end: RunEnd | null, partsOpen?: string | null): Handoff | null {
+  onRunEnd(end: RunEnd | null, partsOpen?: string | null, claimCheck = false): Handoff | null {
     if (!end) return null;
     const r = this.byRun.get(end.runId);
     this.byRun.delete(end.runId);
-    if (!r) return null;
+    if (!r || claimCheck) return null;
     if (end.policyBlock) return null; // policy_block (launchwait.ts): stopped, never climb-eligible, never relaunched
     if (end.repeatRefusal) return null; // repeat_refusal (launchwait.ts, R12 item 4): the same family
     const cause = climbCause(end.summary) ?? (partsOpen && partsOpen !== NO_TOOL_LINE ? "stuck" : null);
@@ -474,6 +478,12 @@ export class LadderState {
       const r = roles[role];
       const strong = isObj(r) && isObj(r.strong) && typeof r.strong.model === "string" && r.strong.model ? (r.strong.model as string) : null;
       const keyword = typeof passed === "string" ? splitLevel(passed.trim()).base : "";
+      const claimHandoffs = opts.claimCheck?.entry === e ? opts.claimCheck.handoffs : undefined;
+      if (claimHandoffs?.length && isObj(r) && typeof r.model === "string") {
+        const from = splitLevel(r.model).base, to = strong ? splitLevel(strong).base : from;
+        climbs.push({ entry: e, role, from, to, top: from === to || undefined, reason: "stuck", claimHandoffs });
+        continue;
+      }
       // a top-rung run's handoff (context cap): a single launch with the foreman's own `strong` takes it; it needs no ladder trigger and stays on the strong rung (none mapped: the live rung)
       const topH = singleCall && keyword === "strong" && !opts.sizing?.has(e) ? this.topHandoffs.get(role) : undefined;
       if (topH) {
@@ -572,6 +582,10 @@ export class LadderState {
   apply(climbs: Climb[], ledgerOf: (task: string, entry: Record<string, unknown>) => string[]): Record<string, unknown>[] {
     const out: Record<string, unknown>[] = [];
     for (const c of climbs) {
+      if (c.claimHandoffs) {
+        const reports = [...new Map(c.claimHandoffs.map((h) => [h.runId, h])).values()];
+        c.entry.task = reports.map((h) => handoffBlock(h, [])).join("\n") + (typeof c.entry.task === "string" ? c.entry.task : "");
+      }
       if (c.handoff) {
         const task = typeof c.entry.task === "string" ? c.entry.task : "";
         c.entry.task = handoffBlock(c.handoff, ledgerOf(task, c.entry)) + task;
