@@ -13,8 +13,9 @@ const real = fs.realpathSync.native;
 const root = real(fs.mkdtempSync(path.join(os.tmpdir(), "pf-gitask-")));
 const outside = path.join(root, "outside");
 const missing = path.join(root, "missing");
-const repo = path.join(root, "main ä");
-const linked = path.join(root, "linked ö");
+const checkouts = path.join(root, "checkouts");
+const repo = path.join(checkouts, "main ä");
+const linked = path.join(checkouts, "linked ö");
 const priorEnv = new Map<string, string | undefined>();
 let sha: string;
 let treeSha: string;
@@ -37,6 +38,7 @@ before(() => {
   env("LC_ALL", "C");
   fs.writeFileSync(path.join(root, "empty-config"), "");
   fs.mkdirSync(outside);
+  fs.mkdirSync(checkouts);
   fs.mkdirSync(repo);
   git(repo, "init", "-q", "--initial-branch=main", "--template=");
   git(repo, "-c", "user.name=Git Contract", "-c", "user.email=test@example.invalid", "-c", "maintenance.auto=false",
@@ -62,6 +64,36 @@ function stdout(answer: ask.GitAnswer): string {
   return answer.out;
 }
 
+function spelling(raw: string, native: string, segments: number, windows = process.platform === "win32") {
+  // Git can spell the temp root differently. Keep the known trailing components
+  // and the separators between them; a POSIX backslash is not a separator.
+  const separators = windows ? /([/\\]+)/ : /(\/+)/;
+  const suffix = (value: string) => value.split(separators).slice(1 - 2 * segments).join("");
+  const measured = suffix(raw);
+  return {
+    nativeSpelling: measured === suffix(native),
+    forwardSlashes: measured.includes("/"),
+    backSlashes: measured.includes("\\"),
+    nfc: measured === measured.normalize("NFC"),
+  };
+}
+
+test("path spelling ignores the temp root on POSIX", () => {
+  assert.deepEqual(spelling("/tmp/with\\backslash-a\u0308/checkouts/main ä", "/tmp/with\\backslash-ä/checkouts/main ä", 2, false), {
+    nativeSpelling: true, forwardSlashes: true, backSlashes: false, nfc: true,
+  });
+});
+
+test("path spelling ignores the temp root on Windows", () => {
+  const native = "C:\\Long Temp Name\\rig\\checkouts\\main ä";
+  assert.deepEqual(spelling("c:/TEMP~1/rig/checkouts/main ä", native, 2, true), {
+    nativeSpelling: false, forwardSlashes: true, backSlashes: false, nfc: true,
+  });
+  assert.deepEqual(spelling("c:/TEMP~1/rig\\checkouts\\main ä", native, 2, true), {
+    nativeSpelling: true, forwardSlashes: false, backSlashes: true, nfc: true,
+  });
+});
+
 test("all git questions against a primary checkout and linked worktree, outside git, and in a missing folder", async () => {
   const facts = { os: process.platform, outside: {} as Record<string, number | null>, missing: {} as Record<string, number | null>, paths: {} as Record<string, unknown> };
   for (const [cwd, branchName] of [[repo, "main"], [linked, "linked"]]) {
@@ -70,19 +102,16 @@ test("all git questions against a primary checkout and linked worktree, outside 
     assert.ok(top.endsWith("\n") && dirs.endsWith("\n"), "path stdout keeps its final newline");
     const [gitDir, commonDir, end] = dirs.split(/\r?\n/);
     assert.equal(end, "");
-    assert.equal(real(top.replace(/\r?\n$/, "")), real(cwd));
+    const topPath = top.replace(/\r?\n$/, "");
+    assert.equal(real(topPath), real(cwd));
     assert.equal(real(commonDir), real(path.join(repo, ".git")));
     assert.equal(real(cwd === repo ? gitDir : path.dirname(gitDir)), real(path.join(repo, ".git", ...(cwd === repo ? [] : ["worktrees"]))));
-    const spelling = (raw: string, native: string) => ({
-      nativeSpelling: raw === native,
-      forwardSlashes: raw.includes("/"),
-      backSlashes: raw.includes("\\"),
-      nfc: raw === raw.normalize("NFC"),
-    });
+    // Paths below the temp root start with checkouts/<checkout> and may add
+    // .git or .git/worktrees/<id>.
     facts.paths[branchName] = {
-      top: spelling(top.replace(/\r?\n$/, ""), real(cwd)),
-      gitDir: spelling(gitDir, real(gitDir)),
-      commonDir: spelling(commonDir, real(commonDir)),
+      top: spelling(topPath, real(cwd), 2),
+      gitDir: spelling(gitDir, real(gitDir), cwd === repo ? 3 : 5),
+      commonDir: spelling(commonDir, real(commonDir), 3),
       crlf: top.endsWith("\r\n"),
     };
     assert.equal(stdout(await ask.branch(cwd, MS)), `${branchName}\n`);
