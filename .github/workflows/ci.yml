@@ -10,24 +10,14 @@ env:
   BUN_VERSION: "1.5.0"
 jobs:
   probe:
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: ["1/4", "2/4", "3/4", "4/4"]
-    name: pi program ${{ matrix.shard }}
+    name: fresh installation
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "26"
-      - run: npm ci --ignore-scripts --no-audit --no-fund
-      - shell: bash
-        run: bash probe/shim.sh
-      - name: session tests in the Pi program, no node on PATH
+      - name: fresh installation with the Pi program only, no node on PATH
         shell: bash
-        run: bash probe/pibin.sh ${{ matrix.shard }}
+        run: bash probe/fresh-win.sh
