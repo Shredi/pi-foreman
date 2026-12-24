@@ -444,7 +444,7 @@ which reads the stored result and asks no network:
 which writes a brief into a new folder below `<agentDir>/pi-foreman/updates/`, and then starts Pi there in a kept terminal without a parent
 (`hc run --json --bg --no-notify --keep --no-parent --cwd <folder> --name update-<package>-<hash> -- env -u HERDR_ENV -u HERDR_PANE_ID PATH=… PI_CODING_AGENT_DIR=… <node> <pi> <prompt>`).
 On Windows a notice shows the command to run in a terminal. One start runs at a time; one that fails raises the notice
-"Could not start the update of <name>" with the reason. The button installs nothing itself.
+"Could not start the update of <name>" with the reason. The button installs nothing itself: the session it starts asks you first, see [Update with an agent](install.md#update-with-an-agent).
 
 Remote lines have no button: update there on that machine. No line has a button while `updatesBlocked` is true. An update run that stopped
 halfway shows as `update of <name> stopped halfway` with the command that undoes it, to run with Pi closed. A machine with an older pi-foreman sends neither field and shows no line.

@@ -26,7 +26,7 @@
       "id": "package-updates",
       "area": "install",
       "title": "Update notice for your own packages",
-      "purpose": "At most once a day a background process asks the npm registry or git repository each package in `updates.packages` was installed from for a newer version, with your own `npm` and `git` and without ever prompting. A waiting update gives one line at the start of a session, and `/foreman update-check` lists the last result (`--now` checks first). Nothing is installed, nothing reaches the model, and a failed check says nothing.",
+      "purpose": "At most once a day a background process asks the npm registry or git repository each package in `updates.packages` was installed from for a newer version, with your own `npm` and `git` and without ever prompting. A waiting update gives one line at the start of a session, and `/foreman update-check` lists the last result (`--now` checks first). The check installs nothing, the notice does not reach the model, and a failed check says nothing. A session started with the sidebar's button or `foreman update-check --packages --hand-over <name>` installs a waiting update through one script you approve, with undo.",
       "doc": "docs/install.md#update-notice",
       "keys": ["updates.packages"],
       "commands": [],
