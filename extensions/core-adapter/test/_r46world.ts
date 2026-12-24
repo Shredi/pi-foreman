@@ -11,6 +11,7 @@ import coreAdapter from "../index.ts";
 import { planVersionHash } from "../checkpoint.ts";
 import { rmTestTmp, waitQuiet } from "./_tmpbase.ts";
 import { useGit } from "./_gitask.ts";
+import { rigTeardown } from "./_rig-teardown.ts";
 import { plansNamed, runClaimCheck } from "./_claimcheck-rig.ts";
 import { probeSpawner } from "./_probe-memo.ts";
 import { writeFromReport, writeSpec, type RecSpec } from "./_verdict-rig.ts";
@@ -58,24 +59,14 @@ export function world(t: { after(fn: () => void | Promise<void>): void }, o: Wor
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "pf-r46-")));
   const endGit = useGit(t, root, o.git ?? "none");
   const shutdowns: (() => Promise<unknown>)[] = [];
-  t.after(async () => {
-    try {
-      try {
-        for (const s of shutdowns) {
-          try { await s(); } catch { /* best effort */ }
-        }
-        await waitQuiet(path.join(root, "agent", "pi-foreman", "state"));
-      } finally {
-        try { rmTestTmp(`${root}-snap`); } finally {
-          for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k];
-          else process.env[k] = v;
-          rmTestTmp(root);
-        }
-      }
-    } finally {
-      endGit();
-    }
-  });
+  rigTeardown(t, saved, (restoreEnv) => [
+    ...shutdowns,
+    () => waitQuiet(path.join(root, "agent", "pi-foreman", "state")),
+    () => rmTestTmp(`${root}-snap`),
+    restoreEnv,
+    () => rmTestTmp(root),
+    endGit,
+  ]);
   const project = path.join(root, "project");
   const agentDir = path.join(root, "agent");
   for (const d of [".git", ".workflow/scratch"]) fs.mkdirSync(path.join(project, d), { recursive: true });
@@ -331,7 +322,8 @@ export function world(t: { after(fn: () => void | Promise<void>): void }, o: Wor
 type Snapshot = { dir: string; entries: Entry[]; notes: string[]; answer: string | undefined };
 export type World = ReturnType<typeof world>;
 
-const sharedEnds: (() => void | Promise<void>)[] = [];
+let sharedEnd: (() => void | Promise<void>) | undefined;
+const sharedHooks = { after(fn: () => void | Promise<void>) { sharedEnd = fn; } };
 
 /**
  * One world for the cases of a file that start from the same state. Call it at the top level of the test file. `build` runs once, in the
@@ -340,13 +332,9 @@ const sharedEnds: (() => void | Promise<void>)[] = [];
  */
 export function sharedWorld(o: WorldOpts, build: (w: World) => Promise<void>): () => Promise<World> {
   after(async () => {
-    // Node skips later after hooks if one throws. Finish every shared teardown before reporting failures.
-    const errors: unknown[] = [];
-    for (const end of sharedEnds.splice(0)) {
-      try { await end(); } catch (error) { errors.push(error); }
-    }
-    if (errors.length === 1) throw errors[0];
-    if (errors.length > 1) throw new AggregateError(errors, errors.map(String).join("\n"));
+    const end = sharedEnd;
+    sharedEnd = undefined;
+    await end?.();
   });
   let made: { w: World; snap: Snapshot } | undefined;
   return async () => {
@@ -354,7 +342,7 @@ export function sharedWorld(o: WorldOpts, build: (w: World) => Promise<void>): (
       await made.w.reset(made.snap);
       return made.w;
     }
-    const w = world({ after: (fn) => void sharedEnds.push(fn) }, o);
+    const w = world(sharedHooks, o);
     await build(w);
     made = { w, snap: await w.snapshot() };
     return w;

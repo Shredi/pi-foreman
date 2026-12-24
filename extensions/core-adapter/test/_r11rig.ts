@@ -8,6 +8,7 @@ import * as path from "node:path";
 import coreAdapter from "../index.ts";
 import { mkTestTmp, rmTestTmp, waitQuiet } from "./_tmpbase.ts";
 import { useGit } from "./_gitask.ts";
+import { rigTeardown } from "./_rig-teardown.ts";
 import { probeSpawner } from "./_probe-memo.ts";
 import { runClaimCheck } from "./_claimcheck-rig.ts";
 import { reportOf, writeFromReport, writeSpec, type RecSpec } from "./_verdict-rig.ts";
@@ -29,17 +30,13 @@ export async function r11Rig(t: { after(fn: () => void | Promise<void>): void },
   const root = fs.realpathSync(opts.inTmp ? fs.mkdtempSync(path.join(os.tmpdir(), "pf-r11-p2-")) : mkTestTmp("pf-r11-p2-"));
   const endGit = useGit(t, root, opts.git ?? "none");
   let shutdown: (() => Promise<unknown>) | undefined;
-  t.after(async () => {
-    try {
-      try { await shutdown?.(); } catch { /* best effort */ }
-      await waitQuiet(path.join(root, "agent", "pi-foreman", "state"));
-      rmTestTmp(root);
-    } finally {
-      for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-      endGit();
-    }
-  });
+  rigTeardown(t, saved, (restoreEnv) => [
+    () => shutdown?.(),
+    () => waitQuiet(path.join(root, "agent", "pi-foreman", "state")),
+    () => rmTestTmp(root),
+    restoreEnv,
+    endGit,
+  ]);
   const project = path.join(root, "project");
   const agentDir = path.join(root, "agent");
   fs.mkdirSync(path.join(project, ".workflow"), { recursive: true });

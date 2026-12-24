@@ -9,6 +9,7 @@ import { liveDir } from "../livestate.ts";
 import { answerForTest } from "./_gitask.ts";
 import { isolateGitEnvForFile } from "./_gitask-env.ts";
 import { lightSpawner } from "./_light-spawner.ts";
+import { r11Rig } from "./_r11rig.ts";
 import { world } from "./_r46world.ts";
 
 isolateGitEnvForFile();
@@ -184,4 +185,106 @@ test("sharedWorld continues past a throwing teardown without unregistering anoth
   assert.match(output, /could not remove .*: EIO/, output);
   assert.match(output, /other world still registered/, output);
   assert.match(output, /all shared worlds unregistered/, output);
+});
+
+for (const [label, first, second] of [
+  ["two r46 worlds", "world", "world"],
+  ["two r11 rigs", "r11Rig", "r11Rig"],
+  ["an r11 rig and an r46 world", "r11Rig", "world"],
+] as const) {
+  test(`${label} on one Node test context all clean up before reporting Git violations`, () => {
+    // Let Node run the actual hooks and report the intentional teardown failure.
+    const script = `
+      import assert from "node:assert/strict";
+      import fs from "node:fs";
+      import path from "node:path";
+      import { test } from "node:test";
+      import { r11Rig } from ${JSON.stringify(new URL("./_r11rig.ts", import.meta.url).href)};
+      import { world } from ${JSON.stringify(new URL("./_r46world.ts", import.meta.url).href)};
+      import { answerForTest } from ${JSON.stringify(new URL("./_gitask.ts", import.meta.url).href)};
+      const saved = process.env.PI_CODING_AGENT_DIR;
+      const projects = [];
+      let between;
+      const observe = () => ({
+        folders: projects.map((project) => fs.existsSync(path.dirname(project))),
+        registrations: projects.map((project) => answerForTest("topLevel", project)),
+        agent: process.env.PI_CODING_AGENT_DIR,
+      });
+      process.on("exit", () => {
+        for (const project of projects) fs.rmSync(path.dirname(project), { force: true, recursive: true });
+      });
+      test("record Git violations", async (t) => {
+        projects.push((await ${first}(t)).project);
+        t.after(() => { between = observe(); });
+        projects.push((await ${second}(t)).project);
+        assert.throws(() => answerForTest("firstFixtureQuestion", projects[0]), /git: "real"/);
+        ${first === "r11Rig" ? 'assert.throws(() => answerForTest("secondFixtureQuestion", projects[1]), /git: "real"/);' : ""}
+      });
+      test("observe complete teardown", () => {
+        assert.deepEqual(observe(), { folders: [false, false], registrations: [null, null], agent: saved });
+        assert.deepEqual(between, { folders: [false, true], registrations: [null, { ok: false, status: 128 }], agent: saved });
+      });
+    `;
+    const node = process.versions.bun ? "node" : process.execPath;
+    const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT;
+    const result = spawnSync(node, ["--test-reporter=tap", "--input-type=module", "--eval", script], { env, encoding: "utf8", timeout: 15_000, windowsHide: true });
+    assert.ifError(result.error);
+    const output = result.stdout + result.stderr;
+    assert.equal(result.status, 1, output);
+    assert.match(output, /^not ok 1 - record Git violations/m, output);
+    assert.match(output, /^ok 2 - observe complete teardown/m, output);
+    assert.match(output, /gitask firstFixtureQuestion/, output);
+    if (first === "r11Rig") assert.match(output, /gitask secondFixtureQuestion/, output);
+  });
+}
+
+for (const [name, make] of [["r46world", world], ["r11Rig", r11Rig]] as const) {
+  test(`${name} reports a failed removal together with a caught Git violation`, async (t) => {
+    const hook = lastOnly();
+    const saved = process.env.PI_CODING_AGENT_DIR;
+    const rig = await make(hook);
+    const root = path.dirname(rig.project);
+    t.after(() => fs.rmSync(root, { force: true, recursive: true }));
+    const target = "snapshot" in rig ? (await rig.snapshot()).dir : root;
+    t.after(() => fs.rmSync(target, { force: true, recursive: true }));
+    assert.throws(() => answerForTest("fixtureQuestion", rig.project), /git: "real"/);
+    const restore = interceptRemove(t, (dir) => {
+      if (dir === target) throw Object.assign(new Error("removal fixture"), { code: "EIO" });
+    });
+    try {
+      await assert.rejects(hook.finish, (error: unknown) => {
+        assert.ok(error instanceof AggregateError);
+        assert.equal(error.errors.length, 2);
+        assert.match(String(error.errors[0]), /could not remove .*: EIO/);
+        assert.match(String(error.errors[1]), /gitask fixtureQuestion/);
+        assert.match(error.message, /could not remove .*: EIO[\s\S]*gitask fixtureQuestion/);
+        return true;
+      });
+    } finally {
+      restore();
+    }
+    if (target !== root) assert.equal(fs.existsSync(root), false);
+    assert.equal(process.env.PI_CODING_AGENT_DIR, saved);
+    assert.equal(answerForTest("topLevel", rig.project), null);
+  });
+}
+
+test("manually run rig callbacks restore the original environment after the last rig", async () => {
+  const callbacks: (() => void | Promise<void>)[] = [];
+  const hook = { after: (fn: () => void | Promise<void>) => void callbacks.push(fn) };
+  const saved = process.env.PI_CODING_AGENT_DIR;
+  const first = world(hook, { handoff: true });
+  const second = await r11Rig(hook);
+  assert.equal(callbacks.length, 2);
+  try {
+    await callbacks[0]();
+    assert.equal(process.env.PI_CODING_AGENT_DIR, saved, "the first hook restores its own snapshot");
+    assert.equal(answerForTest("topLevel", first.project), null);
+    assert.deepEqual(answerForTest("topLevel", second.project), { ok: false, status: 128 });
+  } finally {
+    await callbacks[1]();
+  }
+  assert.equal(answerForTest("topLevel", second.project), null);
+  assert.equal(process.env.PI_CODING_AGENT_DIR, saved);
 });
