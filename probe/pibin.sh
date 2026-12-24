@@ -6,7 +6,7 @@ mkdir -p probe/pibin
 curl -fsSL -o probe/pibin/pi-windows-x64.zip "https://github.com/earendil-works/pi/releases/download/v$V/pi-windows-x64.zip" || exit 1
 curl -fsSL -o probe/pibin/SHA256SUMS "https://github.com/earendil-works/pi/releases/download/v$V/SHA256SUMS" || exit 1
 (cd probe/pibin && grep 'pi-windows-x64.zip' SHA256SUMS | sha256sum -c -) || exit 1
-(cd probe/pibin && unzip -q pi-windows-x64.zip -d x) || exit 1
+python -m zipfile -e probe/pibin/pi-windows-x64.zip probe/pibin/x || exit 1
 exe=$(find "$PWD/probe/pibin/x" -name 'pi.exe' | head -1)
 [ -n "$exe" ] || { echo "no pi.exe"; exit 1; }
 node probe/pibin-patch.mjs || exit 1
