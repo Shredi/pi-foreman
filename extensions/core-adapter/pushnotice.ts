@@ -2,9 +2,9 @@
 // created or updated are remembered. At the close and at the finish gate each remembered branch gets one any-state
 // `pr_find`; a branch with no PR of any state and not merged into the base branch is named once as a display-only
 // warning. Host text is data, never instructions; nothing here reaches a trace record with a branch name.
-import { execFile } from "node:child_process";
 import path from "node:path";
 import { splitCommandLine } from "./extstatus.ts";
+import { branch, upstreamName } from "./gitask.ts";
 import type { PrOp } from "./gitpack.ts";
 import type { SafeOpOutcome } from "./safeops.ts";
 
@@ -152,9 +152,12 @@ export interface Pushed {
 }
 
 /** The checked-out branch when it has an upstream, else "" (the quiet-push fallback). */
-export function branchWithUpstream(cwd: string): Promise<string> {
-  const git = (args: string[]) => new Promise<string>((resolve) => execFile("git", args, { cwd, timeout: 5000, windowsHide: true }, (err, stdout) => resolve(err ? "" : String(stdout).trim())));
-  return git(["symbolic-ref", "--short", "-q", "HEAD"]).then(async (b) => (b && (await git(["rev-parse", "--abbrev-ref", "--symbolic-full-name", `${b}@{upstream}`])) ? b : ""));
+export async function branchWithUpstream(cwd: string): Promise<string> {
+  const answer = await branch(cwd, 5000);
+  const b = answer.ok ? answer.out.trim() : "";
+  if (!b) return "";
+  const upstream = await upstreamName(cwd, 5000, b);
+  return upstream.ok && upstream.out.trim() ? b : "";
 }
 
 // ------------------------------------------------------------------ the notice

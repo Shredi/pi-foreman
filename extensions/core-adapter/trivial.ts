@@ -16,6 +16,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Step } from "./bound.ts";
 import { diffWithFacts, git, isTestPath } from "./diffscan.ts";
+import { topLevel } from "./gitask.ts";
 import { worktreeTree } from "./commentonly.ts";
 import { scratchParts } from "./editmode.ts";
 import { workflowDirs } from "./triage.ts";
@@ -85,6 +86,11 @@ export function skipper(scratchDir: string): (f: string) => boolean {
   return (f) => isWorkflow(f) || (prefix !== "" && (f === prefix || f.startsWith(`${prefix}/`)));
 }
 
+async function trimmedTopLevel(cwd: string): Promise<string | null> {
+  const answer = await topLevel(cwd, 8000);
+  return answer.ok ? answer.out.trim() : null;
+}
+
 /**
  * The schema check over every directory the session worked in (`dirs`: directory and base; none = `cwd`
  * at HEAD). Null when nothing calls for a raise; a git failure is `unmeasured` (the caller decides whether that raises).
@@ -97,7 +103,7 @@ export async function checkTrivial(dirs: readonly [string, string | null][], cwd
   const merged: TrivialFacts = { source: [] };
   const unbased: string[] = [];
   for (const [dir, base] of targets) {
-    const top = (await git(dir, ["rev-parse", "--show-toplevel"]))?.trim();
+    const top = await trimmedTopLevel(dir);
     if (!top) return { reason: "unmeasured", detail: `no git work tree at ${path.basename(dir) || dir}` };
     const entry = dirtyBase ? dirtyBase[checkoutKey(top, platform)] : undefined;
     const unchanged = entry?.paths ? await unchangedSince(top, entry.paths) : new Set<string>();
@@ -119,7 +125,7 @@ export async function checkTrivial(dirs: readonly [string, string | null][], cwd
  * (structured pathspecs, anchored at the toplevel, literal). Null when git fails or `cwd` is no work tree (fail closed).
  */
 export async function cleanTreeStatus(cwd: string, scratchDir: string, platform: string = process.platform): Promise<string | null> {
-  const topRaw = (await git(cwd, ["rev-parse", "--show-toplevel"]))?.trim();
+  const topRaw = await trimmedTopLevel(cwd);
   if (!topRaw) return null;
   let top: string;
   let realCwd: string;
@@ -156,7 +162,7 @@ export async function checkoutBaseline(cwd: string, scratchDir: string, platform
   const status = await cleanTreeStatus(cwd, scratchDir, platform);
   if (status === "") return null; // nothing to compare: the empty-status rule covers a clean start, a later change by anyone's hand is then refused
   const tree = status === null ? null : await worktreeTree(cwd, true);
-  const top = tree === null ? null : (await git(cwd, ["rev-parse", "--show-toplevel"]))?.trim();
+  const top = tree === null ? null : await trimmedTopLevel(cwd);
   const staged = top ? await git(top, ["ls-files", "--stage", "-z"]) : null;
   if (!top || staged === null || status === null) return null;
   const dirtyPaths = statusPaths(status);

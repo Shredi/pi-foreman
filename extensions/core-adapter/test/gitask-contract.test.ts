@@ -1,0 +1,152 @@
+import { after, before, test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import * as ask from "../gitask.ts";
+
+const MS = 5_000;
+const URL = "https://example.invalid/team/project.git";
+const real = fs.realpathSync.native;
+const root = real(fs.mkdtempSync(path.join(os.tmpdir(), "pf-gitask-")));
+const outside = path.join(root, "outside");
+const missing = path.join(root, "missing");
+const repo = path.join(root, "main ä");
+const linked = path.join(root, "linked ö");
+const priorEnv = new Map<string, string | undefined>();
+let sha: string;
+let treeSha: string;
+
+function env(key: string, value: string | undefined): void {
+  priorEnv.set(key, process.env[key]);
+  if (value === undefined) delete process.env[key];
+  else process.env[key] = value;
+}
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync("git", args, { cwd, encoding: "utf8", timeout: MS, windowsHide: true });
+}
+
+before(() => {
+  for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"]) env(key, undefined);
+  env("GIT_CONFIG_GLOBAL", path.join(root, "empty-config"));
+  env("GIT_CONFIG_NOSYSTEM", "1");
+  env("GIT_CEILING_DIRECTORIES", root);
+  env("LC_ALL", "C");
+  fs.writeFileSync(path.join(root, "empty-config"), "");
+  fs.mkdirSync(outside);
+  fs.mkdirSync(repo);
+  git(repo, "init", "-q", "--initial-branch=main", "--template=");
+  git(repo, "-c", "user.name=Git Contract", "-c", "user.email=test@example.invalid", "-c", "maintenance.auto=false",
+    "-c", "gc.auto=0", "commit", "-qm", "initial", "--allow-empty");
+  sha = git(repo, "rev-parse", "HEAD").trim();
+  treeSha = git(repo, "rev-parse", "HEAD^{tree}").trim();
+  git(repo, "remote", "add", "origin", URL);
+  git(repo, "update-ref", "refs/remotes/origin/main", sha);
+  git(repo, "branch", "--set-upstream-to=origin/main", "main");
+  git(repo, "worktree", "add", "-q", "--track", "-b", "linked", linked, "origin/main");
+});
+
+after(() => {
+  for (const [key, value] of priorEnv) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+});
+
+function stdout(answer: ask.GitAnswer): string {
+  assert.ok(answer.ok, JSON.stringify(answer));
+  return answer.out;
+}
+
+test("all git questions against a primary checkout and linked worktree, outside git, and in a missing folder", async () => {
+  const facts = { os: process.platform, outside: {} as Record<string, number | null>, missing: {} as Record<string, number | null>, paths: {} as Record<string, unknown> };
+  for (const [cwd, branchName] of [[repo, "main"], [linked, "linked"]]) {
+    const top = stdout(await ask.topLevel(cwd, MS));
+    const dirs = stdout(await ask.gitDirs(cwd, MS));
+    assert.ok(top.endsWith("\n") && dirs.endsWith("\n"), "path stdout keeps its final newline");
+    const [gitDir, commonDir, end] = dirs.split(/\r?\n/);
+    assert.equal(end, "");
+    assert.equal(real(top.replace(/\r?\n$/, "")), real(cwd));
+    assert.equal(real(commonDir), real(path.join(repo, ".git")));
+    assert.equal(real(cwd === repo ? gitDir : path.dirname(gitDir)), real(path.join(repo, ".git", ...(cwd === repo ? [] : ["worktrees"]))));
+    const spelling = (raw: string, native: string) => ({
+      nativeSpelling: raw === native,
+      forwardSlashes: raw.includes("/"),
+      backSlashes: raw.includes("\\"),
+      nfc: raw === raw.normalize("NFC"),
+    });
+    facts.paths[branchName] = {
+      top: spelling(top.replace(/\r?\n$/, ""), real(cwd)),
+      gitDir: spelling(gitDir, real(gitDir)),
+      commonDir: spelling(commonDir, real(commonDir)),
+      crlf: top.endsWith("\r\n"),
+    };
+    assert.equal(stdout(await ask.branch(cwd, MS)), `${branchName}\n`);
+    assert.equal(stdout(await ask.commit(cwd, MS, "HEAD")), `${sha}\n`);
+    assert.equal(stdout(await ask.tree(cwd, MS, sha)), `${treeSha}\n`);
+    assert.equal(stdout(await ask.upstreamName(cwd, MS, branchName)), "origin/main\n");
+    assert.equal(stdout(await ask.upstreamName(cwd, MS)), "origin/main\n");
+    assert.equal(stdout(await ask.remoteUrls(cwd, MS)), `origin\t${URL} (fetch)\norigin\t${URL} (push)\n`);
+    assert.equal(stdout(await ask.originUrl(cwd, MS)), `${URL}\n`);
+    assert.equal(stdout(await ask.branchMerge(cwd, MS, branchName)), "refs/heads/main\n");
+  }
+
+  const questions = {
+    topLevel: (cwd: string) => ask.topLevel(cwd, MS),
+    gitDirs: (cwd: string) => ask.gitDirs(cwd, MS),
+    branch: (cwd: string) => ask.branch(cwd, MS),
+    commit: (cwd: string) => ask.commit(cwd, MS, "HEAD"),
+    tree: (cwd: string) => ask.tree(cwd, MS, sha),
+    upstreamName: (cwd: string) => ask.upstreamName(cwd, MS, "main"),
+    remoteUrls: (cwd: string) => ask.remoteUrls(cwd, MS),
+    originUrl: (cwd: string) => ask.originUrl(cwd, MS),
+    branchMerge: (cwd: string) => ask.branchMerge(cwd, MS, "main"),
+  };
+  for (const [question, get] of Object.entries(questions)) {
+    const away = await get(outside);
+    assert.deepEqual(away, { ok: false, status: question === "branchMerge" ? 1 : 128 }, question);
+    const absent = await get(missing);
+    assert.deepEqual(absent, { ok: false, status: null }, question);
+    facts.outside[question] = away.status;
+    facts.missing[question] = absent.status;
+  }
+  git(linked, "switch", "-q", "--detach", sha);
+  const detached = await ask.branch(linked, MS);
+  assert.deepEqual(detached, { ok: false, status: 1 });
+  console.log(JSON.stringify({ ...facts, detachedBranch: detached.status }));
+});
+
+test("immediate start errors in a ref and cwd reject", async () => {
+  await assert.rejects(ask.commit(repo, MS, "HEAD\0"), { code: "ERR_INVALID_ARG_VALUE" });
+  await assert.rejects(ask.topLevel(`${repo}\0`, MS), { code: "ERR_INVALID_ARG_VALUE" });
+});
+
+test("a timeout from execFile has no git exit status", async () => {
+  const cwd = fs.mkdtempSync(path.join(root, "timeout-"));
+  git(cwd, "init", "-q", "--template=");
+  // Give real git more than 1 ms of config parsing, without relying on shell
+  // sleeps, a fake git or remote I/O. The requested key is after the padding.
+  fs.appendFileSync(path.join(cwd, ".git", "config"), `[padding]\n${"key = abcdefghijklmnop\n".repeat(200_000)}[branch "main"]\nmerge = refs/heads/main\n`);
+  assert.deepEqual(await ask.branchMerge(cwd, 1, "main"), { ok: false, status: null });
+});
+
+test("the seam answers before starting git, can fall through, and resets", async () => {
+  const calls: unknown[][] = [];
+  const cwd = `${repo}\0`;
+  const ref = "HEAD\0";
+  ask.setGitAnswerForTest((...args) => {
+    calls.push(args);
+    return args[0] === "commit" ? { ok: true, out: "replacement\n" } : null;
+  });
+  try {
+    assert.deepEqual(await ask.commit(cwd, MS, ref), { ok: true, out: "replacement\n" });
+    assert.deepEqual(await ask.branch(repo, MS), { ok: true, out: "main\n" });
+    assert.deepEqual(calls, [["commit", cwd, ref], ["branch", repo, undefined]]);
+  } finally {
+    ask.setGitAnswerForTest(null);
+  }
+  assert.equal(stdout(await ask.commit(repo, MS, "HEAD")), `${sha}\n`);
+});

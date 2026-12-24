@@ -5,9 +5,9 @@
 // run-end event, as for the delegation rounds. The record also names the checkout (realpath of the git toplevel): a PASS
 // opens the session checkout by SHA, and another (sibling) checkout only through `pr_create {cwd}` for exactly that checkout
 // at its current HEAD; a PASS recorded in another checkout opens nothing else (fail closed).
-import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { branch, branchMerge, commit, topLevel, tree } from "./gitask.ts";
 import type { Verdict } from "./rounds.ts";
 import type { ReviewKind } from "./reviewloop.ts";
 import { checkVerdictCall } from "./verdict.ts";
@@ -107,25 +107,17 @@ export function headOf(cwd: string): Promise<string | null> {
 }
 
 /** The commit `ref` names in `cwd`; null when it does not resolve (or looks like an option). */
-export function commitOf(cwd: string, ref: string): Promise<string | null> {
-  if (!ref || ref.startsWith("-")) return Promise.resolve(null);
-  return new Promise((resolve) => {
-    execFile("git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { cwd, timeout: HEAD_TIMEOUT_MS, windowsHide: true }, (err, stdout) => {
-      const sha = err ? "" : String(stdout).trim().toLowerCase();
-      resolve(/^[0-9a-f]{40,64}$/.test(sha) ? sha : null);
-    });
-  });
-}
-
-function gitOut(cwd: string, args: string[]): Promise<string> {
-  return new Promise((resolve) => {
-    execFile("git", args, { cwd, timeout: HEAD_TIMEOUT_MS, windowsHide: true }, (err, stdout) => resolve(err ? "" : String(stdout).trim()));
-  });
+export async function commitOf(cwd: string, ref: string): Promise<string | null> {
+  if (!ref || ref.startsWith("-")) return null;
+  const answer = await commit(cwd, HEAD_TIMEOUT_MS, ref);
+  const sha = answer.ok ? answer.out.trim().toLowerCase() : "";
+  return /^[0-9a-f]{40,64}$/.test(sha) ? sha : null;
 }
 
 /** The checked-out branch name of `cwd`; "" when HEAD is detached or unreadable. */
-function currentBranchOf(cwd: string): Promise<string> {
-  return gitOut(cwd, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+async function currentBranchOf(cwd: string): Promise<string> {
+  const answer = await branch(cwd, HEAD_TIMEOUT_MS);
+  return answer.ok ? answer.out.trim() : "";
 }
 
 /**
@@ -133,7 +125,8 @@ function currentBranchOf(cwd: string): Promise<string> {
  * upstream only when its branch name equals `branch` (an upstream of another name is the base, not the pushed head).
  */
 async function remoteCounterparts(cwd: string, branch: string): Promise<string[]> {
-  const merge = await gitOut(cwd, ["config", "--get", `branch.${branch}.merge`]);
+  const answer = await branchMerge(cwd, HEAD_TIMEOUT_MS, branch);
+  const merge = answer.ok ? answer.out.trim() : "";
   const upName = merge.startsWith("refs/heads/") ? merge.slice("refs/heads/".length) : merge;
   const refs = [`${branch}@{push}`, `origin/${branch}`, ...(upName === branch ? [`${branch}@{upstream}`] : [])];
   const out: string[] = [];
@@ -145,18 +138,15 @@ async function remoteCounterparts(cwd: string, branch: string): Promise<string[]
 }
 
 /** Realpath of the git toplevel of `cwd`; null when it is not inside a work tree or cannot be read. */
-export function toplevelOf(cwd: string): Promise<string | null> {
-  return new Promise((resolve) => {
-    execFile("git", ["rev-parse", "--show-toplevel"], { cwd, timeout: HEAD_TIMEOUT_MS, windowsHide: true }, (err, stdout) => {
-      const top = err ? "" : String(stdout).replace(process.platform === "win32" ? /\r?\n$/ : /\n$/, "");
-      if (!top) return resolve(null);
-      try {
-        resolve(fs.realpathSync.native(top));
-      } catch {
-        resolve(null);
-      }
-    });
-  });
+export async function toplevelOf(cwd: string): Promise<string | null> {
+  const answer = await topLevel(cwd, HEAD_TIMEOUT_MS);
+  const top = answer.ok ? answer.out.replace(process.platform === "win32" ? /\r?\n$/ : /\n$/, "") : "";
+  if (!top) return null;
+  try {
+    return fs.realpathSync.native(top);
+  } catch {
+    return null;
+  }
 }
 
 /** Directories a `subagent` launch may run in: the session cwd plus its own and each step's `cwd`, resolved. */
@@ -233,14 +223,11 @@ export async function treesAt(cwds: readonly string[], snap?: (cwd: string) => P
 }
 
 /** The tree id of `commit` in `cwd`; null on any failure. */
-function treeOfCommit(cwd: string, commit: string): Promise<string | null> {
-  if (!/^[0-9a-f]+$/i.test(commit)) return Promise.resolve(null);
-  return new Promise((resolve) => {
-    execFile("git", ["rev-parse", "--verify", "--quiet", `${commit}^{tree}`], { cwd, timeout: HEAD_TIMEOUT_MS, windowsHide: true }, (err, stdout) => {
-      const sha = err ? "" : String(stdout).trim().toLowerCase();
-      resolve(/^[0-9a-f]{40,64}$/.test(sha) ? sha : null);
-    });
-  });
+async function treeOfCommit(cwd: string, commit: string): Promise<string | null> {
+  if (!/^[0-9a-f]+$/i.test(commit)) return null;
+  const answer = await tree(cwd, HEAD_TIMEOUT_MS, commit);
+  const sha = answer.ok ? answer.out.trim().toLowerCase() : "";
+  return /^[0-9a-f]{40,64}$/.test(sha) ? sha : null;
 }
 
 /**
