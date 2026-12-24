@@ -1,0 +1,59 @@
+{
+  "linux": {
+    "os": "linux",
+    "outside": {
+      "topLevel": 128, "gitDirs": 128, "branch": 128, "commit": 128, "tree": 128,
+      "upstreamName": 128, "remoteUrls": 128, "originUrl": 128, "branchMerge": 1,
+      "topLevelSync": 128, "commonDir": 128, "superproject": 128, "branchSync": 128,
+      "remoteHead": 128, "head": 128, "mergeHead": 128, "shortHead": 128,
+      "upstreamNameSync": 128, "remoteNames": 128, "worktrees": 128, "tracked": 128,
+      "ignored": 128, "pushConfig": 1
+    },
+    "missing": {
+      "topLevel": null, "gitDirs": null, "branch": null, "commit": null, "tree": null,
+      "upstreamName": null, "remoteUrls": null, "originUrl": null, "branchMerge": null,
+      "topLevelSync": null, "commonDir": null, "superproject": null, "branchSync": null,
+      "remoteHead": null, "head": null, "mergeHead": null, "shortHead": null,
+      "upstreamNameSync": null, "remoteNames": null, "worktrees": null, "tracked": null,
+      "ignored": null, "pushConfig": null
+    }
+  },
+  "win32": {
+    "os": "win32",
+    "outside": {
+      "topLevel": 128, "gitDirs": 128, "branch": 128, "commit": 128, "tree": 128,
+      "upstreamName": 128, "remoteUrls": 128, "originUrl": 128, "branchMerge": 1,
+      "topLevelSync": 128, "commonDir": 128, "superproject": 128, "branchSync": 128,
+      "remoteHead": 128, "head": 128, "mergeHead": 128, "shortHead": 128,
+      "upstreamNameSync": 128, "remoteNames": 128, "worktrees": 128, "tracked": 128,
+      "ignored": 128, "pushConfig": 1
+    },
+    "missing": {
+      "topLevel": null, "gitDirs": null, "branch": null, "commit": null, "tree": null,
+      "upstreamName": null, "remoteUrls": null, "originUrl": null, "branchMerge": null,
+      "topLevelSync": null, "commonDir": null, "superproject": null, "branchSync": null,
+      "remoteHead": null, "head": null, "mergeHead": null, "shortHead": null,
+      "upstreamNameSync": null, "remoteNames": null, "worktrees": null, "tracked": null,
+      "ignored": null, "pushConfig": null
+    }
+  },
+  "darwin": {
+    "os": "darwin",
+    "outside": {
+      "topLevel": 128, "gitDirs": 128, "branch": 128, "commit": 128, "tree": 128,
+      "upstreamName": 128, "remoteUrls": 128, "originUrl": 128, "branchMerge": 1,
+      "topLevelSync": 128, "commonDir": 128, "superproject": 128, "branchSync": 128,
+      "remoteHead": 128, "head": 128, "mergeHead": 128, "shortHead": 128,
+      "upstreamNameSync": 128, "remoteNames": 128, "worktrees": 128, "tracked": 128,
+      "ignored": 128, "pushConfig": 1
+    },
+    "missing": {
+      "topLevel": null, "gitDirs": null, "branch": null, "commit": null, "tree": null,
+      "upstreamName": null, "remoteUrls": null, "originUrl": null, "branchMerge": null,
+      "topLevelSync": null, "commonDir": null, "superproject": null, "branchSync": null,
+      "remoteHead": null, "head": null, "mergeHead": null, "shortHead": null,
+      "upstreamNameSync": null, "remoteNames": null, "worktrees": null, "tracked": null,
+      "ignored": null, "pushConfig": null
+    }
+  }
+}
