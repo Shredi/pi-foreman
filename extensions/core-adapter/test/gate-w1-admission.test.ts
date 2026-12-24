@@ -58,4 +58,3 @@ test("W1.2: win32 uses both absolute spellings from the injected path lookup", (
   assert.equal(run("C:/wt/in/../f").danger?.name, "danger-unclassified");
   assert.equal(run("C:/wt/out/../f").result?.rule, "child-write-outside");
 });
-

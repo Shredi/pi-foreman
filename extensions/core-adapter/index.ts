@@ -9959,8 +9959,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const jb = await import("./judgebench.ts");
       const out = (l: string): void => void process.stdout.write(`${l}\n`);
       try {
-        const parsed = jb.parseBenchArgs(args.trim().split(/\s+/).filter(Boolean), path.join(PKG_ROOT, "bench", "judge-corpus", "corpus.jsonl"));
-        await jb.runBench({ args: parsed, registry: ctx.modelRegistry as never, agentDir: piAgentDir(process.env, os.homedir()), log: out, outDir: process.env.FOREMAN_OUT || os.tmpdir(), beforeModelCall: (provider) => beforeBridgeModelCall(ctx, provider) });
+        const parsed = jb.parseBenchArgs(jb.headlessArgs(args), path.join(PKG_ROOT, "bench", "judge-corpus", "corpus.jsonl"));
+        await jb.runBench({ args: parsed, registry: ctx.modelRegistry as never, agentDir: (parsed.validate && process.env.PI_FOREMAN_JUDGE_BENCH_DATA) || piAgentDir(process.env, os.homedir()), log: out, outDir: process.env.FOREMAN_OUT || os.tmpdir(), beforeModelCall: (provider) => beforeBridgeModelCall(ctx, provider), expectedRoot: process.env.PI_FOREMAN_JUDGE_BENCH_ROOT, receipt: process.env.PI_FOREMAN_JUDGE_BENCH_RECEIPT });
       } catch (e) {
         const msg = `judge_bench: ${e instanceof Error ? e.message : String(e)}`;
         process.exitCode = 1;

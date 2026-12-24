@@ -96,4 +96,3 @@ test("W1.4: an outside-write owner verdict with danger-git still asks", async (t
   assert.match(ask, /reason: fixture Git danger/);
   assert.match(result?.reason ?? "", /denied by the parent/);
 });
-

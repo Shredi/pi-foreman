@@ -46,6 +46,8 @@ export interface JudgeReadScope {
   /** Relative paths of the judge resolve against this. */
   cwd: string;
   roots: ReadRoot[];
+  /** Fixture-only scope: do not fall back to the host filesystem outside these roots. */
+  onlyRoots?: true;
   agent?: { real: string; lex: string };
   platform: string;
   floorEnv: FloorEnv;
@@ -206,6 +208,7 @@ function placeOf(real: string, scope: JudgeReadScope): Place | null {
   let best: ReadRoot | undefined;
   for (const r of scope.roots) if (inside(pf, real, r.real) && (!best || r.real.length > best.real.length)) best = r;
   if (best) return { label: best.label, rel: segs(pf, best.real, real), agent: false };
+  if (scope.onlyRoots) return null;
   const pp = pf === "win32" ? path.win32 : path;
   const top = pp.parse(real).root;
   if (!top) return null;
