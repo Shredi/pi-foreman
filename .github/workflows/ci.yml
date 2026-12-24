@@ -1,5 +1,5 @@
 name: ci
-# Probe branch only, never merged: Bun against Node as the runtime on Windows. Manual start only; no secrets.
+# Probe branch only, never merged: Bun as the runtime on Windows, background tasks and a PATH without node. Manual start only; no secrets.
 on:
   workflow_dispatch:
 permissions:
@@ -9,19 +9,15 @@ concurrency:
 env:
   BUN_VERSION: "1.5.0"
 jobs:
-  replay:
+  probe:
     strategy:
       fail-fast: false
       matrix:
-        arm: [bun]
-        shard: [1, 2, 3, 4]
-    name: replay ${{ matrix.arm }} ${{ matrix.shard }}/4
+        part: [background, nonode]
+    name: ${{ matrix.part }}
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
-      - name: Defender real-time scanning off
-        shell: pwsh
-        run: Set-MpPreference -DisableRealtimeMonitoring $true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -30,52 +26,20 @@ jobs:
         with:
           node-version: "26"
       - run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Bun, and a node.exe that is Bun
-        shell: bash
+      - shell: bash
         run: bash probe/shim.sh
       - name: preloads as plain paths
         run: node probe/patch.mjs
-      - name: replay scenarios
-        shell: bash
-        env:
-          FOREMAN_PI_CLI: ${{ github.workspace }}/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js
-          FOREMAN_REPLAY_REQUIRED: "1"
-          FOREMAN_REPLAY_JOBS: "2"
-        run: |
-          REAL_NODE="$(command -v node)"
-          if [ "${{ matrix.arm }}" = bun ]; then export PATH="$PWD/probe/shim:$PATH"; fi
-          node -p "'child runtime: ' + (process.versions.bun ? 'bun ' + process.versions.bun : 'node ' + process.version)"
-          "$REAL_NODE" scripts/replay_run.mjs --shard ${{ matrix.shard }}/4
-  micro:
-    name: behaviour and compile probe
-    runs-on: windows-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "26"
-      - run: npm ci --ignore-scripts --no-audit --no-fund
-      - shell: bash
-        run: bash probe/shim.sh
-      - name: preload spellings
-        shell: bash
-        run: bash probe/imports.sh
-      - name: behaviour, Node then Bun
-        shell: bash
-        run: |
-          for m in micro.mjs micro2.mjs win.mjs; do
-            for r in node probe/shim/node.exe; do echo "=== $m on $r"; timeout 120 "$r" "probe/$m" || echo "exit $?"; done
-          done
-      - name: helper start time and compiled size
+      - name: background tasks, Node then Bun
+        if: matrix.part == 'background'
         shell: bash
         run: |
           set +e
-          B="$PWD/probe/shim/bun.exe"
-          "$B" build --compile extensions/core-adapter/prs-cli.ts --outfile prs-probe.exe
-          ls -l prs-probe.exe
-          bench() { l=$1; shift; "$@" > /dev/null 2>&1; echo "$l exit $?"; s=$(date +%s%N); for i in 1 2 3 4 5 6 7 8 9 10; do "$@" > /dev/null 2>&1; done; e=$(date +%s%N); echo "$l mean $(( (e - s) / 10000000 )) ms"; }
-          bench node node --no-warnings --experimental-strip-types extensions/core-adapter/prs-cli.ts --help
-          bench bun "$B" extensions/core-adapter/prs-cli.ts --help
-          bench compiled ./prs-probe.exe --help
-          exit 0
+          node probe/bgprobe.mjs node .; a=$?
+          PATH="$PWD/probe/shim:$PATH" node probe/bgprobe.mjs "$PWD/probe/shim/bun.exe" .; b=$?
+          echo "node exit $a, bun exit $b"
+          [ $a = 0 ] && [ $b = 0 ]
+      - name: no node on PATH
+        if: matrix.part == 'nonode'
+        shell: bash
+        run: bash probe/nonode.sh
