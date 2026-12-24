@@ -269,7 +269,9 @@ class Rig:
                if not k.upper().startswith(("PI_", "FOREMAN_", "HERDR_", "HC_")) and k.upper() not in excluded}
         env.update({"PI_CODING_AGENT_DIR": str(self.agent), "FOREMAN_FAKE_SCRIPT": str(self.script),
                     "TMPDIR": str(self.tmp), "TEMP": str(self.tmp), "TMP": str(self.tmp),
-                    "PI_FOREMAN_PRESSURE_FIXTURE": str(self.ok_host)})
+                    "PI_FOREMAN_PRESSURE_FIXTURE": str(self.ok_host),
+                    # no network, and no detached package check (updatestart.ts) that would outlive the rig and write into the shared compile cache; a case that wants it passes "0"
+                    "PI_OFFLINE": "1"})
         if self._replay_cache and self._node_cache is not None:
             env["NODE_COMPILE_CACHE"] = self._node_cache
         env.update(extra or {})

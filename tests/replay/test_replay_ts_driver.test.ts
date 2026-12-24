@@ -6,6 +6,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { after, before, describe, test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { PROVIDER_A, PiRpc, Rig, bundledCheck, normaliseWake, piCli, piCliCandidates, pyText, shape, toolResults } from "./driver.ts";
 
 function unavailable(): string | null {
@@ -102,5 +103,34 @@ describe("driver end to end", { skip: REASON ? `replay prerequisites missing: ${
     const traces = await rig.waitTrace((t) => Object.values(t).some((recs) => recs.some((r) => r.event === "session_start")), { timeout: 30 });
     assert.ok(Object.keys(traces).length > 0);
     await pi.close();
+  });
+
+  test("a rig's Pi starts the detached package check only when the case asks for it", async (t) => {
+    // a rig of its own: a check that ran in this agent dir today would hide the start
+    const own = new Rig("tscheck", { foreman: { ts: [{ text: "done" }] } });
+    t.after(() => own.close());
+    // Loaded into Pi: notes the start of the check instead of making it, so no process outlives the rig.
+    const log = path.join(own.root, "checks.log");
+    const hook = path.join(own.root, "note-check.mjs");
+    fs.writeFileSync(hook, `import cp from "node:child_process";
+import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const spawn = cp.spawn;
+cp.spawn = (cmd, args, ...rest) => {
+  if (!Array.isArray(args) || !args.some((a) => String(a).endsWith("foreman_pkg_updates.mjs"))) return spawn(cmd, args, ...rest);
+  fs.appendFileSync(${JSON.stringify(log)}, "check\\n");
+  return Object.assign(new EventEmitter(), { unref() {} });
+};
+syncBuiltinESMExports();
+`);
+    const started = async (env: Record<string, string>) => {
+      const p = await own.start(PROVIDER_A, { env: { NODE_OPTIONS: `--import ${pathToFileURL(hook)}`, ...env } });
+      await p.prompt("go [[replay:ts]]"); // the session start is long over when the turn has settled
+      await p.close();
+      return fs.existsSync(log);
+    };
+    assert.equal(await started({}), false, "the default rig environment");
+    assert.equal(await started({ PI_OFFLINE: "0" }), true, "a case that asks for it");
   });
 });

@@ -133,6 +133,10 @@ class BuildWorldTest(unittest.TestCase):
             os.environ.pop("PI_FOREMAN_PYTHON", None)
             self.assertNotIn("python", ws.foreman_config(row()))
 
+    def test_no_package_check_runs_beside_a_measured_run(self):
+        self.assertEqual(ws.foreman_config(row())["updates"], {"packages": []})
+        self.assertEqual(ws.foreman_config(row(user_config={"updates": {"packages": ["x"]}}))["updates"], {"packages": ["x"]})
+
     def test_project_commands_reach_the_config(self):
         cfg = ws.foreman_config(row(project_commands=["cargo test *"]))
         self.assertEqual(cfg["safety"]["permissions"]["projectCommands"], ["cargo test *"])
