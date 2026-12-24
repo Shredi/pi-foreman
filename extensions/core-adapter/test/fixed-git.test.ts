@@ -207,6 +207,15 @@ const loudCases = [
     { name: key, args: top, key, reason: key },
     ...["callback", "promisified", "sync", "spawnSync"].map((mode) => ({ name: `inherited ${key} via ${mode}`, args: top, key, inherited: true, mode, reason: key })),
   ]),
+  ...["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"].map((name) => ({
+    name: `serialized environment key ${name}=x`, args: top, key: `${name}=x`, value: "y", reason: name,
+  })),
+  ...["Git_Dir", "Git_Work_Tree", "Git_Common_Dir"].map((key) => ({
+    name: `mixed-case environment key ${key}`, args: top, key, reason: "Git environment override:",
+  })),
+  ...["GIT_DIR=x", "Git_Dir"].map((key) => ({
+    name: `direct-spawn environment key ${key}`, args: top, key, value: "y", mode: "spawn", reason: "Git environment override:",
+  })),
   { name: "GIT_DIR from the checkout", args: top, key: "GIT_DIR", checkoutCwd: true, reason: "GIT_DIR" },
   ...["sync", "spawnSync", "spawn"].map((mode) => ({
     name: `Git dispatch through argv0 via ${mode}`, args: ["remote"], mode, argv0: "git-version", reason: "Git subcommand selected by argv0",
@@ -274,7 +283,7 @@ test("product swallows the call error", async () => {
     fs.mkdirSync(path.join(cwd, ".git"));
     fs.writeFileSync(path.join(cwd, ".git", "HEAD"), "ref: refs/heads/topic\\n");
   }
-  const overrides = data.key ? { [data.key]: path.join(dir, "elsewhere") } : {};
+  const overrides = data.key ? { [data.key]: data.value ?? path.join(dir, "elsewhere") } : {};
   const env = data.inherited ? Object.assign(Object.create(overrides), process.env) : { ...process.env, ...overrides };
   const options = { cwd, env, argv0: data.argv0 };
   try {
@@ -311,6 +320,15 @@ test("fixed git link fixture fails if creating the link is refused", { skip: !!p
   const result = runChild("refused-link", loudScript, { setup: "link", refuseLink: true, args: top });
   assert.equal(result.status, 1, result.text);
   assert.match(result.text, /fixture link refused/);
+});
+
+test("fixed git answers for an undefined override or an unrelated environment name", () => {
+  for (const entry of [{ GIT_DIR: undefined }, { GIT_DIRECTORY: "x" }, { "X=GIT_DIR": "y" }]) {
+    const result = spawnSync("git", top, { cwd: plain, env: { ...gitEnv, ...entry }, encoding: "utf8" });
+    assert.equal(result.pid, process.pid, JSON.stringify(entry));
+    assert.equal(result.status, 128);
+    assert.match(result.stderr, noRepo);
+  }
 });
 
 test("fixed git uses own enumerable child process options", async () => {

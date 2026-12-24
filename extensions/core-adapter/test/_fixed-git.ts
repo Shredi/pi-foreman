@@ -105,20 +105,19 @@ type Callback = (error: Error | null, stdout: string | Buffer, stderr: string | 
 type CallArgs = [file: string, args?: readonly string[] | SpawnSyncOptions | Callback | null, options?: SpawnSyncOptions | Callback | null, callback?: Callback];
 type SpawnOptions = { file: string; args: string[]; cwd?: string; envPairs?: string[]; env?: NodeJS.ProcessEnv };
 
-// Node copies only own enumerable options, but passes inherited enumerable entries of options.env.
+// Node serializes even an options.env key containing "=" as key=value. Check the name Git could read.
+function gitEnvName(entry: string) {
+  const name = entry.split("=", 1)[0].toUpperCase();
+  return gitEnvNames.includes(name) ? name : undefined;
+}
+
 function envNames(env: NodeJS.ProcessEnv = process.env) {
   const names: string[] = [];
-  for (const name in env) {
-    if (gitEnvNames.includes(process.platform === "win32" ? name.toUpperCase() : name)) names.push(name);
+  for (const key in env) {
+    const name = gitEnvName(key);
+    if (name && env[key] !== undefined) names.push(name);
   }
-  if (process.platform !== "win32") return names.filter((name) => env[name] !== undefined);
-  const seen = new Set<string>();
-  return names.sort((a, b) => a < b ? -1 : a > b ? 1 : 0).filter((name) => {
-    const upper = name.toUpperCase();
-    if (seen.has(upper)) return false;
-    seen.add(upper);
-    return env[name] !== undefined;
-  });
+  return names;
 }
 
 function unpack([file, second, third, fourth]: CallArgs) {
@@ -151,14 +150,13 @@ export function fixedGitNoRepo() {
     throw new Error(`fixed git answers: ${detail}`);
   }
 
-  function answer(args: readonly string[], cwd: SpawnSyncOptions["cwd"], envKeys: string[], argv0?: string, bypass = false): Answer | null {
+  function answer(args: readonly string[], cwd: SpawnSyncOptions["cwd"], overrides: string[], argv0?: string, bypass = false): Answer | null {
     const { folder, question } = locate(args, cwd);
     const reportFolder = folder ?? (cwd instanceof URL ? fileURLToPath(cwd) : String(cwd ?? process.cwd()));
     // Git dispatches by basename for git-<subcommand>, even with otherwise recognized args.
     if (argv0 && path.basename(argv0).startsWith("git-")) fail(args, reportFolder, `Git subcommand selected by argv0 ${JSON.stringify(argv0)}`);
     if (question === null) fail(args, reportFolder, "unknown git arguments (unresolved leading option)");
     if (folder === null) return null;
-    const overrides = envKeys.filter((k) => gitEnvNames.includes(process.platform === "win32" ? k.toUpperCase() : k));
     if (overrides.length) fail(args, folder, `Git environment override: ${overrides.join(", ")}`);
     const relative = path.relative(checkout, folder);
     if (!relative || (relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative))) return null;
@@ -235,8 +233,8 @@ export function fixedGitNoRepo() {
   proto.spawn = function (options) {
     if (isGit(options.file)) {
       // Node supplies envPairs; Bun supplies the environment object.
-      const keys = options.envPairs?.map((pair) => pair.slice(0, pair.indexOf("="))) ?? envNames(options.env ?? undefined);
-      answer(options.args.slice(1), options.cwd, keys, options.args[0], true);
+      const overrides = options.envPairs?.map(gitEnvName).filter((name) => name !== undefined) ?? envNames(options.env ?? undefined);
+      answer(options.args.slice(1), options.cwd, overrides, options.args[0], true);
     }
     return spawn.call(this, options);
   };
