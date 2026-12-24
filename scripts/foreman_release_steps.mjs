@@ -32,6 +32,38 @@ function confinedFile(file) {
 }
 
 /**
+ * The path of the dir, or with `what` "file" of the file, `rel` below the real path `base` of an untrusted package copy. Throws unless `rel` is relative
+ * without `..`, every dir on it is a real one (no symbolic link, no junction) below `base`, and the file passes confinedFile. `key` and `what` name the
+ * declaration and its target in the error text.
+ */
+function confinedPath(base, rel, key, what) {
+  // Both separators on every OS, so a package is judged the same everywhere; the win32 root covers `/x`, `C:\x`, `C:x` and `\\host\share`.
+  const parts = typeof rel === "string" ? rel.split(/[\\/]/) : [];
+  if (!parts.join("") || path.win32.parse(rel).root !== "" || parts.includes("..")) throw new Error(`${key} must be a relative path without "..", not ${JSON.stringify(rel)}`);
+  let dir = base;
+  for (const [i, part] of parts.entries()) {
+    dir = path.join(dir, part);
+    if (what === "file" && i === parts.length - 1) {
+      confinedFile(dir);
+      break;
+    }
+    const st = fs.lstatSync(dir, { throwIfNoEntry: false });
+    if (!st) throw new Error(`the declared ${what} is missing: ${rel}`);
+    if (!st.isDirectory()) throw new Error(`the declared ${what} is not a real directory (links are refused): ${rel}`);
+  }
+  const below = path.relative(base, fs.realpathSync(dir));
+  if (below === "" || below.split(path.sep)[0] === ".." || path.isAbsolute(below)) throw new Error(`the declared ${what} is not below the package: ${rel}`);
+  return dir;
+}
+
+/** The parsed JSON file `rel` of the package copy at `root`, read under the same rule; undefined when `rel` is undefined. `key` names what declares it. */
+export function confinedJson(root, rel, key) {
+  if (rel === undefined) return undefined;
+  const file = confinedPath(fs.realpathSync(root), rel, key, "file");
+  try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch (e) { throw new Error(`${rel}: not valid JSON (${e.message})`); }
+}
+
+/**
  * The after-update dir that the package copy at `root` declares in `pi.foreman.afterUpdate`, or null when it declares none. The copy is untrusted: throws
  * unless the declared path is relative without `..`, every dir on it is a real one (no symbolic link, no junction) below the copy's real path, and the
  * manifest and each step file are regular files of at most 256 KiB. `root` itself is the caller's and may be reached through a link.
@@ -45,18 +77,7 @@ export function confinedStepsDir(root, name) {
   if (pkg?.name !== name) throw new Error(`package.json names ${JSON.stringify(pkg?.name)}, not ${JSON.stringify(name)}`);
   const rel = pkg.pi?.foreman?.afterUpdate;
   if (rel === undefined) return null;
-  // Both separators on every OS, so a package is judged the same everywhere; the win32 root covers `/x`, `C:\x`, `C:x` and `\\host\share`.
-  const parts = typeof rel === "string" ? rel.split(/[\\/]/) : [];
-  if (!parts.join("") || path.win32.parse(rel).root !== "" || parts.includes("..")) throw new Error(`pi.foreman.afterUpdate must be a relative path without "..", not ${JSON.stringify(rel)}`);
-  let dir = base;
-  for (const part of parts) {
-    dir = path.join(dir, part);
-    const st = fs.lstatSync(dir, { throwIfNoEntry: false });
-    if (!st) throw new Error(`the declared after-update dir is missing: ${rel}`);
-    if (!st.isDirectory()) throw new Error(`the declared after-update dir is not a real directory (links are refused): ${rel}`);
-  }
-  const below = path.relative(base, fs.realpathSync(dir));
-  if (below === "" || below.split(path.sep)[0] === ".." || path.isAbsolute(below)) throw new Error(`the declared after-update dir is not below the package: ${rel}`);
+  const dir = confinedPath(base, rel, "pi.foreman.afterUpdate", "after-update dir");
   for (const f of fs.readdirSync(dir)) if (f.endsWith(".json")) confinedFile(path.join(dir, f));
   return dir;
 }

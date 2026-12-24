@@ -96,7 +96,7 @@ export function selectPackages(entries: readonly PackageEntry[], names: readonly
 }
 
 /** True when `npmCommand` runs npm, itself or through a wrapper (`mise exec -- npm`); pnpm and bun answer other commands. */
-function runsNpm(command: readonly string[]): boolean {
+export function runsNpm(command: readonly string[]): boolean {
   const sep = command.lastIndexOf("--");
   const words = sep > 0 && command[sep + 1] ? [command[sep + 1]!] : command;
   const managers = words.map((w) => path.basename(w).replace(/\.(cmd|exe)$/i, "")).filter((w) => ["npm", "pnpm", "bun"].includes(w));

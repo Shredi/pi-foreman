@@ -5,6 +5,9 @@
 // feed has an https address on a host that cannot exist (`.invalid`), and the sandbox's git config maps it to a file:// address with
 // `url.<base>.insteadOf`. The clone's remote.origin.url keeps the https address, as for a real install.
 //
+// Code that allows git only https and ssh (GIT_ALLOW_PROTOCOL) refuses that mapping. For it a feed also has an ssh address: `serveSsh` puts an `ssh`
+// first on the sandbox's PATH that starts git's own server program in the repository, so git itself speaks its real ssh transport.
+//
 // The registry answers from the test's own process, so commands that use it must run through the async `run` here, not spawnSync.
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
@@ -18,6 +21,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const WIN = process.platform === "win32";
 export const PI_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "node_modules", "@earendil-works", "pi-coding-agent");
 const GIT_HOST = "https://git.example.invalid/";
+const SSH_HOST = "ssh://git@git.example.invalid/";
 
 /** Runs a command with stdin closed; resolves to { status, stdout, stderr, out }. */
 export function run(command, args, options) {
@@ -132,6 +136,7 @@ export async function startRegistry() {
       packages.set(name, packument);
       return dist;
     },
+    unpublish: (name, version) => void delete packages.get(name).versions[version],
     close: () => new Promise((resolve) => {
       server.close(resolve);
       server.closeAllConnections();
@@ -139,23 +144,57 @@ export async function startRegistry() {
   };
 }
 
-/** A git repository behind an https address (see the top of this file), on branch `main`. */
+/**
+ * Makes the ssh addresses of this sandbox's git feeds work (macOS, Linux). Git calls `ssh <options> <host> "git-upload-pack '/<repo>'"`.
+ * `rules({headsOnly, down})`: a server that gives only what a branch or tag points to; one that does not answer. `calls()`: the lines of all calls.
+ */
+export function serveSsh(sandbox) {
+  const bin = path.join(sandbox.base, "ssh-bin");
+  fs.mkdirSync(bin);
+  const [log, headsOnly, down] = ["log", "heads-only", "down"].map((f) => path.join(bin, f));
+  fs.writeFileSync(log, "");
+  // without GIT_PROTOCOL the server speaks version 0, which refuses a commit that no ref names
+  fs.writeFileSync(path.join(bin, "ssh"), `#!/bin/sh
+echo "prompt=$GIT_TERMINAL_PROMPT $*" >> "${log}"
+[ -e "${down}" ] && exit 255
+[ -e "${headsOnly}" ] && unset GIT_PROTOCOL
+for last; do :; done
+repo=\${last#*\\'}
+exec git upload-pack "${sandbox.gitRoot}\${repo%\\'}"
+`, { mode: 0o755 });
+  sandbox.env.PATH = `${bin}${path.delimiter}${sandbox.env.PATH}`;
+  const mark = (file, on) => (on ? fs.writeFileSync(file, "") : fs.rmSync(file, { force: true }));
+  return {
+    rules: (o) => (mark(headsOnly, o.headsOnly), mark(down, o.down)),
+    calls: () => fs.readFileSync(log, "utf8").trim().split("\n"),
+  };
+}
+
+/** A git repository behind an https address, and an ssh address after `serveSsh` (see the top of this file), on branch `main`. */
 export function createGitFeed(sandbox, repo) {
   const dir = path.join(sandbox.gitRoot, repo);
   fs.mkdirSync(dir, { recursive: true });
-  const git = (...args) => {
-    const r = spawnSync("git", args, { cwd: dir, env: sandbox.env, encoding: "utf8", windowsHide: true });
+  const at = (cwd, ...args) => {
+    const r = spawnSync("git", args, { cwd, env: sandbox.env, encoding: "utf8", windowsHide: true });
     if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
     return r.stdout.trim();
   };
+  const git = (...args) => at(dir, ...args);
   git("init", "-q", "-b", "main");
   return {
     url: `${GIT_HOST}${repo}`,
-    /** Commits a package.json with this version on the current branch, so its head moves; returns the commit. */
-    commit(version, manifest = {}) {
+    sshUrl: `${SSH_HOST}${repo}`,
+    /** git in this repository, and in another folder with the same configuration. */
+    git, at,
+    /** Commits a package.json with this version, and `files`, on the current branch, so its head moves; returns the commit. */
+    commit(version, manifest = {}, files = {}) {
+      for (const [file, text] of Object.entries(files)) {
+        fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+        fs.writeFileSync(path.join(dir, file), text, { mode: 0o755 });
+      }
       fs.writeFileSync(path.join(dir, "package.json"), `${JSON.stringify({ name: path.basename(repo), version, ...manifest })}\n`);
       git("add", ".");
-      git("commit", "-q", "-m", version);
+      git("commit", "-q", "--allow-empty", "-m", version);
       return git("rev-parse", "HEAD");
     },
     tag: (name) => git("tag", name),

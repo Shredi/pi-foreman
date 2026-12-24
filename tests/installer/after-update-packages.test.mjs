@@ -252,3 +252,19 @@ test("the sidebar refresh step for the update line is listed for its release", (
   const stamped = { ...s, release: s.release || "0.2.0-rc.5" };
   assert.deepEqual(steps.stepsInRange([stamped], "0.2.0-rc.4", stamped.release).map((x) => x.id), ["herdr-app-update-line"]);
 });
+
+test("confinedJson reads a declared file of the package under the same rule; no declaration reads nothing", (t) => {
+  const root = staged({ "keys.json": { a: 1 }, "broken.json": "{", "big.json": " ".repeat(CAP + 1) });
+  const read = (rel) => steps.confinedJson(root, rel, "the key");
+  assert.equal(read(undefined), undefined);
+  assert.deepEqual(read("./after-update/keys.json"), { a: 1 });
+  put(path.join(root, "..", "outside.json"), {});
+  for (const rel of ["../outside.json", path.join(root, "package.json"), "C:\\x.json", "", 5]) assert.throws(() => read(rel), /the key must be a relative path without "\.\."/, String(rel));
+  assert.throws(() => read("after-update/none.json"), /none\.json: missing/);
+  assert.throws(() => read("after-update/broken.json"), /not valid JSON/);
+  assert.throws(() => read("after-update/big.json"), /larger than 256 KiB/);
+  linkDir(path.join(root, ".."), path.join(root, "up"));
+  assert.throws(() => read("up/outside.json"), /links are refused/);
+  if (!linkFile(path.join(root, "..", "outside.json"), path.join(root, "link.json"))) return t.diagnostic(NO_FILE_LINK);
+  assert.throws(() => read("link.json"), /link\.json/);
+});
