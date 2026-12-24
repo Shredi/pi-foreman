@@ -10,8 +10,8 @@
 //
 // Environment knobs (same as driver.py):
 //   FOREMAN_PI_CLI         path to Pi's cli.js; wins over the defaults, which are tried in order:
-//                          <npm root -g>/@earendil-works/pi-coding-agent/dist/bundle/cli.js, then Pi's managed install
-//                          ~/.pi/agent/install/releases/<current-version>/node_modules/@earendil-works/pi-coding-agent/dist/cli.js
+//                          Node's global node_modules, then Pi's managed install under ~/.pi/agent/install/releases,
+//                          and finally the global node_modules reported by `npm root -g`
 //   FOREMAN_REPLAY_KEEP=1  keep temp roots for inspection
 //
 // Python -> TypeScript names (keyword arguments became options objects; every method that waits on a process is async, timeouts stay in seconds):
@@ -37,6 +37,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { removeTreeWithRetry } from "../../scripts/rm_retry.mjs";
+import { recordDescendants } from "./_record-descendants.ts";
 
 export const REPO = path.resolve(import.meta.dirname, "..", "..");
 export const HERE = import.meta.dirname;
@@ -58,6 +59,7 @@ export class EOFError extends Error {
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const nowSecs = () => Date.now() / 1000;
+const elapsedMs = (start: number) => Math.round(performance.now() - start);
 
 // ------------------------------------------------------------ Python-shaped text (diagnostics keep the Python wording)
 
@@ -146,9 +148,12 @@ function piPin(): [string, string] {
   }
 }
 
-/** Pi CLI paths to try, in order. FOREMAN_PI_CLI, when set, is the only candidate. Otherwise the global npm install, then Pi's managed
- * install (the user's ~/.pi/agent; the rig's temp agent dir has none). `npmRoot` may be a function (called lazily); null or undefined means the default `npm root -g` lookup; a failing npm lookup
- * just drops that candidate. */
+const bundledPiCli = (root: string) => path.join(root, ...PI_PACKAGE, "dist", "bundle", "cli.js");
+const isPiCli = (cli: string) => path.basename(cli) === "cli.js" && fs.statSync(cli, { throwIfNoEntry: false })?.isFile();
+
+/** Pi CLI paths in lookup order. FOREMAN_PI_CLI is the only candidate when set. An injected npmRoot (path or function) replaces the
+ * default global lookup and comes before the managed install. Otherwise try Node's global node_modules, then Pi's managed install,
+ * and only ask `npm root -g` if neither has a CLI. A failed npm lookup drops that candidate. */
 export function piCliCandidates(
   environ: Record<string, string | undefined> = process.env,
   npmRoot?: string | null | (() => string),
@@ -157,14 +162,22 @@ export function piCliCandidates(
   const explicit = environ.FOREMAN_PI_CLI;
   if (explicit) return [explicit];
   const out: string[] = [];
-  let root: string | null;
-  try {
-    const lookup = npmRoot ?? npmRootGlobal; // null or undefined: the default npm lookup, like Python's npm_root=None
-    root = typeof lookup === "function" ? lookup() : lookup;
-  } catch {
-    root = null;
+  if (npmRoot != null) {
+    try {
+      const root = typeof npmRoot === "function" ? npmRoot() : npmRoot;
+      if (root) out.push(bundledPiCli(root));
+    } catch {
+      // the injected lookup failed
+    }
+  } else {
+    const bin = path.dirname(process.execPath);
+    if (process.platform === "win32") {
+      if (environ.APPDATA) out.push(bundledPiCli(path.join(environ.APPDATA, "npm", "node_modules")));
+      out.push(bundledPiCli(path.join(bin, "node_modules")));
+    } else {
+      out.push(bundledPiCli(path.resolve(bin, "..", "lib", "node_modules")));
+    }
   }
-  if (root) out.push(path.join(root, ...PI_PACKAGE, "dist", "bundle", "cli.js"));
   const install = path.join(home, ".pi", "agent", "install");
   let current = "";
   try {
@@ -177,6 +190,14 @@ export function piCliCandidates(
   } else {
     out.push(path.join(install, "current-version")); // named in the error so the reader sees where it looked
   }
+  if (npmRoot == null && !out.some(isPiCli)) {
+    try {
+      const root = npmRootGlobal();
+      if (root) out.push(bundledPiCli(root));
+    } catch {
+      // npm could not supply a root
+    }
+  }
   return out;
 }
 
@@ -187,9 +208,8 @@ export function resolvePiCli(
   home?: string,
 ): string {
   const tried = piCliCandidates(environ, npmRoot, home);
-  for (const cli of tried) {
-    if (path.basename(cli) === "cli.js" && fs.statSync(cli, { throwIfNoEntry: false })?.isFile()) return cli;
-  }
+  const cli = tried.find(isPiCli);
+  if (cli) return cli;
   const [version, range] = piPin();
   throw new Error(
     `Pi CLI not found; tried: ${tried.join(", ")} (Pi ${range} is supported: npm install -g @earendil-works/pi-coding-agent@${version}, or set FOREMAN_PI_CLI to its cli.js)`,
@@ -297,7 +317,10 @@ function pythonCommand(): string {
 export class Rig {
   root: string;
   procs: PiRpc[] = [];
-  agent = "";
+  closeDiagnostics = "Rig.close has not run";
+  agent: string;
+  private readonly spawnedPids: string;
+  private aliveAtWaitBound: string[] = [];
   project = "";
   tmp = "";
   okHost = "";
@@ -310,10 +333,16 @@ export class Rig {
     // so intercom rigs use /tmp on POSIX.
     const base = opts.intercom && process.platform !== "win32" && fs.existsSync("/tmp") ? "/tmp" : scenarioTmpBase();
     this.root = fs.realpathSync(fs.mkdtempSync(path.join(base, `pf-replay-${name}-`)));
+    this.agent = path.join(this.root, "agent");
+    this.spawnedPids = path.join(this.root, "spawned-pids");
     try {
       this.setup(script, opts);
     } catch (err) {
-      this.cleanup(); // like Python's self.close(): honours FOREMAN_REPLAY_KEEP; the caller's cleanup is not registered yet
+      // The constructor cannot await close() and the caller's cleanup is not registered yet.
+      const sleeper = new Int32Array(new SharedArrayBuffer(4));
+      stopIntercomBroker(this.agent);
+      for (const ms of this.waitForProcesses()) Atomics.wait(sleeper, 0, 0, ms);
+      this.cleanup();
       throw err;
     }
   }
@@ -323,7 +352,6 @@ export class Rig {
     const unmapped = opts.unmapped ?? [];
     const l2Providers = opts.l2Providers ?? true;
     const intercom = opts.intercom ?? false;
-    this.agent = path.join(this.root, "agent");
     this.project = path.join(this.root, "project");
     this.tmp = path.join(this.root, "tmp");
     for (const d of [this.agent, this.project, this.tmp]) fs.mkdirSync(d);
@@ -401,7 +429,7 @@ export class Rig {
       const up = k.toUpperCase();
       if (v === undefined || /^(PI_|FOREMAN_|HERDR_|HC_)/.test(up) || ["TMPDIR", "TEMP", "TMP", "NODE_TEST_CONTEXT"].includes(up)) continue;
       if (this.replayCache && up === "NODE_COMPILE_CACHE") continue;
-      env[k] = v;
+      env[process.platform === "win32" && up === "NODE_OPTIONS" ? up : k] = v;
     }
     if (this.nodeCache) env.NODE_COMPILE_CACHE = this.nodeCache;
     Object.assign(env, {
@@ -412,7 +440,11 @@ export class Rig {
       TMP: this.tmp,
       PI_FOREMAN_PRESSURE_FIXTURE: this.okHost,
     });
-    return Object.assign(env, extra);
+    Object.assign(env, extra);
+    const preload = JSON.stringify(path.join(HERE, "_spawn-record.cjs"));
+    env.NODE_OPTIONS = `${env.NODE_OPTIONS ?? ""} --require=${preload}`.trimStart();
+    env.FOREMAN_REPLAY_PID_FILE = this.spawnedPids;
+    return env;
   }
 
   piArgs(provider: string, modeArgs: string[], extraArgs: string[] = []): string[] {
@@ -420,7 +452,7 @@ export class Rig {
   }
 
   async start(provider: string = PROVIDER_A, opts: { extraArgs?: string[]; env?: Record<string, string> } = {}): Promise<PiRpc> {
-    const p = new PiRpc(this.piArgs(provider, ["--mode", "rpc"], opts.extraArgs ?? []), this.project, this.env(opts.env));
+    const p = new PiRpc(this.piArgs(provider, ["--mode", "rpc"], opts.extraArgs ?? []), this.project, this.env(opts.env), this.spawnedPids);
     this.procs.push(p);
     return p;
   }
@@ -501,7 +533,7 @@ export class Rig {
   }
 
   /** Removes the root when it sits directly in a temp base and carries the pf-replay- prefix; never throws. */
-  private removeRoot(): void {
+  private removeRoot(): string {
     const real = (p: string) => {
       try {
         return fs.realpathSync(p);
@@ -510,28 +542,84 @@ export class Rig {
       }
     };
     const tmpRoots = new Set([real(os.tmpdir()), real("/tmp"), real(scenarioTmpBase())]);
-    if (tmpRoots.has(path.dirname(this.root)) && path.basename(this.root).startsWith("pf-replay-")) {
-      try {
-        removeTreeWithRetry(this.root);
-      } catch (e) {
-        process.stderr.write(`replay: could not remove rig root ${JSON.stringify(this.root)} (${(e as NodeJS.ErrnoException | undefined)?.code ?? "UNKNOWN"})\n`);
-      }
+    if (!tmpRoots.has(path.dirname(this.root)) || !path.basename(this.root).startsWith("pf-replay-")) return "skipped (not a rig temp root)";
+    try {
+      removeTreeWithRetry(this.root);
+      return "ok";
+    } catch (e) {
+      const err = e as (NodeJS.ErrnoException & { path?: string }) | undefined;
+      const code = err?.code ?? "UNKNOWN";
+      process.stderr.write(`replay: could not remove rig root ${JSON.stringify(this.root)} (${code})\n`);
+      return err?.path ? `${code} at ${JSON.stringify(path.relative(this.root, err.path) || ".")}` : code;
     }
   }
 
-  async close(): Promise<void> {
-    for (const p of this.procs) await p.close();
-    this.cleanup();
+  /** Yield the poll delays so both close() and failed synchronous setup can drain before cleanup. */
+  private *waitForProcesses(timeout = 15): Generator<number> {
+    this.aliveAtWaitBound = [];
+    const read = () => {
+      try {
+        return fs.readFileSync(this.spawnedPids, "utf8");
+      } catch {
+        return ""; // may not exist, e.g. if setup failed before starting Pi
+      }
+    };
+    const livePids = (snapshot: string) => {
+      const pids = new Map<number, string>();
+      for (const line of snapshot.split("\n")) {
+        const [id, command = ""] = line.split("\t", 2);
+        if (!id || !/^\d+$/.test(id)) continue;
+        const pid = Number(id);
+        if (pid > 0 && !pids.get(pid)) pids.set(pid, command);
+      }
+      return [...pids].filter(([pid]) => {
+        try {
+          return process.kill(pid, 0);
+        } catch (e) {
+          return (e as NodeJS.ErrnoException).code === "EPERM";
+        }
+      }).sort(([a], [b]) => a - b);
+    };
+    const deadline = performance.now() + Math.min(timeout, 15) * 1000;
+    for (;;) {
+      const snapshot = read();
+      // Once the recorded parents are gone, any children they started are already on disk.
+      if (livePids(snapshot).length === 0 && snapshot === read()) return;
+      const left = deadline - performance.now();
+      if (!(left > 0)) {
+        const alive = livePids(read());
+        if (alive.length) process.stderr.write(`replay: processes still alive after close: ${alive.map(([pid]) => pid).join(", ")}\n`);
+        this.aliveAtWaitBound = alive.map(([pid, command]) => command ? `${pid} (${command})` : String(pid));
+        return;
+      }
+      yield Math.min(50, left);
+    }
   }
 
-  /** The synchronous end of close(): stop the broker, then keep the root (FOREMAN_REPLAY_KEEP=1) or remove it. */
-  private cleanup(): void {
+  async close(processWaitTimeout?: number): Promise<void> {
+    let start = performance.now();
+    for (const p of this.procs) await p.close();
+    const rpcMs = elapsedMs(start);
+    start = performance.now();
     stopIntercomBroker(this.agent);
+    const brokerMs = elapsedMs(start);
+    start = performance.now();
+    for (const ms of this.waitForProcesses(processWaitTimeout)) await sleep(ms);
+    const waitMs = elapsedMs(start);
+    start = performance.now();
+    const removal = this.cleanup();
+    this.closeDiagnostics = `Rig.close: removal=${removal}; alive at wait bound=${this.aliveAtWaitBound.join(", ") || "none"}; `
+      + `rpc=${rpcMs}ms broker=${brokerMs}ms descendants=${waitMs}ms remove=${elapsedMs(start)}ms; `
+      + (this.procs.map((p) => p.closeDiagnostics).join("; ") || "no Pi");
+  }
+
+  /** Keep the root (FOREMAN_REPLAY_KEEP=1) or remove it after the processes have drained. */
+  private cleanup(): string {
     if (process.env.FOREMAN_REPLAY_KEEP === "1") {
       process.stderr.write(`replay: kept ${this.root}\n`);
-      return;
+      return "kept";
     }
-    this.removeRoot();
+    return this.removeRoot();
   }
 }
 
@@ -578,8 +666,13 @@ export class PiRpc {
   private outEnded: Promise<void>;
   private errEnded: Promise<void>;
   private readonly started = performance.now();
+  private readonly closePhases: string[] = [];
+  private termination: string = "no";
+  private pipesMs = 0;
+  private readonly spawnedPids?: string;
 
-  constructor(args: string[], cwd: string, env: Record<string, string>) {
+  constructor(args: string[], cwd: string, env: Record<string, string>, spawnedPids?: string) {
+    this.spawnedPids = spawnedPids;
     // no `detached`: on Windows it opens a console window; windowsHide keeps the child quiet
     this.proc = spawn(args[0] as string, args.slice(1), { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
     const proc = this.proc;
@@ -845,26 +938,50 @@ export class PiRpc {
     return result;
   }
 
+  get closeDiagnostics(): string {
+    const status = this.proc.exitCode ?? this.proc.signalCode ?? "no exit observed";
+    return `Pi ${this.proc.pid ?? "not started"} terminated=${this.termination} exit=${status} ${this.closePhases.join(" ")} pipes=${this.pipesMs}ms`;
+  }
+
+  private async signalAndWait(signal: "SIGTERM" | "SIGKILL"): Promise<boolean> {
+    const pid = this.proc.pid;
+    if (pid !== undefined && this.spawnedPids) {
+      // A native/synchronous child has no preload spawn record and can outlive a terminated Pi.
+      const start = performance.now();
+      let failure = "";
+      try {
+        recordDescendants(pid, this.spawnedPids);
+      } catch (e) {
+        failure = ` (failed: ${(e as NodeJS.ErrnoException).code ?? "process listing"})`;
+      }
+      this.closePhases.push(`snapshot=${elapsedMs(start)}ms${failure}`);
+    }
+    const start = performance.now();
+    if (this.proc.kill(signal)) this.termination = signal;
+    const exited = await this.waitExit(15);
+    this.closePhases.push(`${signal}=${elapsedMs(start)}ms`);
+    return exited;
+  }
+
   /** Closes stdin, waits, then terminates, then kills; never throws. */
   async close(timeout = 45.0): Promise<void> {
     if (this.proc.exitCode === null && this.proc.signalCode === null) {
+      const start = performance.now();
       try {
         this.proc.stdin?.end();
       } catch {
         // already closed
       }
       // Windows: Pi can exit slowly after EOF. Wait longer, then terminate, then kill.
-      if (!(await this.waitExit(timeout))) {
-        this.proc.kill("SIGTERM");
-        if (!(await this.waitExit(15))) {
-          this.proc.kill("SIGKILL");
-          await this.waitExit(15);
-        }
-      }
+      const exited = await this.waitExit(timeout);
+      this.closePhases.push(`EOF=${elapsedMs(start)}ms`);
+      if (!exited && !(await this.signalAndWait("SIGTERM"))) await this.signalAndWait("SIGKILL");
     }
     // The streams end at EOF; then release the pipes.
+    const start = performance.now();
     await Promise.race([Promise.all([this.outEnded, this.errEnded]), sleep(5000)]);
     for (const s of [this.proc.stdin, this.proc.stdout, this.proc.stderr]) s?.destroy();
+    this.pipesMs += elapsedMs(start);
   }
 }
 

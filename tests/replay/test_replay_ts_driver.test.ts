@@ -5,8 +5,49 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { after, before, describe, test } from "node:test";
+import { after, before, describe, test, type TestContext } from "node:test";
 import { PROVIDER_A, PiRpc, Rig, bundledCheck, normaliseWake, piCli, piCliCandidates, pyText, shape, toolResults } from "./driver.ts";
+
+const REAL_NODE = process.execPath;
+
+function writeNpmProbe(t: TestContext, bin: string, calls: string, fallbackRoot: string) {
+  if (bin.includes(path.delimiter)) {
+    throw new Error(`Test shim directory ${JSON.stringify(bin)} contains PATH delimiter ${JSON.stringify(path.delimiter)}; use a temp directory without that character.`);
+  }
+  const script = path.join(bin, "npm-probe.cjs");
+  fs.writeFileSync(script, `const fs = require("node:fs");
+fs.writeFileSync(process.env.FOREMAN_TEST_NPM_PROBE_CALLS, process.argv.slice(2).join(" ") + "\\n");
+console.log(process.env.FOREMAN_TEST_NPM_PROBE_ROOT);
+`);
+  if (process.platform === "win32") {
+    fs.writeFileSync(path.join(bin, "npm.cmd"), '@"%FOREMAN_TEST_NPM_PROBE_NODE%" "%FOREMAN_TEST_NPM_PROBE_SCRIPT%" %*\r\n');
+  } else {
+    fs.writeFileSync(path.join(bin, "npm"), '#!/bin/sh\nexec "$FOREMAN_TEST_NPM_PROBE_NODE" "$FOREMAN_TEST_NPM_PROBE_SCRIPT" "$@"\n', { mode: 0o755 });
+  }
+  // npmRootGlobal inherits process.env, not the env passed to resolvePiCli.
+  for (const [key, value] of Object.entries({
+    FOREMAN_TEST_NPM_PROBE_NODE: REAL_NODE,
+    FOREMAN_TEST_NPM_PROBE_SCRIPT: script,
+    FOREMAN_TEST_NPM_PROBE_CALLS: calls,
+    FOREMAN_TEST_NPM_PROBE_ROOT: fallbackRoot,
+  })) {
+    const previous = process.env[key];
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+    process.env[key] = value;
+  }
+}
+
+function managedPiFixture(home: string): string {
+  const install = path.join(home, ".pi", "agent", "install");
+  const cli = path.join(install, "releases", "1.2.0", "node_modules", "@earendil-works", "pi-coding-agent", "dist", "cli.js");
+  fs.mkdirSync(path.dirname(cli), { recursive: true });
+  fs.writeFileSync(cli, "");
+  fs.writeFileSync(path.join(install, "current-version"), "1.2.0\n");
+  return cli;
+}
 
 function unavailable(): string | null {
   piCli(); // throws: no Pi CLI fails the run loudly instead of skipping every scenario
@@ -28,13 +69,29 @@ describe("driver helpers", () => {
     assert.equal(pyText({ a: "x", b: [true, 1] }), "{'a': 'x', 'b': [True, 1]}");
   });
 
-  test("Pi CLI candidates: a null npmRoot means the default lookup, as undefined does", () => {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), "pf-ts-driver-"));
+  test("Pi CLI candidates: a null npmRoot means the default lookup, as undefined does, without npm on a managed-only install", async (t) => {
+    const { piCliCandidates } = await import(new URL("./driver.ts?case=null-root", import.meta.url).href) as typeof import("./driver.ts");
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "pf-ts-driver-"));
+    const prevExec = process.execPath;
+    const prevPath = process.env.PATH;
     try {
-      const env = { PATH: process.env.PATH };
-      assert.deepEqual(piCliCandidates(env, null, home), piCliCandidates(env, undefined, home));
+      const bin = path.join(root, "bin");
+      fs.mkdirSync(bin);
+      const home = path.join(root, "home");
+      const calls = path.join(root, "npm-calls");
+      writeNpmProbe(t, bin, calls, path.join(root, "fallback"));
+      process.execPath = path.join(bin, process.platform === "win32" ? "node.exe" : "node");
+      process.env.PATH = bin;
+      const managed = managedPiFixture(home);
+      const candidates = piCliCandidates({}, null, home);
+      assert.deepEqual(candidates, piCliCandidates({}, undefined, home));
+      assert.equal(fs.existsSync(calls) ? fs.readFileSync(calls, "utf8").trim() : null, null, "npm must not run");
+      assert.equal(candidates.at(-1), managed);
     } finally {
-      fs.rmSync(home, { recursive: true, force: true });
+      process.execPath = prevExec;
+      if (prevPath === undefined) delete process.env.PATH;
+      else process.env.PATH = prevPath;
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 
@@ -58,6 +115,95 @@ describe("driver helpers", () => {
       fs.writeFileSync(path.join(install, "current-version"), "../evil\n");
       assert.deepEqual(piCliCandidates({}, "", home), [path.join(install, "current-version")]);
     } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("npm probe rejects a PATH delimiter before writing files", (t) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "pf-ts-driver-"));
+    try {
+      const bin = path.join(root, `bin${path.delimiter}probe`);
+      fs.mkdirSync(bin);
+      assert.throws(() => writeNpmProbe(t, bin, path.join(bin, "npm-calls"), path.join(bin, "fallback")), {
+        message: `Test shim directory ${JSON.stringify(bin)} contains PATH delimiter ${JSON.stringify(path.delimiter)}; use a temp directory without that character.`,
+      });
+      assert.deepEqual(fs.readdirSync(bin), []);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("Pi CLI default lookup tries the Node prefix, then the managed install, and only then npm", async (t) => {
+    // Use a fresh cache; the scenario above resolves the real Pi CLI.
+    const driver = new URL("./driver.ts", import.meta.url);
+    driver.searchParams.set("case", "default-lookup");
+    const { resolvePiCli } = await import(driver.href) as typeof import("./driver.ts");
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "pf-ts-driver-"));
+    const prevExec = process.execPath;
+    const prevPath = process.env.PATH;
+    try {
+      const bin = path.join(root, "bin");
+      fs.mkdirSync(bin);
+      const fallbackRoot = path.join(root, "fallback");
+      const calls = path.join(root, "npm-calls");
+      writeNpmProbe(t, bin, calls, fallbackRoot);
+      process.execPath = path.join(bin, process.platform === "win32" ? "node.exe" : "node");
+      process.env.PATH = bin;
+      const env = { APPDATA: path.join(root, "appdata") };
+      const home = path.join(root, "home");
+      const pkg = ["@earendil-works", "pi-coding-agent"];
+      const bundle = (...dirs: string[]) => path.join(...dirs, ...pkg, "dist", "bundle", "cli.js");
+      const prefix = process.platform === "win32" ? [bundle(env.APPDATA, "npm", "node_modules"), bundle(bin, "node_modules")] : [bundle(root, "lib", "node_modules")];
+      const managed = managedPiFixture(home);
+      const fallback = bundle(fallbackRoot);
+      for (const cli of [...prefix, fallback]) {
+        fs.mkdirSync(path.dirname(cli), { recursive: true });
+        fs.writeFileSync(cli, "");
+      }
+      for (const cli of [...prefix, managed]) {
+        assert.equal(resolvePiCli(env, undefined, home), cli);
+        assert.equal(fs.existsSync(calls), false, "npm was not needed");
+        fs.unlinkSync(cli);
+      }
+      assert.equal(resolvePiCli(env, undefined, home), fallback);
+      assert.equal(fs.existsSync(calls), true, "npm was the last resort");
+      fs.unlinkSync(fallback);
+      assert.throws(() => resolvePiCli(env, undefined, home), (err: Error) => [...prefix, managed, fallback].every((cli) => err.message.includes(cli)));
+    } finally {
+      process.execPath = prevExec;
+      if (prevPath === undefined) delete process.env.PATH;
+      else process.env.PATH = prevPath;
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("Pi CLI default lookup falls back to npm in a quoted temp path", async (t) => {
+    const { resolvePiCli } = await import(new URL("./driver.ts?case=quoted-default-lookup", import.meta.url).href) as typeof import("./driver.ts");
+    const win = process.platform === "win32";
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), win ? "pf-ts-driver with ' &-" : "pf-ts-driver with ' & \" $HOME `tick` \\ quotes-"));
+    const prevExec = process.execPath;
+    const prevPath = process.env.PATH;
+    try {
+      const bin = path.join(root, "bin");
+      fs.mkdirSync(bin);
+      const calls = path.join(root, "npm-calls");
+      const fallbackRoot = path.join(root, "fallback");
+      writeNpmProbe(t, bin, calls, fallbackRoot);
+      process.execPath = path.join(bin, win ? "node.exe" : "node");
+      process.env.PATH = bin;
+      const fallback = path.join(fallbackRoot, "@earendil-works", "pi-coding-agent", "dist", "bundle", "cli.js");
+      fs.mkdirSync(path.dirname(fallback), { recursive: true });
+      fs.writeFileSync(fallback, "");
+      assert.equal(resolvePiCli({}, undefined, path.join(root, "home")), fallback);
+      assert.equal(fs.readFileSync(calls, "utf8").trim(), "root -g");
+      const launcher = fs.readFileSync(path.join(bin, win ? "npm.cmd" : "npm"), "utf8");
+      for (const file of [calls, fallbackRoot]) {
+        assert.ok(!launcher.includes(path.sep + path.basename(file)), "npm probe paths must not be shell source");
+      }
+    } finally {
+      process.execPath = prevExec;
+      if (prevPath === undefined) delete process.env.PATH;
+      else process.env.PATH = prevPath;
       fs.rmSync(root, { recursive: true, force: true });
     }
   });

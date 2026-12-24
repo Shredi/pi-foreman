@@ -38,15 +38,20 @@ for (const k of Object.keys(process.env)) if (prefixes.some((p) => k.startsWith(
 // .cmd stub without a shell, so on Windows the variable stays unset and that test skips.
 if (process.platform !== "win32") {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pf-fake-gh-"));
+  if (dir.includes(path.delimiter)) {
+    fs.rmdirSync(dir);
+    throw new Error(`Test shim directory ${JSON.stringify(dir)} contains PATH delimiter ${JSON.stringify(path.delimiter)}; use a temp directory without that character.`);
+  }
+  const shQuote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
   const log = path.join(dir, "calls.log");
-  fs.writeFileSync(path.join(dir, "gh"), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nexit 1\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, "gh"), `#!/bin/sh\nprintf '%s\\n' "$*" >> ${shQuote(log)}\nexit 1\n`, { mode: 0o755 });
   fs.writeFileSync(log, "");
   // Same for `npm`: nothing under test may start it (the global npm root is seeded below); a stray call is logged in
   // FOREMAN_FAKE_NPM_LOG and fails, and the spawn guard of foreman_test_run.mjs counts it.
   const npmLog = path.join(dir, "npm-calls.log");
-  fs.writeFileSync(path.join(dir, "npm"), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${npmLog}'\nexit 1\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, "npm"), `#!/bin/sh\nprintf '%s\\n' "$*" >> ${shQuote(npmLog)}\nif [ "$1" = ci ]; then\n  printf '%s\\n' 'node_modules is missing or older than package-lock.json (for example after a merge). If node_modules is a symlink or junction, remove the link (not its target) first. Run \`npm ci\` in this worktree, then run the tests again.' >&2\nfi\nexit 1\n`, { mode: 0o755 });
   // `npx` through a shell is a stray npm start too: same log, same failure.
-  fs.writeFileSync(path.join(dir, "npx"), `#!/bin/sh\nprintf '%s\\n' "npx $*" >> '${npmLog}'\nexit 1\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, "npx"), `#!/bin/sh\nprintf '%s\\n' "npx $*" >> ${shQuote(npmLog)}\nexit 1\n`, { mode: 0o755 });
   fs.writeFileSync(npmLog, "");
   process.env.PATH = `${dir}${path.delimiter}${process.env.PATH ?? ""}`;
   process.env.FOREMAN_FAKE_GH_LOG = log;

@@ -141,9 +141,105 @@ function npmCountOf(code: string): number {
   }
 }
 
+function npmProbeEnv(dir: string, extra: NodeJS.ProcessEnv = {}) {
+  const bin = path.join(dir, "bin");
+  const cwd = path.join(dir, "cwd");
+  const counts = path.join(dir, "counts");
+  for (const d of [bin, cwd, counts]) fs.mkdirSync(d);
+  const log = path.join(dir, "fallback.log");
+  const npm = path.join(bin, "npm");
+  fs.writeFileSync(npm, '#!/bin/sh\nprintf "%s\\n" "$*" >> "$FOREMAN_NPM_PROBE_LOG"\nexit 1\n', { mode: 0o755 });
+  const env = countedEnv(counts, { ...extra, PATH: bin, FOREMAN_TEST_REAL_NPM: npm, FOREMAN_NPM_PROBE_LOG: log });
+  return { cwd, env, counts, log };
+}
+
+test("the adapter preload handles a temp path containing the PATH delimiter", () => {
+  const dir = mkTestTmp("pf-fake-npm-delimiter-");
+  try {
+    const tmp = path.join(dir, `bad${path.delimiter}tmp`);
+    fs.mkdirSync(tmp);
+    const { cwd, env, log } = npmProbeEnv(dir, { FOREMAN_TEST_TMP_ROOT: dir });
+    // os.tmpdir() reads TEMP on Windows and TMPDIR on POSIX. Avoid case-insensitive duplicates on Windows.
+    for (const k of Object.keys(env)) if (["TMPDIR", "TEMP", "TMP"].includes(k.toUpperCase())) delete env[k];
+    Object.assign(env, { TMPDIR: tmp, TEMP: tmp, TMP: tmp });
+    const code = 'console.log(JSON.stringify({ tmp: require("node:os").tmpdir(), path: process.env.PATH }))';
+    const r = spawnSync(process.execPath, ["--import", HERMETIC, "-e", code], { cwd, env, encoding: "utf8" });
+    if (process.platform === "win32") {
+      assert.equal(r.status, 0, r.stderr);
+      assert.deepEqual(JSON.parse(r.stdout), { tmp, path: env.PATH });
+    } else {
+      assert.notEqual(r.status, 0, r.stdout + r.stderr);
+      assert.equal(r.stdout, "");
+      assert.match(r.stderr, /PATH delimiter.*use a temp directory without/i);
+      assert.ok(r.stderr.includes(JSON.stringify(path.delimiter)));
+    }
+    assert.deepEqual(fs.readdirSync(tmp), []);
+    assert.equal(fs.existsSync(log), false);
+  } finally {
+    rmTestTmp(dir);
+  }
+});
+
 test("an npm started through a shell is counted from the fake npm log", { skip: posixOnly }, () => {
-  const n = npmCountOf(`require("node:child_process").spawnSync("sh", ["-c", "npm root -g"]);`);
-  assert.ok(n >= 1, `npm count ${n}`);
+  const dir = mkTestTmp("pf-fake-npm-ci-");
+  try {
+    const { cwd, env, counts, log: fallbackLog } = npmProbeEnv(dir);
+    const code = `const { spawnSync } = require("node:child_process"), fs = require("node:fs");
+const viaShell = spawnSync("/bin/sh", ["-c", "npm root -g"], { encoding: "utf8" });
+const ci = spawnSync("npm", ["ci"], { encoding: "utf8" });
+const other = spawnSync("npm", ["--version"], { encoding: "utf8" });
+console.log(JSON.stringify({ viaShell, ci, other, log: fs.readFileSync(process.env.FOREMAN_FAKE_NPM_LOG, "utf8") }));`;
+    const r = spawnSync(process.execPath, ["--import", HERMETIC, "-e", code], { cwd, env, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    const { viaShell, ci, other, log } = JSON.parse(r.stdout);
+    assert.equal(viaShell.status, 1);
+    assert.equal(viaShell.stderr, "");
+    assert.equal(ci.status, 1);
+    assert.match(ci.stderr, /node_modules is missing or older than package-lock\.json \(for example after a merge\).*If node_modules is a symlink or junction, remove the link \(not its target\) first\. Run `npm ci` in this worktree, then run the tests again/is);
+    assert.equal(other.status, 1);
+    assert.equal(other.stderr, "");
+    assert.equal(log, "root -g\nci\n--version\n");
+    assert.equal(sumSpawnCounts(readSpawnCounts(counts)).npm, 3);
+    assert.equal(fs.existsSync(fallbackLog), false);
+  } finally {
+    rmTestTmp(dir);
+  }
+});
+
+test("the adapter preload preserves quoted temp paths in its fake commands", () => {
+  const dir = mkTestTmp("pf-fake-quoted-");
+  try {
+    const win = process.platform === "win32";
+    const tmp = path.join(dir, win ? "tmp with ' quote" : "tmp with ' \" $HOME `tick` \\ quotes");
+    fs.mkdirSync(tmp);
+    const { cwd, env, log: fallbackLog } = npmProbeEnv(dir, { FOREMAN_TEST_TMP_ROOT: dir });
+    for (const k of Object.keys(env)) if (["TMPDIR", "TEMP", "TMP"].includes(k.toUpperCase())) delete env[k];
+    Object.assign(env, { TMPDIR: tmp, TEMP: tmp, TMP: tmp });
+    // The adapter does not install these stand-ins on Windows; check that it leaves PATH alone there.
+    const code = win ? 'console.log(JSON.stringify({ tmp: require("node:os").tmpdir(), path: process.env.PATH }))' : `
+const { spawnSync } = require("node:child_process"), fs = require("node:fs");
+const run = (cmd, ...args) => spawnSync(cmd, args, { encoding: "utf8" });
+console.log(JSON.stringify({
+  gh: run("gh", "pr", "list"), ci: run("npm", "ci"), npx: run("npx", "--version"),
+  ghLog: fs.readFileSync(process.env.FOREMAN_FAKE_GH_LOG, "utf8"),
+  npmLog: fs.readFileSync(process.env.FOREMAN_FAKE_NPM_LOG, "utf8"),
+}));`;
+    const r = spawnSync(process.execPath, ["--import", HERMETIC, "-e", code], { cwd, env, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    const seen = JSON.parse(r.stdout);
+    if (win) {
+      assert.deepEqual(seen, { tmp, path: env.PATH });
+    } else {
+      const results = [seen.gh, seen.ci, seen.npx];
+      assert.deepEqual(results.map((result) => result.status), [1, 1, 1], results.map((result) => result.stderr).join("\n"));
+      assert.equal(seen.ghLog, "pr list\n");
+      assert.equal(seen.npmLog, "ci\nnpx --version\n");
+      assert.match(seen.ci.stderr, /remove the link \(not its target\) first\. Run `npm ci` in this worktree, then run the tests again\./);
+    }
+    assert.equal(fs.existsSync(fallbackLog), false);
+  } finally {
+    rmTestTmp(dir);
+  }
 });
 
 test("an npx started through a shell is counted from the fake npm log", { skip: posixOnly }, () => {

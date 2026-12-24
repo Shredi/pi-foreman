@@ -4,6 +4,7 @@ The broker is a plain Python child that writes its pid to <agent>/intercom/broke
 """
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -11,9 +12,12 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from driver import stop_intercom_broker
+import driver
+from driver import stop_intercom_broker, wait_until
+from test_replay import ReplayCase
 
 SLEEPS = "import time; time.sleep(120)"
 
@@ -58,6 +62,42 @@ class TestStopIntercomBroker(unittest.TestCase):
         (intercom / "broker.pid").write_text(str(gone.pid), "utf-8")
         stop_intercom_broker(self.agent)  # must not raise
         self.assertIsNone(self.child.poll())
+
+
+class TestRigBroker(ReplayCase):
+    def test_close_waits_after_signaling_the_intercom_broker(self):
+        gate = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        preload = Path(__file__).with_name("fixtures") / "cache-writer.cjs"
+        self.enterContext(patch.dict(os.environ))
+        os.environ.pop("FOREMAN_REPLAY_KEEP", None)
+        rig = self.rig("broker-wait", {}, intercom=True)
+        rpc = rig.start(env={"NODE_OPTIONS": driver.node_require_option(preload),
+                             "REPLAY_CACHE_BROKER_GATE": str(gate)})
+        self.assertTrue(rpc.session_id())
+        pid_file = rig.agent / "intercom" / "broker.pid"
+        pid = int(wait_until(lambda: pid_file.is_file() and pid_file.read_text("utf-8").strip()))
+        release = gate / "release"
+        exiting = gate / "broker-exiting"
+        is_alive = getattr(driver, "_pid_alive", None)
+        probed = []
+
+        def probe(child):
+            if child == pid:
+                probed.append(child)
+                release.touch()
+            return is_alive(child)
+
+        try:
+            with patch.object(driver, "_pid_alive", probe, create=True):
+                rig.close()
+            self.assertIn(pid, probed, "close signaled the broker but did not wait for it")
+            self.assertFalse(is_alive(pid))
+            if os.name != "nt":  # Windows terminates the broker without running its JS signal handler.
+                self.assertEqual(exiting.read_text("utf-8"), str(pid))
+        finally:
+            release.touch()
+            if os.name != "nt":
+                wait_until(exiting.is_file, timeout=15, interval=0.02)
 
 
 if __name__ == "__main__":
