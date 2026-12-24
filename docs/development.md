@@ -20,6 +20,35 @@ Python rule: a new `.py` file is allowed only as a test (`tests/**/test_*.py`), 
 
 Running from a checkout instead of the installed package: [install](install.md#developing).
 
+## Bun
+
+Target: pi-foreman runs on Bun only, inside the official standalone Pi program. Keep the program and its files together in their folder; pi-foreman will need no second runtime. Today pi-foreman still runs on Node, and users change nothing yet.
+
+Steps 2–6 are targets, not done. Each is a separate round with its own plan:
+
+2. Make pi-foreman run inside the official Pi program.
+3. Make installation, setup and commands work without Node or npm.
+4. Add an end-to-end test of a fresh install and session on Linux, Windows and macOS without Node or npm.
+5. Move the remaining tests to Bun.
+6. Remove Node only after the end-to-end test passes again on all three systems with that change.
+
+For the planned Pi-program path, set `BUN_BE_BUN=1` only for the call that starts a helper through Pi. The helper deletes it first: if inherited, it turns `pi` into plain Bun. A call that starts Pi itself never carries it. If code cannot find a runtime, report the failure instead of silently carrying on with less.
+
+Bun gaps against Node, measured on macOS, Linux and Windows with Bun 1.5.0 and Pi 1.11.0 with Bun 1.4.4 inside:
+
+- In standalone Pi, `process.argv[1]` is a virtual path that `realpath` cannot resolve. `process.execPath` is Pi, not a script runner; use the helper rule above.
+- Pi's npm package files are not on disk. Use Pi's public API rather than reading package internals.
+- `module.registerHooks` and `stripTypeScriptTypes` are missing; `module.register` is ignored. Don't rely on these APIs; use a Bun test preload for test setup.
+- `readdirSync` with `withFileTypes` and `opendirSync` give entries without names with buffer encoding. Use string encoding for names known to be text; test raw-byte paths separately.
+- On macOS, `fs.realpathSync` returns the case on disk; Node keeps the given case. Don't assume the result preserves the input case.
+- On macOS and Linux, `os.homedir()` does not follow a changed `HOME`. Pass the home path explicitly or start a fresh test process with that `HOME`.
+- `process.exitCode = undefined` does not reset the code. Set `0` explicitly if you mean success.
+- On macOS and Linux, recursive `mkdirSync` through `missing/..` onto a file does not throw. Test that case directly; don't rely on the throw.
+- `bun test` does not set `NODE_TEST_CONTEXT`. Set it in the test preload so setup's guard for the real home folder stays on.
+- On Windows, pass a path, not a file URL, to `--import`.
+
+No compiled helpers (`bun build --compile`): about 5 ms saved per start does not justify distributing 140–163 MB per helper binary.
+
 ## Tests
 
 ```sh
