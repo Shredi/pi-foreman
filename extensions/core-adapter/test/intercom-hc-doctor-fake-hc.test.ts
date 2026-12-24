@@ -6,6 +6,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { linkedNodeModules, npmCiReason } from "../../../setup.mjs";
 import { intercomHcDoctor } from "../intercomhc.ts";
 import { defaultSpawner } from "../spawn.ts";
 
@@ -13,14 +14,23 @@ const ROOT = fs.realpathSync(path.resolve(path.dirname(fileURLToPath(import.meta
 const PYTHON = process.platform === "win32" ? "python" : "python3";
 const skip = process.platform === "win32" || !fs.existsSync(path.join(ROOT, "node_modules", "pi-intercom", "cli.mjs")) ? "needs POSIX and node_modules/pi-intercom" : false;
 
-function setup() {
+function setup(checkout = ROOT) {
+  const reason = npmCiReason(checkout);
+  if (reason) {
+    const linked = linkedNodeModules(checkout);
+    if (linked) {
+      const removeLink = process.platform === "win32" ? "`rmdir node_modules` in Command Prompt" : "`unlink node_modules`";
+      assert.fail(`${path.join(checkout, "node_modules")} is a link to ${linked}; npm ci would empty that target. Remove the link (not its target) with ${removeLink}, then run \`npm ci\` in this worktree and run the tests again.`);
+    }
+    assert.fail("node_modules is missing or older than package-lock.json (for example after a merge). Run `npm ci` in this worktree, then run the tests again.");
+  }
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pf-hcfake-")));
   const agent = path.join(dir, "agent");
   fs.mkdirSync(agent);
   fs.writeFileSync(path.join(agent, "settings.json"), JSON.stringify({ packages: ["git:github.com/Shredi/pi-foreman"] }));
   const bin = execFileSync(PYTHON, ["-c", "import sys;sys.path.insert(0, sys.argv[1]);from hc_install import install_fake_hc;print(install_fake_hc(sys.argv[2]))", path.join(ROOT, "tests", "fakes"), path.join(dir, "bin")], { encoding: "utf8" }).trim();
   const env = { ...process.env, PI_CODING_AGENT_DIR: agent, PI_FOREMAN_PI_BIN: path.join(ROOT, "tests", "installer", "fixtures", "fake-pi.mjs") };
-  const r = spawnSync(process.execPath, [path.join(ROOT, "setup.mjs"), "--intercom-hc", "--no-addons", "--machine-name", "me", "--agent-dir", agent], { encoding: "utf8", env: { ...env, HOME: dir } });
+  const r = spawnSync(process.execPath, [path.join(checkout, "setup.mjs"), "--intercom-hc", "--no-addons", "--machine-name", "me", "--agent-dir", agent], { encoding: "utf8", env: { ...env, HOME: dir } });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   return { dir, agent, bin, done: () => fs.rmSync(dir, { recursive: true, force: true }) };
 }
@@ -39,6 +49,38 @@ const restoreAgentDir = () => {
   if (PREV_AGENT_DIR === undefined) delete process.env.PI_CODING_AGENT_DIR;
   else process.env.PI_CODING_AGENT_DIR = PREV_AGENT_DIR;
 };
+
+for (const linked of [false, true]) {
+  test(`fake hc setup reports a stale checkout with ${linked ? "linked" : "plain"} node_modules before starting setup.mjs`, () => {
+    const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pf-hcfake-stale-")));
+    try {
+      const checkout = path.join(base, "checkout");
+      fs.mkdirSync(checkout);
+      const nm = path.join(checkout, "node_modules");
+      const target = linked ? path.join(base, "other-checkout", "node_modules") : nm;
+      fs.mkdirSync(target, { recursive: true });
+      if (linked) fs.symlinkSync(target, nm, process.platform === "win32" ? "junction" : "dir");
+      const marker = path.join(target, ".package-lock.json");
+      fs.writeFileSync(marker, "{}");
+      fs.writeFileSync(path.join(checkout, "package-lock.json"), "{}");
+      const old = new Date(Date.now() - 3600_000);
+      fs.utimesSync(marker, old, old);
+      const started = path.join(checkout, "started");
+      fs.writeFileSync(path.join(checkout, "setup.mjs"), `import * as fs from "node:fs"; fs.writeFileSync(${JSON.stringify(started)}, ""); process.exit(1);`);
+      assert.throws(() => setup(checkout), linked
+        ? (err: Error) => {
+          assert.ok(err.message.includes(`${nm} is a link to ${target}`), err.message);
+          assert.match(err.message, /npm ci would empty that target\. Remove the link \(not its target\).*then run `npm ci`/s);
+          return true;
+        }
+        : /node_modules is missing or older than package-lock\.json \(for example after a merge\).*run `npm ci` in this worktree, then run the tests again/is);
+      assert.equal(fs.existsSync(started), false);
+      assert.equal(fs.readFileSync(marker, "utf8"), "{}");
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+}
 
 test("the generated relay.mjs answers the fake hc: OK with the no-broker note", { skip }, async () => {
   const s = setup();

@@ -23,7 +23,8 @@ const tmp = () => {
 };
 const baseEnv = (extra = {}) => {
   const e = { ...process.env, FOREMAN_TEST_LOCK_DIR: tmp(), FOREMAN_OUT: tmp(), FOREMAN_SCRATCH: "/scratch-x", FOREMAN_TEST_REUSE: "0", ...extra };
-  for (const k of ["CI", "NODE_TEST_CONTEXT", "FOREMAN_TEST_LOCK", "FOREMAN_TEST_DETACH", "FOREMAN_TEST_OUTER_RUN", "FOREMAN_TEST_SESSION_PATHS", "FOREMAN_TEST_NODE_TEST", "FOREMAN_TEST_GENERIC"]) delete e[k];
+  // These runs deliberately exercise titled fixtures; only their own guard should see them.
+  for (const k of ["CI", "NODE_TEST_CONTEXT", "FOREMAN_TEST_LOCK", "FOREMAN_TEST_DETACH", "FOREMAN_TEST_OUTER_RUN", "FOREMAN_TEST_SESSION_PATHS", "FOREMAN_TEST_NODE_TEST", "FOREMAN_TEST_GENERIC", "FOREMAN_SPAWN_COUNT_DIR", "FOREMAN_TEST_FILE", "FOREMAN_TEST_WRAPPER_PID", "NODE_OPTIONS"]) delete e[k];
   return Object.assign(e, extra);
 };
 
@@ -119,6 +120,75 @@ for (const nodeTest of [false, true]) {
     assert.match(nested.out, /titled node process in.*nested\.test\.mjs/);
   });
 }
+
+function runTitledNpm({ preload = false, script = "npm" } = {}) {
+  const dir = tmp();
+  fs.mkdirSync(path.join(dir, "nested"));
+  const f = path.join("nested", "starts-npm.test.mjs");
+  fs.writeFileSync(path.join(dir, script), `process.title = ${JSON.stringify(`npm-fixture-${process.pid}-${++titleCounter}`)};\n`);
+  testFile(dir, f, `import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+test("start the titled stub", () => {
+  const r = spawnSync(process.execPath, [${JSON.stringify(script)}], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+});`);
+  const nodeArgs = preload ? ["--import", pathToFileURL(path.join(ROOT, preload)).href] : [];
+  return { ...run(["--light", "--node-test"], [process.execPath, ...nodeArgs, "--test", f], { cwd: dir, env: baseEnv({ FOREMAN_TEST_FILE: "inherited.test.mjs" }) }), f };
+}
+
+test("the guard names the test file and npm when a titled npm stub is started without the counting preload", () => {
+  for (const [script, name] of [["npm", "npm"], ["npm-cli.js", "npm"], ["npx", "npx"], ["npx-cli.js", "npx"]]) {
+    const r = runTitledNpm({ script });
+    assert.equal(r.status, 1, r.out);
+    assert.ok(r.out.includes(`titled ${name} process in ${r.f}`), r.out);
+    assert.doesNotMatch(r.out, /titled node process in (?:npm|npx)|inherited\.test\.mjs/);
+  }
+});
+
+test("the guard explains a missing count record without assuming which preload ran", () => {
+  for (const preload of [false, "tests/installer/_hermetic-env.mjs"]) {
+    const missing = runTitledNpm({ preload });
+    assert.equal(missing.status, 1, missing.out);
+    assert.ok(missing.out.includes(`child-process counts do not cover ${missing.f}: no count record.`), missing.out);
+    assert.match(missing.out, /If the suite has a counting preload, pass it with `node --import <preload>` \(`nodeArgs` in the test_run tool; see docs\/development\.md\)/);
+    assert.doesNotMatch(missing.out, /ran without the test preload/);
+  }
+  const counted = runTitledNpm({ preload: "extensions/core-adapter/test/_spawn-count.mjs" });
+  assert.equal(counted.status, 1, counted.out);
+  assert.ok(counted.out.includes(`titled npm process in ${counted.f}`), counted.out);
+  assert.match(counted.out, /child processes: [1-9]/);
+  assert.doesNotMatch(counted.out, /child-process counts do not cover/);
+});
+
+test("the wrapper fixtures do not inherit an outer spawn guard", () => {
+  const outer = { FOREMAN_SPAWN_COUNT_DIR: tmp(), FOREMAN_TEST_FILE: "outer.test.mjs", FOREMAN_TEST_WRAPPER_PID: String(process.pid), NODE_OPTIONS: "--no-warnings" };
+  const previous = Object.fromEntries(Object.keys(outer).map((key) => [key, process.env[key]]));
+  try {
+    Object.assign(process.env, outer);
+    const env = baseEnv();
+    for (const key of Object.keys(outer)) assert.equal(env[key], undefined, key);
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
+test("a plain nested run started by an ordinary test still reaches the outer guard", () => {
+  const dir = tmp();
+  const script = path.join(dir, "titled.cjs");
+  fs.writeFileSync(script, `process.title = ${JSON.stringify(`nested-fixture-${process.pid}-${++titleCounter}`)};\n`);
+  const f = testFile(dir, "starts-wrapper.test.mjs", `import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+test("start a plain nested run", () => {
+  const r = spawnSync(process.execPath, [${JSON.stringify(SCRIPT)}, "--generic", "--light", "--", process.execPath, ${JSON.stringify(script)}], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+});`);
+  const r = run(["--light", "--node-test"], [process.execPath, "--test", f], { cwd: dir });
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /titled node process in starts-wrapper\.test\.mjs/);
+});
 
 test("the caller's env cannot switch the guard on: FOREMAN_TEST_NODE_TEST is removed without the flag", () => {
   const dir = tmp();

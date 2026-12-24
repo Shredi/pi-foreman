@@ -1,0 +1,17 @@
+// Stand-in Pi blocks in a native synchronous spawn; the child holds the project until released.
+const { spawnSync } = require("node:child_process");
+const fs = require("node:fs");
+const path = require("node:path");
+const gate = process.argv[2];
+if (process.argv[3] === "child") {
+  const fd = fs.openSync("sync-child-handle", "w");
+  fs.writeFileSync(path.join(gate, "sync-child-pid"), String(process.pid));
+  const deadline = Date.now() + 15_000;
+  const timer = setInterval(() => {
+    if (!fs.existsSync(path.join(gate, "sync-child-release")) && Date.now() < deadline) return;
+    fs.closeSync(fd);
+    clearInterval(timer);
+  }, 20);
+} else {
+  spawnSync(process.execPath, [__filename, gate, "child"], { stdio: "ignore", windowsHide: true });
+}

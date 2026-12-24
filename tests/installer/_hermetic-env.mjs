@@ -34,6 +34,7 @@ const SHIM_SCRIPT = `const { spawnSync } = require("node:child_process");
 const [sub, ...rest] = process.argv.slice(2);
 if (["ci", "install", "i", "add"].includes(sub)) {
   console.error(\`npm \${sub} refused under the installer tests\`);
+  if (sub === "ci") console.error("node_modules is missing or older than package-lock.json (for example after a merge). If node_modules is a symlink or junction, remove the link (not its target) first. Run \`npm ci\` in this worktree, then run the tests again.");
   process.exit(1);
 }
 const real = process.env.FOREMAN_TEST_REAL_NPM;
@@ -49,8 +50,13 @@ process.exit(r.status ?? 1);
 `;
 process.env.FOREMAN_TEST_REAL_NPM ||= findNpm();
 const shimDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pf-npm-shim-")));
+if (shimDir.includes(path.delimiter)) {
+  fs.rmdirSync(shimDir);
+  throw new Error(`Test shim directory ${JSON.stringify(shimDir)} contains PATH delimiter ${JSON.stringify(path.delimiter)}; use a temp directory without that character.`);
+}
+const shQuote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
 fs.writeFileSync(path.join(shimDir, "npm-shim.cjs"), SHIM_SCRIPT);
-fs.writeFileSync(path.join(shimDir, "npm"), `#!/bin/sh\nexec "${process.execPath}" "${path.join(shimDir, "npm-shim.cjs")}" "$@"\n`, { mode: 0o755 });
+fs.writeFileSync(path.join(shimDir, "npm"), `#!/bin/sh\nexec ${shQuote(process.execPath)} ${shQuote(path.join(shimDir, "npm-shim.cjs"))} "$@"\n`, { mode: 0o755 });
 fs.writeFileSync(path.join(shimDir, "npm.cmd"), `@"${process.execPath}" "${path.join(shimDir, "npm-shim.cjs")}" %*\r\n`);
 process.env.PATH = `${shimDir}${path.delimiter}${process.env.PATH ?? ""}`;
 process.on("exit", () => fs.rmSync(shimDir, { recursive: true, force: true }));
