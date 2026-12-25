@@ -3,7 +3,8 @@
 // `python -m unittest`, tests/replay/test_<name>.test.ts with `node --test`. The stem is the name without .py or .test.ts;
 // a stem present as both kinds is refused (exit 2). Prints `replay scenarios: P python, T typescript (N total)` (stdout; stderr
 // with --list) before the shard is selected. Scenarios run in a pool of FOREMAN_REPLAY_JOBS workers (default min(4, availableParallelism)); SERIAL scenarios run one by one
-// after the pool. Prints one PASS|FAIL line per module, the slowest 15, the wall time and the last 80 lines of each failure.
+// after the pool. Prints one PASS|FAIL line per module, the slowest 15, the wall time and the output of each failure: the last 80 lines
+// of a Python module (unittest prints its errors at the end), all of a TypeScript one (TAP prints an error at its subtest).
 // Exits 0 when every module passed, 1 when one failed, 2 when no module was found or the arguments are wrong.
 // Options (for tests): --dir <path> replaces tests/replay, --serial a,b replaces the SERIAL list (stems of either kind).
 // Shards: --shard i/n (or FOREMAN_REPLAY_SHARD=i/n; the flag wins) runs shard i of n. Pool modules are dealt round-robin,
@@ -104,7 +105,7 @@ async function runModule(py, dir, scenario, env, start) {
     : ["-m", "unittest", "discover", "-s", dir, "-p", scenario.file, "-v"];
   const { ok, out } = await capture(start, cmd, args, ts ? { ...env, NODE_TEST_CONTEXT: undefined } : env);
   const ran = ts ? /^# tests (\d+)$/m.exec(out) || /^# pass (\d+)$/m.exec(out) : /^Ran (\d+) tests? in /m.exec(out);
-  return { module: scenario.stem, ok, tests: ran ? Number(ran[1]) : 0, secs: (Date.now() - started) / 1000, out };
+  return { module: scenario.stem, kind: scenario.kind, ok, tests: ran ? Number(ran[1]) : 0, secs: (Date.now() - started) / 1000, out };
 }
 
 function report(result) {
@@ -248,9 +249,10 @@ export async function main(argv = process.argv.slice(2), { warmUp = warm, startS
 
   const failed = results.filter((r) => !r.ok);
   for (const r of failed) {
-    const lines = r.out.trimEnd().split("\n");
-    console.log(`\n--- FAIL ${r.module}: last ${TAIL_LINES} lines ---`);
-    console.log(lines.slice(-TAIL_LINES).join("\n"));
+    const ts = r.kind === "typescript";
+    const out = r.out.trimEnd();
+    console.log(`\n--- FAIL ${r.module}: ${ts ? "full output" : `last ${TAIL_LINES} lines`} ---`);
+    console.log(ts ? out : out.split("\n").slice(-TAIL_LINES).join("\n"));
   }
 
   const passed = results.length - failed.length;

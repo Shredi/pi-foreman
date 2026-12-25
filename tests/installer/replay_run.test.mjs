@@ -428,13 +428,28 @@ test("--serial with a TypeScript stem runs that scenario after the pool", () => 
   assert.ok(r.stdout.indexOf("PASS test_fake_ts") > r.stdout.indexOf("PASS test_fake_a"), r.stdout);
 });
 
-test("a failing TypeScript scenario exits 1 with its FAIL line and the failure tail", () => {
+test("a failing TypeScript scenario exits 1 with its FAIL line and its output", () => {
   const dir = makeDir("ts-fail", { "test_fake_tsfail.test.ts": failingTs("test_fake_tsfail") });
   const r = runIn(dir, []);
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.match(r.stdout, /^FAIL test_fake_tsfail /m);
-  assert.match(r.stdout, /--- FAIL test_fake_tsfail: last 80 lines ---/);
+  assert.match(r.stdout, /--- FAIL test_fake_tsfail: full output ---/);
   assert.match(r.stdout, /boom-marker/);
+});
+
+test("a failing TypeScript scenario shows the error of its first subtest when more than 80 lines follow it", () => {
+  const dir = makeDir("ts-fail-first", {
+    "test_fake_tsfirst.test.ts": `import { test } from "node:test";
+import assert from "node:assert/strict";
+
+test("first", () => assert.fail("first-error-marker"));
+for (let i = 0; i < 40; i += 1) test("later " + i, () => {});
+`,
+  });
+  const r = runIn(dir, []);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /first-error-marker/);
+  assert.match(r.stdout, /ok 41 - later 39$/m);
 });
 
 test("shards 1..n over Python and TypeScript stems are disjoint and their union is every module", () => {

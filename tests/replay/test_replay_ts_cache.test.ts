@@ -5,7 +5,7 @@ import { once } from "node:events";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { afterEach, beforeEach, describe, test } from "node:test";
 import { PiRpc, Rig, bundledCheck, piCli, scenarioTmpBase, waitUntil } from "./driver.ts";
 
 piCli(); // A missing Pi CLI is always an error, as in test_replay_ts_driver.test.ts.
@@ -16,12 +16,6 @@ try {
   if (process.env.FOREMAN_REPLAY_REQUIRED === "1") throw err;
   reason = `replay prerequisites missing: ${(err as Error).message}`;
 }
-
-let cacheCloseFailure: string | undefined;
-after(() => {
-  // The replay runner keeps only the last 80 lines, which can cut the first subtest's assertion.
-  if (cacheCloseFailure) process.stderr.write(`${cacheCloseFailure}\n`);
-});
 
 describe("TypeScript rig caches", { skip: reason }, () => {
   const keys = ["FOREMAN_REPLAY_CACHE", "NODE_COMPILE_CACHE", "NODE_DISABLE_COMPILE_CACHE", "FOREMAN_REPLAY_KEEP"];
@@ -57,9 +51,7 @@ describe("TypeScript rig caches", { skip: reason }, () => {
       } finally {
         await rig.close();
       }
-      const remains = fs.existsSync(rig.root);
-      if (remains) cacheCloseFailure = rig.closeDiagnostics;
-      assert.equal(remains, false, rig.closeDiagnostics);
+      assert.equal(fs.existsSync(rig.root), false, rig.closeDiagnostics);
       return fs.readdirSync(jiti, { recursive: true, withFileTypes: true })
         .filter((e) => e.isFile()).map((e) => path.join(e.parentPath, e.name)).sort();
     }
