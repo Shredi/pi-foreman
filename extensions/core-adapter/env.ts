@@ -90,6 +90,9 @@ export function patchShellEnv(input: ShellPatchInput): void {
   if (!entries.includes(input.binDir)) env[pathKey] = [input.binDir, ...entries].join(delim);
   if (input.python) env.PI_FOREMAN_PYTHON = input.python;
   env.PI_FOREMAN_STATE_DIR = input.markerDir;
+  // Python 3.13 on Windows takes the null stdin of a shell command for a terminal and its new REPL then loops on an error.
+  const hasBasicRepl = Object.keys(env).some((k) => (input.platform === "win32" ? k.toUpperCase() : k) === "PYTHON_BASIC_REPL");
+  if (!hasBasicRepl) env.PYTHON_BASIC_REPL = "1";
   const msys = msysEnv(input.platform ?? "", input.config);
   if (input.platform === "win32" && Object.keys(msys).length === 0) {
     delete env.MSYS_NO_PATHCONV;
