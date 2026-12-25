@@ -5,6 +5,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { flagsArgv, isNullDeviceWrite, isObj, strOf } from "./parityhookjson.ts";
 import type { SpawnOptions, SpawnResult, Spawner } from "./spawn.ts";
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -1626,37 +1627,13 @@ export interface Hooked {
   skip?: string;
 }
 
-type Json = Record<string, unknown>;
-const isObj = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
-const strOf = (v: unknown): string => (typeof v === "string" ? v : "");
-
-/** Interpreter flags of the hook's `sys.flags` dict as a command line, in the order of PY_FLAGS (`-X utf8 -E -s`). */
-export function flagsArgv(f: unknown): string[] {
-  if (!isObj(f)) return [];
-  const on = (k: string): boolean => (typeof f[k] === "number" ? (f[k] as number) > 0 : f[k] === true);
-  const out: string[] = [];
-  if (on("utf8_mode")) out.push("-X", "utf8");
-  if (on("dev_mode")) out.push("-X", "dev");
-  if (on("isolated")) out.push("-I");
-  else {
-    if (on("ignore_environment")) out.push("-E");
-    if (on("no_user_site")) out.push("-s");
-  }
-  if (on("no_site")) out.push("-S");
-  if (on("dont_write_bytecode")) out.push("-B");
-  if (on("safe_path") && !on("isolated")) out.push("-P");
-  if (on("optimize")) out.push("-O");
-  if (on("quiet")) out.push("-q");
-  return out;
-}
-
 /**
  * Translates the recorder's JSON (and its blob store) into the kit's record. The eleven mismatches of the two formats: (1) `clock` ISO text ->
  * ms; (2) `flags` dict -> argv flags; (3) null `repoTop` (-> the cwd), null streams -> empty forms and a null child `cwd` (inherited) -> the script's own cwd; (4) blob references -> inline
  * `Blob`; (5) a read with `hash`/`capped`/`hashOnly`/`error` is unknown content -> `skip: unreadable-input`; (6) `lists.path` -> `dir`;
  * (7) child `envDelta` -> `env`, null streams, a raw Popen without `exit`, `error`/`output` kept; (8) rename/move/copyfile `path`+`to` ->
  * `from`+`to`, plus `rmtree`; (9) env `PATH` is a hash: dropped; (10) `exit` null (an envelope record) -> `skip: envelope`; (11)
- * `flags2.partialIO` -> `skip: partial-io`.
+ * `flags2.partialIO` -> `skip: partial-io`. An open of the null device is no effect and is dropped (`isNullDeviceWrite`).
  */
 export function fromHookRecord(json: unknown, blobsDir: string): Hooked {
   const empty = (skip: string): Hooked => ({ record: emptyRecord(), skip });
@@ -1742,6 +1719,7 @@ export function fromHookRecord(json: unknown, blobsDir: string): Hooked {
         note("malformed");
         continue;
       }
+      if (isNullDeviceWrite(e, json.os)) continue;
       const p = strOf(e.path);
       const to = strOf(e.to);
       switch (e.op) {

@@ -167,11 +167,11 @@ export function recordTime(parityDir: string, ref: RecordRef): number {
   return Number.isFinite(t) ? t : 0;
 }
 
-/** The outcome line for a record that could not be checked (`timeout`, `shadow-fault`). */
+/** The outcome line for a record that could not be checked (`timeout`, `shadow-fault`); a masked record stays `masked`, as after any other failed replay. */
 export function skippedLine(parityDir: string, ref: RecordRef, reason: string, ms: number, now: Date = new Date()): OutcomeLine {
   const json = loadRecordJson(parityDir, ref);
   const hooked = json === undefined ? undefined : fromHookRecord(json, blobsDir(parityDir));
-  return { ...lineBase(parityDir, ref, json, hooked?.record), at: now.toISOString(), outcome: "skipped", reason, faithful: false, ms };
+  return { ...lineBase(parityDir, ref, json, hooked?.record), at: now.toISOString(), outcome: hooked?.record.flags2.masked ? "masked" : "skipped", reason, faithful: false, ms };
 }
 
 /** Runs `shadow-one` for a record; a hang is killed after `killMs` with everything it started. */

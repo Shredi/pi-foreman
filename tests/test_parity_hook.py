@@ -685,6 +685,129 @@ class FixRound(Base):
         self.assertIn(self.h.hmac_sha256(key, b"PRIVATE-KEY-BODY").hex(), text)
 
 
+class ExistenceEntries(Base):
+    """`os.path.lexists`, `exists` and `isdir` raise no audit event; for safe_ops the recorder notes what they found in `lists`."""
+
+    def setUp(self):
+        super().setUp()
+        self.on()
+
+    def run_ops(self, body, name="safe_ops.py"):
+        """Runs a toy script (its name decides the module) and returns (process, `lists` of its record)."""
+        p = self.hooked(self.script(name, "import os, sys\n" + body))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.errors(), [])
+        files = self.records()
+        self.assertEqual(len(files), 1)
+        self.record_text = files[0].read_text(encoding="utf-8")
+        return p, json.loads(self.record_text)["lists"]
+
+    def entry(self, name, is_dir=False):
+        return {"path": str(self.work / name), "names": []} if is_dir else {"path": str(self.work), "names": [name]}
+
+    def test_file_and_folder_give_one_entry_each_and_results_stay(self):
+        (self.work / "f.txt").write_text("x")
+        (self.work / "d").mkdir()
+        body = "print([os.path.lexists(p) for p in ('f.txt', b'f.txt', 'd', 'none', 'none/below', 'f.txt')])\ntry:\n    os.path.lexists(None)\nexcept TypeError:\n    print('type error')\n"
+        p, lists = self.run_ops(body)
+        self.assertEqual(p.stdout.split("\n")[:2], ["[True, True, True, False, False, True]", "type error"])
+        self.assertEqual(lists, [self.entry("f.txt"), self.entry("d", True)])
+
+    def test_isdir_gives_the_same_entries_and_does_not_call_a_file_missing(self):
+        (self.work / "f.txt").write_text("x")
+        (self.work / "d").mkdir()
+        body = "print([os.path.isdir(p) for p in ('d', b'd', 'f.txt', 'none', 'a\\0b')], os.path.lexists('f.txt'))\nfd = os.open('f.txt', os.O_RDONLY)\nprint(os.path.isdir(fd))\nos.close(fd)\n"
+        p, lists = self.run_ops(body)
+        self.assertEqual(p.stdout.split("\n")[:2], ["[True, True, False, False, False] True", "False"])
+        self.assertEqual(lists, [self.entry("d", True), self.entry("f.txt")])
+
+    def test_exists_gives_the_same_entries(self):
+        (self.work / "f.txt").write_text("x")
+        (self.work / "d").mkdir()
+        p, lists = self.run_ops("print([os.path.exists(p) for p in ('d', 'f.txt', 'none')])\nos.makedirs(os.path.join('d', 'e', 'f'))\nprint(os.path.exists(os.path.join('d', 'e')))\n")
+        self.assertEqual(p.stdout.split("\n")[:2], ["[True, True, False]", "True"])
+        self.assertEqual(lists, [self.entry("d", True), self.entry("f.txt")])
+
+    def test_a_program_search_gives_no_entry(self):
+        (self.work / "bin").mkdir()
+        exe = self.work / "bin" / ("tool.exe" if os.name == "nt" else "tool")
+        exe.write_text("x")
+        exe.chmod(0o755)
+        p, lists = self.run_ops("import shutil\nprint(shutil.which('tool', path=os.path.abspath('bin')) is not None, os.path.isdir('bin'))\n")
+        self.assertEqual(p.stdout.strip(), "True True")
+        self.assertEqual(lists, [self.entry("bin", True)])
+
+    def test_folders_of_the_interpreter_and_the_harness_give_no_entry(self):
+        (self.work / "__pycache__").mkdir()
+        (self.work / "d").mkdir()
+        body = "print([os.path.isdir(p) and os.path.lexists(p) for p in (sys.prefix, os.path.dirname(os.__file__), %r, '__pycache__', 'd')])\n" % str(HOOK.parent)
+        p, lists = self.run_ops(body)
+        self.assertEqual(p.stdout.strip(), "[True, True, True, True, True]")
+        self.assertEqual(lists, [self.entry("d", True)])
+
+    def test_a_link_gives_no_entry(self):
+        (self.work / "f.txt").write_text("x")
+        try:
+            os.symlink("f.txt", self.work / "ln")
+        except OSError as e:
+            self.skipTest("no symlinks here: %s" % e)
+        os.mkdir(self.work / "d")
+        os.symlink("d", self.work / "ld", target_is_directory=True)
+        p, lists = self.run_ops("print(os.path.lexists('ln') and os.path.exists('ln'), os.path.isdir('ld'), os.path.lexists('f.txt'))\n")
+        self.assertEqual(p.stdout.strip(), "True True True")
+        self.assertEqual(lists, [self.entry("f.txt")])
+
+    def test_paths_the_run_made_or_changed_give_no_entry(self):
+        (self.work / "f.txt").write_text("x")
+        (self.work / "old").mkdir()
+        body = (
+            "import subprocess\n"
+            "os.mkdir('new')\nopen(os.path.join('new', 'a.txt'), 'w').close()\nos.rename('old', 'moved')\n"
+            "r = [os.path.lexists(p) for p in ('new', os.path.join('new', 'a.txt'), 'moved', 'old', 'later')]\n"
+            "subprocess.run([sys.executable, '-c', \"import os; os.makedirs(os.path.join('later', 'sub'))\"], capture_output=True, check=True)\n"  # a child's work is no effect of the script
+            "print(r + [os.path.lexists(p) for p in ('later', os.path.join('later', 'sub'), 'f.txt')])\n"
+        )
+        p, lists = self.run_ops(body)
+        self.assertEqual(p.stdout.strip(), "[True, True, True, False, False, True, True, True]")
+        self.assertEqual(lists, [self.entry("f.txt")])
+
+    @unittest.skipUnless(os.name == "nt", "normcase folds case on Windows only")
+    def test_made_paths_are_compared_without_case(self):
+        _, lists = self.run_ops("os.mkdir('new')\nprint(os.path.lexists('NEW'))\n")
+        self.assertEqual(lists, [])
+
+    def test_other_modules_are_not_wrapped_and_the_wrap_ends_with_the_script(self):
+        (self.work / "f.txt").write_text("x")
+        body = "import atexit\nnames = 'lexists', 'exists', 'isdir'\nseen = [getattr(os.path, n) for n in names]\natexit.register(lambda: print('restored', all(getattr(os.path, n) is not f for n, f in zip(names, seen))))\nprint(os.path.lexists('f.txt'))\n"
+        p, lists = self.run_ops(body)
+        self.assertEqual(p.stdout.split("\n")[:2], ["True", "restored True"])
+        self.assertEqual(lists, [self.entry("f.txt")])
+        for f in self.records():
+            f.unlink()
+        p, lists = self.run_ops(body, name="other_ops.py")
+        self.assertEqual(p.stdout.split("\n")[:2], ["True", "restored False"])
+        self.assertEqual(lists, [])
+
+    def test_a_hidden_name_is_masked_and_a_value_over_a_separator_gives_no_entry(self):
+        tok = "gh" + "p_" + "Ab3dEf6h" * 4
+        (self.work / tok).write_text("x")
+        (self.work / "token=firsthalf9").mkdir()
+        (self.work / "token=firsthalf9" / "secondhalf7").write_text("x")
+        p, lists = self.run_ops("print(os.path.lexists(%r))\n" % os.path.join("token=firsthalf9", "secondhalf7"))
+        self.assertEqual(p.stdout.strip(), "True")
+        self.assertEqual(lists, [])
+        self.assertNotIn("secondhalf7", self.record_text)
+        for f in self.records():
+            f.unlink()
+        # the script finds the name itself, so only the existence entry can hold it (safe_ops gets it on stdin, which is masked)
+        p, lists = self.run_ops("name = 'gh' + 'p_' + 'Ab3dEf6h' * 4\nprint(os.path.lexists(name))\n")
+        self.assertEqual(p.stdout.strip(), "True")
+        self.assertEqual(len(lists), 1)
+        self.assertEqual(lists[0]["path"], str(self.work))
+        self.assertRegex(lists[0]["names"][0], "^\u00abmasked:[0-9a-f]{16}\u00bb$")
+        self.assertNotIn(tok, self.record_text)
+
+
 class Replay(Base):
     """replay mode: a recorded call runs again in a sandbox, children are answered from the record, nothing leaves the sandbox."""
 
