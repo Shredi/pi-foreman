@@ -9,7 +9,8 @@ export function recordDescendants(parent: number, record: string): void {
       "$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process | ForEach-Object "
       + "{ '{0} {1} {2}' -f $_.ProcessId, $_.ParentProcessId, $_.Name }"]
     : ["ps", "-A", "-o", "pid=", "-o", "ppid=", "-o", "comm="];
-  const r = spawnSync(file!, args, { timeout: 4000, windowsHide: true, encoding: "utf8" });
+  // On an overloaded machine the listing takes over 4 s; without it nobody waits for the children of the Pi that is stopped.
+  const r = spawnSync(file!, args, { timeout: 30_000, windowsHide: true, encoding: "utf8" });
   if (r.error) throw r.error;
   if (r.status !== 0) throw new Error(`${file} exited ${r.signal ?? r.status}`);
   const children = new Map<number, [number, string][]>();

@@ -6,7 +6,7 @@ const gate = process.argv[2];
 if (process.argv[3] === "child") {
   const fd = fs.openSync("sync-child-handle", "w");
   fs.writeFileSync(path.join(gate, "sync-child-pid"), String(process.pid));
-  const deadline = Date.now() + 15_000;
+  const deadline = Date.now() + 120_000; // Only ends a child whose test died: the process listing before the release may take 30 s.
   const timer = setInterval(() => {
     if (!fs.existsSync(path.join(gate, "sync-child-release")) && Date.now() < deadline) return;
     fs.closeSync(fd);
