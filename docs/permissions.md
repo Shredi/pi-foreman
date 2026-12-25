@@ -494,7 +494,7 @@ All in the owner pane of the session:
 
 - `/foreman perms list` shows your allow sentences (`A1..`), the `classifier.deny` sentences (`D1..`), the protected targets, the additional directories and the work folders.
 - `/foreman perms protect add|remove ...` edits the protected targets (see [Protected targets](#protected-targets)). The files are re-read when their modification time changes; there is no reload command.
-- `/foreman doctor` prints the classifier model, the counts, the decision-log path, the number of allow sentences per file, one INFO line per removed key still set, a WARN for a skipped allow sentence and for more than 40 sentences, and warns about an invalid user file and a tracked or unignored project file.
+- `/foreman doctor` prints the classifier model, the counts, the decision-log path, the number of allow sentences per file, one INFO line per top-level entry a permissions file does not know, a WARN for a skipped allow sentence and for more than 40 sentences, and warns about an invalid user file and a tracked or unignored project file.
 
 ## Protected targets
 
@@ -677,10 +677,10 @@ The gate that asked a review model to judge every undecided call against policy 
 | the review model judged every undecided call | a call nothing names goes to the judge too (`gate.unclassified: judge`, the default; `allow` runs it unchecked), as does the [judge-first list](#the-judge-first-list); a clear runs it; a refusal goes to the agent |
 | `foreman perms candidates`, `export-eval`, the live eval, the remember step and the rule workshop (`foreman perms suggest\|adopt\|review`) | gone |
 | `ask.md` from a session opened by another session to its parent for a gate ask | gone; such a session asks in its own pane. The handoff files `plan.md`, `ruling.md`, `result.md` and `brief-<n>.md` stay; a `ruling.md` is a note from the parent and approves nothing |
-| `gate.mode: "floors-only"` | an unknown key, ignored with a warning at the start (there are no modes; the gate is one flow, default judge). Remove it |
-| `gate.askTimeoutMs` | an unknown key, ignored with a warning at the start; a child's ask ends after a fixed 15 minutes. Remove it |
+| `gate.mode: "floors-only"` | an unknown key ([Leftover keys](install.md#leftover-keys)); there are no modes, the gate is one flow, default judge |
+| `gate.askTimeoutMs` | an unknown key ([Leftover keys](install.md#leftover-keys)); a child's ask ends after a fixed 15 minutes |
 
-`foreman setup` prints one line per removed key it finds: `<key>: removed (policy files are no longer read)`, and names a leftover user `policy.md` once: `<path>: policy.md is no longer read; move its entries into permissions.json classifier.allow/deny`. `/foreman doctor` prints a `FAIL` line for a leftover key and warns about an invalid `permissions.json` and a tracked project file. A permissions file can be empty of keys; the floors, the judge-first list and the dialog do the rest.
+For `gate.policy.userFile` and `safety.policy.files`, `foreman setup` prints one line per key it finds: `<key>: removed (policy files are no longer read)`. It also names a leftover user `policy.md` once: `<path>: policy.md is no longer read; move its entries into permissions.json classifier.allow/deny`. `/foreman doctor` prints a `FAIL` line for each of these two keys still set and warns about an invalid `permissions.json` and a tracked project file. A permissions file can be empty of keys; the floors, the judge-first list and the dialog do the rest.
 
 ### From the permission package
 

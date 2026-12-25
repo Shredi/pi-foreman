@@ -121,7 +121,6 @@ Keys outside safety that the project and session layers cannot loosen either
     roles.*.timeoutMinutes           lower only (a higher limit lets a child run longer)
     python.path                      ignored (it chooses the executable that runs every guard)
     python.*                         ignored
-    roles.*.launch                   ignored
     roles.*.file                     ignored (a role file replaces the prompt)
     roles.*.mcp                      ignored (an MCP server runs a command: user or overlay config only)
     roles.*.skills                   ignored (the skill list comes from the user or overlay config)
