@@ -32,6 +32,7 @@ let python = "";
 export const usePython = (executable: string): void => { python = executable; };
 /** Runs inline Python in `cwd` and returns the JSON it prints; an uncaught Python error fails the row. */
 export function py(cwd: string, code: string, ...args: string[]): Json {
+  if (!python) throw new Error("no Python set: call usePython with the answer of needPython first");
   const r = spawnSync(python, ["-X", "utf8", "-E", "-s", "-c", PRELUDE + code, SCRIPTS, ...args], { cwd, encoding: "utf8", windowsHide: true });
   if (r.status !== 0) throw new Error(`python exit ${r.status}: ${r.error?.message ?? r.stderr}`);
   return JSON.parse(r.stdout) as Json;
@@ -97,11 +98,21 @@ else:
     out({"failed": None if ok else "FSCTL_SET_REPARSE_POINT %d" % err})
 `;
 
-export type Kind = "file" | "read-only-file" | "folder" | "empty-folder" | "read-only-folder" | "file-link" | "folder-link" | "dangling-link" | "junction" | "marked-file" | "marked-folder" | "fifo" | "socket";
+export type Kind = "file" | "read-only-file" | "folder" | "empty-folder" | "read-only-folder" | "read-only-file-link" | "read-only-folder-link" | "read-only-junction" | "file-link" | "folder-link" | "dangling-link" | "junction" | "marked-file" | "marked-folder" | "fifo" | "socket";
 
 /** Creates `name` in `dir`; a system that does not know the kind or refuses it makes the row not proven. */
 export function make(dir: string, name: string, kind: Kind): void {
   const p = path.join(dir, name);
+  if (kind === "read-only-file-link" || kind === "read-only-folder-link" || kind === "read-only-junction") {
+    if (!WIN) throw new NotProven("only Windows has the read-only mark on a link");
+    make(dir, name, kind.slice("read-only-".length) as Kind);
+    // The mark of the link itself, not of its target (os.lchmod exists on Windows since Python 3.13).
+    const { marked } = py(dir, `
+os.lchmod(sys.argv[2], 0o444)
+out({"marked": bool(os.lstat(sys.argv[2]).st_file_attributes & stat.FILE_ATTRIBUTE_READONLY)})`, name);
+    if (!marked) throw new NotProven("the link did not take the read-only mark");
+    return;
+  }
   if (!WIN && (kind === "junction" || kind.startsWith("marked"))) throw new NotProven("exists only on Windows");
   if (WIN && (kind === "fifo" || kind === "socket")) throw new NotProven("exists only on POSIX");
   try {
@@ -146,9 +157,15 @@ out(attempt(lambda: os.mkfifo(sys.argv[2]) if sys.argv[3] == "fifo" else socket.
   }
 }
 
-/** Python removes a link or a marked entry first: Node may be unable to look at a marked one. */
+/**
+ * Python takes off the read-only marks and removes a link or a marked entry first: Node may be unable to look at a marked one. Without an interpreter
+ * (a test that never called `usePython`) there is none of these: `make` needs Python for them.
+ */
 function clean(dir: string): void {
-  if (WIN) py(dir, `
+  if (WIN && python) py(dir, `
+for top, dirs, files in os.walk("."):
+    for name in dirs + files:
+        attempt(lambda: os.lchmod(os.path.join(top, name), 0o666))
 for name in ("entry", "src", "dst"):
     if os.path.lexists(name) and os.lstat(name).st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
         attempt(lambda: os.unlink(name) if attempt(lambda: os.rmdir(name))["code"] else None)

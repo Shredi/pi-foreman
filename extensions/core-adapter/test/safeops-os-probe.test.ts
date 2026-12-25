@@ -67,7 +67,7 @@ for (const src of ["file", "folder", "file-link", "folder-link", "junction"] as 
 
 operation("unlink read-only-file", (d) => make(d, "entry", "read-only-file"), (at) => fs.unlinkSync(at("entry")), `os.unlink("entry")`);
 operation("rmdir read-only-folder", (d) => make(d, "entry", "read-only-folder"), (at) => fs.rmdirSync(at("entry")), `os.rmdir("entry")`);
-for (const kind of ["file-link", "folder-link", "junction", "marked-file", "marked-folder"] as const) {
+for (const kind of ["file-link", "folder-link", "junction", "read-only-file-link", "read-only-folder-link", "read-only-junction", "marked-file", "marked-folder"] as const) {
   operation(`unlink ${kind}`, (d) => make(d, "entry", kind), (at) => fs.unlinkSync(at("entry")), `os.unlink("entry")`);
   operation(`rmdir ${kind}`, (d) => make(d, "entry", kind), (at) => fs.rmdirSync(at("entry")), `os.rmdir("entry")`);
 }
@@ -79,6 +79,7 @@ function look(dir: string, fields: boolean): Row {
   try {
     const st = fs.lstatSync(p, { bigint: true });
     node.kind = kindOf(st);
+    node.mode = (Number(st.mode) & 0o7777).toString(8);
     node.devOfParent = st.dev === fs.lstatSync(dir, { bigint: true }).dev;
     if (fields) Object.assign(node, { lstat: Object.fromEntries(Object.entries(fs.lstatSync(p))), lstatBigint: Object.fromEntries(Object.entries(st)) });
   } catch (e) {
@@ -87,7 +88,7 @@ function look(dir: string, fields: boolean): Row {
   const theirs = py(dir, `${PY_KIND}
 import safe_ops
 st = os.lstat("entry")
-out({"kind": kind(st.st_mode), "devOfParent": st.st_dev == os.lstat(".").st_dev, "isLink": safe_ops.is_link("entry"), "ismount": os.path.ismount("entry"),
+out({"kind": kind(st.st_mode), "mode": "%o" % stat.S_IMODE(st.st_mode), "devOfParent": st.st_dev == os.lstat(".").st_dev, "isLink": safe_ops.is_link("entry"), "ismount": os.path.ismount("entry"),
      "attributes": getattr(st, "st_file_attributes", None), "reparseTag": getattr(st, "st_reparse_tag", None)})`);
   return { node, python: theirs, same: node.kind === theirs.kind && node.devOfParent === theirs.devOfParent };
 }

@@ -8,7 +8,7 @@ import * as compat from "../fsroot-compat.ts";
 import type { EntryOps } from "../fsroot-ops.ts";
 import { blobBytes, createFileRoot, type Effect, type FileRoot } from "../paritykit.ts";
 import { needPython } from "./_parity.ts";
-import { codeOf, inTemp, inTempAsync, make, NotProven, PY_KIND, py, tree, usePython, volumeOf, WIN, withMountAsync, type Json } from "./_oskinds.ts";
+import { codeOf, inTemp, inTempAsync, make, NotProven, PY_KIND, py, tree, usePython, volumeOf, WIN, withMountAsync, type Json, type Kind } from "./_oskinds.ts";
 
 type Root = FileRoot & EntryOps;
 const rootAt = (dir: string, onEffect?: (e: Effect) => void): Root => createFileRoot(dir, { cwd: fs.realpathSync.native(dir), onEffect }) as Root;
@@ -59,7 +59,7 @@ for (const src of ["file", "folder", "file-link", "folder-link", "junction"] as 
 }
 same("rename a missing entry", () => {}, (r) => r.renameEntry("src", "dst"), `os.rename("src", "dst")`, "ENOENT");
 same("rename to another case of the same name", (d) => make(d, "src", "file"), (r) => r.renameEntry("src", "SRC"), `os.rename("src", "SRC")`, null);
-for (const kind of [...KINDS, "read-only-file", "read-only-folder"] as const) {
+for (const kind of [...KINDS, "read-only-file", "read-only-folder", "read-only-file-link", "read-only-folder-link", "read-only-junction"] as const) {
   same(`unlink ${kind}`, (d) => make(d, "entry", kind), (r) => r.unlink("entry"), `os.unlink("entry")`);
   same(`rmdir ${kind}`, (d) => make(d, "entry", kind), (r) => r.rmdirEntry("entry"), `os.rmdir("entry")`);
 }
@@ -100,6 +100,27 @@ same("rmtree with links inside", forest, (r) => r.rmtree("entry"), `shutil.rmtre
 same("rmtree of a missing folder", () => {}, (r) => r.rmtree("entry"), `shutil.rmtree("entry")`, "ENOENT");
 same("rmtree of a file", (d) => make(d, "entry", "file"), (r) => r.rmtree("entry"), `shutil.rmtree("entry")`, "ENOTDIR");
 same("rmtree with a marked file inside", (d) => { fs.mkdirSync(path.join(d, "entry")); make(path.join(d, "entry"), "inner", "marked-file"); }, (r) => r.rmtree("entry"), `shutil.rmtree("entry")`, null);
+same("rmtree of an empty read-only folder", (d) => make(d, "entry", "read-only-folder"), (r) => r.rmtree("entry"), `shutil.rmtree("entry")`, WIN ? "EACCES" : null);
+/** entry/ with a folder before and after `middle`, and what `more` adds; the comparison shows what is left of them. */
+const between = (middle: Kind, more?: (entry: string) => void) => (dir: string): void => {
+  const top = path.join(dir, "entry");
+  for (const n of ["a", "z"]) {
+    fs.mkdirSync(path.join(top, n), { recursive: true });
+    fs.writeFileSync(path.join(top, n, "file"), n);
+  }
+  make(top, "middle", middle);
+  more?.(top);
+};
+for (const kind of ["read-only-folder", "read-only-file-link", "read-only-folder-link", "read-only-junction"] as const) {
+  same(`rmtree with a ${kind} inside`, between(kind), (r) => r.rmtree("entry"), `shutil.rmtree("entry")`);
+}
+if (WIN) {
+  // On POSIX a full folder without the write bit is the case of the modes below.
+  const fill = (dir: string): void => { make(dir, "file", "file"); make(dir, "folder", "folder"); };
+  same("rmdir of a read-only folder that is not empty", (d) => { make(d, "entry", "read-only-folder"); fill(path.join(d, "entry")); }, (r) => r.rmdirEntry("entry"), `os.rmdir("entry")`);
+  same("rmtree of a full read-only folder", between("folder", (top) => fs.chmodSync(top, 0o555)), (r) => r.rmtree("entry"), `shutil.rmtree("entry")`, "EACCES");
+  same("rmtree with a full read-only folder inside", between("read-only-folder", (top) => fill(path.join(top, "middle"))), (r) => r.rmtree("entry"), `shutil.rmtree("entry")`, "EACCES");
+}
 if (WIN) same("rmtree with a read-only file inside", (d) => { fs.mkdirSync(path.join(d, "entry")); make(path.join(d, "entry"), "inner", "read-only-file"); }, (r) => r.rmtree("entry"), `shutil.rmtree("entry")`, "EACCES");
 else if (!root) {
   // The same rest and the same error in both: the walk stops at the first failure.

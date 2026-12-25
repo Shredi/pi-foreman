@@ -4,7 +4,7 @@
 // - Every path goes through the root's check with the last name unresolved: a link that points out of the root can be looked at, moved and removed, while a path
 //   *through* such a link throws. The older `lexists`, `rename` and `rmdir` check the target of the last link too and stay as they are for the other ports.
 // - Errors carry the errno code Python has. Where Node differs on Windows (fixtures/safeops-os-probe.win32.jsonl) the member acts as Python: a rename never replaces
-//   an existing entry, a read-only file is not deleted, `rmdir` of a file link is ENOTDIR. "Access denied" stays libuv's EPERM (Python: EACCES): same text in pytext.ts.
+//   an existing entry, a read-only entry is not deleted, `rmdir` of a file link is ENOTDIR. "Access denied" stays libuv's EPERM (Python: EACCES): same text in pytext.ts.
 // - Windows: whether an entry is a link comes from the listing of its parent. Only a Dirent shows every reparse mark (link, junction, mounted volume, a mark of
 //   another program), and `lstat` fails with EACCES on a mark no driver handles.
 //
@@ -156,9 +156,13 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
     }
   });
 
+  /** The read-only mark of a Windows entry: libuv takes it off and deletes, Python's calls refuse. */
+  const readOnly = (st: fs.BigIntStats | null): st is fs.BigIntStats => win && st !== null && (st.mode & 0o200n) === 0n;
+
   /** `os.unlink` for an entry already looked at. */
   const unlinkAt = (abs: string, { st, link }: Look): void => {
     if (win && st) {
+      if (readOnly(st) && !st.isDirectory()) throw errnoError("EACCES", "unlink", abs);
       if (link && !st.isFile()) {
         try {
           fs.rmdirSync(abs); // a folder link, a junction or a mounted volume: takes the entry, never what lies behind it
@@ -167,12 +171,25 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
           if (!st.isSymbolicLink() || (codeOf(e) !== "ENOENT" && codeOf(e) !== "ENOTDIR")) throw e; // else a file link
         }
       }
-      if (!st.isDirectory() && (st.mode & 0o200n) === 0n) throw errnoError("EACCES", "unlink", abs); // libuv would delete a read-only file
     }
     fs.unlinkSync(fsArg(abs));
   };
 
+  /** A read-only folder, folder link or junction. Not a mounted volume: there `lstat` shows the mode of the volume's root, not of the entry. */
+  const readOnlyFolder = (abs: string): boolean => {
+    try {
+      const st = stat(abs);
+      if (!readOnly(st)) return false;
+      if (st.isDirectory()) return !look(abs).link;
+      fs.accessSync(abs, fs.constants.W_OK); // for a read-only entry this passes only when it is of the folder kind, which `lstat` does not tell of a link
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   const rmdirAt = (abs: string): void => {
+    if (readOnlyFolder(abs)) throw errnoError("EACCES", "rmdir", abs);
     try {
       fs.rmdirSync(fsArg(abs));
     } catch (e) {
