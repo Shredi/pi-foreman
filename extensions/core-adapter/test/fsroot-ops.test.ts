@@ -10,12 +10,11 @@ import * as path from "node:path";
 import { test, type TestContext } from "node:test";
 import * as compat from "../fsroot-compat.ts";
 import type { EntryOps } from "../fsroot-ops.ts";
-import { blobBytes, createFileRoot, type Effect, type FileRoot } from "../paritykit.ts";
+import { blobBytes, type Effect } from "../paritykit.ts";
+import { likeWindows, LOOKS, membersOn, mountedFake, NO_TARGET, notProven, refusedOn, rootAt, type Root } from "./_fsroot.ts";
 import { needPython } from "./_parity.ts";
 import { codeOf, inTemp, inTempAsync, make, NotProven, PY_KIND, py, tree, usePython, volumeOf, WIN, withMountAsync, withOwnDisk, type Json, type Kind } from "./_oskinds.ts";
 
-type Root = FileRoot & EntryOps;
-const rootAt = (dir: string, onEffect?: (e: Effect) => void): Root => createFileRoot(dir, { cwd: fs.realpathSync.native(dir), onEffect }) as Root;
 const root = process.getuid?.() === 0;
 
 async function codeAfter(f: () => unknown): Promise<string | null> {
@@ -223,45 +222,6 @@ for (const which of ["same volume", "other volume"] as const) {
   });
 }
 
-/** Every member of the file root with `p` as its path, once for each side it can stand on. */
-function membersOn(r: Root, p: string): Record<string, () => unknown> {
-  const all: Record<string, () => unknown> = {
-    resolve: () => r.resolve(p), readFile: () => r.readFile(p), exists: () => r.exists(p), isDir: () => r.isDir!(p), lexists: () => r.lexists!(p), readlink: () => r.readlink!(p),
-    statfs: () => r.statfs!(p), isExecutable: () => r.isExecutable!(p), readdir: () => r.readdir(p), realpath: () => r.realpath(p), realpathRaw: () => r.realpathRaw!(p), isFile: () => r.isFile(p),
-    mtime: () => r.mtime(p), mode: () => r.mode!(p), lstat: () => r.lstat(p), scandir: () => r.scandir(p), entryExists: () => r.entryExists(p),
-    symlink: () => r.symlink!("plain", p), "symlink target": () => r.symlink!(p, "x"), writeFile: () => r.writeFile(p, "w"), remove: () => r.remove(p), "remove recursive": () => r.remove(p, { recursive: true }),
-    "rename from": () => r.rename(p, "x"), "rename to": () => r.rename("plain", p), mkdir: () => r.mkdir(p), "mkdir not recursive": () => r.mkdir(p, { recursive: false }), rmdir: () => r.rmdir(p),
-    "copyFile from": () => r.copyFile(p, "x"), "copyFile to": () => r.copyFile("plain", p), "move from": () => r.move(p, "x"), "move to": () => r.move("plain", p), utime: () => r.utime(p),
-    "copyTimes from": () => r.copyTimes!(p, "plain"), "copyTimes to": () => r.copyTimes!("plain", p), "copyTimes of the entry": () => r.copyTimes!("plain", p, { followSymlinks: false }), chmod: () => r.chmod!(p, 0o600),
-    "link from": () => r.link(p, "x"), "link to": () => r.link("plain", p), "renameEntry from": () => r.renameEntry(p, "x"), "renameEntry to": () => r.renameEntry("plain", p), unlink: () => r.unlink(p),
-    rmdirEntry: () => r.rmdirEntry(p), mkdirExclusive: () => r.mkdirExclusive(p), "copyExclusive from": () => r.copyExclusive(p, "x"), "copyExclusive to": () => r.copyExclusive("plain", p),
-    "copyStat from": () => r.copyStat(p, "plain"), "copyStat to": () => r.copyStat("plain", p), writeTempExclusive: () => r.writeTempExclusive(p, "t", "u", ""),
-    rmtree: () => r.rmtree(p, () => { throw new Error("rmtree began"); }), // a wrong pass deletes nothing
-  };
-  const members = Object.entries(r).filter(([, v]) => typeof v === "function").map(([k]) => k);
-  assert.deepEqual([...new Set(Object.keys(all).map((k) => k.split(" ")[0]))].sort(), members.sort(), "each member is in the table");
-  return all;
-}
-const LOOKS = ["resolve", "exists", "isDir", "lexists", "readlink", "statfs", "readdir", "realpath", "isFile", "mtime", "mode", "lstat", "scandir", "entryExists"];
-
-/** Without the text of a new link: Windows folds a `..` in it before it follows anything, so `entry\..\plain` there is the file beside. */
-const NO_TARGET = ["readFile", "writeFile", "remove", "rename from", "rename to", "lstat", "scandir", "unlink", "renameEntry from", "renameEntry to", "copyExclusive from", "copyExclusive to", "rmtree"];
-
-/** Each member refuses each path. `only` names the members to try where a wrong pass would act on a folder the test did not make. */
-async function refusedOn(r: Root, paths: string[], only?: string[]): Promise<void> {
-  for (const p of paths) {
-    for (const [name, f] of Object.entries(membersOn(r, p))) {
-      if (!only || only.includes(name)) await assert.rejects(async () => f(), /outside the sandbox/, `${name} ${p}`);
-    }
-  }
-}
-
-/** Not proven is a skip on a developer's machine and a failure on the Windows runner, so these rows cannot go silent there. */
-function notProven(t: TestContext, e: unknown): void {
-  if (!(e instanceof NotProven) || (WIN && process.env.CI)) throw e;
-  t.skip(`not proven: ${e.message}`);
-}
-
 for (const which of ["same volume", "other volume"] as const) {
   test(`a mounted ${which} inside the root: no member leaves the root through it, not to a folder above the root and not to come back`, { skip: !WIN }, async (t) => {
     const info = await needPython(t);
@@ -356,55 +316,6 @@ test("a disk of the test's own, with and without a drive letter: no member reach
     notProven(t, e);
   }
 });
-
-/**
- * Runs `f` as on Windows, with what Windows shows for the named paths: `mounts` are links here, but `lstat` gives what lies behind them (their Dirent still has the
- * mark); `lost` have no real path; `denied` cannot be looked at. `listed` collects the folders that are listed.
- */
-async function likeWindows(fake: { mounts?: string[]; lost?: string[]; denied?: Record<string, string>; closed?: string[] }, f: (listed: string[]) => unknown): Promise<void> {
-  const { lstatSync, statSync, opendirSync, readdirSync, realpathSync } = nodeFs;
-  const native = realpathSync.native;
-  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
-  const listed: string[] = [];
-  const fail = (code: string, p: unknown): never => { throw Object.assign(new Error(`${code}: ${String(p)}`), { code, path: p }); };
-  const list = <A extends unknown[], T>(real: (...a: A) => T) => (...a: A): T => {
-    listed.push(path.resolve(String(a[0])));
-    return fake.closed?.includes(path.resolve(String(a[0]))) ? fail("EPERM", a[0]) : real(...a);
-  };
-  Object.assign(nodeFs, {
-    lstatSync: (p: fs.PathLike, o?: fs.StatSyncOptions) => {
-      const denied = fake.denied?.[String(p)];
-      return denied ? fail(denied, p) : fake.mounts?.includes(String(p)) ? statSync(p, o) : lstatSync(p, o);
-    },
-    opendirSync: list(opendirSync),
-    readdirSync: list(readdirSync as (...a: unknown[]) => unknown),
-  });
-  realpathSync.native = ((p: string) => (fake.lost?.some((l) => p === l || p.startsWith(l + path.sep)) ? fail("ENOENT", p) : native(p))) as typeof native;
-  syncBuiltinESMExports();
-  Object.defineProperty(process, "platform", { ...platform, value: "win32" });
-  try {
-    await f(listed);
-  } finally {
-    Object.defineProperty(process, "platform", platform);
-    realpathSync.native = native;
-    Object.assign(nodeFs, { lstatSync, opendirSync, readdirSync });
-    syncBuiltinESMExports();
-  }
-}
-
-/** above/root with a file and `mnt`, a link to `target` that `likeWindows` turns into a mounted volume. */
-async function mountedFake(target: (dir: string) => string, f: (dir: string, at: (...n: string[]) => string) => Promise<void>): Promise<void> {
-  await inTempAsync(async (tmp) => {
-    const dir = fs.realpathSync.native(tmp);
-    const at = (...n: string[]): string => path.join(dir, "above", "root", ...n);
-    fs.mkdirSync(at(), { recursive: true });
-    fs.mkdirSync(path.join(dir, "volume"));
-    fs.writeFileSync(path.join(dir, "volume", "kept"), "kept");
-    fs.writeFileSync(at("plain"), "p");
-    fs.symlinkSync(target(dir), at("mnt"), "dir");
-    await f(dir, at);
-  });
-}
 
 test("like Windows: a mount of the root's own volume leads neither above the root nor back into it", { skip: WIN }, async () => {
   await mountedFake(() => "/", async (dir, at) => {
