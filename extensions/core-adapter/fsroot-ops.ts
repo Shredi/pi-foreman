@@ -13,6 +13,7 @@
 // - `rmtree` works by path (Node has no openat): like Python on Windows it checks each folder again before it lists it, but does not hold it open.
 // - Windows `rmtree`: a folder with a foreign mark is refused at the top and never entered inside (Python walks into it when a driver answers): less is removed.
 // - Windows `copyExclusive` and `writeTempExclusive`: any existing entry at the target is EEXIST; Python creates the missing target of a dangling link.
+// - Windows, an entry access is denied to: `lstat`, `scandir` and `rmtree` refuse with EACCES where Python takes the facts from the listing; it always counts as there.
 // - Copied times go through Node's float seconds: up to 2 microseconds off (`copyTimes`).
 import { randomInt } from "node:crypto";
 import * as fs from "node:fs";
@@ -64,6 +65,8 @@ export class SizeCapError extends Error {
 /** The closures of createFileRoot. */
 export interface EntryContext {
   win: boolean;
+  /** The real path of the root: known to be no link. */
+  root: string;
   resolve(p: string, write: boolean): string;
   resolveEntry(p: string, write: boolean): string;
   normalized(p: string): string;
@@ -75,12 +78,49 @@ export interface EntryContext {
   blobOfBytes(b: Buffer): string | { b64: string };
 }
 
-/** `st` is null for a Windows entry whose mark no driver handles. */
+/** `st` is null for a Windows entry that is there but cannot be looked at: no driver handles its mark, or access is denied. */
 interface Look { st: fs.BigIntStats | null; link: boolean }
 
 const codeOf = (e: unknown): string | undefined => (e as NodeJS.ErrnoException | undefined)?.code;
 const errnoError = (code: string, syscall: string, p: string): Error => Object.assign(new Error(`${code}: ${syscall} '${p}'`), { code, syscall, path: p });
 const NAME_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789_";
+
+/** The link mark of a Windows entry in the listing of its parent, undefined when it is not listed. A name spelled in another way (case, short name) is found by its file id. */
+function winMark(abs: string, st: fs.BigIntStats | null): boolean | undefined {
+  const name = path.basename(abs);
+  const all = fs.readdirSync(path.dirname(abs), { withFileTypes: true });
+  const same = (e: fs.Dirent): boolean => {
+    try {
+      const it = fs.lstatSync(path.join(path.dirname(abs), e.name), { bigint: true });
+      return it.ino === st!.ino && it.dev === st!.dev;
+    } catch {
+      return false;
+    }
+  };
+  const hit = all.find((e) => e.name === name) ?? all.find((e) => e.name.toLowerCase() === name.toLowerCase()) ?? (st ? all.find(same) : undefined);
+  return hit?.isSymbolicLink();
+}
+
+/**
+ * The real path of one step of the walk in paritykit.ts on Windows, for an entry `lstat` shows as no link or not at all (`st` null). It restores disk casing, expands
+ * short names and follows a mounted volume; the caller checks the answer. Without an answer the spelling stays, but below the root (`within`) not for an entry with a
+ * link mark: what lies behind it is unknown. The same when only the mark is unknown, except where neither the entry nor its folder is open to us.
+ */
+export function winRealStep(abs: string, st: fs.BigIntStats | null, within: boolean): string {
+  try {
+    return fs.realpathSync.native(abs);
+  } catch {
+    if (!within) return abs;
+    let mark: boolean;
+    try {
+      mark = winMark(abs, st) ?? !st;
+    } catch {
+      mark = st !== null;
+    }
+    if (mark) throw new Error(`file access outside the sandbox: a link without a known target: ${abs}`);
+    return abs;
+  }
+}
 
 export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & EntryOps> {
   const { win } = c;
@@ -105,21 +145,17 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
     try {
       return fs.lstatSync(fsArg(abs), { bigint: true });
     } catch (e) {
-      if (win && codeOf(e) === "EACCES") return null;
+      if (win && (codeOf(e) === "EACCES" || codeOf(e) === "EPERM")) return null;
       throw e;
     }
   };
 
-  /** The mark of a Windows entry in the listing of its parent; a name spelled in another way (case, short name) is found by its file id. */
+  /** `winMark`, not asked for the root: its parent lies outside. */
   const marked = (abs: string, st: fs.BigIntStats | null): boolean => {
-    const parent = path.dirname(abs);
-    if (parent === abs) return false; // a drive root
-    const name = path.basename(abs);
-    const all = list(parent);
-    const hit = all.find((e) => e.name === name) ?? all.find((e) => e.name.toLowerCase() === name.toLowerCase())
-      ?? all.find((e) => { try { return st !== null && stat(path.join(parent, e.name))?.ino === st.ino; } catch { return false; } });
-    if (!hit) throw errnoError(st ? "ENOENT" : "EACCES", "lstat", abs);
-    return hit.mark;
+    if (path.dirname(abs) === abs || abs.toLowerCase() === c.root.toLowerCase()) return false;
+    const mark = winMark(abs, st);
+    if (mark === undefined) throw errnoError(st ? "ENOENT" : "EACCES", "lstat", abs);
+    return mark;
   };
 
   const look = (abs: string): Look => {
@@ -129,9 +165,10 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
     if (!st && !link) throw errnoError("EACCES", "lstat", abs);
     return { st, link };
   };
+  /** Something is there, also when it cannot be looked at. */
   const exists = (abs: string): boolean => {
     try {
-      look(abs);
+      stat(abs);
       return true;
     } catch {
       return false;
@@ -149,6 +186,7 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
     const full = path.join(abs, name);
     try {
       const st = stat(full);
+      if (!st && !mark) throw errnoError("EACCES", "lstat", full);
       return [{ name, path: full, st, link: win ? mark : st!.isSymbolicLink() }];
     } catch (e) {
       if (codeOf(e) === "ENOENT") return [];

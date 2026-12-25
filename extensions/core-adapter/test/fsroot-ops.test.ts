@@ -1,8 +1,10 @@
 // The entry members of FileRoot (fsroot-ops.ts): each one beside the Python call it stands for, on equal folders of the running OS, then the
 // sandbox rules (a link out of the root is an entry, never its target) and the fallbacks of fsroot-compat.ts.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import nodeCrypto from "node:crypto";
 import * as fs from "node:fs";
+import nodeFs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import { test, type TestContext } from "node:test";
@@ -10,7 +12,7 @@ import * as compat from "../fsroot-compat.ts";
 import type { EntryOps } from "../fsroot-ops.ts";
 import { blobBytes, createFileRoot, type Effect, type FileRoot } from "../paritykit.ts";
 import { needPython } from "./_parity.ts";
-import { codeOf, inTemp, inTempAsync, make, NotProven, PY_KIND, py, tree, usePython, volumeOf, WIN, withMountAsync, type Json, type Kind } from "./_oskinds.ts";
+import { codeOf, inTemp, inTempAsync, make, NotProven, PY_KIND, py, tree, usePython, volumeOf, WIN, withMountAsync, withOwnDisk, type Json, type Kind } from "./_oskinds.ts";
 
 type Root = FileRoot & EntryOps;
 const rootAt = (dir: string, onEffect?: (e: Effect) => void): Root => createFileRoot(dir, { cwd: fs.realpathSync.native(dir), onEffect }) as Root;
@@ -220,6 +222,388 @@ for (const which of ["same volume", "other volume"] as const) {
     }
   });
 }
+
+/** Every member of the file root with `p` as its path, once for each side it can stand on. */
+function membersOn(r: Root, p: string): Record<string, () => unknown> {
+  const all: Record<string, () => unknown> = {
+    resolve: () => r.resolve(p), readFile: () => r.readFile(p), exists: () => r.exists(p), isDir: () => r.isDir!(p), lexists: () => r.lexists!(p), readlink: () => r.readlink!(p),
+    statfs: () => r.statfs!(p), isExecutable: () => r.isExecutable!(p), readdir: () => r.readdir(p), realpath: () => r.realpath(p), realpathRaw: () => r.realpathRaw!(p), isFile: () => r.isFile(p),
+    mtime: () => r.mtime(p), mode: () => r.mode!(p), lstat: () => r.lstat(p), scandir: () => r.scandir(p), entryExists: () => r.entryExists(p),
+    symlink: () => r.symlink!("plain", p), "symlink target": () => r.symlink!(p, "x"), writeFile: () => r.writeFile(p, "w"), remove: () => r.remove(p), "remove recursive": () => r.remove(p, { recursive: true }),
+    "rename from": () => r.rename(p, "x"), "rename to": () => r.rename("plain", p), mkdir: () => r.mkdir(p), "mkdir not recursive": () => r.mkdir(p, { recursive: false }), rmdir: () => r.rmdir(p),
+    "copyFile from": () => r.copyFile(p, "x"), "copyFile to": () => r.copyFile("plain", p), "move from": () => r.move(p, "x"), "move to": () => r.move("plain", p), utime: () => r.utime(p),
+    "copyTimes from": () => r.copyTimes!(p, "plain"), "copyTimes to": () => r.copyTimes!("plain", p), "copyTimes of the entry": () => r.copyTimes!("plain", p, { followSymlinks: false }), chmod: () => r.chmod!(p, 0o600),
+    "link from": () => r.link(p, "x"), "link to": () => r.link("plain", p), "renameEntry from": () => r.renameEntry(p, "x"), "renameEntry to": () => r.renameEntry("plain", p), unlink: () => r.unlink(p),
+    rmdirEntry: () => r.rmdirEntry(p), mkdirExclusive: () => r.mkdirExclusive(p), "copyExclusive from": () => r.copyExclusive(p, "x"), "copyExclusive to": () => r.copyExclusive("plain", p),
+    "copyStat from": () => r.copyStat(p, "plain"), "copyStat to": () => r.copyStat("plain", p), writeTempExclusive: () => r.writeTempExclusive(p, "t", "u", ""),
+    rmtree: () => r.rmtree(p, () => { throw new Error("rmtree began"); }), // a wrong pass deletes nothing
+  };
+  const members = Object.entries(r).filter(([, v]) => typeof v === "function").map(([k]) => k);
+  assert.deepEqual([...new Set(Object.keys(all).map((k) => k.split(" ")[0]))].sort(), members.sort(), "each member is in the table");
+  return all;
+}
+const LOOKS = ["resolve", "exists", "isDir", "lexists", "readlink", "statfs", "readdir", "realpath", "isFile", "mtime", "mode", "lstat", "scandir", "entryExists"];
+
+/** Without the text of a new link: Windows folds a `..` in it before it follows anything, so `entry\..\plain` there is the file beside. */
+const NO_TARGET = ["readFile", "writeFile", "remove", "rename from", "rename to", "lstat", "scandir", "unlink", "renameEntry from", "renameEntry to", "copyExclusive from", "copyExclusive to", "rmtree"];
+
+/** Each member refuses each path. `only` names the members to try where a wrong pass would act on a folder the test did not make. */
+async function refusedOn(r: Root, paths: string[], only?: string[]): Promise<void> {
+  for (const p of paths) {
+    for (const [name, f] of Object.entries(membersOn(r, p))) {
+      if (!only || only.includes(name)) await assert.rejects(async () => f(), /outside the sandbox/, `${name} ${p}`);
+    }
+  }
+}
+
+/** Not proven is a skip on a developer's machine and a failure on the Windows runner, so these rows cannot go silent there. */
+function notProven(t: TestContext, e: unknown): void {
+  if (!(e instanceof NotProven) || (WIN && process.env.CI)) throw e;
+  t.skip(`not proven: ${e.message}`);
+}
+
+for (const which of ["same volume", "other volume"] as const) {
+  test(`a mounted ${which} inside the root: no member leaves the root through it, not to a folder above the root and not to come back`, { skip: !WIN }, async (t) => {
+    const info = await needPython(t);
+    if (!info) return;
+    usePython(info.executable);
+    try {
+      await withMountAsync(volumeOf(which), async (dir) => {
+        const top = path.join(fs.realpathSync.native(dir), "above", "root");
+        const at = (...n: string[]): string => path.join(top, ...n);
+        const drive = fs.realpathSync.native(at("entry"));
+        const own = which === "other volume" ? fs.mkdtempSync(path.join(drive, "pf-osprobe-")) : path.dirname(top);
+        const kept = path.join(own, "kept");
+        const inner = path.relative(drive, own);
+        try {
+          fs.writeFileSync(kept, "kept");
+          fs.writeFileSync(at("plain"), "p");
+          fs.symlinkSync(at("entry"), at("junction"), "junction");
+          const r = rootAt(top);
+          assert.equal(fs.readFileSync(at("entry", inner, "kept"), "utf8"), "kept", "the mounted volume is reached by this path");
+          const paths = [path.join("entry", inner), path.join("entry", inner, "kept"), path.join("entry", inner, "new"), path.join("junction", inner), path.join("junction", inner, "kept"), path.join("ENTRY", inner, "kept")];
+          if (which === "same volume") paths.push(path.join("entry", inner, "root"), path.join("entry", inner, "root", "plain"), path.join("junction", inner, "root", "plain"));
+          // Node's own recursive delete is not tried on a folder that holds the mount point; it resolves the path as `remove` does.
+          await refusedOn(r, paths, which === "other volume" ? undefined : Object.keys(membersOn(r, ".")).filter((n) => n !== "remove recursive"));
+          await refusedOn(r, ["entry\\..\\plain"], NO_TARGET);
+          if (which === "same volume") {
+            for (let up = path.dirname(dir); up !== path.dirname(up); up = path.dirname(up)) await refusedOn(r, [path.join("entry", path.relative(drive, fs.realpathSync.native(up)))], LOOKS);
+          }
+          await refusedOn(r, ["entry"], ["readdir", "scandir", "exists", "isDir", "realpath", "writeFile"]);
+          assert.equal(r.lstat("entry").kind, "link");
+          assert.equal(r.entryExists("entry"), true);
+          assert.deepEqual(Object.fromEntries(r.scandir(".").map((e) => [e.name, e.kind])), { entry: "link", junction: "link", plain: "file" });
+          await assert.rejects(r.rmtree("entry"), { message: "Cannot call rmtree on a symbolic link" });
+          r.unlink("entry");
+          assert.deepEqual([r.entryExists("entry"), fs.readFileSync(kept, "utf8"), r.readFile("plain").toString()], [false, "kept", "p"]);
+        } finally {
+          fs.rmSync(kept, { force: true });
+          if (which === "other volume") fs.rmdirSync(own);
+          fs.rmSync(at("plain"), { force: true });
+          if (fs.lstatSync(at("junction"), { throwIfNoEntry: false })) fs.rmdirSync(at("junction"));
+        }
+      }, path.join("above", "root"));
+    } catch (e) {
+      notProven(t, e);
+    }
+  });
+}
+
+test("a disk of the test's own, with and without a drive letter: no member reaches it through a mount point, a recursive delete takes the mount point only", { skip: !WIN }, async (t) => {
+  const info = await needPython(t);
+  if (!info) return;
+  usePython(info.executable);
+  const realOf = (p: string): string | null => {
+    try {
+      return fs.realpathSync.native(p);
+    } catch {
+      return null;
+    }
+  };
+  try {
+    await withOwnDisk(async ({ volume, drive, hide }) => {
+      fs.mkdirSync(path.join(drive, "folder"));
+      fs.writeFileSync(path.join(drive, "folder", "kept"), "kept");
+      for (const letter of [true, false]) {
+        if (!letter) hide();
+        for (const op of ["remove", "rmtree"] as const) {
+          await withMountAsync(volume, async (dir) => {
+            const above = path.join(fs.realpathSync.native(dir), "above");
+            const at = (...n: string[]): string => path.join(above, "root", ...n);
+            fs.writeFileSync(at("plain"), "p");
+            fs.symlinkSync(`${volume}folder`, at("by-volume-name"), "dir");
+            for (const n of ["entry/folder", "by-volume-name"]) assert.equal(fs.readFileSync(at(n, "kept"), "utf8"), "kept", n);
+            const r = rootAt(at());
+            assert.equal(r.lstat("entry").kind, "link");
+            const real = realOf(at("entry"));
+            t.diagnostic(`real path of a mounted volume ${letter ? "with" : "without"} a drive letter: ${real === null ? "none" : path.relative(at(), real) === "entry" ? "the mount point itself" : "elsewhere"}`);
+            // Windows may name the mount point itself as the place of a volume without a letter: then the volume lies inside the root, as a mount does on POSIX.
+            if (real !== null && path.relative(at(), real) === "entry") assert.equal(r.readFile("entry/folder/kept").toString(), "kept");
+            else await refusedOn(r, ["entry\\folder", "entry\\folder\\kept", "entry\\folder\\new"]);
+            // The root is the whole drive here: only the volume tells inside from outside.
+            const linked = realOf(at("by-volume-name"));
+            const wide = rootAt(path.parse(above).root);
+            if (linked === null || path.parse(linked).root.toLowerCase() !== path.parse(above).root.toLowerCase()) await refusedOn(wide, [at("by-volume-name", "kept"), at("entry", "folder", "kept")], [...LOOKS, "readFile"]);
+            if (op === "remove") rootAt(above).remove("root", { recursive: true });
+            else await rootAt(above).rmtree("root");
+            assert.equal(fs.existsSync(at()), false);
+          }, path.join("above", "root"));
+          await withMountAsync(volume, async (dir) => assert.equal(fs.readFileSync(path.join(dir, "entry", "folder", "kept"), "utf8"), "kept", `${op}: the file on the volume stays`));
+        }
+      }
+    });
+  } catch (e) {
+    notProven(t, e);
+  }
+});
+
+/**
+ * Runs `f` as on Windows, with what Windows shows for the named paths: `mounts` are links here, but `lstat` gives what lies behind them (their Dirent still has the
+ * mark); `lost` have no real path; `denied` cannot be looked at. `listed` collects the folders that are listed.
+ */
+async function likeWindows(fake: { mounts?: string[]; lost?: string[]; denied?: Record<string, string>; closed?: string[] }, f: (listed: string[]) => unknown): Promise<void> {
+  const { lstatSync, statSync, opendirSync, readdirSync, realpathSync } = nodeFs;
+  const native = realpathSync.native;
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  const listed: string[] = [];
+  const fail = (code: string, p: unknown): never => { throw Object.assign(new Error(`${code}: ${String(p)}`), { code, path: p }); };
+  const list = <A extends unknown[], T>(real: (...a: A) => T) => (...a: A): T => {
+    listed.push(path.resolve(String(a[0])));
+    return fake.closed?.includes(path.resolve(String(a[0]))) ? fail("EPERM", a[0]) : real(...a);
+  };
+  Object.assign(nodeFs, {
+    lstatSync: (p: fs.PathLike, o?: fs.StatSyncOptions) => {
+      const denied = fake.denied?.[String(p)];
+      return denied ? fail(denied, p) : fake.mounts?.includes(String(p)) ? statSync(p, o) : lstatSync(p, o);
+    },
+    opendirSync: list(opendirSync),
+    readdirSync: list(readdirSync as (...a: unknown[]) => unknown),
+  });
+  realpathSync.native = ((p: string) => (fake.lost?.some((l) => p === l || p.startsWith(l + path.sep)) ? fail("ENOENT", p) : native(p))) as typeof native;
+  syncBuiltinESMExports();
+  Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+  try {
+    await f(listed);
+  } finally {
+    Object.defineProperty(process, "platform", platform);
+    realpathSync.native = native;
+    Object.assign(nodeFs, { lstatSync, opendirSync, readdirSync });
+    syncBuiltinESMExports();
+  }
+}
+
+/** above/root with a file and `mnt`, a link to `target` that `likeWindows` turns into a mounted volume. */
+async function mountedFake(target: (dir: string) => string, f: (dir: string, at: (...n: string[]) => string) => Promise<void>): Promise<void> {
+  await inTempAsync(async (tmp) => {
+    const dir = fs.realpathSync.native(tmp);
+    const at = (...n: string[]): string => path.join(dir, "above", "root", ...n);
+    fs.mkdirSync(at(), { recursive: true });
+    fs.mkdirSync(path.join(dir, "volume"));
+    fs.writeFileSync(path.join(dir, "volume", "kept"), "kept");
+    fs.writeFileSync(at("plain"), "p");
+    fs.symlinkSync(target(dir), at("mnt"), "dir");
+    await f(dir, at);
+  });
+}
+
+test("like Windows: a mount of the root's own volume leads neither above the root nor back into it", { skip: WIN }, async () => {
+  await mountedFake(() => "/", async (dir, at) => {
+    fs.symlinkSync("mnt", at("junction"), "dir");
+    const before = tree(dir);
+    await likeWindows({ mounts: [at("mnt")] }, async () => {
+      const r = rootAt(at());
+      const inner = path.relative("/", dir);
+      for (const m of ["mnt", "junction"]) await refusedOn(r, ["above", "above/new", "above/root", "above/root/plain", "above/root/new", "volume/kept"].map((n) => path.join(m, inner, n)));
+      await refusedOn(r, ["mnt/../plain"], NO_TARGET);
+      for (let up = path.dirname(dir); up !== "/"; up = path.dirname(up)) await refusedOn(r, [path.join("mnt", path.relative("/", up))], LOOKS);
+      assert.equal(r.lstat("mnt").kind, "link");
+      assert.equal(r.entryExists("mnt"), true);
+      assert.equal(r.scandir(".").find((e) => e.name === "mnt")!.kind, "link");
+      await assert.rejects(r.rmtree("mnt"), { message: "Cannot call rmtree on a symbolic link" });
+      assert.equal(r.readFile("plain").toString(), "p");
+    });
+    assert.deepEqual(tree(dir), before);
+  });
+});
+
+test("like Windows: a mount whose place the system does not tell is refused, also by another spelling and where its folder cannot be listed", { skip: WIN }, async () => {
+  await mountedFake((dir) => path.join(dir, "volume"), async (dir, at) => {
+    fs.symlinkSync("mnt", at("junction"), "dir");
+    const before = tree(dir);
+    const other = [at("MNT~1"), at("Mnt")]; // the short name is known by the file id only
+    const made = other.filter((n) => !fs.existsSync(n)); // a file system that ignores case has the second one already
+    for (const n of made) fs.symlinkSync(path.join(dir, "volume"), n, "dir");
+    const names = ["mnt", "junction", "MNT~1", "Mnt"];
+    const { readdirSync } = nodeFs;
+    for (const closed of [[], [at()]]) {
+      await likeWindows({ mounts: [at("mnt"), ...other], lost: [at("mnt"), ...other], closed }, async () => {
+        const fakeList = nodeFs.readdirSync;
+        // The listing has the one real name.
+        Object.assign(nodeFs, { readdirSync: (...a: Parameters<typeof readdirSync>) => (fakeList(...a) as unknown as fs.Dirent[]).filter((e) => !["MNT~1", "Mnt"].includes(e.name)) });
+        syncBuiltinESMExports();
+        const r = rootAt(at());
+        await refusedOn(r, names.flatMap((n) => [`${n}/kept`, `${n}/new`]));
+        assert.equal(r.entryExists("mnt"), true);
+        if (closed.length === 0) assert.equal(r.lstat("mnt").kind, "link");
+      });
+    }
+    for (const n of made) fs.unlinkSync(n);
+    assert.deepEqual(tree(dir), before);
+  });
+});
+
+test("like Windows: a link by volume name is followed by the system's answer, also when the root is the whole drive", { skip: WIN }, async () => {
+  await mountedFake((dir) => path.join(dir, "volume"), async (_dir, at) => {
+    fs.symlinkSync("\\??\\Volume{1}\\folder", at("by-volume-name"), "dir");
+    await likeWindows({}, async () => {
+      for (const r of [rootAt(at()), rootAt("/")]) {
+        await refusedOn(r, [at("by-volume-name", "kept")], [...LOOKS, "readFile"]);
+        assert.equal(r.lstat(at("by-volume-name")).kind, "link");
+      }
+    });
+  });
+});
+
+test("like Windows: a link that may not be looked at is refused as a way and taken as an entry; a new file is never made behind it", { skip: WIN }, async () => {
+  await mountedFake((dir) => path.join(dir, "volume"), async (dir, at) => {
+    fs.symlinkSync(path.join(dir, "volume", "new"), at("dangling"), "file");
+    for (const code of ["EPERM", "EACCES"]) {
+      await likeWindows({ denied: { [at("mnt")]: code, [at("dangling")]: code }, lost: [at("mnt"), at("dangling")] }, async () => {
+        const r = rootAt(at());
+        await refusedOn(r, ["mnt/kept", "mnt/new"]);
+        assert.equal(r.lstat("mnt").kind, "link");
+        assert.deepEqual([r.entryExists("mnt"), r.entryExists("dangling"), r.entryExists("missing")], [true, true, false]);
+        assert.throws(() => r.copyExclusive("plain", "dangling"), { code: "EEXIST" });
+        assert.throws(() => r.renameEntry("plain", "dangling"), { code: "EEXIST" });
+      });
+    }
+    assert.deepEqual(fs.readdirSync(path.join(dir, "volume")), ["kept"]);
+  });
+});
+
+test("like Windows: a marked folder that stays inside the root and a plain folder without a real path work; the parent is listed only without a real path", { skip: WIN }, async () => {
+  await mountedFake(() => "cloud", async (_dir, at) => {
+    fs.mkdirSync(at("cloud"));
+    fs.mkdirSync(at("folder"));
+    for (const n of ["cloud", "folder"]) fs.writeFileSync(at(n, "file"), n);
+    await likeWindows({ mounts: [at("mnt")], lost: [at("folder")] }, (listed) => {
+      const r = rootAt(at());
+      assert.equal(r.readFile("mnt/file").toString(), "cloud");
+      r.writeFile("mnt/new", "n");
+      assert.equal(r.realpath("mnt/new"), at("cloud", "new"));
+      assert.equal(r.exists("missing/new"), false);
+      assert.deepEqual(listed, []);
+      assert.equal(r.readFile("folder/file").toString(), "folder");
+      assert.equal(r.realpath("folder/file"), at("folder", "file"));
+      r.unlink("folder/file");
+    });
+    // A folder that is not open to us, in one that is not either: a missing answer, no refusal.
+    await likeWindows({ denied: { [at("folder")]: "EPERM" }, lost: [at("folder")], closed: [at()] }, () => assert.equal(rootAt(at()).exists("folder/file"), false));
+  });
+});
+
+test("the root itself is looked at without a listing of the folder it lies in", async () => {
+  await inTempAsync(async (tmp) => {
+    const dir = fs.realpathSync.native(tmp);
+    fs.mkdirSync(path.join(dir, "root"));
+    await likeWindows({ closed: [dir] }, async (listed) => {
+      const r = rootAt(path.join(dir, "root"));
+      for (const p of [".", r.root, ...(WIN ? [r.root.toUpperCase()] : [])]) {
+        assert.equal(r.lstat(p).kind, "dir", p);
+        assert.equal(r.entryExists(p), true, p);
+      }
+      await r.rmtree(r.root);
+      assert.ok(!listed.includes(dir), "the folder above was not listed");
+    });
+    assert.deepEqual(fs.readdirSync(dir), []);
+  });
+});
+
+for (const [op, code] of [["unlink", "os.unlink"], ["rmdirEntry", "os.rmdir"], ["rmtree", "shutil.rmtree"]] as const) {
+  if (!WIN) same(`${op} of "."`, (d) => make(d, "file", "file"), (r) => r[op]("."), `${code}(".")`);
+  for (const full of [true, false]) {
+    test(`as Python: ${op} of the root by its full path, ${full ? "with a file inside" : "empty"}`, async (t) => {
+      const info = await needPython(t);
+      if (!info) return;
+      usePython(info.executable);
+      const side = (act: (dir: string) => unknown): Promise<Json> => inTempAsync(async (dir) => {
+        fs.mkdirSync(path.join(dir, "root"));
+        if (full) fs.writeFileSync(path.join(dir, "root", "file"), "file");
+        return { code: await act(dir), after: tree(dir) };
+      });
+      const theirs = await side((dir) => py(dir, `import shutil\nout(attempt(lambda: ${code}(os.path.abspath("root"))))`).code);
+      assert.deepEqual(await side((dir) => codeAfter(() => { const r = rootAt(path.join(dir, "root")); return r[op](r.root); })), theirs);
+      // On Windows "." is the same path; Python's own "." is its current folder there, which no process can delete.
+      if (WIN) assert.deepEqual(await side((dir) => codeAfter(() => rootAt(path.join(dir, "root"))[op]("."))), theirs);
+    });
+  }
+}
+
+test("scandir and rmtree: an entry without a mark that cannot be looked at is EACCES, never a TypeError", async () => {
+  await inTempAsync(async (tmp) => {
+    const dir = fs.realpathSync.native(tmp);
+    fs.mkdirSync(path.join(dir, "sub"));
+    const blocked = path.join(dir, "sub", "blocked");
+    fs.writeFileSync(blocked, "b");
+    for (const code of ["EACCES", "EPERM"]) {
+      await likeWindows({ denied: { [blocked]: code } }, async () => {
+        const r = rootAt(dir);
+        assert.throws(() => r.scandir("sub"), { code: "EACCES" });
+        await assert.rejects(r.rmtree("sub"), { code: "EACCES" });
+      });
+    }
+    assert.deepEqual(tree(dir), { sub: "folder", "sub/blocked": "file with b" });
+  });
+});
+
+test("entries whose access list is empty: no crash, no way through a junction, no file behind a dangling link", { skip: !WIN }, async (t) => {
+  const info = await needPython(t);
+  if (!info) return;
+  usePython(info.executable);
+  const icacls = (p: string, ...args: string[]): void => {
+    const r = spawnSync("icacls", [p, ...args, "/L"], { encoding: "utf8", windowsHide: true });
+    if (r.status !== 0) throw new NotProven(`icacls exit ${r.status}: ${r.error?.message ?? r.stderr}`);
+  };
+  const blocked = (dir: string): string => path.join(dir, "sub", "blocked");
+  const side = (act: (dir: string) => unknown): Promise<unknown> => inTempAsync(async (dir) => {
+    fs.mkdirSync(path.join(dir, "sub"));
+    fs.writeFileSync(blocked(dir), "b");
+    icacls(blocked(dir), "/inheritance:r");
+    try {
+      return await act(dir);
+    } finally {
+      if (fs.existsSync(path.join(dir, "sub")) && fs.readdirSync(path.join(dir, "sub")).length > 0) icacls(blocked(dir), "/reset");
+    }
+  });
+  try {
+    for (const [name, mine, code] of [
+      ["scandir", (r: Root) => r.scandir("sub"), `[e.stat(follow_symlinks=False) for e in os.scandir("sub")]`],
+      ["rmtree", (r: Root) => r.rmtree("sub"), `shutil.rmtree("sub")`],
+    ] as const) {
+      const ours = await side((dir) => codeAfter(() => mine(rootAt(dir))));
+      const theirs = await side((dir) => py(dir, `import shutil\nout(attempt(lambda: ${code}))`).code);
+      t.diagnostic(`${name} with an entry that has an empty access list: file root ${String(ours)}, Python ${String(theirs)}`);
+      assert.ok(ours === null || ours === "EACCES", `${name}: ${String(ours)}`); // to refuse where Python goes on is accepted
+    }
+    await inTempAsync(async (dir) => {
+      const made = escape(t, dir);
+      if (!made) throw new NotProven("no right to create a link");
+      const { r, outside } = made;
+      fs.writeFileSync(path.join(r.root, "plain"), "p");
+      const links = ["src", "newdst"].map((n) => path.join(r.root, n));
+      for (const l of links) icacls(l, "/inheritance:r");
+      try {
+        await refusedOn(r, ["src\\secret", "src\\new"]);
+        assert.throws(() => r.copyExclusive("plain", "newdst"), { code: "EEXIST" });
+      } finally {
+        for (const l of links) icacls(l, "/reset");
+      }
+      assert.deepEqual(tree(outside), { secret: "file with s" });
+    });
+  } catch (e) {
+    notProven(t, e);
+  }
+});
 
 test("lstat and scandir: kind, size and the link mark as Python's lstat and safe_ops.is_link", async (t) => {
   const info = await needPython(t);

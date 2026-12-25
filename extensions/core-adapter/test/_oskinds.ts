@@ -204,44 +204,81 @@ const mountvol = (...args: string[]): string => spawnSync("mountvol", args, { en
 /** Asked of Python's lstat, not of an exit code: any reparse tag means that the mount is there. */
 const mounted = (dir: string): boolean => py(dir, `out({"tag": os.lstat("entry").st_reparse_tag if os.path.lexists("entry") else 0})`).tag !== 0;
 
-/** Removes the mount point, then the two empty folders. A mount that stays makes the test fail with its name; its folder stays in place. */
-function unmount(dir: string): void {
-  const p = path.join(dir, "entry");
-  if (mounted(dir)) mountvol(p, "/D");
-  if (mounted(dir)) throw new Error(`could not remove the mount point ${p}; the folder stays, remove it with: mountvol ${p} /D`);
+/** Removes the mount point, then the empty folders. A mount that stays makes the test fail with its name; its folder stays in place. */
+function unmount(dir: string, inner: string): void {
+  let at = path.join(dir, inner);
+  const p = path.join(at, "entry");
+  if (fs.existsSync(at) && mounted(at)) mountvol(p, "/D");
+  if (fs.existsSync(at) && mounted(at)) throw new Error(`could not remove the mount point ${p}; the folder stays, remove it with: mountvol ${p} /D`);
   if (fs.existsSync(p)) fs.rmdirSync(p);
+  for (; at !== dir; at = path.dirname(at)) if (fs.existsSync(at)) fs.rmdirSync(at);
   fs.rmdirSync(dir);
 }
 
-function mount(volume: string): string {
+function mount(volume: string, inner: string): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pf-osprobe-mount-"));
-  fs.mkdirSync(path.join(dir, "entry"));
-  mountvol(path.join(dir, "entry"), volume);
-  if (mounted(dir)) return dir;
-  unmount(dir);
+  const p = path.join(dir, inner, "entry");
+  fs.mkdirSync(p, { recursive: true });
+  mountvol(p, volume);
+  if (mounted(path.dirname(p))) return dir;
+  unmount(dir, inner);
   throw new NotProven("mountvol could not mount the volume (no rights?)");
 }
 
 /**
- * Mounts a volume at `<own temp folder>/entry` for `f`. Nothing here lists or deletes below the mount point, and the clean-up has no
+ * Mounts a volume at `<own temp folder>/<inner>/entry` for `f`. Nothing here lists or deletes below the mount point, and the clean-up has no
  * recursive delete: the folder lies outside the run's temp root, which its owner removes recursively at the end.
  */
-export function withMount<T>(volume: string, f: (dir: string) => T): T {
-  const dir = mount(volume);
+export function withMount<T>(volume: string, f: (dir: string) => T, inner = ""): T {
+  const dir = mount(volume, inner);
   try {
     return f(dir);
   } finally {
-    unmount(dir);
+    unmount(dir, inner);
   }
 }
 
 /** `withMount` for an asynchronous `f`. */
-export async function withMountAsync(volume: string, f: (dir: string) => Promise<void>): Promise<void> {
-  const dir = mount(volume);
+export async function withMountAsync(volume: string, f: (dir: string) => Promise<void>, inner = ""): Promise<void> {
+  const dir = mount(volume, inner);
   try {
     await f(dir);
   } finally {
-    unmount(dir);
+    unmount(dir, inner);
+  }
+}
+
+/** A small virtual disk of the test's own, with a drive letter that `hide` takes away: what a wrong delete could reach there belongs to the test. Only on CI: it needs administrator rights. */
+export async function withOwnDisk(f: (disk: { volume: string; drive: string; hide: () => void }) => Promise<void>): Promise<void> {
+  if (!WIN) throw new NotProven("exists only on Windows");
+  if (!process.env.CI) throw new NotProven("makes a virtual disk: only on CI");
+  const letter = "ZYXWVUTSRQPONMLKJIHG".split("").find((c) => !fs.existsSync(`${c}:\\`));
+  if (!letter) throw new NotProven("no free drive letter");
+  const dir = mkTestTmp("pf-osprobe-disk-");
+  const file = path.join(dir, "disk.vhd");
+  const run = (...lines: string[]): string | null => {
+    const script = path.join(dir, "script.txt");
+    fs.writeFileSync(script, lines.join("\r\n"));
+    const r = spawnSync("diskpart", ["/s", script], { encoding: "utf8", windowsHide: true });
+    return r.status === 0 ? null : `diskpart exit ${r.status}: ${r.error?.message ?? r.stdout}`;
+  };
+  const drive = `${letter}:\\`;
+  try {
+    // A script stops at its first error, so nothing here can reach a disk other than the new file.
+    const failed = run(`create vdisk file="${file}" maximum=64 type=expandable`, `select vdisk file="${file}"`, "attach vdisk", "create partition primary", "format fs=ntfs quick", `assign letter=${letter}`);
+    if (failed) throw new NotProven(failed);
+    const volume = mountvol(drive, "/L");
+    if (!volume.startsWith("\\\\?\\Volume{")) throw new NotProven("the new disk has no volume name");
+    await f({ volume, drive, hide: () => {
+      mountvol(drive, "/D");
+      if (fs.existsSync(drive)) throw new NotProven("the drive letter could not be removed");
+    } });
+  } finally {
+    if (fs.existsSync(file)) {
+      const left = run(`select vdisk file="${file}"`, "detach vdisk");
+      if (left) console.error(`virtual disk left at ${file}: ${left}`);
+    }
+    clean(dir);
   }
 }
 

@@ -5,7 +5,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createEntryOps, type EntryOps } from "./fsroot-ops.ts";
+import { createEntryOps, winRealStep, type EntryOps } from "./fsroot-ops.ts";
 import type { SpawnOptions, SpawnResult, Spawner } from "./spawn.ts";
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -212,37 +212,37 @@ function readCheckedLink(p: string, rawLinkTargets = false): string {
 
 class WinLinkLoop extends Error {}
 
-/** Win32 folds dot components before following reparse points, including in relative link targets. */
-function walkWinRealpath(p: string, check: CheckPrefix, entry: boolean, hops: { n: number }): string {
+/** Win32 folds dot components before following reparse points, including in relative link targets. A step below `base` never leaves it, not even to a folder above it. */
+function walkWinRealpath(p: string, base: string, check: CheckPrefix, entry: boolean, hops: { n: number }): string {
   const volume = path.parse(p).root;
   const parts = p.slice(volume.length).split(path.sep).filter(Boolean);
   let at = volume;
   for (const [i, part] of parts.entries()) {
     const next = path.join(at, part);
-    check(next, false);
-    if (entry && i === parts.length - 1) return next;
-    let st: fs.Stats | undefined;
-    try { st = fs.lstatSync(next); } catch { /* Missing or unreadable: keep its spelling. */ }
-    if (st?.isSymbolicLink()) {
+    const last = entry && i === parts.length - 1;
+    const below = inside(base, next);
+    check(next, last);
+    if (last) return next;
+    let st: fs.BigIntStats | null | undefined; // null: there, but not open to us; undefined: missing, its spelling is kept
+    try { st = fs.lstatSync(next, { bigint: true }); } catch (e) { if (/^E(ACCES|PERM)$/.test((e as NodeJS.ErrnoException).code ?? "")) st = null; }
+    // A mounted volume is no link for lstat, and a link by volume name (`\??\Volume{...}`) has no path to walk: for both the system tells the place.
+    const target = st?.isSymbolicLink() ? readCheckedLink(next) : "\\??\\";
+    if (!target.startsWith("\\??\\")) {
       // Windows allows up to 63 reparse points, not the POSIX 40-hop budget.
       if (++hops.n > 63) throw new WinLinkLoop();
-      at = walkWinRealpath(path.resolve(at, readCheckedLink(next)), check, false, hops);
+      at = walkWinRealpath(path.resolve(at, target), base, check, false, hops);
     } else {
-      at = next;
-      if (st) {
-        // Restore disk casing and expand short names, without following an unchecked link.
-        try { at = fs.realpathSync.native(next); } catch { /* Keep the original spelling. */ }
-        check(at, false);
-      }
+      at = st === undefined ? next : winRealStep(next, st, below);
+      check(at, below);
     }
   }
   check(at, true);
   return at;
 }
 
-function winRealpath(p: string, check: CheckPrefix, write: boolean, entry = false): string {
+function winRealpath(p: string, base: string, check: CheckPrefix, write: boolean, entry = false): string {
   try {
-    return walkWinRealpath(p, check, entry, { n: 0 });
+    return walkWinRealpath(p, base, check, entry, { n: 0 });
   } catch (e) {
     if (!(e instanceof WinLinkLoop)) throw e;
     if (write) throw new Error(`file access outside the sandbox: too many links: ${p}`);
@@ -333,13 +333,13 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
     for (const part of parts) {
       if (!part || part === ".") continue;
       // Still check escapes in canceled components, but Windows never traverses a loop canceled by '..'.
-      if (win && part === "..") winRealpath(prefix, checkAccess, false);
+      if (win && part === "..") winRealpath(prefix, base, checkAccess, false);
       prefix = path.join(prefix, part);
       check(prefix, part === "..");
     }
     if (!win) return { raw: p === "" ? p : absolute, real: posixRealpath(absolute, checkAccess, entry, rawLinkTargets) };
     // Win32 folds dot components before following reparse points. Keep the trailing separator for native I/O.
-    const real = winRealpath(abs, checkAccess, write, entry && !/[\\/]$/.test(p));
+    const real = winRealpath(abs, base, checkAccess, write, entry && !/[\\/]$/.test(p));
     refuseLoneSurrogate(p);
     const raw = /[\\/]$/.test(p) && !abs.endsWith(path.sep) ? abs + path.sep : abs;
     return { raw, real };
@@ -354,7 +354,7 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
     return real;
   };
   return {
-    ...createEntryOps({ win, resolve, resolveEntry, normalized, note, recording: opts.onEffect !== undefined, fsArg, fsdecode, blobOfBytes }),
+    ...createEntryOps({ win, root: base, resolve, resolveEntry, normalized, note, recording: opts.onEffect !== undefined, fsArg, fsdecode, blobOfBytes }),
     root: base,
     resolve(p) {
       checked(p, true);
