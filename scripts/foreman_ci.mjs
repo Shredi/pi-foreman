@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// `npm run test:ci` holds the test queue once and runs the local CI steps one after another in STEPS order.
-// The fresh-install job stays out (it needs the network). The timed summary follows, with the captured tail of each failure; exits 1 on failure.
+// `npm run test:ci` holds the test queue once and runs the local CI steps in two lanes at once: node, then installer; and the other steps one after another.
+// The fresh-install job stays out (it needs the network). The timed summary follows in STEPS order, with the captured tail of each failure (replay: the runner's
+// whole failure report); exits 1 on failure.
 // `--only <step>` runs one step. FOREMAN_TEST_TIMEOUT applies to the whole queue run.
 import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
@@ -9,7 +10,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { pickTrialResult } from "./foreman_ci_bench.mjs";
 import { testStateDir } from "./foreman_test_groups.mjs";
-import { killTree, lockDisabled, outerHolds } from "./foreman_test_run.mjs";
+import { killTree, lockDisabled, outerHolds, testConcurrency } from "./foreman_test_run.mjs";
 
 const script = fileURLToPath(import.meta.url);
 const root = path.resolve(path.dirname(script), "..");
@@ -34,8 +35,8 @@ export function withoutCheckoutGitEnv(env) {
 }
 
 const win = process.platform === "win32";
-/** The running step child; a signal to this process reaches it before it exits. */
-let running;
+/** The running step children, one per lane; a signal to this process reaches them before it exits. */
+const active = new Set();
 /** The first SIGINT, SIGTERM or SIGHUP: after it no step and no child starts. */
 let stopSignal;
 
@@ -77,7 +78,7 @@ export function launch(cmd, args, extraEnv = {}) {
       resolve({ ok: false, status: null, error, out: `${error.message}\n` });
       return;
     }
-    running = child;
+    active.add(child);
     const stdout = [];
     const stderr = [];
     child.stdout?.setEncoding("utf8").on("data", (d) => stdout.push(d));
@@ -87,7 +88,7 @@ export function launch(cmd, args, extraEnv = {}) {
     child.on("close", async (status) => {
       // Stopped by a signal: wait for the rest of the step's process group too (a runner may exit before its own children).
       if (stopSignal && !win && child.pid !== undefined) await groupGone(child.pid);
-      if (running === child) running = undefined;
+      active.delete(child);
       resolve({ ok: status === 0 && !error, status, error, out: stdout.join("") + stderr.join("") + (error ? `${error.message}\n` : "") });
     });
   });
@@ -97,18 +98,18 @@ export function launch(cmd, args, extraEnv = {}) {
 const STOP_GRACE_MS = 3000;
 
 /**
- * Until the returned function is called, SIGINT, SIGTERM and SIGHUP stop new steps and reach the running child; a step still
- * running STOP_GRACE_MS after the first signal gets SIGKILL.
+ * Until the returned function is called, SIGINT, SIGTERM and SIGHUP stop new steps and reach the running children; the steps still
+ * running STOP_GRACE_MS after the first signal get SIGKILL.
  */
 function stopOnSignals() {
   const handlers = ["SIGINT", "SIGTERM", "SIGHUP"].map((sig) => [sig, () => {
     if (!stopSignal) {
       stopSignal = sig;
       setTimeout(() => {
-        if (running) stopChild(running, "SIGKILL");
+        for (const child of active) stopChild(child, "SIGKILL");
       }, STOP_GRACE_MS).unref();
     }
-    if (running) stopChild(running, sig);
+    for (const child of active) stopChild(child, sig);
   }]);
   for (const [sig, h] of handlers) process.on(sig, h);
   return () => {
@@ -143,6 +144,7 @@ async function typecheck() {
 
 async function lintTs() {
   const r = await launch(npm, ["run", "lint:ts"]);
+  if (r.status === 132) return { status: "skip", line: "the lint tool cannot run on this CPU; CI checks it", out: r.out };
   return { status: r.ok ? "pass" : "fail", line: r.ok ? "oxlint --type-aware" : `exit ${r.status}`, out: r.out };
 }
 
@@ -150,13 +152,19 @@ async function replay() {
   const cli = path.join(root, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "bundle", "cli.js");
   if (!fs.existsSync(cli)) return { status: "fail", line: `Pi CLI missing at ${cli} (run npm install)`, out: "" };
   const r = await launch(process.execPath, ["scripts/replay_run.mjs"], { FOREMAN_PI_CLI: cli, FOREMAN_REPLAY_REQUIRED: "1" });
+  return replayResult(r);
+}
+
+/** The step result of a replay_run.mjs run. `report` is its output from the first failed module on: the runner bounds it, so it is printed whole. */
+export function replayResult(r) {
   const counts = /replay modules: (\d+) passed, (\d+) failed/.exec(r.out);
-  return { status: r.ok ? "pass" : "fail", line: counts ? `${counts[1]} modules passed, ${counts[2]} failed` : `exit ${r.status}`, out: r.out };
+  const at = r.out.search(/^--- FAIL /m);
+  return { status: r.ok ? "pass" : "fail", line: counts ? `${counts[1]} modules passed, ${counts[2]} failed` : `exit ${r.status}`, out: r.out, report: at === -1 ? undefined : r.out.slice(at).trimEnd() };
 }
 
 async function installer() {
   const files = fs.readdirSync(path.join(root, "tests", "installer")).filter((f) => f.endsWith(".test.mjs")).map((f) => `tests/installer/${f}`);
-  const r = await launch(process.execPath, ["--import", "./tests/installer/_hermetic-env.mjs", "--test", ...files]);
+  const r = await launch(process.execPath, ["--import", "./tests/installer/_hermetic-env.mjs", "--test", `--test-concurrency=${testConcurrency()}`, ...files]);
   const pass = /^(?:# |ℹ )pass (\d+)/m.exec(r.out); // TAP prints `# pass N`, the spec reporter `ℹ pass N`
   const fail = /^(?:# |ℹ )fail (\d+)/m.exec(r.out);
   return { status: r.ok ? "pass" : "fail", line: pass && fail ? `${pass[1]} passed, ${fail[1]} failed` : r.ok ? "node --test" : `exit ${r.status}`, out: r.out };
@@ -180,7 +188,7 @@ async function bench() {
   }
 }
 
-/** The order in which the steps run and in which the summary lists them. */
+/** The order in which the summary lists the steps; LANES holds the order in which they run. */
 export const STEPS = [
   { name: "unit", run: unit },
   { name: "ruff", run: ruff },
@@ -192,30 +200,40 @@ export const STEPS = [
   { name: "bench", run: bench },
 ];
 
+/**
+ * The lanes run at the same time, the steps of one lane one after another. node and installer each start test workers for half the cores,
+ * replay up to 4: node and installer share a lane so that at most one of them runs beside replay (12 cores: 6 + 4 workers).
+ */
+export const LANES = [["node", "installer"], ["unit", "ruff", "typecheck", "lint-ts", "bench", "replay"]];
+
 const secondsSince = (started) => ((performance.now() - started) / 1000).toFixed(1);
 
 export async function runSteps(only, steps = STEPS) {
   const started = performance.now();
-  const results = [];
-  for (const { name, run } of steps) {
-    if (only !== null && name !== only) continue;
-    if (stopSignal) break;
-    const stepStarted = performance.now();
-    let r;
-    try {
-      r = await run();
-    } catch (error) {
-      r = { status: "fail", line: "step threw", out: `${error instanceof Error ? error.message : String(error)}\n` };
+  const results = new Map();
+  const byName = new Map(steps.map((s) => [s.name, s.run]));
+  await Promise.all((only === null ? LANES : [[only]]).map(async (lane) => {
+    for (const name of lane) {
+      if (stopSignal) break;
+      const stepStarted = performance.now();
+      let r;
+      try {
+        r = await byName.get(name)();
+      } catch (error) {
+        r = { status: "fail", line: "step threw", out: `${error instanceof Error ? error.message : String(error)}\n` };
+      }
+      results.set(name, { ...r, secs: secondsSince(stepStarted) });
     }
-    results.push({ ...r, name, secs: secondsSince(stepStarted) });
-  }
+  }));
   const wall = secondsSince(started);
   let failed = 0;
-  for (const r of results) {
-    console.log(`${r.status.toUpperCase().padEnd(4)} ${r.name}: ${r.line} (${r.secs}s)`);
+  for (const { name } of steps) {
+    const r = results.get(name);
+    if (!r) continue;
+    console.log(`${r.status.toUpperCase().padEnd(4)} ${name}: ${r.line} (${r.secs}s)`);
     if (r.status === "fail") {
       failed += 1;
-      if (r.out) console.log(tail(r.out));
+      if (r.out) console.log(r.report ?? tail(r.out));
     }
   }
   console.log(`test:ci total wall time: ${wall}s`);

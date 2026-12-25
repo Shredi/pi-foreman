@@ -5,8 +5,8 @@ import { once } from "node:events";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, test } from "node:test";
-import { PiRpc, Rig, bundledCheck, piCli, scenarioTmpBase, waitUntil } from "./driver.ts";
+import { after, afterEach, beforeEach, describe, test } from "node:test";
+import { PiRpc, REPO, Rig, bundledCheck, piCli, scenarioTmpBase, waitUntil } from "./driver.ts";
 
 piCli(); // A missing Pi CLI is always an error, as in test_replay_ts_driver.test.ts.
 let reason: string | false = false;
@@ -16,6 +16,12 @@ try {
   if (process.env.FOREMAN_REPLAY_REQUIRED === "1") throw err;
   reason = `replay prerequisites missing: ${(err as Error).message}`;
 }
+
+let cacheCloseFailure: string | undefined;
+after(() => {
+  // The replay runner keeps only the last 80 lines, which can cut the first subtest's assertion.
+  if (cacheCloseFailure) process.stderr.write(`${cacheCloseFailure}\n`);
+});
 
 describe("TypeScript rig caches", { skip: reason }, () => {
   const keys = ["FOREMAN_REPLAY_CACHE", "NODE_COMPILE_CACHE", "NODE_DISABLE_COMPILE_CACHE", "FOREMAN_REPLAY_KEEP"];
@@ -40,8 +46,11 @@ describe("TypeScript rig caches", { skip: reason }, () => {
 
   test("shared cache survives close and a second start adds no jiti files", async () => {
     const jiti = path.join(cache, "jiti");
+    // rpiv-ask-user-question loads its views from a timer 2 s after its start, so how many of them a boot caches depends on when it
+    // is closed. Both boots leave that package out; every other module is loaded before Pi answers.
+    const packages = [{ source: REPO, extensions: ["!node_modules/pi-intercom/**", "!node_modules/pi-background-tasks/**", "!node_modules/@juicesharp/**"] }];
     async function boot(name: string): Promise<string[]> {
-      const rig = new Rig(name, {});
+      const rig = new Rig(name, {}, { settings: { packages } });
       try {
         const env = rig.env();
         assert.equal(env.NODE_COMPILE_CACHE, path.join(cache, "node"));
@@ -51,12 +60,15 @@ describe("TypeScript rig caches", { skip: reason }, () => {
       } finally {
         await rig.close();
       }
-      assert.equal(fs.existsSync(rig.root), false, rig.closeDiagnostics);
+      const remains = fs.existsSync(rig.root);
+      if (remains) cacheCloseFailure = rig.closeDiagnostics;
+      assert.equal(remains, false, rig.closeDiagnostics);
       return fs.readdirSync(jiti, { recursive: true, withFileTypes: true })
         .filter((e) => e.isFile()).map((e) => path.join(e.parentPath, e.name)).sort();
     }
     const first = await boot("ts-cache-fill");
     assert.ok(first.length, "empty jiti cache after boot: did jiti rename its cache folder?");
+    assert.deepEqual(first.filter((f) => path.basename(f).startsWith("rpiv-")), [], "the package with the delayed load is not left out");
     assert.deepEqual(await boot("ts-cache-reuse"), first);
   });
 
@@ -123,16 +135,36 @@ describe("TypeScript rig caches", { skip: reason }, () => {
     });
     try {
       const rpc = await rig.start();
-      await waitUntil(() => fs.existsSync(pidFile), { timeout: 10, interval: 0.02 });
+      await waitUntil(() => fs.existsSync(pidFile), { interval: 0.02 });
       await rpc.close(0.1);
       assert.equal(rpc.proc.signalCode, "SIGTERM");
       await rig.close();
-      assert.ok(probed, "Rig.close never waited for the synchronous child");
+      assert.ok(probed, `Rig.close never waited for the synchronous child; ${rig.closeDiagnostics}`);
       assert.equal(fs.existsSync(rig.root), false, rig.closeDiagnostics);
     } finally {
       fs.writeFileSync(release, "");
       probe.mock.restore();
       await rig.close();
+    }
+  });
+
+  test("the synchronous child ends when its gate directory is gone", async () => {
+    // A failed test writes the release file and removes the directory before the child looks again.
+    const gate = path.join(cache, "gate");
+    const project = path.join(cache, "project");
+    fs.mkdirSync(gate);
+    fs.mkdirSync(project);
+    const child = spawn(process.execPath, [path.join(import.meta.dirname, "fixtures", "sync-child.cjs"), gate, "child"], { cwd: project, stdio: "ignore" });
+    const exited = once(child, "exit");
+    try {
+      await waitUntil(() => fs.existsSync(path.join(gate, "sync-child-pid")), { interval: 0.02 });
+      fs.writeFileSync(path.join(gate, "sync-child-release"), "");
+      fs.rmSync(gate, { recursive: true });
+      await waitUntil(() => child.exitCode !== null, { timeout: 15, interval: 0.02, describe: () => "the child still runs" });
+      assert.equal(child.exitCode, 0);
+    } finally {
+      child.kill();
+      await exited;
     }
   });
 

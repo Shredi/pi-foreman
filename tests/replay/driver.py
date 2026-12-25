@@ -676,8 +676,9 @@ class PiRpc:
             start = time.monotonic()
             failure = ""
             try:
+                # Longer than the 30 s the script gives its process listing: stopped first, it would leave the listing running.
                 _run([_tool("node"), str(HERE / "_record-descendants.ts"), str(self.proc.pid), str(self._spawned_pids)],
-                     5, check=True, creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+                     45, check=True, creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
             except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
                 failure = f" (failed: {type(exc).__name__})"
             self._close_phases.append(f"snapshot={_elapsed_ms(start)}ms{failure}")

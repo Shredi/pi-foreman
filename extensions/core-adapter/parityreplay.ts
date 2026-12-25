@@ -3,6 +3,7 @@
 // Used by the worker's per-record child (`parity-cli.ts shadow-one`), by `foreman parity replay` and by the export. Temporary migration
 // tooling (removed with the worker, step 31).
 import { spawn } from "node:child_process";
+import { createHash, createHmac } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { HOOK_PATH, logHookError } from "./parityflag.mjs";
@@ -347,6 +348,51 @@ function reportBadVolatile(parityDir: string, module: string, field: string, sid
   logHookError(parityDir, module, `volatile rule "${field}" is not a valid ${side} pattern: records of the module are skipped (bad-volatile)`);
 }
 
+const PLACEHOLDER = /«masked:[0-9a-f]{16}»/g;
+
+/** `f` applied to every string of a JSON-like value (keys stay). */
+function mapStrings<T>(v: T, f: (s: string) => string): T {
+  if (typeof v === "string") return f(v) as T;
+  if (Array.isArray(v)) return v.map((x: unknown) => mapStrings(x, f)) as T;
+  if (typeof v === "object" && v !== null) return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, mapStrings(x, f)])) as T;
+  return v;
+}
+
+/** The recorder's mask key; undefined when it is missing, unreadable or shorter than the recorder accepts. Never created here. */
+function readMaskKey(parityDir: string): Buffer | undefined {
+  try {
+    const k = fs.readFileSync(path.join(parityDir, "mask.key"));
+    return k.length >= 32 ? k : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * An in-memory copy of a masked record that can be replayed: a placeholder whose text the record itself shows in a path is that text again,
+ * every other placeholder becomes a made-up value (40 hex characters: valid as a commit id and as a file name on every OS), equal ones the
+ * same. The replay decides whether the made-up input still gives the recorded result. The copy goes into the sandbox only: never store or
+ * print it. A binary blob (`b64`) holds no placeholder in readable form and stays as it is.
+ */
+export function unmaskForReplay(record: ParityRecord, key: Buffer | undefined): ParityRecord {
+  const shown = new Map<string, string>();
+  if (key) {
+    const raw = [
+      record.cwd,
+      ...record.reads.map((r) => r.path),
+      ...record.lists.flatMap((l) => [l.dir, ...l.names]),
+      ...record.effects.flatMap((e) => ("path" in e ? [e.path] : [e.from, e.to])),
+    ];
+    // the two shapes of the recorder's last mask rules (`hexrun`, `b64run`), the only ones a plain file name meets
+    const runs = new Set(raw.flatMap((p) => [...(p.match(/\b[0-9a-fA-F]{24,}\b/g) ?? []), ...(p.match(/[A-Za-z0-9+]{24,}={0,2}/g) ?? [])]));
+    for (const run of runs) shown.set(`«masked:${createHmac("sha256", key).update(run, "utf8").digest("hex").slice(0, 16)}»`, run);
+  }
+  const standIn = (ph: string): string => createHash("sha256").update(ph, "utf8").digest("hex").slice(0, 40);
+  const copy = mapStrings(record, (s) => s.replace(PLACEHOLDER, (ph) => shown.get(ph) ?? standIn(ph)));
+  const { masked: _masked, ...flags2 } = copy.flags2;
+  return { ...copy, flags2 };
+}
+
 /** One record, one outcome line. Never throws: a fault is a `skipped` line. */
 export async function shadowRecord(i: ShadowInput): Promise<OutcomeLine> {
   const started = Date.now();
@@ -361,24 +407,31 @@ export async function shadowRecord(i: ShadowInput): Promise<OutcomeLine> {
     ...extra,
     ms: Date.now() - started,
   });
+  // A masked record counts only once its replay is faithful; until then every result is `masked`, with the reason kind.
+  let hidden = false;
+  const fail = (outcome: ShadowOutcome, extra: Partial<OutcomeLine>): OutcomeLine => done(hidden ? "masked" : outcome, false, extra);
   try {
     if (!hooked) return done("skipped", false, { reason: "missing" });
-    const rec = hooked.record;
+    let rec = hooked.record;
     const f = rec.flags2;
-    if (f.masked) return done("masked", false);
     const flagged = f.interactive ? "interactive" : f.detached ? "detached" : f.capped ? "capped" : f.network ? "network" : undefined;
+    if (f.masked) {
+      if (i.ref.module !== "safe_ops" || flagged || hooked.skip) return done("masked", false);
+      hidden = true;
+      rec = unmaskForReplay(rec, readMaskKey(i.parityDir));
+    }
     if (flagged) return done("skipped", false, { reason: flagged });
     if (hooked.skip) return done("skipped", false, { reason: hooked.skip });
     const python = i.python === undefined ? await resolveReplayPython() : i.python;
-    if (!python) return done("skipped", false, { reason: "no-python" });
+    if (!python) return fail("skipped", { reason: "no-python" });
     const want = /^(\d+)\.(\d+)/.exec(rec.python ?? "");
-    if (!want || Number(want[1]) !== python.version[0] || Number(want[2]) !== python.version[1]) return done("skipped", false, { reason: "python-version" });
+    if (!want || Number(want[1]) !== python.version[0] || Number(want[2]) !== python.version[1]) return fail("skipped", { reason: "python-version" });
     const script = scriptOf(i.ref.module);
-    if (!script) return done("skipped", false, { reason: "no-script" });
+    if (!script) return fail("skipped", { reason: "no-script" });
     const data = moduleData(i.ref.module, i.dataDir);
     if (data.badVolatile.length > 0) {
       reportBadVolatile(i.parityDir, i.ref.module, data.badVolatile[0]!, "JavaScript");
-      return done("skipped", false, { reason: "bad-volatile" });
+      return fail("skipped", { reason: "bad-volatile" });
     }
     const base2 = folderBase(i.tmpDir);
     const rep = await replayInSandbox({ record: rec, base: base2, python, script, data, hook: i.hook, timeoutMs: i.timeoutMs });
@@ -387,8 +440,9 @@ export async function shadowRecord(i: ShadowInput): Promise<OutcomeLine> {
       const v = rep.verdict;
       if (!v.faithful && v.reason === "bad-volatile") reportBadVolatile(i.parityDir, i.ref.module, rep.badVolatile ?? "?", "Python");
       if (!v.faithful) {
-        return done(v.outcome, false, { ...sn, reason: v.reason, ...(v.divergedAt === undefined ? {} : { divergedAt: v.divergedAt }) });
+        return fail(v.outcome, { ...sn, reason: v.reason, ...(v.divergedAt === undefined ? {} : { divergedAt: v.divergedAt }) });
       }
+      hidden = false;
       const entry = portOf(i.ref.module);
       if (!entry) return done("skipped", true, { ...sn, reason: "no-port" });
       const main = await entry.load();
@@ -416,8 +470,8 @@ export async function shadowRecord(i: ShadowInput): Promise<OutcomeLine> {
       rep.sandbox.remove();
     }
   } catch (e) {
-    if (e instanceof UnsafeRootError) return done("skipped", false, { reason: "unsafe-root" });
-    return done("skipped", false, { reason: `fault: ${(e as Error).name}` });
+    if (e instanceof UnsafeRootError) return fail("skipped", { reason: "unsafe-root" });
+    return fail("skipped", { reason: `fault: ${(e as Error).name}` });
   }
 }
 

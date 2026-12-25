@@ -288,19 +288,94 @@ test("13: a plan review that names no readable plan passes this gate", async (t)
 test("14: claim-check instructions define scope, completion and when to report stuck", () => {
   const text = claimCheckInstructions(".workflow/scratch/plan-widget.md");
   assert.match(text, /A claim check ends when you cover its scope\./);
-  assert.match(text, /If the task names questions, those are the whole scope\. Answer each named question for every plan the task names/);
+  assert.match(text, /If the task names questions, those are the whole scope apart from \(e\)\. Answer each named question for every plan the task names/);
   assert.match(text, /"not decidable from the code" with the reason is an answer; skipping a question is not/);
   assert.match(text, /If the task names no questions, do the general inventory\. Start with the claims the plan's parts depend on/);
-  assert.match(text, /In the general inventory, list claims, names or premises you did not reach under `unread`\. A report with that list is complete/);
+  assert.match(text, /^- In the general inventory and in \(e\), list claims, names, premises, failure cases or leftovers you did not reach under `unread`\. A report with that list is complete/m);
+  assert.match(text, /Check four areas:/);
   assert.match(text, /Start with `STATUS: stuck` only if you could not read the plan or the code, or left a named question of any plan unanswered/);
   assert.match(text, /\(a\) Summary against parts:[^]*Summary section says something its later parts, or the ledger, do not say or say otherwise/);
   assert.match(text, /the ledger is the LEDGER-\*\.md file the task names, else the only LEDGER-\*\.md in the plan's \.workflow folder/);
   assert.match(text, /\(b\) Changed names:[^]*callers, consumers and pinning tests found by a search \(file:line\), marking each one the plan does not name/);
   assert.match(text, /\(c\) Platform premises:[^]*Windows, macOS, Linux, paths, shells, file locks, processes or file-system behaviour[^]*quote it/);
+  assert.match(text, /\(d\) Failure cases:[^]*resume, reload, feature off, child session, remote session, timeout and two at once, where that case can occur\? List each gap in one line\./);
+  assert.match(text, /^- \(e\) Leftovers: when the task carries earlier findings, quote for each one every passage in the Summary, parts, tests and ledger that still says the old thing\./m);
   assert.match(text, /one search per changed name, no test runs/);
 });
 
 test("the claim check inspects the session checkout, not other checkouts or the installed package", () => {
   assert.match(claimCheckInstructions(".workflow/scratch/plan-widget.md"),
     /Check the claims in this session's checkout \(the current working directory\), not in other checkouts or the installed package\./);
+});
+
+const EARLIER = "[pi-foreman earlier findings]";
+const OTHER_REL = ".workflow/scratch/plan-other.md";
+
+/** A plan review of `rel` that ends FAIL (one defect with `text`) or PASS. */
+async function reviewed(a: Adapter, verdict: "pass" | "fail", text = "the goal is vague", rel = REL): Promise<void> {
+  const r = await a.reviewLaunch(`[plan-review] review ${rel}`);
+  assert.equal(r.blocked, null, String(r.blocked));
+  await a.endRunRecord(r.id, { verdict, findings: verdict === "fail" ? [{ kind: "defect", text, file: "plan.md", line: 1, class: "off-by-one" }] : [] });
+  await tick();
+}
+/** The task a claim-check launch is sent with. */
+async function checkTask(a: Adapter, task = CHECK): Promise<string> {
+  const l = await a.agentLaunch("explorer", task, { occasion: "claim-check" });
+  assert.equal(l.blocked, null, String(l.blocked));
+  return String(a.inputOf(l.id)!.task);
+}
+
+test("15: a claim check after a FAIL carries the findings block, also after a reload; a first check and a check after a PASS carry none", async (t) => {
+  const w = world(t);
+  const a = await w.adapter("startup");
+  const first = await checkTask(a);
+  assert.ok(!first.includes(EARLIER), first);
+  assert.ok(first.startsWith("Read "), "no FAIL: the task starts with the instructions");
+  await reviewed(a, "fail");
+  const after = await checkTask(a);
+  assert.ok(after.startsWith(EARLIER), after);
+  assert.match(after, /- plan\.md:1: the goal is vague\n```\n\[end of earlier findings\]\nRead /);
+  assert.ok(!after.includes("Findings of the plan"), "one plan: no name line");
+  await a.down();
+  const b = await w.adapter("reload");
+  assert.match(await checkTask(b), /^\[pi-foreman earlier findings\][^]*the goal is vague/, "after a reload");
+  fs.writeFileSync(w.planFile, PLAN.replace("Ship it.", "Ship it twice."));
+  assert.equal(await b.claimCheck(REVIEW), undefined);
+  await reviewed(b, "pass");
+  assert.ok(!(await checkTask(b)).includes(EARLIER), "after a PASS");
+});
+
+test("16: findings that name another ledger file and an item change neither the ledger nor the cited items of a claim check", async (t) => {
+  const w = world(t);
+  const a = await w.adapter("startup");
+  const dir = path.join(w.project, ".workflow");
+  const other = "# LEDGER other\nTier: heavy\n\n- [ ] 1. Other\n- [ ] V. fresh-eyes verification passed\n";
+  fs.writeFileSync(path.join(dir, "LEDGER-other.md"), other);
+  await a.writeLedger("# LEDGER x\nTier: heavy\n\n- [ ] 1. Widget\n- [ ] V. fresh-eyes verification passed\n");
+  await reviewed(a, "fail", "item 1 is missing in .workflow/LEDGER-other.md");
+  const log = path.join(dir, "LEDGER-x.log");
+  const seen = fs.existsSync(log) ? fs.readFileSync(log, "utf8") : "";
+  assert.match(await checkTask(a), /item 1 is missing in \.workflow\/LEDGER-other\.md/);
+  await tick();
+  const added = fs.readFileSync(log, "utf8").slice(seen.length).split("\n").filter((l) => l.includes("explorer launched"));
+  assert.equal(added.length, 1, added.join("\n"));
+  assert.match(added[0], /\bV\b/);
+  assert.doesNotMatch(added[0], /(^|\s|#)1(\s|:|,|\.)/);
+  assert.ok(!fs.existsSync(path.join(dir, "LEDGER-other.log")));
+  assert.equal(fs.readFileSync(path.join(dir, "LEDGER-other.md"), "utf8"), other);
+});
+
+test("17: a claim check of two plans that both failed carries one named block per plan", async (t) => {
+  const w = world(t);
+  const otherFile = path.join(path.dirname(w.planFile), "plan-other.md");
+  fs.writeFileSync(otherFile, PLAN.replace("Widget", "Other"));
+  const a = await w.adapter("startup");
+  await reviewed(a, "fail", "the goal is vague");
+  await reviewed(a, "fail", "the scope is unclear", OTHER_REL);
+  const task = await checkTask(a, `Check the code claims of ${REL} and ${OTHER_REL}.`);
+  assert.equal(task.split(EARLIER).length, 3, task);
+  const name = (p: string): string => `Findings of the plan ${fs.realpathSync.native(p)}:`;
+  assert.ok(task.includes(`${name(w.planFile)}\n${EARLIER}`), task);
+  assert.ok(task.includes(`${name(otherFile)}\n${EARLIER}`), task);
+  assert.ok(task.indexOf("the goal is vague") < task.indexOf(name(otherFile)));
 });

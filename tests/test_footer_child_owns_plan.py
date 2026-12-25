@@ -21,14 +21,14 @@ def flat(text):
 COMMON = (
     "you own your plan; the parent does not approve it",
     "Record your tier with `foreman_triage`",
-    "have the plan reviewed (`[plan-review]`) until it passes",
+    "have the plan reviewed (`[plan-review]`), after an explorer claim check (`occasion: claim-check`). Go on only after its PASS: then write `plan.md`",
     "Below tier heavy: the plan review's PASS on the current plan version ends the plan phase",
     "call `foreman_checkpoint`; the user answers in a dialog in this pane",
     "A brief that changes the plan makes a new plan version: have it reviewed again and, at heavy, take it to the checkpoint again.",
     "it approves nothing",
     "builders wait until the plan phase ends",
 )
-GONE = ("APPROVED", "wait for the parent's ruling", "kind `file` on `ruling.md`", "builders wait for the approval", "a copy of the ruling")
+GONE = ("APPROVED", "wait for the parent's ruling", "kind `file` on `ruling.md`", "builders wait for the approval", "a copy of the ruling", "until it passes")
 
 
 class LocalFooterTest(unittest.TestCase):

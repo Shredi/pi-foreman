@@ -237,12 +237,16 @@ export function pkgVersion(root: string = PACKAGE_ROOT): string {
   }
 }
 
-/** The op of a record: `entry.opOf`, else the first argv item when it is in `ops` (for `safe_ops` and `pr_ops` the `op` of the stdin JSON); else `other`. */
+/** The operations of `scripts/safe_ops.py` (`OPS`), named although the module has no port yet: `status` counts its records per operation. */
+export const SAFE_OPS_NAMES: readonly string[] = ["move", "copy", "worktree_remove", "worktree_add", "status", "log", "diff_stat", "branch_state", "commit_ci"];
+
+/** The op of a record: `entry.opOf`, else the first argv item when it is in `ops` (for `safe_ops` and `pr_ops` the `op` of the stdin JSON; without a port `safe_ops` knows `SAFE_OPS_NAMES`); else `other`. */
 export function opOfRecord(module: string, record: ParityRecord): string {
   const e = portOf(module);
-  if (!e) return "other";
-  const ok = (v: unknown): v is string => typeof v === "string" && e.ops.includes(v);
-  if (e.opOf) {
+  const ops = e?.ops ?? (module === "safe_ops" ? SAFE_OPS_NAMES : []);
+  if (ops.length === 0) return "other";
+  const ok = (v: unknown): v is string => typeof v === "string" && ops.includes(v);
+  if (e?.opOf) {
     try {
       const v = e.opOf(record);
       return ok(v) ? v : "other";

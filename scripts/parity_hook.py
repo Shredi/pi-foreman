@@ -711,6 +711,12 @@ class Rec:
                     return True
         return False
 
+    def own_folder(self, apath):
+        """True for a folder of the interpreter or the harness scripts, and for a bytecode cache."""
+        n = os.path.normcase(apath) + os.sep
+        self._prefixes()
+        return any(n.startswith(p) for p in self.prefixes) or any(n.startswith(h) for h in self.harness) or "__pycache__" in n.split(os.sep)
+
     def is_secret_path(self, apath):
         if self.secret_paths is None:
             pats = []
@@ -820,9 +826,7 @@ class Rec:
             if f.f_code.co_filename.startswith("<frozen importlib"):
                 return
             f = f.f_back
-        n = os.path.normcase(apath) + os.sep
-        self._prefixes()
-        if any(n.startswith(p) for p in self.prefixes) or any(n == h or n.startswith(h) for h in self.harness) or "__pycache__" in n.split(os.sep):
+        if self.own_folder(apath):
             return  # the import system listing a folder
         self.listed.add(apath)
         try:
@@ -889,6 +893,69 @@ class Rec:
             "shutil.rmtree": self.on_rmtree, "shutil.copyfile": self.on_copyfile, "shutil.move": self.on_move,
             "subprocess.Popen": self.on_popen, "os.system": self.on_system, "socket.connect": self.on_connect,
         }
+
+    # -- existence checks --
+    def wrap_exists(self):
+        """Record which files and folders `os.path.lexists`, `exists` and `isdir` found: none raises an audit event, so a replay would not know they existed. Returns the undo."""
+        seen = set()  # paths checked before
+        gone = set()  # paths the run made or changed, and paths first seen missing
+        taken = [0]  # effects already in `gone`
+
+        def wrap(orig):
+            def check(path):
+                found = orig(path)
+                # `shutil.which` looks for a program, which a replay answers itself: an entry for it would put a folder outside the known roots into the record
+                if self.active and not self.busy and not self.off and sys._getframe(1).f_globals.get("__name__") != "shutil":
+                    self.guarded(self.on_exists, path, seen, gone, taken)
+                return found
+            return check
+        saved = {name: getattr(os.path, name) for name in ("lexists", "exists", "isdir")}
+
+        def undo():
+            for name, orig in saved.items():
+                setattr(os.path, name, orig)
+        for name, orig in saved.items():
+            setattr(os.path, name, wrap(orig))
+        return undo
+
+    def on_exists(self, path, seen, gone, taken):
+        """One `lists` entry per file or plain folder that was there before the run touched it (paths compared with normcase)."""
+        import stat
+        if isinstance(path, int):  # exists and isdir take a file descriptor too
+            return
+        apath = os.path.abspath(os.fsdecode(path))
+        n = os.path.normcase(apath)
+        if n in seen:
+            return
+        seen.add(n)
+        gone.update(os.path.normcase(e[k]) for e in self.effects[taken[0]:] for k in ("path", "to") if k in e)
+        taken[0] = len(self.effects)
+        up, below = n, None
+        while up != below:  # the path itself and every folder above it
+            if up in gone:
+                return  # the run made or changed it, or a child process made it after it was seen missing
+            up, below = os.path.dirname(up), up
+        if self.own_folder(apath):
+            return  # library code looking at the interpreter's or the harness's folders
+        try:
+            st = os.lstat(apath)
+        except (OSError, ValueError):
+            gone.add(n)  # decided here, not by the check's answer: isdir also says False for a file
+            return
+        if getattr(st, "st_file_attributes", 0) & 0x400:  # FILE_ATTRIBUTE_REPARSE_POINT: a junction or another reparse point
+            return
+        is_dir = stat.S_ISDIR(st.st_mode)
+        if not is_dir and not stat.S_ISREG(st.st_mode):
+            return
+        # The whole path is masked at once: a hidden value can span a separator (`token=x/y`), and its tail must not stay readable. Then the path has lost a part and names nothing.
+        masked = self.masker.text(apath)
+        if masked.count(os.sep) != apath.count(os.sep):
+            return
+        if is_dir:
+            self.lists.append({"path": masked, "names": []})
+        else:
+            parent, name = os.path.split(masked)
+            self.lists.append({"path": parent, "names": [name]})
 
     # -- child wrap --
     def install_child_wraps(self):
@@ -1479,6 +1546,7 @@ def record_main(argv):
         return 0
     started = time.time()
     h = rec.handlers()
+    undo_exists = None
 
     def audit(event, a, _h=h, _rec=rec):
         fn = _h.get(event)
@@ -1492,6 +1560,8 @@ def record_main(argv):
         rec.active = True
         rec.guarded(install_streams, rec)
         rec.guarded(rec.install_child_wraps)
+        if rec.module == "safe_ops":  # the only module whose replay needs it; the guards run on every tool call
+            undo_exists = rec.guarded(rec.wrap_exists)
         sys.addaudithook(audit)
     except BaseException as e:  # noqa: BLE001
         rec.fault(e)
@@ -1499,6 +1569,8 @@ def record_main(argv):
     exc = run_script(script, args)
     t_run = rec.perf() - t0
     rec.active = False
+    if undo_exists is not None:
+        undo_exists()
     code = exit_code_of(exc)
     extra = b""
     if isinstance(exc, SystemExit) and exc.code is not None and not isinstance(exc.code, int):
@@ -1675,7 +1747,7 @@ class ReplayDiverged(Exception):
 
 
 class _NullMasker:
-    """Replay never masks: masked records are not replayed, so the observed data is the data."""
+    """Replay never masks: the replay's input holds no hidden value (a masked safe_ops record is replayed with made-up values, see parityreplay.ts), so the observed data is the data."""
     hits = 0
     tick = None
 
