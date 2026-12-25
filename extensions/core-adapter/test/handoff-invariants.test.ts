@@ -62,7 +62,7 @@ test("session-level child, shell: .., bare work and work/ are never an allow and
       const o = gateEvaluate("bash", { command: l }, wt, { env: (cwd) => baseFloorEnv(cwd, { child: false }), roots: () => r });
       const res = o.result as { allow?: boolean } | undefined;
       assert.notEqual(res?.allow, true, l);
-      // C: danger-write-outside is a child-session label (judge-first); this session is not a subagent, so the foreman's shell-write refusal (index.ts shellWriteBlock) rules, not the judge
+      // C: danger-write-outside is a child-session label (judge-first); this session is not a subagent, so the foreman's shell-write refusal (shellwritegate.ts) rules, not the judge
       assert.ok(!o.danger, l);
     }
   }

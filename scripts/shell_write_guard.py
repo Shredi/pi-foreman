@@ -741,7 +741,9 @@ class Scope(object):
         self.handoff_lex = None
         self.handoff_nt = False
         self.ignore_handoff = False   # second pass of decide(): handoff refusals are set aside
-        self.ignore_unresolved = False   # another second pass: targets with an unresolved expansion do not count
+        self.ignore_unresolved = False   # another second pass: targets with an unresolved expansion, or relative to an unknown cwd, do not count
+        self.literals = set()   # names the line sets to a plain value, also outside the closed grammar
+        self.known_dir_lost = False   # a cwd was lost through such names only: the line shows the directory, so nothing relative is set aside
         self.local = False   # the local assignment step is on
         self.strict = False   # (implies local) only an always-writable place is not a project path; decides allow or refuse, never the flags
         if isinstance(handoff_dir, str) and handoff_dir.strip():
@@ -830,11 +832,25 @@ class Scope(object):
             return False
         if text == "":
             return False
+        if self.ignore_unresolved and self.lost_cwd(word, cwd):
+            return False
         return self.project_path(absolute(text, cwd, lexical=False), link)
 
     def set_aside(self, word):
         """The `ignore_unresolved` pass skips a word that is unresolvable only through variables or substitutions (no glob)."""
         return self.ignore_unresolved and bool(word.refs) and not word.glob
+
+    def lost_cwd(self, word, cwd):
+        """A shell word that only the unknown cwd keeps from being resolved: a relative path after `cd "$X"`, `cd -` or `popd`.
+        A path inside interpreter code is a str, not a Word, and never counts here."""
+        return (cwd is None and not self.known_dir_lost and isinstance(word, Word) and not word.unresolvable
+                and absolute(word.text, None) is None and absolute(word.text, self.ws) is not None)
+
+    def lose_cwd(self, word):
+        """The cwd after a move to the unresolvable `word`: unknown."""
+        if word.refs and all(ref.strip("${}") in self.literals for ref in word.refs):
+            self.known_dir_lost = True
+        return None
 
     def dir_in_ws(self, cwd):
         """A tool that writes below its working directory (git, patch): any place in the workspace."""
@@ -863,9 +879,13 @@ def _show(word):
     return text if not word.unresolvable else "%s (unresolved)" % text
 
 
+def _show_in(scope, word, cwd):
+    return "%s in an unknown directory (unresolved)" % word.text if scope.lost_cwd(word, cwd) else _show(word)
+
+
 def _hit(scope, kind, word, cwd, link=False):
     if scope.target(word, cwd, link):
-        raise Found(kind, _show(word))
+        raise Found(kind, _show_in(scope, word, cwd))
 
 
 def _prog(word):
@@ -1028,7 +1048,8 @@ class Analyzer(object):
         if words and not words[0].unresolvable and words[0].text in ("for", "case", "select", "function", "[["):
             return cwd
         while words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*\+?=", words[0].text):
-            words.pop(0)
+            w = words.pop(0)
+            (s.literals.discard if w.unresolvable else s.literals.add)(w.text.split("=", 1)[0].rstrip("+"))
         if not words:
             return cwd
         stdin = "\n".join(cmd.stdin) if cmd.stdin else piped_in
@@ -1048,7 +1069,9 @@ class Analyzer(object):
         if not args:
             return os.path.expanduser("~")
         a = args[0]
-        if a.unresolvable or a.text == "-" or a.text.startswith("+"):
+        if a.unresolvable:
+            return self.scope.lose_cwd(a)
+        if a.text == "-" or a.text.startswith("+"):
             return None
         if any(w.text.startswith("-") and "P" in w.text[1:] and not w.text.startswith("--") for w in words[1:]):
             raw = absolute(a.text, cwd, lexical=False)   # cd -P: symlinks first, then `..`
@@ -1191,7 +1214,7 @@ class Analyzer(object):
     def runner(self, prog, spec, cwd, depth, stdin):
         inner, where, body = spec
         if where is not None:
-            cwd = None if where.unresolvable else absolute(where.text, cwd)
+            cwd = self.scope.lose_cwd(where) if where.unresolvable else absolute(where.text, cwd)
         if body is not None:
             return self.text(body, cwd, depth + 1)
         if inner:
@@ -1205,10 +1228,12 @@ class Analyzer(object):
             if self.scope.set_aside(word):
                 return
             raise Found(kind, _show(word))
+        elif self.scope.ignore_unresolved and self.scope.lost_cwd(word, cwd):
+            return
         else:
             d = absolute(word.text, cwd, lexical=False)
         if d is None or self.scope.project_path(os.path.join(d, "file")):
-            raise Found(kind, _show(word) if word is not None else "<working dir>")
+            raise Found(kind, _show_in(self.scope, word, cwd) if word is not None else "<working dir>")
 
     def fetch_like(self, prog, args, cwd):
         s = self.scope
@@ -1311,7 +1336,7 @@ class Analyzer(object):
                 if k in ("-S", "--split-string"):
                     raise Found("unreadable", "<env -S>")
                 if k in ("-C", "--chdir"):
-                    cwd = None if (w is not None and w.unresolvable) else absolute(v, cwd)
+                    cwd = self.scope.lose_cwd(w) if (w is not None and w.unresolvable) else absolute(v, cwd)
         if prog == "timeout" and inner:
             inner = inner[1:]   # the duration
         if prog == "xargs":
@@ -1534,7 +1559,7 @@ class Analyzer(object):
         if sub in ("rm", "mv"):
             _, ops = _positionals(args[i + 1:], long_with_arg=("--pathspec-from-file",))
             kind = "delete" if sub == "rm" else "rename"
-            if not ops:
+            if not ops or (where is None and self.scope.ignore_unresolved):   # git in an unknown folder is never set aside
                 raise Found(kind, "git " + sub)
             for w in ops:
                 _hit(self.scope, kind, w, where)
@@ -2184,7 +2209,7 @@ def _harness_dir(d):
 
 class Decision(tuple):
     """(kind, target); `.handoff` is True when every refused target lies in the own handoff dir, `.unresolved` when
-    every refused target is unresolvable (a variable or substitution the guard cannot resolve)."""
+    every refused target is unresolvable (a variable or substitution the guard cannot resolve, or a relative path in an unknown cwd)."""
     handoff = False
     unresolved = False
 
