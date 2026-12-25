@@ -204,12 +204,13 @@ test("macOS swap probe follows vm_stat, pins its environment, parses both decima
 
 test("macOS unusable vm_stat never enters mem critical but valid zero still does", async (t) => {
   const io = ioFor(t);
+  io.fs.statfs = () => ({ bavail: 100, bsize: 1024 ** 3 });
   for (const [out, free, severe] of [
     [childOutput("Pages free: 0.\n", 1), null, []], [childOutput(""), null, []], [childOutput("Pages inactive: 1.\n"), null, []],
     [childOutput("Pages free: 0.\n"), 0n, ["mem"]],
   ] as const) {
     io.spawn = async (cmd) => cmd === "vm_stat" ? out : childOutput("", 1);
-    const got = await sample(".", io, { platform: "darwin" });
+    const got = await sample(".", io, { platform: "darwin", loadavg: () => [0.5, 0.5, 0.5], cpus: () => [0] });
     assert.deepEqual([got.get("freeMemMB"), got.get("swapUsedMB"), got.get("totalMemMB")], [free, null, null]);
     assert.deepEqual(classify(got, limits, now).get("severe"), severe);
   }
@@ -271,7 +272,7 @@ test("sample five-minute load gate observes bursts and sustained load", async (t
   }
 });
 
-test("CLI samples fixture and real host; reads written or missing state and rejects bad limits", async (t) => {
+test("CLI samples fixture and host probes; reads written or missing state and rejects bad limits", async (t) => {
   const io = ioFor(t);
   assert.deepEqual(JSON.parse((await main(read, io)).stdout).reasons, ["missing"]);
   io.fs.writeFile("host.json", pyJsonDumps(host(0.5, 8000n, 1)));
@@ -281,9 +282,11 @@ test("CLI samples fixture and real host; reads written or missing state and reje
   assert.equal(io.fs.readFile(state).toString(), got.stdout.trimEnd());
   assert.deepEqual(await main(read, io), got);
   assert.equal((await main(["sample", "--state", state, "--limits", "nope"], io)).exit, 2);
-  const real = await main(sampled, io);
-  assert.equal(real.exit, 0);
-  assert.match(JSON.parse(real.stdout).level, /^(ok|high|critical)$/);
+  io.fs.statfs = () => ({ bavail: 100, bsize: 1024 ** 3 });
+  io.spawn = async (cmd) => cmd === "vm_stat" ? childOutput("Pages free: 2097152.\n") : childOutput("", 1);
+  const probed = await main(sampled, io, { platform: "darwin", loadavg: () => [0.5, 0.5, 0.5], cpus: () => [0] });
+  assert.equal(probed.exit, 0);
+  assert.equal(JSON.parse(probed.stdout).level, "ok");
 });
 
 test("CLI holds on consecutive samples but does not hold a stale record", async (t) => {

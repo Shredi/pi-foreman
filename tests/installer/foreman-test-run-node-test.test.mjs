@@ -160,6 +160,26 @@ test("the guard explains a missing count record without assuming which preload r
   assert.doesNotMatch(counted.out, /child-process counts do not cover/);
 });
 
+test("light --node-test lets npm --version through the installer shim", () => {
+  const dir = tmp();
+  const f = testFile(dir, "shim-version.test.mjs", `import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+test("read npm version through the shim", () => {
+  const win = process.platform === "win32";
+  const r = spawnSync(win ? "npm.cmd" : "npm", ["--version"], { encoding: "utf8", shell: win });
+  assert.equal(r.status, 0, r.error?.message ?? r.stderr);
+  assert.match(r.stdout.trim(), /^\\d+\\.\\d+\\.\\d+/);
+});`);
+  const preload = pathToFileURL(path.join(ROOT, "tests/installer/_hermetic-env.mjs")).href;
+  const r = run(["--light", "--node-test"], [process.execPath, "--import", preload, "--test-reporter", "tap", "--test", f], { cwd: dir });
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /^ok 1 - read npm version through the shim$/m);
+  assert.match(r.out, /^# tests 1$/m);
+  assert.match(r.out, /^# pass 1$/m);
+  assert.match(r.out, /^child processes: \d+ \([^\r\n]*\bnpm 0,/m);
+  assert.doesNotMatch(r.out, /titled npm process/);
+});
+
 test("the wrapper fixtures do not inherit an outer spawn guard", () => {
   const outer = { FOREMAN_SPAWN_COUNT_DIR: tmp(), FOREMAN_TEST_FILE: "outer.test.mjs", FOREMAN_TEST_WRAPPER_PID: String(process.pid), NODE_OPTIONS: "--no-warnings" };
   const previous = Object.fromEntries(Object.keys(outer).map((key) => [key, process.env[key]]));

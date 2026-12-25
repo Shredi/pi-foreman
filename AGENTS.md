@@ -58,6 +58,7 @@ strings and fix any hit.
 
 ## Verifying changes
 
+- For hermetic targeted Node tests, call `test_run` with `tests` and `nodeArgs: ["--import", "./extensions/core-adapter/test/_hermetic-env.mjs"]` (use `./tests/installer/_hermetic-env.mjs` for `tests/installer`). Shell equivalent: `foreman test-run --targeted --import <preload> <file>`. Collect a detached run with `action: "wait"` and its `id`. See [development.md](docs/development.md#tests).
 - When a change cannot be checked directly (UI, terminal output, sidebar, dialogs), the foreman verifies it live in a fresh Pi window it drives remotely (a Herdr pane or an herdr-app terminal). If the harness lacks support for that, build the support; do not work around it.
 - A bug found in the PR tracker or another harness tool gets its own fix session at once (`foreman session open`), not a workaround inside the current task.
 

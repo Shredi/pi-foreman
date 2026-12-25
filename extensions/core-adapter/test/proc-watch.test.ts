@@ -21,12 +21,14 @@ function cleanEnv(extra: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return env;
 }
 
-/** Runs `node -e code` with the watch preload in NODE_OPTIONS and the count dir set; returns the parsed records. */
-function runWatched(code: string, extra: NodeJS.ProcessEnv = {}): Array<Record<string, unknown>> {
+/** Runs code with the watch preload in NODE_OPTIONS and the count dir set; returns the parsed records. */
+function runWatched(code: string, extra: NodeJS.ProcessEnv = {}, script?: string): Array<Record<string, unknown>> {
   const dir = mkTestTmp("pf-proc-watch-");
   try {
     const env = cleanEnv({ FOREMAN_SPAWN_COUNT_DIR: dir, NODE_OPTIONS: nodeOptionsWithWatch(undefined, WATCH), ...extra });
-    const r = spawnSync(process.execPath, ["-e", code], { env, encoding: "utf8" });
+    const args = script ? [path.join(dir, script)] : ["-e", code];
+    if (script) fs.writeFileSync(args[0], code);
+    const r = spawnSync(process.execPath, args, { env, encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
     return readSpawnCounts(dir);
   } finally {
@@ -45,6 +47,20 @@ test("the watch writes a titled record when process.title changed, and none with
   assert.equal(titled.length, 1);
   assert.equal(titled[0].titled, true);
   assert.deepEqual(runWatched(`0;`), []);
+});
+
+for (const name of ["npm", "npx"]) {
+  test(`the watch skips titles from marked ${name} only`, () => {
+    const script = `${name}-cli.js`;
+    const titled = () => `process.title = ${JSON.stringify(uniqueTitle())};`;
+    assert.deepEqual(runWatched(titled(), {}, script), [{ titled: true, file: script, command: name, fromTestFile: false }]);
+    assert.deepEqual(runWatched(titled(), { FOREMAN_SPAWN_GUARD_EXEMPT: "1" }, script), []);
+  });
+}
+
+test("the watch still records a marked plain node title", () => {
+  const records = runWatched(`process.title = ${JSON.stringify(uniqueTitle())};`, { FOREMAN_SPAWN_GUARD_EXEMPT: "1" });
+  assert.deepEqual(records, [{ titled: true, file: "-" }]);
 });
 
 test("the titled record names FOREMAN_TEST_FILE when set, else the script basename, and 'test runner' under --test", () => {

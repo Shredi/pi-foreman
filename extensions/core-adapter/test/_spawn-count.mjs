@@ -12,6 +12,7 @@
 //    (a warning of the wrapper; sync spawns cannot leak, grandchildren are not seen). It sets FOREMAN_TEST_FILE to this script's label, so
 //    _proc-watch.cjs names a titled node descendant by the test file that started it.
 // A test that runs a stub `npm` of its own on a temp PATH sets FOREMAN_SPAWN_GUARD_EXEMPT=1 around the call; nothing is counted then.
+// The installer shim sets the same marker in its forwarded npm child's env only, for the npm/npx title check in _proc-watch.cjs.
 import cp from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
