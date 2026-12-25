@@ -237,6 +237,8 @@ Three decisions:
 
 A local child gets no `herdr.space` or `herdr.tab` label, so herdr-app shows it as a sub-agent (a floating window) of the
 parent's tab, not in a tab of its own: it is a sidebar row under the parent, never a Herdr tab. Keeping it as a tab stays available to the user in herdr-app.
+The open says whether a window showed the new terminal at the open (`shown in <where>`), or that no window was found, with
+`hc attach <t>`; see [where the new terminal shows](sessions.md#herdr-or-a-printed-command).
 
 **Typing into a terminal.** `hc send` from inside an hc terminal wraps the text as a message to the receiving terminal; to send literal input, run it with `HC_TERMINAL_ID`, `HC_SCOPE` and `HC_TERMINAL_SOCKET` unset. `hc keys` cannot type `_` or an uppercase letter. So `foreman session restart` never types a command into an existing shell: it starts a new kept terminal (`hc run --keep`) with Pi as its program, as the open does, and the old finished terminal is removed with `hc rm` (a live shell left in it is killed first, only when it still carries the child's name). Nothing closes a tab or a pane.
 

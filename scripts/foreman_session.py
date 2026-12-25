@@ -950,31 +950,39 @@ def open_in_hc(binary, name, cwd, child_argv, outlive, space=None, extra_labels=
 
 
 START_CHECK_LINES = 20
+WHERE_CHARS = 80
 
 
 def start_check(binary, address):
-    """After `hc run`: with PI_FOREMAN_START_CHECK_SECONDS above 0, wait that long, then `hc get`. (exit code, the last lines
-    of the terminal) when the child already finished, else None (also when hc cannot tell). The dead terminal stays until closed."""
+    """After `hc run`: with PI_FOREMAN_START_CHECK_SECONDS above 0, wait that long, then `hc get`. (failure, place).
+    failure: (exit code, the last lines of the terminal) when the child already finished, else None (also when hc cannot
+    tell); the dead terminal stays until closed. place: the label `where` herdr-app sets on a terminal it shows, "" when a
+    live terminal has none, None when unknown."""
     try:
         seconds = float(os.environ.get("PI_FOREMAN_START_CHECK_SECONDS") or 0)
     except ValueError:
-        return None
+        return None, None
     if not math.isfinite(seconds) or seconds <= 0:
-        return None
+        return None, None
     time.sleep(seconds)
     try:
         info = hc_read(binary, ["get", address, "--json"])
     except HcError:
-        return None
-    if not isinstance(info, dict) or info.get("state") != "finished":
-        return None
+        return None, None
+    if not isinstance(info, dict):
+        return None, None
+    if info.get("state") == "live":
+        where = dig(info, "labels", "where")
+        return None, strip_control(where).strip()[:WHERE_CHARS] if isinstance(where, str) else ""
+    if info.get("state") != "finished":
+        return None, None
     code = info.get("exit_code")
     try:
         text = hc_read(binary, ["read", address, "--json", "--lines", str(START_CHECK_LINES)]).get("text")
     except (HcError, AttributeError):
         text = None
     lines = text.rstrip().splitlines()[-START_CHECK_LINES:] if isinstance(text, str) else []
-    return (code if isinstance(code, int) else "unknown"), "\n".join(lines)
+    return (code if isinstance(code, int) else "unknown", "\n".join(lines)), None
 
 
 def dig(data, *keys):
@@ -1630,14 +1638,18 @@ def open_session(p, remote=None):
         try:
             made = open_in_hc(binary, hc_name(child), cwd, child_argv, outlive, space, labels, bool(remote))
             entry.update(backend="hc", hc=made, status="open")
-            dead = None if remote else start_check(binary, made["address"])
+            dead, place = (None, None) if remote else start_check(binary, made["address"])
+            if place is not None:
+                made["where"] = place  # the state at the open, never updated
             if dead:
                 entry["status"] = "failed"
                 warn("session %s did not start: exit %s%s" % (label, dead[0], "\n" + dead[1] if dead[1] else ""))
                 code = 2
             else:
-                say("opened under herdr-core: %s (%s)" % (made["address"], "parent %s" % made["parent"] if made["parent"]
-                                                          else "not nested: no parent terminal"))
+                shown = "" if place is None else "; shown in %s" % place if place \
+                    else "; no window found at the open; attach with: hc attach %s" % made["address"]
+                say("opened under herdr-core: %s (%s)%s" % (made["address"], "parent %s" % made["parent"] if made["parent"]
+                                                            else "not nested: no parent terminal", shown))
         except HcError as e:
             entry["status"] = "failed"
             warn(str(e))

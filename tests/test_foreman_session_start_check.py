@@ -104,7 +104,8 @@ class StartCheckTest(unittest.TestCase):
         self.env = {"PI_CODING_AGENT_DIR": str(self.agent), "FAKE_HC_LOG": str(self.log), "FAKE_HC_STATE": str(self.tmp / "state"),
                     "HC_TERMINAL_ID": "t1", "HC_BIN": str(self.hcbin / ("hc.cmd" if os.name == "nt" else "hc"))}
         for k in ("HERDR_PANE_ID", "HERDR_BIN", "HC_SCOPE", "HC_TERMINAL_SOCKET", "PI_INTERCOM_STABLE_ID", "PI_INTERCOM_SESSION_ID",
-                  "PI_FOREMAN_HANDOFF_DIR", "FAKE_HC_FAIL", "FAKE_HC_RUN_EXIT", "FAKE_HC_RUN_TEXT", "PI_FOREMAN_START_CHECK_SECONDS"):
+                  "PI_FOREMAN_HANDOFF_DIR", "FAKE_HC_FAIL", "FAKE_HC_RUN_EXIT", "FAKE_HC_RUN_TEXT", "PI_FOREMAN_START_CHECK_SECONDS",
+                  "FAKE_HC_PARENT", "FAKE_HC_WHERE", "FAKE_HC_GET_FAIL", "FAKE_HC_GET_RAW"):
             self.env[k] = ""
 
     def open(self, **env):
@@ -155,6 +156,63 @@ class StartCheckTest(unittest.TestCase):
                 self.assertEqual(code, 0, err)
                 self.assertIn("opened under herdr-core", out)
                 self.assertEqual(self.calls("get"), [])
+
+
+    def receipt(self, **env):
+        """(the receipt line, the registry's hc object) of an open that succeeds with the start check on."""
+        code, out, err = self.open(**dict({"PI_FOREMAN_START_CHECK_SECONDS": "0.1"}, **env))
+        self.assertEqual(code, 0, err)
+        lines = [l for l in out.splitlines() if l.startswith("opened under herdr-core")]
+        self.assertEqual(len(lines), 1, out)
+        return lines[0], self.registry()[0]["hc"]
+
+    def test_the_receipt_names_the_place_a_window_shows(self):
+        line, hc = self.receipt(FAKE_HC_PARENT="t1", FAKE_HC_WHERE="proj / 1")
+        self.assertEqual(line, "opened under herdr-core: t1 (parent t1); shown in proj / 1")
+        self.assertEqual(hc["where"], "proj / 1")
+        self.assertEqual(len(self.calls("get")), 1)
+
+    def test_no_label_with_a_parent_says_no_window_and_how_to_attach(self):
+        line, hc = self.receipt(FAKE_HC_PARENT="t9")
+        self.assertEqual(line, "opened under herdr-core: t1 (parent t9); no window found at the open; attach with: hc attach t1")
+        self.assertEqual(hc["where"], "")
+
+    def test_no_label_without_a_parent_says_no_window_and_how_to_attach(self):
+        line, hc = self.receipt()
+        self.assertEqual(line, "opened under herdr-core: t1 (not nested: no parent terminal); "
+                               "no window found at the open; attach with: hc attach t1")
+        self.assertEqual((hc["parent"], hc["where"]), (None, ""))
+
+    def test_an_unknown_place_keeps_the_receipt_and_the_entry(self):
+        cases = {"hc get fails": {"FAKE_HC_GET_FAIL": "1"}, "not JSON": {"FAKE_HC_GET_RAW": "nope"},
+                 "not an object": {"FAKE_HC_GET_RAW": "[]"}, "no state": {"FAKE_HC_GET_RAW": "{}"},
+                 "another state": {"FAKE_HC_GET_RAW": '{"state": "starting", "labels": {"where": "proj / 1"}}'}, "check off": {"PI_FOREMAN_START_CHECK_SECONDS": "0"},
+                 "invalid seconds": {"PI_FOREMAN_START_CHECK_SECONDS": "abc"}}
+        for name, env in cases.items():
+            shutil.rmtree(self.agent, ignore_errors=True)
+            shutil.rmtree(self.tmp / "state", ignore_errors=True)
+            with self.subTest(name):
+                line, hc = self.receipt(FAKE_HC_WHERE="proj / 1", **env)
+                self.assertEqual(line, "opened under herdr-core: t1 (not nested: no parent terminal)")
+                self.assertNotIn("where", hc)
+
+    def test_the_label_loses_control_characters_and_is_capped(self):
+        line, hc = self.receipt(FAKE_HC_WHERE="a\x1b[31m\r\nb\x9b" + "x" * 200)
+        want = ("a[31mb" + "x" * 200)[:80]
+        self.assertEqual(hc["where"], want)
+        self.assertTrue(line.endswith("; shown in " + want), line)
+
+    def test_a_label_of_only_control_characters_is_no_window(self):
+        line, hc = self.receipt(FAKE_HC_WHERE="\x1b\r\n")
+        self.assertIn("no window found at the open", line)
+        self.assertEqual(hc["where"], "")
+
+    def test_a_finished_child_with_a_label_is_still_a_failed_start(self):
+        code, out, err = self.open(PI_FOREMAN_START_CHECK_SECONDS="0.1", FAKE_HC_RUN_EXIT="3", FAKE_HC_WHERE="proj / 1")
+        self.assertEqual(code, 2, err)
+        self.assertEqual(out.count("shown in"), 0, out)
+        self.assertIn("session demo did not start: exit 3", err)
+        self.assertNotIn("where", self.registry()[0]["hc"])
 
 
 class RemoteStartCheckTest(RemoteBase):

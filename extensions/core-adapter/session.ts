@@ -45,7 +45,7 @@ import type { DialogSpec } from "./ownerdialog.ts";
 import type { EventBus } from "./herdr.ts";
 import { SESSION_FOREMAN } from "./roles.ts";
 import type { SpawnResult, Spawner } from "./spawn.ts";
-import { strRaw } from "./strof.ts";
+import { terminalOf } from "./sessionterminal.ts";
 
 export const SESSION_USAGE =
   "Usage: /foreman session open <label> <brief-file> [--cwd DIR] [--model ID] [--plan-first] [--plan-mode] [--first-command /CMD]… [--focus] [--dry-run] [--worktree [--base REF]] [--machine NAME [--trust]] | /foreman session brief <target> <file|text…> | /foreman session close <target> [result-path] | /foreman session restart <label> | /foreman session list";
@@ -876,15 +876,6 @@ function wakeText(d: SessionDeps, label: string, o: OpenOutcome): string {
 /** The newest registry entry for `label` that is not closed or failed (a session that is, or may still be, running). */
 function openEntryOf(d: SessionDeps, label: string): SessionEntry | undefined {
   return [...readRegistry(d.agentDir).sessions].reverse().find((s) => s.label === label && s.status !== "closed" && s.status !== "failed");
-}
-
-/** Where an entry's session runs, in words. */
-function terminalOf(e: SessionEntry): string {
-  const hc = e.hc && typeof e.hc === "object" ? (e.hc as { address?: unknown }).address : undefined;
-  if (typeof e.machine === "string") return `machine ${e.machine}${typeof hc === "string" ? ` (${hc})` : ""}`;
-  if (e.pane !== undefined) return `Herdr tab ${String(e.tab)} (workspace ${String(e.workspace)}, pane ${strRaw(e.pane)})`;
-  if (typeof hc === "string") return `herdr-core terminal ${hc}`;
-  return "a terminal started by hand from the printed command";
 }
 
 /**
