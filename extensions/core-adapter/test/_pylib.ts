@@ -46,7 +46,13 @@ def show(p):
         return f.read().decode("latin-1")
 
 
-ACTIONS = {"@tree": tree, "@age": age, "@chmod": lambda p, bits: os.chmod(p, bits), "@mkdir": lambda p: os.makedirs(p),
+def env(name, value=None):
+    os.environ.pop(name, None)
+    if value is not None:
+        os.environ[name] = value
+
+
+ACTIONS = {"@env": env, "@tree": tree, "@age": age, "@chmod": lambda p, bits: os.chmod(p, bits), "@mkdir": lambda p: os.makedirs(p),
            "@rmdir": lambda p: os.rmdir(p), "@show": show}
 MASK = re.compile(r"(\.(?:sessions|trust)-)[a-z0-9_]{8}(\.json)")
 for name, *args in json.loads(sys.stdin.read()):
@@ -71,6 +77,11 @@ function tree(top: string): string[] {
 }
 
 const ACTIONS: Table = {
+  // Not LiveCase.env: runLive puts the sandbox's own PI_CODING_AGENT_DIR, HOME and temp folders over it.
+  "@env": (io, name, value) => {
+    delete io.env[name as string];
+    if (typeof value === "string") io.env[name as string] = value;
+  },
   "@tree": (io, top) => {
     const strip = `${io.cwd.split(path.sep).join("/")}/`;
     return tree(path.join(io.cwd, top as string)).map((line) => (line.startsWith(strip) ? line.slice(strip.length) : line));

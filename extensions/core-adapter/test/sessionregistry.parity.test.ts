@@ -27,9 +27,15 @@ const same = (t: Parameters<typeof sameCalls>[0], calls: Call[], more?: Paramete
 
 test("agent_dir: the given folder, then PI_CODING_AGENT_DIR with ~, then the home folder", async (t) => {
   const calls: Call[] = [["agent_dir"], ["agent_dir", ""], ["agent_dir", "x//y/./z/"], ["agent_dir", "~/given"], ["registry_path", "x//y/"]];
-  for (const env of [{}, { PI_CODING_AGENT_DIR: "" }, { PI_CODING_AGENT_DIR: "~/agents//a/" }, { PI_CODING_AGENT_DIR: "~" }, { PI_CODING_AGENT_DIR: "rel/dir" }] as Record<string, string>[]) {
-    const runs = await same(t, calls, { env });
-    for (const r of runs ?? []) assert.equal(r.answers[3]!.value, path.join("~", "given"), "a given folder is not expanded");
+  // [the variable (null: unset), the end of the answer]
+  const cases: [string | null, string[]][] = [[null, ["home", ".pi", "agent"]], ["", ["home", ".pi", "agent"]], ["~/agents//a/", ["home", "agents", "a"]], ["~", ["home"]], ["rel/dir", ["rel", "dir"]]];
+  for (const [value, end] of cases) {
+    const runs = await same(t, [["@env", "PI_CODING_AGENT_DIR", value], ...calls]);
+    for (const { answers: a } of runs ?? []) {
+      assert.deepEqual((a[1]!.value as string).split(path.sep).slice(-end.length), end, `PI_CODING_AGENT_DIR=${value}`);
+      assert.equal(a[2]!.value, a[1]!.value);
+      assert.equal(a[4]!.value, path.join("~", "given"), "a given folder is not expanded");
+    }
   }
 });
 
