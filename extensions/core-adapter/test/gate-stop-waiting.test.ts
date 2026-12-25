@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { r11Rig, RIG_PERMISSIONS } from "./_r11rig.ts";
-import { STOP_TEXT } from "../gatedialog.ts";
+import { OwnerStops, STOP_TEXT } from "../gatedialog.ts";
 import { gateLogFile } from "../gatelog.ts";
 import { setGhRunnerForTest } from "../shellwriteguard.ts";
 
@@ -80,30 +80,73 @@ test("a new prompt before the verdict does not free the waiting call; a call mad
   assert.equal(await next, undefined);
 });
 
-test("a stop and a new prompt during the first awaits of a call do not free it", async (t) => {
-  const { r, held, waiting } = await rig(t, { git: "real" });
-  const git = (...args: string[]): void => void execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: r.project, stdio: "ignore" });
+/** A repository with the branch `slow-early`; the merged lookup of its delete runs before the gate reads the line and is held here until `release`. */
+async function earlyRig(t: Parameters<typeof r11Rig>[0]) {
+  const s = await rig(t, { git: "real" });
+  const git = (...args: string[]): void => void execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: s.r.project, stdio: "ignore" });
   git("init", "-q");
   git("commit", "-q", "--allow-empty", "-m", "first");
   git("branch", "slow-early");
-  // the merged lookup of a branch delete runs before the gate reads the line; it is held here, so the call has not reached the judge
   let release: () => void = () => undefined;
   const gate = new Promise<void>((ok) => (release = ok));
   let asked = 0;
   t.after(() => setGhRunnerForTest(null));
   setGhRunnerForTest(async () => { asked++; await gate; return { ok: false, out: "" }; });
-  const early = r.call("bash", branch("slow-early"));
-  for (let i = 0; asked === 0; i++) {
-    assert.ok(i < 2000, "the merged lookup never started");
-    await new Promise((ok) => setTimeout(ok, 5));
-  }
+  /** Starts the call and returns once it waits in the lookup. */
+  const start = async (): Promise<{ early: Promise<unknown> }> => {
+    const early = s.r.call("bash", branch("slow-early"));
+    for (let i = 0; asked === 0; i++) {
+      assert.ok(i < 2000, "the merged lookup never started");
+      await new Promise((ok) => setTimeout(ok, 5));
+    }
+    return { early };
+  };
+  /** Lets the lookup end; a call that reaches the judge gets a clear verdict. */
+  const finish = async (early: Promise<unknown>): Promise<unknown> => {
+    assert.equal(s.held.length, 0);
+    release();
+    const first = await Promise.race([early.then(() => "ended"), s.waiting(1).then(() => "asked")]);
+    if (first === "asked") s.held[0].reply(CLEAR);
+    return early;
+  };
+  return { ...s, start, finish };
+}
+
+test("a stop and a new prompt during the first awaits of a call do not free it", async (t) => {
+  const { r, start, finish } = await earlyRig(t);
+  const { early } = await start();
   isStop(await r.call("bash", STOPPER));
   await r.ownerPrompt("another task");
-  assert.equal(held.length, 0);
-  release();
-  const first = await Promise.race([early.then(() => "ended"), waiting(1).then(() => "asked")]);
-  if (first === "asked") held[0].reply(CLEAR);
-  isStop(await early);
+  isStop(await finish(early));
+});
+
+test("a call that starts while a stop is set stays refused when a new prompt comes during its first awaits", async (t) => {
+  const { r, start, finish } = await earlyRig(t);
+  isStop(await r.call("bash", STOPPER));
+  const { early } = await start();
+  await r.ownerPrompt("another task");
+  isStop(await finish(early));
+});
+
+test("a call that starts after the new prompt is judged as usual", async (t) => {
+  const { r, start, finish } = await earlyRig(t);
+  isStop(await r.call("bash", STOPPER));
+  await r.ownerPrompt("another task");
+  const { early } = await start();
+  assert.equal(await finish(early), undefined);
+});
+
+test("OwnerStops: a watch keeps a stop that was set when it was taken or came later, a new prompt frees only later watches", () => {
+  const stops = new OwnerStops();
+  const before = stops.watch("a");
+  stops.stop("a");
+  const during = stops.watch("a");
+  const other = stops.watch("b");
+  stops.prompt("a");
+  const after = stops.watch("a");
+  assert.deepEqual([before(), during(), after(), other(), stops.watch(undefined)()], [true, true, false, false, false]);
+  stops.stop("a");
+  assert.deepEqual([after(), other()], [true, false], "a second stop");
 });
 
 const PROTECTED = { protected: [{ path: "**/slow-data/**", note: "live data" }] };

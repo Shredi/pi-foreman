@@ -70,9 +70,10 @@ export class OwnerStops {
   prompt(session: string): void {
     this.stopped.delete(session);
   }
-  /** Taken when a call starts: tells whether that call must stop, because a stop is set or came since, also when a new prompt followed it. */
+  /** Taken when a call starts: tells whether that call must stop, because a stop was set at its start or came since, also when a new prompt followed it. */
   watch(session: string | undefined): () => boolean {
     if (session === undefined) return () => false;
+    if (this.stopped.has(session)) return () => true;
     const before = this.counts.get(session);
     return () => this.stopped.has(session) || this.counts.get(session) !== before;
   }
