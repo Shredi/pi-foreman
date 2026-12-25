@@ -256,7 +256,6 @@ entry is still written and says `(the compaction summary has no Retro section)`.
 - `trace.enabled`: `null` (default) follows the effective `retro.enabled`, so a session that retros also traces.
   An explicit `true` or `false` wins; `false` turns the trace off even when retro is on.
 - `/retro --model` is refused when retro is off or the session is not interactive.
-- `retro.proposalMinReviews`: accepted and ignored (the permission proposals it limited are gone); `/foreman doctor` prints one INFO line when a config sets it.
 
 ## Flagged asks
 

@@ -20,7 +20,7 @@ One short JSON file holds the whole policy. Three files can exist; all use the s
 
 A missing user file is an empty policy. The project file lives in the **main checkout**, found with `git worktree list`, so every worktree of a repository shares it.
 
-The keys `mode`, `allow`, `ask`, `deny` and `profiles` were removed. (`classifier.allow` is read again, as [your allow sentences](#your-allow-sentences).) A file that still holds one is read, the key is ignored, and `/foreman doctor` prints one INFO line per key and file (`INFO permissions: <file> <key> is no longer used and is ignored`). Nothing else in the file is affected.
+The keys `mode`, `allow`, `ask`, `deny` and `profiles` were removed. (`classifier.allow` is read again, as [your allow sentences](#your-allow-sentences).) A file that still holds one is read, the key is ignored, and `/foreman doctor` prints one INFO line per key and file (`INFO permissions: <file> <key>: unknown entry, ignored`; every other key the file format does not know gets the same line). Nothing else in the file is affected.
 
 ```json
 {
@@ -101,7 +101,7 @@ There are no permission modes. The old `auto`, `ask`, `allow` and `deny` modes, 
 
 The dialog has two answers: **allow once** (nothing is stored) and **deny** (with a comment, or with "stop"). Nothing is remembered.
 
-A leftover `mode`, `profiles`, `allow`, `ask` or `deny` key in a permissions file is accepted and ignored; `/foreman doctor` prints one INFO line per key. The `gate.mode` and `permissions.profile` config keys have no effect (see [Config keys](#config-keys)). The `--profile` option of the session launcher is accepted, ignored, and prints a notice on stderr.
+A leftover `mode`, `profiles`, `allow`, `ask` or `deny` key in a permissions file is accepted and ignored; `/foreman doctor` prints one INFO line per key. The `--profile` option of the session launcher is accepted, ignored, and prints a notice on stderr.
 
 ## The judge-first list
 
@@ -453,12 +453,12 @@ With nobody to ask, the agent reads: `pi-foreman: denied: nobody is at this sess
 
 ### The read question
 
-Removed. A second model call used to clear a shell line whose only dangerous-class entry was `danger-opaque`. Opaque lines now run (the floors still read the raw text), so there is nothing to clear. `gate.readClear` has no effect.
+Removed. A second model call used to clear a shell line whose only dangerous-class entry was `danger-opaque`. Opaque lines now run (the floors still read the raw text), so there is nothing to clear.
 
 
 ### The role question
 
-Removed. This step used to put the label `danger-readonly-run` on a shell segment of a reviewer or explorer that the gate cannot see into and to ask a model five questions about the line. It asked about plain reads (`sed -E 's/x/y/'`, `printf`, a read outside the project) and made reviewers wait for the parent, so the label and the call are gone. A read-only role's line goes the way a builder's does (a line whose program is unknown goes to the judge for every role, `danger-unknown-program`): the labels `danger-opaque`, `danger-forge`, `danger-deploy` and `danger-process` are gone, so such a line runs with no judge call; `danger-install` and `danger-net-write` are judge-first labels again and apply to every role (owner decision 2026-11-18, widened by the judge-first change). What stays: the write fence (`child-readonly-write`, see the read-only roles above), the secret floor and the child path fence. The gaps the label covered are known gaps until the planned state check after each command: git forms outside the write set (`symbolic-ref`, `replace`, `sparse-checkout`, `commit-tree`), `--out=` and `-vo` git output, `make` and `npm run`, `powershell` lines, a script a reviewer wrote in its scratch folder. The setting `gate.readonlyClear` is still accepted and has no effect. This anchor stays for the schema link.
+Removed. This step used to put the label `danger-readonly-run` on a shell segment of a reviewer or explorer that the gate cannot see into and to ask a model five questions about the line. It asked about plain reads (`sed -E 's/x/y/'`, `printf`, a read outside the project) and made reviewers wait for the parent, so the label and the call are gone. A read-only role's line goes the way a builder's does (a line whose program is unknown goes to the judge for every role, `danger-unknown-program`): the labels `danger-opaque`, `danger-forge`, `danger-deploy` and `danger-process` are gone, so such a line runs with no judge call; `danger-install` and `danger-net-write` are judge-first labels again and apply to every role (owner decision 2026-11-18, widened by the judge-first change). What stays: the write fence (`child-readonly-write`, see the read-only roles above), the secret floor and the child path fence. The gaps the label covered are known gaps until the planned state check after each command: git forms outside the write set (`symbolic-ref`, `replace`, `sparse-checkout`, `commit-tree`), `--out=` and `-vo` git output, `make` and `npm run`, `powershell` lines, a script a reviewer wrote in its scratch folder.
 
 ### Child asks
 
@@ -476,8 +476,6 @@ Removed. This step used to put the label `danger-readonly-run` on a shell segmen
 
 **A run that ends mid-wait.** A run can end while its question is open (the run's time limit, or the limit on one tool call). The question then stays open and the dialog stays, until the 15-minute limit of the ask. The run's result says so: `the run ended while waiting for the user on <tool>: <command>; the question is still open, do not work around it.` Your answer is kept once, in the starting session's memory only, for the identical call of the resumed run. The key is the launch, the tool, the cwd and a hash of the child's whole tool input; any difference gives a normal dialog. When you answer, the ask dir is deleted; a recognised resume creates it again, and a child whose resume is not recognised finds no dir and gets the gone denial. The entry is used once and ends with the session. An ask without the hash is never kept. The starting session is told with a notice (data, not an instruction) that you answered and the run can be resumed. A kept answer passes nothing a dialog could not: the child's own gate runs the floors and rules before it asks.
 
-`gate.askTimeoutMs` has no effect. It stays only so that existing configs load.
-
 A child denied because child asks are off (its own `gate.childAsk` is `"deny"`, or its parent launched it with them off) reads `pi-foreman: denied: this call needs the user's answer and child asks are off (gate.childAsk is "deny"). Report this line to the foreman, who can run it or ask the user. The call was: <cause>.` A child whose parent has no pane (a headless parent) reads the no-pane text above, followed by `The call was: <cause>.` Both are denies; nothing else about the decision changes.
 
 
@@ -487,7 +485,7 @@ A line the judge refuses is not a child ask: the child gets the refusal with the
 
 ## Profiles
 
-Removed. A profile was a named set of rules and a mode that an owner picked with the session launcher's `--profile` option, `PI_FOREMAN_PERMS_PROFILE` or `permissions.profile`. The option is still accepted, ignored, and prints one notice on stderr; the `profiles` key of a permissions file is ignored with a doctor INFO; the built-in `steward` profile is gone (its `herdr pane send-text` and `ps` calls run under default allow, and `danger-inject` judges typed text first). The `perms-profile` floor is gone too: the policy-file and self-modification floors protect the files.
+Removed. A profile was a named set of rules and a mode that an owner picked with the session launcher's `--profile` option or `PI_FOREMAN_PERMS_PROFILE`. The option is still accepted, ignored, and prints one notice on stderr; the `profiles` key of a permissions file is ignored with a doctor INFO; the built-in `steward` profile is gone (its `herdr pane send-text` and `ps` calls run under default allow, and `danger-inject` judges typed text first). The `perms-profile` floor is gone too: the policy-file and self-modification floors protect the files.
 
 
 ## Commands
@@ -604,16 +602,12 @@ Lines of the older gate (`review`, `autoreview` usage role) stay readable. `shap
 
 ## Config keys
 
-The permission policy lives in `permissions.json`; these are the `foreman.json` keys around it. `permissions.profile`, `gate.readClear`, `gate.readonlyClear`, `gate.askTimeoutMs`, `gate.mode` and `retro.proposalMinReviews` have no effect; the schema keeps them so that old configs load, the shipped defaults no longer set them, and `/foreman doctor` prints one INFO line for each a user or project config still sets.
+The permission policy lives in `permissions.json`; these are the `foreman.json` keys around it. A `gate.*` key that pi-foreman does not know is reported at the start ([leftover keys](install.md#leftover-keys)).
 
 | Key | Meaning | Project layer |
 |---|---|---|
-| `permissions.profile` | removed: profiles are gone; the value is ignored | ignored with a notice |
 | `gate.reviewTimeoutMs` | judge call timeout (default 60000, minimum 100) | lower only |
-| `gate.askTimeoutMs` | no effect: a child's ask ends after a fixed 15 minutes; kept so configs load | no effect |
 | `gate.childAsk` | `parent` (default) or `deny` | `deny` only |
-| `gate.readClear` | No effect: the read question was removed. The key is kept so existing configs load | no effect |
-| `gate.readonlyClear` | No effect: the judge step it switched ([The role question](#the-role-question)) was removed. The key is kept so existing configs load | no effect |
 | `gate.protected.check` | `model` (default: the check may allow reads and, in a session with UI that is not a child or a child with a route to its parent (an ask dir and `gate.childAsk: parent`), writes (a remote write the harness itself sees asks only when the model called it a read); an opaque line is refused), `read-only` (only a read-only verdict allows) or `ask` (every protected call asks); a protected entry's `check` can tighten it per entry | tighten only (`ask` < `read-only` < `model`) |
 | `gate.tmpAccess` | writes (the owner also reads) under the OS temp dirs (default true) | `false` only |
 | `gate.judgeReads` | the judge may read files before it decides (default true, [What it may read](#the-judge)) | `false` only |
@@ -622,7 +616,6 @@ The permission policy lives in `permissions.json`; these are the `foreman.json` 
 | `gate.unclassified` | what happens with a command the code cannot classify: `judge` (default) sends it to the judge as `danger-unclassified` (no judge model: refused with a reason), `allow` runs it; see [Who decides](#who-decides) for the cost | user or overlay only |
 | `gate.trustedSkillFolders` | skill folders whose git-tracked, unchanged scripts the judge is told are not hidden or malicious (default `[]`, [The judge](#the-judge)); absolute or `~/` paths | user or overlay only |
 | `gate.readTools` | extension tool name to path field (or null), judged like read/grep, see [Read tools](#read-tools) (default `{}`) | user or overlay only |
-| `gate.mode` | No effect: there are no permission modes. The key (and the retired value `floors-only`) is kept so existing configs load | user or overlay only |
 | `providers.<p>.roles.review`, `roles.review` | the classifier model | user or overlay only |
 | `safety.preBash` | pre-bash hooks | user or overlay only |
 | `gate.policy.userFile`, `safety.policy.files` | removed, see [Migration](#migration) | no effect |
@@ -684,8 +677,8 @@ The gate that asked a review model to judge every undecided call against policy 
 | the review model judged every undecided call | a call nothing names goes to the judge too (`gate.unclassified: judge`, the default; `allow` runs it unchecked), as does the [judge-first list](#the-judge-first-list); a clear runs it; a refusal goes to the agent |
 | `foreman perms candidates`, `export-eval`, the live eval, the remember step and the rule workshop (`foreman perms suggest\|adopt\|review`) | gone |
 | `ask.md` from a session opened by another session to its parent for a gate ask | gone; such a session asks in its own pane. The handoff files `plan.md`, `ruling.md`, `result.md` and `brief-<n>.md` stay; a `ruling.md` is a note from the parent and approves nothing |
-| `gate.mode: "floors-only"` | no effect (there are no modes; the gate is one flow, default judge). Remove it |
-| `gate.askTimeoutMs` | no effect; a child's ask ends after a fixed 15 minutes |
+| `gate.mode: "floors-only"` | an unknown key, ignored with a warning at the start (there are no modes; the gate is one flow, default judge). Remove it |
+| `gate.askTimeoutMs` | an unknown key, ignored with a warning at the start; a child's ask ends after a fixed 15 minutes. Remove it |
 
 `foreman setup` prints one line per removed key it finds: `<key>: removed (policy files are no longer read)`, and names a leftover user `policy.md` once: `<path>: policy.md is no longer read; move its entries into permissions.json classifier.allow/deny`. `/foreman doctor` prints a `FAIL` line for a leftover key and warns about an invalid `permissions.json` and a tracked project file. A permissions file can be empty of keys; the floors, the judge-first list and the dialog do the rest.
 

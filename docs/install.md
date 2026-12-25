@@ -490,8 +490,20 @@ session (launch flags, or `bin/foreman config ... --session-json '<json>'` in a 
 stricter: permissive booleans can only become stricter, lists can only gain entries, nothing is removed. A cloned
 repository therefore cannot loosen your guards. Each key's direction is listed in the tables in
 [ceremony](ceremony.md) and [safety](safety.md). A JSON Schema ships as `config/foreman.schema.json`; unknown keys
-warn, an invalid safety key fails closed to the package values. Rationale: `design/architecture.md`
+warn (see [Leftover keys](#leftover-keys)), an invalid safety key fails closed to the package values. Rationale: `design/architecture.md`
 [section 3](../design/architecture.md#3-config-schema).
+
+### Leftover keys
+
+A key that pi-foreman does not know, such as a setting an update removed or a typo, has no effect and never stops the start. Where you see it:
+
+| File | What you see |
+|---|---|
+| your user `foreman.json`, an overlay | A warning at each start: `unknown key <path>`. When the whole group is unknown, the line names the group. |
+| a project `foreman.json`, the session layer | The same warning. For `gate.*`, `safety.*` and `providers.<p>.cache.byModel` it says `ignored` instead, and an empty group under `safety` gives no warning, because it holds no setting. |
+| a `permissions.json` file | No warning at the start. `/foreman doctor` prints `INFO permissions: <file> <key>: unknown entry, ignored`, where `<file>` is `user`, `project` or `tracked`. |
+
+Delete the key and the message stops. The after-update step of a release lists the keys that release removed.
 
 ### Worktree root
 

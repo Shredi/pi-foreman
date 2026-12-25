@@ -54,7 +54,7 @@
 | Guards and child extensions | `safety.requiredChildExtensions` (paths in the overlay package) | Last layer wins (§3); a project file may only add entries |
 | MCP servers | Pi `mcp.json` or `registerMcpServer` from the overlay extension | Pi's rule: a same-name `mcp.json` entry wins |
 | Events | Listen on `pi.events` `foreman:*` (`role_launch`, `role_result`, `ledger_phase`, `ceremony_tier`, `retro`) | Read-only notifications. Veto power only through the overlay's own `tool_call` handler or permission rules. |
-| Ceremony, fan-out, fallback | `ceremony.*`, `fanout.max`, `providers.<p>.fallback` | Preferences, last layer wins |
+| Ceremony, fallback | `ceremony.*`, `providers.<p>.fallback` | Preferences, last layer wins |
 
 **Merge rule.** Every key merges plain last-wins in the order L1 → L3 → L2 → project → session. There are no organisation safety bounds: a user's L2 may change any value an L3 sets. The one exception is the repository's project file `.pi/foreman.json`: it may only tighten `safety.*` keys (a permissive boolean can only become stricter, safety lists can only gain entries), because a cloned repository is not trusted. A loosening attempt is ignored with a warning naming the key.
 
@@ -70,14 +70,14 @@
 
 | Key class | Examples | Merge (L1 → L3 → L2 → project → session) |
 |---|---|---|
-| Scalar or list | `displayNames.*`, `providers.*.roles.*.model/thinking`, `roles.*.codemode`, `ceremony.*`, `fanout.max`, `maxThinking`, `safety.*` | Last wins |
+| Scalar or list | `displayNames.*`, `providers.*.roles.*.model/thinking`, `roles.*.codemode`, `ceremony.*`, `maxThinking`, `safety.*` | Last wins |
 | Map | `providers`, `roles`, `safety` | Deep merge; leaves are last-wins |
-| Project file on `safety.*` (and some other keys, §5 table) | `safety.review.required`, `safety.permissions.deny/ask`, `safety.requiredChildExtensions`, `safety.git.protectedBranches` | Tighten only: booleans move to the stricter value, lists gain entries, nothing is removed |
+| Project file on `safety.*` (and some other keys, §5 table) | `safety.permissions.deny/ask`, `safety.requiredChildExtensions`, `safety.git.protectedBranches` | Tighten only: booleans move to the stricter value, lists gain entries, nothing is removed |
 
-**Keys:** `version`, `displayNames`, `roles.<id>.{file, promptAppend, tools, codemode, launch}`, `providers.<p>.roles.<id>.{model, thinking, codemode}`, `providers.<p>.{costTier, fallback}`, `fanout.max`, `maxThinking`, `ceremony.{default, heavySignals, overrides, foremanEdits, scratchDir, reviewBeforePr, required, foremanReads, reviewGate, orientation, launchWait, dedupeNotify, ledgerHelper, reviewPerRevision}`, `safety.{permissions, review, git, children, requiredChildExtensions, ops, subagents}`, `bridge.isolateClaudeConfig`, `providers.<p>.review`, `python.path`, `trace.{enabled, dir}`. Which layer may set which key: §5.
+**Keys:** `version`, `displayNames`, `roles.<id>.{file, promptAppend, tools, codemode}`, `providers.<p>.roles.<id>.{model, thinking, codemode}`, `providers.<p>.fallback`, `maxThinking`, `ceremony.{default, heavySignals, foremanEdits, scratchDir, reviewBeforePr, required, foremanReads, reviewGate, orientation, launchWait, dedupeNotify, ledgerHelper, reviewPerRevision}`, `safety.{permissions, git, requiredChildExtensions, ops, subagents}`, `bridge.isolateClaudeConfig`, `providers.<p>.review`, `python.path`, `trace.{enabled, dir}`. Which layer may set which key: §5.
 
 **Validation.** A JSON Schema is shipped in `config/foreman.schema.json`. A stdlib Python validator (`scripts/foreman_config.py`, a supported subset of the schema) runs in three places: the installer, CI, and once at `session_start`, through the adapter (about 50 ms). Rules:
-- An unknown key gives a warning.
+- An unknown key gives a warning ([Leftover keys](../docs/install.md#leftover-keys)).
 - An invalid safety key fails closed: the L1 safety values apply, and the user is notified.
 - Every role must resolve to a model for the active provider or name a `fallback`. Otherwise the result is a launch error, never a silent default.
 
@@ -87,19 +87,17 @@
 {
   "version": 1,
   "displayNames": "classic",
-  "fanout": { "max": 3 },
   "providers": {
     "github-copilot": {
-      "costTier": 1,
       "roles": {
         "foreman":  { "model": "github-copilot/claude-sonnet-5.5", "thinking": "high" },
         "explorer": { "model": "github-copilot/gpt-5.4-mini",      "thinking": "low"  }
       },
-      "fallback": { "provider": "openrouter", "confirm": true }
+      "fallback": { "provider": "openrouter" }
     }
   },
-  "roles": { "builder": { "codemode": true, "launch": "detached" } },
-  "safety": { "permissions": { "ask": ["git push*"] }, "review": { "required": true } }
+  "roles": { "builder": { "codemode": true } },
+  "safety": { "permissions": { "ask": ["git push*"] } }
 }
 ```
 
@@ -217,8 +215,7 @@ How thinking reaches each provider (Pi 1.0.0 catalogue and source):
 | claude-bridge | Passed through | Hands-on 2026-10-03, Pi 1.0.0, pi-claude-bridge@0.9.1: `:high` → child `thinking_level_change high` |
 
 - **Per-launch override.** pi-subagents 0.75.0 accepts a level only on a full id. `explorer[model=<provider>/<model>:low]` works. `explorer[model=:high]` fails for native children with "Unknown subagent model" (hands-on 2026-10-03). So the adapter writes every launch's `model` (top level, or each `tasks`/`chain` entry) as the role's mapped `<provider>/<model>:<thinking>` for the active provider; a level the foreman passed applies only to a rung with no configured thinking (clamped by `maxThinking`), and a different model it passed is replaced and traced as `model_override`. If a provider rejects suffixed ids, `subagents.disableThinking` applies.
-- **Explicit fallback.** `providers.<p>.fallback` names one provider. Fallback happens only on auth failure or unavailability. A fallback to a higher `costTier` needs a one-time confirmation per session. A role never escalates upward on its own.
-- **Fan-out width.** `fanout.max` sets the number of concurrent children (default 3). It is an ordinary preference.
+- **Explicit fallback.** `providers.<p>.fallback` names one provider. Fallback happens only on auth failure or unavailability. A role never escalates upward on its own.
 
 ## 5. Safety policy
 
@@ -287,7 +284,7 @@ The foreman's edit modes (`ceremony.foremanEdits`) and the review-before-PR gate
 Evidence:
 - Layer 1, hands-on 2026-10-03, Pi 1.0.0, pi-subagents@0.75.0 + pi-permission-system@39.0.2:
   - A **detached** child's `ask` reached the parent as `extension_ui_request` with the options "Yes / Yes, for this session / No / No, provide reason", and both approve and deny round-tripped.
-  - A **foreground** child (`async:false`) ran ungated without the required extension, and with it the ask was auto-denied ("no interactive UI"). So every role launches detached (`roles.*.launch`).
+  - A **foreground** child (`async:false`) ran ungated without the required extension, and with it the ask was auto-denied ("no interactive UI"). So every role launches detached.
   - `@gotgenes/pi-subagents`@22.0.0 forwards foreground asks and is the fallback (§13).
 - Layer 3, hands-on 2026-10-03 and 2026-10-04, Pi 1.0.0, ai-guard@0.13.0 + PS@39.0.2: the verdict paths worked (see above), the provider switch did not. Replacement `foreman-review`: replay covers allow, deny-high, deny-low, defer, garbage, empty, error, hang and a provider switch without restart.
 - Layer 5, hands-on 2026-10-03, pi-subagents@0.75.0: a required child extension blocked a marker command in the child, and the control run without it did not block.
@@ -314,20 +311,18 @@ Direction: **tighten** keys may be set by every layer; the project file (`.pi/fo
 
 | Key | Layer | Direction | Project / session |
 |---|---|---|---|
-| `safety.review.required` | 3 | `true` is strict | only `true` |
 | `safety.permissions.deny`, `ask`, `paths.deny`, `paths.ask` | 1 | tighten | entries are added |
 | `safety.permissions.allow` | 1 | loosen | cannot be extended (intersection) |
 | `safety.permissions.projectCommands` | 1 | loosen (allows commands) | ignored |
 | `safety.requiredChildExtensions` | 5 | tighten | entries are added |
 | `safety.git.protectedBranches` | 4 | tighten | entries are added |
-| `safety.git.commit.*` (four keys) | removed | no longer used | accepted at every layer and ignored |
 | `safety.ops.copyMaxBytes` | ops | lower is tighter | only a lower value |
 | `safety.ops.worktreeDisposable`, `safety.ops.baseBranch` | ops | loosen | ignored |
 | `safety.subagents.allowWorkflow` | launch | `true` loosens (workflow scripts and `schedule.*` can name any agent); at tier heavy such calls stay refused (`launch_refused {reason: "unchecked_heavy"}`), since the builder gate does not see inside them | ignored |
 | `python.*` (also `python.path`) | 2, 4 | chooses the executable that runs every guard | ignored |
 | `roles.*.tools` | 5 | narrow only | intersection with the L1 → L3 → L2 list |
 | `roles.<new id>`, `providers.*.roles.<new id>` | 5 | a new launchable role | ignored |
-| `roles.*.launch`, `roles.*.file` | 5 | loosen | ignored |
+| `roles.*.file` | 5 | loosen | ignored |
 | `roles.*.codemode`, `providers.*.roles.*.codemode` | 5 | `true` adds a tool | only `false` |
 | `providers.*.review` | 3 | a review model approves asks | ignored |
 | `providers.*.roles.*.strong` | launch | picks a stronger, costlier model | ignored |
@@ -421,7 +416,7 @@ At tier heavy a `subagent` launch that includes a `builder` (top level, `tasks`,
 | Spawn cost | Per role: children, launches by kind, tokens in and out, cache read and write, cost (usage log) |
 | Session tools | Top ten tools and bash families used three times or more |
 
-The retro once proposed permission-map entries (`retro.proposalMinReviews`); they proposed rules nothing reads and are gone. `/sync` runs the retro at its end when `sync.runRetro` is on.
+The retro once proposed permission-map entries; they proposed rules nothing reads and are gone. `/sync` runs the retro at its end when `sync.runRetro` is on.
 
 **Ledger hints, compaction digest and auto-retro (D8).** Each `foreman_ledger` action except `status`, each child launch and each reviewer verdict appends one dated line (`YYYY-MM-DD [ids] <text>`, capped at 260 characters) to `LEDGER-<topic>.log` beside the ledger instead of under items in `LEDGER-<topic>.md`, while closed (`[x]`) and deferred (`[~]`) items move to `LEDGER-<topic>.done.md` and foreman notes stay under items in `LEDGER-<topic>.md` (`hints.ts`). A launch's items are the ones its task cites (`items 1, 2`, `#N`, a line starting `N.`); a verdict goes to its launch's items; none found means V. The core's `ledger.py` ignores these lines (no box, no id); one known edge: `ledger add` in a ledger without V inserts the new item right after the last item line, above that item's foreman notes. At `session_before_compact` the foreman builds a digest of at most 40 lines (open items, items closed since the last compaction, the last 8 `.log` entries); after a successful compaction it is sent as a hidden `foreman_state` message (next to the tier line and the finish line) that names the ledger file as the source of truth to re-read, and the `pi-foreman` system section stays fixed text (`retrodigest.ts`, `docs/cache.md` "Stable prefix"). The idle warm compaction (`ctx.compact`, the only compaction the extension requests) passes `customInstructions` asking the summary to end with `## Retro` (at most 10 lines: what was missing, what to enhance), so the retro costs no extra model call. Compactions Pi starts itself (overflow, its own threshold, a typed `/compact`) cannot carry these instructions (Pi passes `customInstructions` only from the caller), so their summary has no Retro section and the retro entry says so (trade-off: `docs/cache.md`, "Where compaction fires"). At `session_compact` the foreman appends a dated entry to `.workflow/retro/<session>.md`: one counters line from `foreman_retro.py --json` (denies, rereviews, budget hits, rung-ups, child read-budget hits, headless defers, turns) and the extracted section, then logs `retro written` on V. `/retro` also appends its output to `<agent dir>/pi-foreman/state/retro/retro-<session>.md`; `/retro --model` (idle foreman only) then sends one user message asking for at most 10 lines, and the reply is appended under `### Model retro` at that run's `agent_end`. The bench `retro` post-step sends `/retro --model` (an RPC `prompt` starting with `/` runs the extension command, as a typed one does).
 
@@ -557,7 +552,7 @@ An explicit `async: false` in a call would beat the frontmatter, so the adapter 
 
 Launches are limited to the configured child role ids (the keys of `roles` except `foreman`, overlay roles included): the adapter refuses any other agent, such as a pi-subagents builtin, in `agent`, `tasks[]`, `chain[]` or `chain[].parallel[]`, and lets management calls (`action`) pass.
 
-Results return through pi-subagents' async notifications. The foreman waits, bounded by `fanout.max`. pi-subagents writes run state (`run-history.jsonl`, `missions/`) to the Pi agent dir, so the replay rig and tests always set `PI_CODING_AGENT_DIR` to a temp dir.
+Results return through pi-subagents' async notifications. The foreman waits for them. pi-subagents writes run state (`run-history.jsonl`, `missions/`) to the Pi agent dir, so the replay rig and tests always set `PI_CODING_AGENT_DIR` to a temp dir.
 
 ## 10. Replay rig and tests
 
@@ -625,7 +620,7 @@ pi-foreman installs as a Pi package; details in `docs/install.md`.
 | 1 | The core is shared by **two** harnesses, not three. The OpenAI/Codex subscription is a first-class Pi provider example. | The Codex CLI harness is retired, because Pi covers that provider. |
 | 2 | Subagent roles launch **detached**, with permission system, guard and git child guard as required child extensions (`requireForAllRunners`) | Foreground children run ungated, or are auto-denied |
 | 3 | A per-launch thinking change restates the full `provider/model:level`, not a bare `:level` | A bare level fails for native children in pi-subagents 0.75.0 |
-| 4 | pi-foreman's `providers.*` is the source, and the pi-subagents block is generated from it | The foreman entry, codemode switch, fallback and fan-out need one file. pi-subagents' mechanism is still used. |
+| 4 | pi-foreman's `providers.*` is the source, and the pi-subagents block is generated from it | The foreman entry, codemode switch and fallback need one file. pi-subagents' mechanism is still used. |
 | 5 | Model review is an own chain link, `foreman-review`; ai-guard is not installed (supersedes the first plan: pinned ai-guard with the own link as fallback) | ai-guard cannot switch the reviewing model with the provider without a restart |
 | 6 | `pi-background-tasks` add-on, bundled with pi-foreman like pi-subagents, not installed by setup (was: installed by default and skippable, before that dropped, then consent only) | Client impersonation by default, and the peer range excludes Pi 1.0 |
 | 7 | MCP decided: Pi built-in, adapter as opt-in only | Per-tool gating, no settings mutation, native to Pi 1.0 |
@@ -639,7 +634,7 @@ pi-foreman installs as a Pi package; details in `docs/install.md`.
 | 15 | Skills in `.agents/skills/` are for Pi only | Claude Code 2.1.288 does not load them (headless check). See open items. |
 | 16 | The adapter enforces the merged deny set and a write-protection block itself, before PS. The installer owns the generated PS file. | PS's merge can loosen and it has no session scope |
 | 17 | Children keep their user's push credentials; the gate's floors decide who pushes (builders from a single launch, own branch) | Allowed test commands run agent-written code (security review S9) |
-| 18 | Project and session layers cannot loosen `python.*`, `roles.*.tools`, new role ids, `roles.*.launch/file`, codemode, `providers.*.review`, `bridge.*`, `trace.dir` outside the workspace (table in §5) | A cloned repository is not trusted. Confirmed by the owner. |
+| 18 | Project and session layers cannot loosen `python.*`, `roles.*.tools`, new role ids, `roles.*.file`, codemode, `providers.*.review`, `bridge.*`, `trace.dir` outside the workspace (table in §5) | A cloned repository is not trusted. Confirmed by the owner. |
 | 19 | `workflow`, `schedule.*` and agent-definition actions are blocked by default (`safety.subagents.allowWorkflow`) | They can name any agent and skip the role allowlist and the model check |
 | 20 | The builder gets `foreman_move` and `foreman_copy`; worktree removal needs no ignored files outside `worktreeDisposable` | Ignored files can hold the only copy of a result |
 | 21 | Bridge sessions run with an own empty Claude config folder | Owner decision: the host setup leaked into bridge turns |
