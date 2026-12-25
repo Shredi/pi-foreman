@@ -103,7 +103,6 @@ Blind spots (not a sandbox; these belong to the OS-boundary round):
 """
 from __future__ import annotations
 
-import itertools
 import json
 import ntpath
 import os
@@ -744,7 +743,7 @@ class Scope(object):
         self.ignore_handoff = False   # second pass of decide(): handoff refusals are set aside
         self.ignore_unresolved = False   # another second pass: targets with an unresolved expansion, or relative to an unknown cwd, do not count
         self.literals = set()   # names the line sets to a plain value, also outside the closed grammar
-        self.known_dir_lost = False   # a cwd was lost through such names only: the line shows the directory, so nothing relative is set aside
+        self.known_dir_lost = False   # a cwd was lost through such names only (the line shows the directory), or a `find -execdir` command runs: nothing relative is set aside
         self.local = False   # the local assignment step is on
         self.strict = False   # (implies local) only an always-writable place is not a project path; decides allow or refuse, never the flags
         if isinstance(handoff_dir, str) and handoff_dir.strip():
@@ -1364,11 +1363,9 @@ class Analyzer(object):
                     inner.append(unknown() if "{}" in args[j].text else args[j])
                     j += 1
                 if inner and t.endswith("dir"):
-                    # the command runs in a folder below the start paths (none: the cwd): the line shows it when every one is known
+                    # the line never shows the folder the command runs in: a relative target is refused, never set aside
                     s = self.scope
-                    known = s.known_dir_lost
-                    starts = list(itertools.takewhile(lambda w: not w.text.startswith("-"), args)) or [lit(".")]
-                    s.known_dir_lost = known or all(absolute(w.text, cwd) is not None for w in starts)
+                    known, s.known_dir_lost = s.known_dir_lost, True
                     self.run(inner, None, depth + 1, None)
                     s.known_dir_lost = known
                 elif inner:
@@ -1524,7 +1521,8 @@ class Analyzer(object):
                 # a copy into a directory of the handoff dir writes `dest/<source name>`: judge that name
                 for w in srcs:
                     if w.unresolvable:
-                        if s.set_aside(w):
+                        if s.set_aside(w):   # the name is unknown, the folder is not: it must really take any name
+                            _hit(s, prog, lit(dest.text.rstrip("/\\") + "/_"), cwd)
                             continue
                         raise Found(prog, _show(w))
                     named = lit(dest.text.rstrip("/\\") + "/" + re.split(r"[\\/]", w.text.rstrip("/\\"))[-1])

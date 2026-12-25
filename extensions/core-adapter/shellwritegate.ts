@@ -63,7 +63,7 @@ const adapterError = (err: unknown): string => `pi-foreman: adapter error in the
 
 export class ShellWriteGate<C extends { cwd: string }> {
   /** By tool call id, in memory only: a reload keeps no clear, and index.ts empties it at a session's start and end (resume and fork may keep this instance). */
-  private readonly seen = new Map<string, { command: unknown; shell: string; verdict: ShellWriteVerdict; cleared: boolean }>();
+  private readonly seen = new Map<string, { command: unknown; shell: string; verdict: ShellWriteVerdict | undefined; cleared: boolean }>();
   private readonly deps: Deps<C>;
 
   constructor(deps: Deps<C>) {
@@ -72,9 +72,9 @@ export class ShellWriteGate<C extends { cwd: string }> {
 
   /** The gate handler's look at a main-session shell call: runs the script and keeps its answer for `take`. */
   async check(ctx: C, id: string, call: ShellCall): Promise<CheckedShellWrite> {
-    const entry = { command: commandOf(call), shell: shellOf(call), verdict: await this.run(ctx, call), cleared: false };
-    this.seen.set(id, entry);
-    const v = entry.verdict;
+    const entry = { command: commandOf(call), shell: shellOf(call), verdict: undefined as ShellWriteVerdict | undefined, cleared: false };
+    this.seen.set(id, entry); // before the script runs: a `clear()` or `forget` from here on drops it for good, and a late verdict or clear reaches nobody
+    const v = (entry.verdict = await this.run(ctx, call));
     return {
       unreadable: v.decision === "refuse" && v.unresolvedOnly === true && v.handoffOnly !== true,
       clear: () => void (entry.cleared = true),

@@ -3,6 +3,7 @@
 // script, a fake judge; no command is executed.
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
+import * as path from "node:path";
 import { test, type TestContext } from "node:test";
 import { gateLogFile } from "../gatelog.ts";
 import { resolvePython } from "../python.ts";
@@ -21,12 +22,13 @@ const PLAIN = 'mv "$P/x" "$P/gone"';
 const refusal = /shell write into project files refused/;
 
 async function setup(t: TestContext, o: { headless?: boolean; ceremony?: Record<string, unknown>; gate?: Record<string, unknown> } = {}) {
-  const state = { reply: "clear" as Reply, asked: [] as string[], dialogs: 0, guardRuns: 0 };
+  const state = { reply: "clear" as Reply, asked: [] as string[], dialogs: 0, guardRuns: 0, during: undefined as (() => Promise<void>) | undefined };
   const modelRegistry = {
     find: () => (state.reply === "no_model" ? undefined : { id: "m" }),
     getProviderAuthStatus: () => ({ configured: false }),
     complete: async (_m: never, input: { messages: { content: string }[] }) => {
       state.asked.push(input.messages[0].content);
+      await state.during?.();
       if (state.reply === "timeout") return new Promise<never>(() => undefined);
       if (state.reply === "provider_error") throw new Error("fixture provider error");
       const text = state.reply === "invalid_verdict" ? "not json" : JSON.stringify({ verdict: state.reply, ...(state.reply === "owner" ? { class: "outside-write" } : {}), reason: "fixture judge reason" });
@@ -154,6 +156,53 @@ test("a clear ends with its call when the later handler blocks early or throws",
   assert.equal(await gate(normal, r.ctx), undefined);
   assert.equal(await later(r, normal), undefined);
   assert.match(String((await later(r, normal))?.reason), refusal);
+});
+
+for (const name of ["session_shutdown", "session_start"]) {
+  test(`a clear the judge gives after ${name} lets nothing pass`, { skip }, async (t) => {
+    const r = await setup(t);
+    const event = { toolName: "bash", toolCallId: "late1", input: { command: PLAIN } };
+    r.state.during = async () => {
+      for (const h of r.handlersOf(name)) await h({ type: name, reason: "resume" }, r.ctx);
+    };
+    await r.handlersOf("tool_call")[0](event, r.ctx);
+    assert.equal(r.state.asked.length, 1);
+    assert.match(String((await later(r, event))?.reason), refusal);
+  });
+}
+
+/** A line the judge first sees as a network read only: `work/sub` does not exist yet, so the guard has nothing to refuse. */
+async function clearedCopy(t: TestContext) {
+  const r = await setup(t);
+  const work = path.join(r.handoff("h1", "child"), "work");
+  fs.mkdirSync(path.join(work, "real"), { recursive: true });
+  const line = 'curl -s https://example.com > /dev/null && cp "$SRC" "$PI_FOREMAN_HANDOFF_DIR/work/sub"';
+  assert.equal(await r.bash(line), undefined);
+  assert.equal(r.state.asked.length, 1);
+  assert.doesNotMatch(r.state.asked[0], /danger-write-outside/);
+  r.state.reply = "refuse";
+  const link = (to: string): void => fs.symlinkSync(to, path.join(work, "sub"), process.platform === "win32" ? "junction" : "dir");
+  return { r, line, link, work };
+}
+
+test("a cached clear does not cover the same line once its folder is a link and the write cannot be read", { skip }, async (t) => {
+  const { r, line, link, work } = await clearedCopy(t);
+  link(path.join(work, "real"));
+  assert.match(String((await r.bash(line))?.reason), refusal);
+  assert.equal(r.state.asked.length, 2, "the judge is asked again");
+  assert.match(r.state.asked[1], /also danger-write-outside: /);
+  r.state.reply = "clear";
+  assert.equal(await r.bash(line), undefined);
+  assert.equal(r.state.asked.length, 3);
+  assert.equal(await r.bash(line), undefined);
+  assert.equal(r.state.asked.length, 3, "the same labels are still served from the cache");
+});
+
+test("the same line is refused with no judge look once its folder is a link to the project", { skip }, async (t) => {
+  const { r, line, link } = await clearedCopy(t);
+  link(r.project);
+  assert.match(String((await r.bash(line))?.reason), refusal);
+  assert.equal(r.state.asked.length, 1);
 });
 
 test("git that writes in the workspace is refused with no judge look when it cannot be read", { skip }, async (t) => {

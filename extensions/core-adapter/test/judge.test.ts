@@ -44,6 +44,22 @@ test("a clear runs the call and is cached for the exact call; clearCache forgets
   assert.equal(reg.calls.length, 3);
 });
 
+test("a cached clear covers only the danger labels it was given for, also without allow sentences", async () => {
+  const k = new Classifier();
+  const { c, reg } = ctx([V("clear"), V("refuse")]);
+  const one: JudgeCall = { ...CALL, reason: "danger-net-read: why", labels: ["danger-net-read"] };
+  assert.equal((await k.judge(one, c)).clear, true);
+  assert.equal((await k.judge({ ...one, labels: ["danger-net-read", "danger-write-outside"] }, c)).clear, false, "a label joined: the judge is asked again");
+  assert.equal(reg.calls.length, 2);
+  const { labels: _, ...unlabelled } = one;
+  for (const same of [one, unlabelled]) {
+    const r = await k.judge(same, c);
+    assert.deepEqual([r.clear, r.clear && r.cached], [true, true]);
+  }
+  assert.equal((await k.judge({ ...unlabelled, reason: "danger-git: why" }, c)).clear, false, "without a label list the reason's label counts");
+  assert.equal(reg.calls.length, 3);
+});
+
 test("unsure is no clear and is not cached", async () => {
   const k = new Classifier();
   const { c, reg } = ctx([V("unsure", "cannot tell")]);

@@ -152,19 +152,38 @@ class UnknownCwd(unittest.TestCase):
             'echo a | xargs git rm',
         ), False)
 
-    def test_execdir_below_a_start_folder_the_line_names_leaves_no_flag(self):
+    def test_a_relative_target_of_execdir_leaves_no_flag(self):
         self.flags((
             'find . -execdir touch f \\;',
             'find -execdir touch f \\;',
             'find src -name "$N" -execdir rm f \\;',
-        ), False)
-        self.flags((
             'find "$P" -execdir touch f \\;',
             'cd "$P"; find . -execdir touch f \\;',
             'cd "$P"; find -execdir touch f \\;',
+        ), False)
+        for before in ("", 'cd "$P"; ', 'cd "$(mktemp -d)" && '):
+            for opts in ("", "-L ", "-H ", "-P ", "-L -H "):
+                for starts in ("", ". ", "WS/src ", '"$Q" ', "/tmp/other ", "WS/src sub ", '"$Q" WS/src ', '/tmp/other "$Q" '):
+                    for act in ("-execdir", "-okdir"):
+                        self.flags(("%sfind %s%s-type f %s touch f \\;" % (before, opts, starts, act),), False)
+        self.flags((
+            'find "$P" -execdir sh -c "touch f" \\;',
+            'find "$P" -execdir env touch sub/f +',
+            'find "$P" -execdir touch f "$V" \\;',
+            'find "$P" -exec find sub -execdir touch f \\; \\;',
+            'find "$P" -execdir touch f \\; ; cd "$P"; touch f',
+        ), False)
+
+    def test_an_unreadable_target_of_execdir_and_the_rest_of_the_line_keep_the_general_rule(self):
+        self.flags((
             'find . -execdir rm "$V" \\;',
+            'find -L "$P" -okdir rm "$V" \\;',
             'find . -execdir grep x f \\; ; cd "$P"; touch f',
+            'find -L WS/src "$Q" -execdir grep x f \\; ; cd "$P"; touch f',
+            'find . -execdir touch /tmp/other/f \\; ; cd "$P"; touch f',
+            'cd "$P"; find . -execdir grep x f \\; -exec touch f \\;',
         ), True)
+        self.assertIsNone(self.decide("find . -execdir touch /tmp/other/f \\;"))
 
     def test_the_reason_names_the_unknown_directory_and_the_way_out(self):
         payload = {"tool_input": {"command": 'cd "$P"; mv x gone'}, "cwd": self.ws, "workspace": self.ws}
