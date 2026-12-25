@@ -65,7 +65,8 @@
 // VIRTUAL_ENV, GOROOT, RUSTC_WRAPPER and UV_PYTHON; never PATH); the install record in <checkout top>/node_modules (npm .package-lock.json, pnpm .pnpm/lock.yaml, yarn .yarn-state.yml or .yarn-integrity: each lists
 // the installed versions) or `absent`; and the toolchain config files (go.work, rust-toolchain(.toml), .cargo/config(.toml), global.json, Directory.Build.*, NuGet.Config, .python-version, .tool-versions,
 // mise.toml, .nvmrc, .node-version, .java-version, .sdkmanrc, .npmrc) in the checkout top, every folder above it and the working folder. It is read at enqueue and again at exit; a setup that changed in between,
-// an unresolvable first word or any failure gives "", which never matches. `ignored` is the list of git-ignored entries at the checkout top taken at enqueue (`git ls-files --others --ignored
+// an unresolvable first word or any failure gives "", which never matches. A run that ends before its command starts (a stop, a signal, a gone caller or a give-up in the queue or while the git
+// facts are awaited) makes no closing git call: its `tree` and `envKey` are "". Known limit: a run whose command has started makes these calls synchronously after its end or stop, each with a limit of 10 s. `ignored` is the list of git-ignored entries at the checkout top taken at enqueue (`git ls-files --others --ignored
 // --exclude-standard --directory`, at most 50 then `+N more`, node_modules with its install record, null on failure); a detached launcher hands it and the setup to the background run in FOREMAN_TEST_IGNORED
 // and FOREMAN_TEST_IDENTITY, which the background run reads only with FOREMAN_TEST_DETACHED=1 (strictly) and which the started command never sees.
 // Test group map (measuring only, scripts/foreman_test_groups.mjs): a full-suite run (mode suite, not reused) also records `head`, `dirty`, `base`, `mergeBase`, `changedTotal`, `wouldSelect`, `selectAllReason`, `group`, `mapError`,
@@ -2073,6 +2074,7 @@ async function main(rawArgv, env = process.env) {
       rootError = e;
     }
   }
+  let commandStarted = false; // the run got past the queue and the facts wait
   let acquiredAt = lockDisabled(env) ? started : undefined; // epoch ms the lock was taken; with the lock off the enqueue time
   // The test marker $FOREMAN_OUT/test-queue/<id>.json {id, pid, enqueued, acquired, ended}: the child's harness reads it so the
   // time waited here and the time the run takes do not count against the child's run limit; it is touched until the run ends. Written only for a run that really queues; errors never change the run.
@@ -2104,9 +2106,10 @@ async function main(rawArgv, env = process.env) {
       if (left.length) process.stderr.write(`test-run: ${left.length} temp entries left by this run: ${left.slice(0, 5).join(", ")}; ${gone.removed ? "removed" : "NOT removed"}\n`);
       if (!gone.removed) process.stderr.write(`test-run: could not remove ${runRoot}: ${gone.code}\n`);
     }
-    // the checkout as it is now: the end tree key and the setup recheck share one git call
-    const endCheckout = checkoutOf(record.cwd);
-    const treeEnd = treeKey(record.cwd, undefined, endCheckout);
+    // the checkout as it is now: the end tree key and the setup recheck share one git call. A run that ends before its command starts has
+    // no result to vouch for, so it asks git nothing: these calls block for up to 10 s each, and a stop would wait for them.
+    const endCheckout = commandStarted ? checkoutOf(record.cwd) : undefined;
+    const treeEnd = commandStarted ? treeKey(record.cwd, undefined, endCheckout) : "";
     // display only: the key at the start and at the end both known and different; the run is still not reused (findReusable compares them)
     const changedDuringRun = treeStart !== "" && treeEnd !== "" && treeStart !== treeEnd;
     appendHistory(historyDir, {
@@ -2119,7 +2122,7 @@ async function main(rawArgv, env = process.env) {
       cwd: record.cwd,
       ...identity,
       // a setup that changed during the queue wait or the run (an install, a toolchain file) never matches
-      envKey: identity.envKey !== "" && runIdentity(record.cwd, env, cmd, endCheckout).envKey === identity.envKey ? identity.envKey : "",
+      envKey: commandStarted && identity.envKey !== "" && runIdentity(record.cwd, env, cmd, endCheckout).envKey === identity.envKey ? identity.envKey : "",
       ignored,
       treeStart,
       tree: treeEnd,
@@ -2256,6 +2259,7 @@ async function main(rawArgv, env = process.env) {
     clearInterval(factsPoll);
     for (const [s, h] of waitSignals) process.off(s, h);
   }
+  commandStarted = true;
   acquiredAt ??= Date.now() - skewMs;
   writeMarker(); // the touch interval keeps running through the run; the exit handler clears it
   record.state = "running";

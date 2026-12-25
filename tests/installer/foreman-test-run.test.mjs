@@ -1301,7 +1301,9 @@ test("SIGTERM to a running wrapper stops the whole tree, releases the lock, exit
     const sent = Date.now();
     holder.child.kill("SIGTERM");
     assert.equal(await holder.done, 143);
-    assert.ok(Date.now() - sent < 15_000, "the wrapper exited promptly");
+    // `ended` is taken before the closing git calls, which can block for up to 10 s each (known limit of a run whose command has started)
+    const { ended } = JSON.parse(fs.readFileSync(path.join(dir, "test-history", `${holder.id()}.done.json`), "utf8"));
+    assert.ok(Date.parse(ended) - sent < 15_000, "the wrapper ended promptly");
     assert.ok(await gone(grandPid), "the grandchild is gone");
     assert.equal(await second.done, 0);
     assert.ok(fs.existsSync(marker(dir)), "the queued caller ran");

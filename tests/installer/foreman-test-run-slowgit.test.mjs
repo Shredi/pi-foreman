@@ -1,4 +1,5 @@
-// scripts/foreman_test_run.mjs: the changed-path git calls of a full-suite run overlap the queue wait and never count against the time limit; a stopped run leaves no git process behind.
+// scripts/foreman_test_run.mjs: the changed-path git calls of a full-suite run overlap the queue wait and never count against the time limit; a stopped run leaves no git process behind,
+// and a run that ends before its command starts makes no git call after the request.
 // A `git` shim on PATH sleeps before the calls the run makes for the facts (the ones with `-c core.quotepath=off`) and then runs the real git.
 import "./_sandbox-home.mjs";
 import { test } from "node:test";
@@ -25,7 +26,7 @@ test.after(() => {
 
 const realGit = spawnSync("which", ["git"], { encoding: "utf8" }).stdout.trim();
 
-/** {work: a git checkout, bin: a folder with the slow git shim, mark: file the shim appends its pid to}. */
+/** {work: a git checkout, bin: a folder with the slow git shim, mark: file the shim appends its pid to, requested: file a test creates before it asks a run to end, late: file with every git call that started after that}. */
 function setup(delayS) {
   const root = tmp();
   const work = path.join(root, "work");
@@ -38,8 +39,10 @@ function setup(delayS) {
   const bin = path.join(root, "bin");
   fs.mkdirSync(bin);
   const mark = path.join(root, "shim.pids");
-  fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh\ncase " $* " in *" core.quotepath=off "*) echo $$ >> "${mark}"; exec sleep ${delayS};; esac\nexec "${realGit}" "$@"\n`, { mode: 0o755 });
-  return { work, bin, mark, lock: path.join(root, "lock") };
+  const requested = path.join(root, "requested");
+  const late = path.join(root, "late.calls");
+  fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh\n[ -e "${requested}" ] && echo "$*" >> "${late}"\ncase " $* " in *" core.quotepath=off "*) echo $$ >> "${mark}"; exec sleep ${delayS};; esac\nexec "${realGit}" "$@"\n`, { mode: 0o755 });
+  return { work, bin, mark, requested, late, lock: path.join(root, "lock") };
 }
 
 /** `prefix`: a command line that starts the runner as its child. */
@@ -124,13 +127,21 @@ async function inFactsWait(s, h) {
   await waitFor(() => fs.existsSync(s.mark) && fs.readFileSync(s.mark, "utf8").trim().length > 0);
   return waitFor(() => h.id());
 }
-/** The run `id` ended during the facts wait at `t0`: before the 10 s budget of the facts, with this exit code, and left nothing behind. */
-async function endedInFactsWait(s, h, id, t0, exit) {
-  const row = await waitFor(() => rows(s, "history.jsonl").find((r) => r.id === id), 25_000);
-  const ms = Date.now() - t0;
+const FACTS_S = 120;
+/** Env that holds back the timer of the 10 s facts budget. With `setup(FACTS_S)` the facts then end only after FACTS_S, so a run that ends within the 60 s of `endedInFactsWait` did not wait for them. */
+function heldBudget() {
+  const file = path.join(tmp(), "hold-budget.cjs");
+  fs.writeFileSync(file, "const real = globalThis.setTimeout;\nglobalThis.setTimeout = (fn, ms, ...a) => real(fn, ms > 5000 && ms <= 10_000 ? 2 ** 31 - 1 : ms, ...a);\n");
+  return { NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --require "${file}"`.trim() };
+}
+/** Marks the moment of the request: every git call the shim sees from here on lands in `late`. */
+const request = (s) => fs.writeFileSync(s.requested, "");
+/** The run `id` (`setup(FACTS_S)`, `heldBudget()`) ended without waiting for its facts and without a git call after the request, with this exit code, and left nothing behind. */
+async function endedInFactsWait(s, h, id, exit) {
+  const row = await waitFor(() => rows(s, "history.jsonl").find((r) => r.id === id), 60_000);
   await h.done;
   assert.equal(row.exit, exit);
-  assert.ok(ms < 7000, `ended ${ms} ms after the request`);
+  assert.equal(fs.existsSync(s.late) ? fs.readFileSync(s.late, "utf8") : "", "", "git calls after the request: a slow one delays the end of the run");
   assert.doesNotMatch(h.out, /ran/);
   assert.equal(row.changedError, undefined, "facts of an aborted call in the history row");
   assert.deepEqual(rows(s, "changes.jsonl"), []);
@@ -141,17 +152,17 @@ async function endedInFactsWait(s, h, id, t0, exit) {
 }
 
 test("a signal while the facts are awaited after the lock is taken releases the lock and leaves no git process", { skip }, async () => {
-  const s = setup(30);
+  const s = setup(FACTS_S);
   const hist = path.join(s.lock, "test-history");
   const runs = path.join(s.lock, "test-runs");
-  const h = launch(s, exec('console.log("ran")'));
+  const h = launch(s, exec('console.log("ran")'), heldBudget());
   await waitFor(() => fs.existsSync(lockFile(s)));
   await waitFor(() => fs.existsSync(s.mark) && fs.readFileSync(s.mark, "utf8").trim().length > 0);
   const id = await waitFor(() => h.id());
-  const t0 = Date.now();
+  request(s);
   h.child.kill("SIGTERM");
   assert.equal(await h.done, 128 + os.constants.signals.SIGTERM);
-  await endedInFactsWait(s, h, id, t0, 128 + os.constants.signals.SIGTERM);
+  await endedInFactsWait(s, h, id, 128 + os.constants.signals.SIGTERM);
   assert.ok(!fs.existsSync(lockFile(s)), "lock left behind");
   assert.ok(!fs.existsSync(path.join(runs, `${id}.json`)), "run record left behind");
   assert.ok(fs.existsSync(path.join(hist, `${id}.done.json`)), "no done file");
@@ -161,38 +172,61 @@ test("a signal while the facts are awaited after the lock is taken releases the 
 });
 
 test("a stop requested while the facts are awaited after the lock is taken starts no child and does not wait for them", { skip }, async () => {
-  const s = setup(30);
-  const h = launch(s, exec('console.log("ran")'));
+  const s = setup(FACTS_S);
+  const h = launch(s, exec('console.log("ran")'), heldBudget());
   const id = await inFactsWait(s, h);
-  const t0 = Date.now();
+  request(s);
   const stop = spawnSync(process.execPath, [SCRIPT, "--stop", id], { cwd: s.work, env: { ...process.env, FOREMAN_TEST_LOCK_DIR: s.lock }, encoding: "utf8" });
   assert.equal(stop.status, 0, stop.stderr);
   assert.equal(await h.done, 130);
-  await endedInFactsWait(s, h, id, t0, 130);
+  await endedInFactsWait(s, h, id, 130);
   assert.match(h.err, /stopped on request/);
 });
 
 const behindSh = ["sh", "-c", '"$@" & wait', "sh"];
 
 test("a caller that dies while the facts are awaited ends the run without waiting for them", { skip }, async () => {
-  const s = setup(30);
-  const h = launch(s, exec('console.log("ran")'), {}, s.work, behindSh);
+  const s = setup(FACTS_S);
+  const h = launch(s, exec('console.log("ran")'), heldBudget(), s.work, behindSh);
   const id = await inFactsWait(s, h);
-  const t0 = Date.now();
+  request(s);
   h.child.kill("SIGKILL");
-  await endedInFactsWait(s, h, id, t0, 125);
+  await endedInFactsWait(s, h, id, 125);
   assert.match(h.err, /caller gone/);
 });
 
 test("a stop request wins over a dead caller while the facts are awaited", { skip }, async () => {
-  const s = setup(30);
-  const h = launch(s, exec('console.log("ran")'), {}, s.work, behindSh);
+  const s = setup(FACTS_S);
+  const h = launch(s, exec('console.log("ran")'), heldBudget(), s.work, behindSh);
   const id = await inFactsWait(s, h);
-  const t0 = Date.now();
+  request(s);
   fs.writeFileSync(stopFile(s, id), "");
   h.child.kill("SIGKILL");
-  await endedInFactsWait(s, h, id, t0, 130);
+  await endedInFactsWait(s, h, id, 130);
   assert.doesNotMatch(h.err, /caller gone/);
+});
+
+test("a stop, a signal and a gone caller in the lock queue end the run without a git call", { skip }, async () => {
+  for (const [prefix, end, exit] of [
+    [[], (s, h, id) => fs.writeFileSync(stopFile(s, id), ""), 130],
+    [[], (s, h) => h.child.kill("SIGTERM"), 128 + os.constants.signals.SIGTERM],
+    [behindSh, (s, h) => h.child.kill("SIGKILL"), 125],
+  ]) {
+    const s = setup(30);
+    fs.mkdirSync(s.lock);
+    fs.writeFileSync(lockFile(s), JSON.stringify({ id: "held", pid: process.pid, started: new Date().toISOString(), cwd: "/held", command: "held" }));
+    const h = launch(s, exec('console.log("ran")'), {}, s.work, prefix);
+    await waitFor(() => fs.existsSync(s.mark) && h.waitLineAt);
+    const id = h.id();
+    request(s);
+    end(s, h, id);
+    const row = await waitFor(() => rows(s, "history.jsonl").find((r) => r.id === id), 60_000);
+    await h.done;
+    assert.equal(row.exit, exit);
+    assert.equal(row.acquired, null);
+    assert.equal(fs.existsSync(s.late) ? fs.readFileSync(s.late, "utf8") : "", "", `git calls after the request, exit ${exit}`);
+    assert.doesNotMatch(h.out, /ran/);
+  }
 });
 
 test("a detached run whose starter has exited still awaits the facts and runs its command", { skip }, async () => {
@@ -202,5 +236,6 @@ test("a detached run whose starter has exited still awaits the facts and runs it
   const id = /run ([a-z0-9-]+) detached/.exec(h.out)[1];
   const row = await waitFor(() => rows(s, "history.jsonl").find((r) => r.id === id), 25_000);
   assert.equal(row.exit, 0);
+  await waitFor(() => rows(s, "changes.jsonl").length > 0); // appended right after the history row
   assert.equal(rows(s, "changes.jsonl").length, 1);
 });
