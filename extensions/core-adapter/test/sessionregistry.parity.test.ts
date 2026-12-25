@@ -7,10 +7,11 @@ import { test } from "node:test";
 import { createFileRoot, type FileRoot } from "../paritykit.ts";
 import { PyOSError, PyUncaught } from "../pytext.ts";
 import type { PyValue } from "../pyjson.ts";
-import { agentDir, readRegistry, registryPath, writeRegistry } from "../sessionregistry.ts";
+import { agentDir, makeDirs, readRegistry, registryPath, writeRegistry } from "../sessionregistry.ts";
 import { checkPortFile, needPython } from "./_parity.ts";
 import { sameCalls, type Call, type Table } from "./_pylib.ts";
 import { inTemp } from "./_oskinds.ts";
+import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 
 const WIN = process.platform === "win32";
 const root = process.getuid?.() === 0;
@@ -88,6 +89,14 @@ test("write_registry: onto a folder and below a file the error is Python's and n
   }
 });
 
+test("write_registry: `..` behind a missing folder", async (t) => {
+  const runs = await same(t, [["write_registry", "x/..", EMPTY], ["@tree", "."], ["read_registry", "x/.."]]);
+  for (const { answers } of runs ?? []) {
+    assert.equal(answers[0]!.oserror, undefined);
+    assert.ok((answers[1]!.value as string[]).some((l) => l.startsWith("pi-foreman/state/sessions.json file")), JSON.stringify(answers[1]));
+  }
+});
+
 test("write_registry: a folder that takes no new file", { skip: WIN || root }, async (t) => {
   const dir = path.posix.dirname(REG);
   const runs = await same(t, [["@mkdir", dir], ["@chmod", dir, 0o500], ["write_registry", "a", EMPTY], ["@chmod", dir, 0o700], ["@tree", "."]]);
@@ -99,6 +108,22 @@ test("sameCalls: a difference behind the cut of the comparison is shown with its
   const wrong: Table = { read_registry: (io, adir) => readRegistry(io, adir as string).set("x", `${"a".repeat(1000)}2`) };
   const files = { [REG]: `{"sessions": [], "x": "${"a".repeat(1000)}1"}` };
   await assert.rejects(sameCalls(t, "foreman_session", wrong, [["read_registry", "a"]], { files }), /stdout differs first at character \d{4}\n python: "a{80}1.*\n port: {3}"a{80}2/);
+});
+
+test("sameCalls: the folder of the driver is there during the run and gone after it, for several test files in one process", async (t) => {
+  if (!(await needPython(t))) return;
+  const base = mkTestTmp("pf-driver-");
+  const before = process.env.PI_FOREMAN_TEST_TMP;
+  t.after(() => {
+    if (before === undefined) delete process.env.PI_FOREMAN_TEST_TMP;
+    else process.env.PI_FOREMAN_TEST_TMP = before;
+    rmTestTmp(base);
+  });
+  process.env.PI_FOREMAN_TEST_TMP = base;
+  const during: number[] = [];
+  await same(t, [["read_registry", "a"]], { setup: () => { during.push(fs.readdirSync(base).filter((n) => n.startsWith("pf-pylib-")).length); } });
+  assert.ok(during.length > 0 && during.every((n) => n === 1), JSON.stringify(during));
+  assert.deepEqual(fs.readdirSync(base), []);
 });
 
 // ---------------------------------------------------------------------------------------------------------------- what only the port has
@@ -114,6 +139,46 @@ test("without HOME the user database answers on POSIX; on Windows Python's Runti
     assert.equal(agentDir(io(r, { Pi_Coding_Agent_Dir: "C:/a" }), null, "win32"), "C:\\a");
   });
 });
+
+/** makeDirs("a/b") without a/: `event` is what another process does after a/ was made and before the second attempt at a/b. */
+function secondAttempt(event: (dir: string) => void, check: (run: () => void, dir: string) => void): void {
+  inTemp((dir) => {
+    const r = createFileRoot(dir, { cwd: fs.realpathSync.native(dir) });
+    let attempts = 0;
+    const racing: FileRoot = {
+      ...r,
+      mkdirExclusive: (p, mode) => {
+        if (p === "a/b" && ++attempts === 2) event(dir);
+        r.mkdirExclusive!(p, mode);
+      },
+    };
+    check(() => makeDirs(racing, "a/b", process.platform), dir);
+    assert.equal(attempts, 2);
+  });
+}
+test("makeDirs: another process makes the folder before the second attempt", () => {
+  secondAttempt((dir) => fs.mkdirSync(path.join(dir, "a", "b")), (run, dir) => {
+    run();
+    assert.equal(fs.statSync(path.join(dir, "a", "b")).isDirectory(), true);
+  });
+});
+const SECOND_ERRORS: [what: string, event: (dir: string) => void, posix: string, win: string][] = [
+  ["another process makes a file of that name", (dir) => fs.writeFileSync(path.join(dir, "a", "b"), ""),
+    "[Errno 17] File exists", "[WinError 183] Cannot create a file when that file already exists"],
+  ["the parent vanishes again", (dir) => fs.rmdirSync(path.join(dir, "a")),
+    "[Errno 2] No such file or directory", "[WinError 2] The system cannot find the file specified"],
+  ["no rights", () => { throw Object.assign(new Error("EACCES: permission denied, mkdir"), { code: "EACCES", errno: -13, syscall: "mkdir" }); },
+    "[Errno 13] Permission denied", "[WinError 5] Access is denied"],
+];
+for (const [what, event, posix, win] of SECOND_ERRORS) {
+  test(`makeDirs: the second attempt fails with Python's error: ${what}`, () => {
+    secondAttempt(event, (run) => assert.throws(run, (e) => {
+      assert.ok(e instanceof PyOSError, String(e));
+      assert.equal(e.message, `${WIN ? win : posix}: 'a/b'`);
+      return true;
+    }));
+  });
+}
 
 test("a failed replace removes the temp file and reports the first error, also when the removal fails", () => {
   for (const stuck of [false, true]) {

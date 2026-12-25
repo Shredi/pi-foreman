@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { after, type TestContext } from "node:test";
+import type { TestContext } from "node:test";
 import type { PortIo, PortOutput } from "../paritykit.ts";
 import { pyJsonDumps, pyJsonParse, ValueError, type PyDict, type PyValue } from "../pyjson.ts";
 import { PyOSError, PyUncaught, PyUnicodeDecodeError } from "../pytext.ts";
@@ -188,21 +188,13 @@ function firstDifferences({ python, ts }: LiveResult): string {
   }).join("\n");
 }
 
-let folder: string | undefined;
-after(() => {
-  if (folder) rmTestTmp(folder);
-});
-export function driverScript(): string {
-  folder ??= mkTestTmp("pf-pylib-");
-  const script = path.join(folder, "driver.py");
-  if (!fs.existsSync(script)) fs.writeFileSync(script, DRIVER);
-  return script;
-}
-
-export function libCase(module: string, table: Table, calls: readonly Call[], more: Partial<LiveCase> = {}): LiveCase {
+/** The case of these calls. The driver is written to `folder`, which the caller removes: `bun test` runs several files in one process, so no hook of one file may own it. */
+export function libCase(folder: string, module: string, table: Table, calls: readonly Call[], more: Partial<LiveCase> = {}): LiveCase {
   // Escaped to ASCII: without `-X utf8` Python reads stdin in the code page of the system.
   const stdin = JSON.stringify(calls).replace(/[\u007f-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
-  return { python: { script: driverScript() }, main: libMain(table), argv: [SCRIPTS, module], stdin, flagSets: FLAG_SETS, volatile: [SANDBOX], ...more };
+  const script = path.join(folder, "driver.py");
+  fs.writeFileSync(script, DRIVER);
+  return { python: { script }, main: libMain(table), argv: [SCRIPTS, module], stdin, flagSets: FLAG_SETS, volatile: [SANDBOX], ...more };
 }
 
 export interface LibRun {
@@ -215,7 +207,13 @@ export interface LibRun {
 export async function sameCalls(t: TestContext, module: string, table: Table, calls: readonly Call[], more?: Partial<LiveCase>): Promise<LibRun[] | null> {
   const py = await needPython(t);
   if (!py) return null;
-  const results = await runLive(py, libCase(module, table, calls, more));
+  const folder = mkTestTmp("pf-pylib-");
+  let results: LiveResult[];
+  try {
+    results = await runLive(py, libCase(folder, module, table, calls, more));
+  } finally {
+    rmTestTmp(folder);
+  }
   assert.deepEqual(results.map((r) => r.flags), FLAG_SETS);
   return results.map((result) => {
     assert.equal(result.python.exit, 0, result.python.stderr);

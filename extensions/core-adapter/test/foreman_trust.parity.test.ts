@@ -41,7 +41,7 @@ test("parity_cov.mjs counts the lines of foreman_trust.py that the driver reache
   t.after(() => rmTestTmp(base));
   const [cwd, cover, none] = ["cwd", "cover", "none"].map((d) => path.join(base, d)) as [string, string, string];
   for (const d of [cwd, cover, none]) fs.mkdirSync(d);
-  const c = libCase("foreman_trust", table, [["grant", "a", "."]]);
+  const c = libCase(base, "foreman_trust", table, [["grant", "a", "."]]);
   const flags = c.flagSets![1]!;
   const run = spawnSync(py.executable, liveArgv(flags, c, c.argv!, cover), { cwd, input: c.stdin, encoding: "utf8", windowsHide: true });
   assert.equal(run.status, 0, run.stderr);
@@ -112,8 +112,20 @@ test("no store: decision writes nothing, grant makes the folders, revoke of noth
   for (const a of await answers(t, calls, dirs)) assert.deepEqual([a[1], a[3], a[4], a[5], a[6]], [null, false, true, false, true]);
 });
 
-test("the nearest entry wins: a parent, a null in between, the root", async (t) => {
-  const setup = store((cwd) => `{${key(cwd, ".")}: true, ${key(cwd, "w")}: null, ${key(cwd, "x/y")}: false, "/": true}`, ["w/sub", "x/y/z", "x/q"]);
+test("grant, decision and revoke with `..` behind a missing folder in the agent folder", async (t) => {
+  const calls: Call[] = [["grant", "x/..", "w"], ["@tree", "."], ["decision", "x/..", "w"], ["revoke", "x/..", "w"]];
+  for (const a of await answers(t, calls, ({ cwd }) => fs.mkdirSync(path.join(cwd, "w")))) assert.deepEqual([a[0], a[2], a[3]], [true, true, true]);
+});
+
+test("an entry for the root of the file system counts for every folder below it", async (t) => {
+  for (const value of [true, false]) {
+    const setup = store((cwd) => `{${JSON.stringify(path.parse(cwd).root)}: ${value}}`);
+    for (const a of await answers(t, [["decision", "a", "w/sub"], ["decision", "a", "missing/below"]], setup)) assert.deepEqual(a, [value, value]);
+  }
+});
+
+test("the nearest entry wins over those further up, the root among them; a null entry ends the search too", async (t) => {
+  const setup = store((cwd) => `{${key(cwd, ".")}: true, ${key(cwd, "w")}: null, ${key(cwd, "x/y")}: false, ${JSON.stringify(path.parse(cwd).root)}: false}`, ["w/sub", "x/y/z", "x/q"]);
   for (const a of await answers(t, [["decision", "a", "w/sub"], ["decision", "a", "x/y/z"], ["decision", "a", "x/q"], ["decision", "a", "missing/below"]], setup)) {
     assert.deepEqual(a, [null, false, true, true]);
   }

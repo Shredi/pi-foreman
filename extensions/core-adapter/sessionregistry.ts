@@ -50,15 +50,16 @@ export function writeRegistry(io: Pick<PortIo, "fs">, adir: string, data: V, pla
 }
 
 /** `Path(dir).mkdir(parents=True, exist_ok=True)`, in pathlib's order, so an error names the folder Python names. */
-export function makeDirs(fs: PortIo["fs"], dir: string, platform: Platform): void {
+export function makeDirs(fs: PortIo["fs"], dir: string, platform: Platform, parents = true): void {
   try {
     mkdirExclusive(fs, dir);
   } catch (e) {
     const parent = pathlibFor(platform).parent(dir);
-    if ((e as NodeJS.ErrnoException).code === "ENOENT" && parent !== dir) {
+    const missing = (e as NodeJS.ErrnoException).code === "ENOENT";
+    if (missing && parents && parent !== dir) {
       makeDirs(fs, parent, platform);
-      mkdirExclusive(fs, dir);
-    } else if (isSandboxRefusal(e) || !isDir(fs, dir)) throw pyFsError(e, [dir], platform);
+      makeDirs(fs, dir, platform, false); // as pathlib: `x/..` or another process's folder may be there by now
+    } else if (missing || isSandboxRefusal(e) || !isDir(fs, dir)) throw pyFsError(e, [dir], platform);
   }
 }
 
