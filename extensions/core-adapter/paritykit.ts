@@ -5,6 +5,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { flagsArgv, isNullDeviceWrite, isObj, strOf } from "./parityhookjson.ts";
 import type { SpawnOptions, SpawnResult, Spawner } from "./spawn.ts";
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -1620,40 +1621,10 @@ export function homeEnv(home: string): Record<string, string> {
 // The recorder's file (scripts/parity_hook.py `build_record`) -> ParityRecord
 // ---------------------------------------------------------------------------------------------------------------------------------
 
-/** Opening the null device for writing (`subprocess.DEVNULL` does it) changes nothing: the recorder's entry has a path and no content. */
-function isNullDeviceWrite(e: Json, os: unknown): boolean {
-  if (e.op !== "write" || typeof e.path !== "string" || Object.keys(e).some((k) => k !== "op" && k !== "path")) return false;
-  return e.path === "/dev/null" || (os === "win32" && /^(?:\\\\\.\\)?nul$/i.test(e.path));
-}
-
 /** A translated record; `skip` names why it can not be replayed (`unreadable-input`, `partial-io`, `envelope`, `format`, `malformed`). */
 export interface Hooked {
   record: ParityRecord;
   skip?: string;
-}
-
-type Json = Record<string, unknown>;
-const isObj = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
-const strOf = (v: unknown): string => (typeof v === "string" ? v : "");
-
-/** Interpreter flags of the hook's `sys.flags` dict as a command line, in the order of PY_FLAGS (`-X utf8 -E -s`). */
-export function flagsArgv(f: unknown): string[] {
-  if (!isObj(f)) return [];
-  const on = (k: string): boolean => (typeof f[k] === "number" ? (f[k] as number) > 0 : f[k] === true);
-  const out: string[] = [];
-  if (on("utf8_mode")) out.push("-X", "utf8");
-  if (on("dev_mode")) out.push("-X", "dev");
-  if (on("isolated")) out.push("-I");
-  else {
-    if (on("ignore_environment")) out.push("-E");
-    if (on("no_user_site")) out.push("-s");
-  }
-  if (on("no_site")) out.push("-S");
-  if (on("dont_write_bytecode")) out.push("-B");
-  if (on("safe_path") && !on("isolated")) out.push("-P");
-  if (on("optimize")) out.push("-O");
-  if (on("quiet")) out.push("-q");
-  return out;
 }
 
 /**
