@@ -22,12 +22,12 @@ const PRESETS = path.join(PACKAGE_ROOT, "config", "presets");
 describe("test_foreman_config.ConfigTest", () => {
   test("test_layer_order_last_wins", () => {
     const f = fx();
-    const l3 = f.write(path.join(f.tmp, "l3.json"), J({ fanout: { max: 5 }, maxThinking: "low" }));
-    f.l2({ fanout: { max: 2 } });
+    const l3 = f.write(path.join(f.tmp, "l3.json"), J({ steward: { minNew: 5 }, maxThinking: "low" }));
+    f.l2({ steward: { minNew: 2 } });
     f.proj({ maxThinking: "medium" });
     const res = f.load({ l3Paths: [l3], trustedProject: true, sessionJson: '{"maxThinking": "xhigh"}' });
     assert.deepEqual(res.layers, ["L1", "L3:l3.json", "L2", "project", "session"]);
-    assert.equal(P(res.config).fanout.max, 2);
+    assert.equal(P(res.config).steward.minNew, 2);
     assert.equal(P(res.config).maxThinking, "xhigh");
     assert.deepEqual(res.errors, []);
   });
@@ -35,13 +35,13 @@ describe("test_foreman_config.ConfigTest", () => {
     const f = fx();
     for (const pkg of ["org-pkg", "@scope/other"]) {
       const d = path.join(f.agent, "npm", "node_modules", pkg);
-      f.write(path.join(d, "foreman.json"), J({ fanout: { max: 4 } }));
+      f.write(path.join(d, "foreman.json"), J({ steward: { minNew: 4 } }));
       f.write(path.join(d, "package.json"), J({ name: pkg, pi: { foreman: { config: "foreman.json" } } }));
     }
     f.write(path.join(f.agent, "npm", "node_modules", "plain", "package.json"), '{"name": "plain"}');
     const res = f.load();
     assert.deepEqual(res.layers, ["L1", "L3:@scope/other", "L3:org-pkg"]);
-    assert.equal(P(res.config).fanout.max, 4);
+    assert.equal(P(res.config).steward.minNew, 4);
   });
   test("test_read_roots_user_only", () => {
     const f = fx();
@@ -136,39 +136,24 @@ describe("test_foreman_config.ConfigTest", () => {
   });
   test("test_project_ignored_without_trust", () => {
     const f = fx();
-    f.proj({ fanout: { max: 9 } });
-    assert.equal(P(f.cfg()).fanout.max, 3);
-    assert.equal(P(f.cfg({ trustedProject: true })).fanout.max, 9);
+    f.proj({ steward: { minNew: 9 } });
+    assert.equal(P(f.cfg()).steward.minNew, 3);
+    assert.equal(P(f.cfg({ trustedProject: true })).steward.minNew, 9);
   });
   test("test_project_tightens_but_never_loosens", () => {
     const f = fx();
-    f.l2({ safety: { review: { required: true }, permissions: { deny: ["a"], allow: ["x", "y"] } } });
-    f.proj({ safety: { review: { required: false }, permissions: { deny: ["b"], ask: ["c"], allow: ["y", "z"] }, git: { protectedBranches: ["release"] }, requiredChildExtensions: ["ext"], preconditionOps: { x: 1 } } });
+    f.l2({ safety: { scripts: { silentFixLines: 2 }, permissions: { deny: ["a"], allow: ["x", "y"] } } });
+    f.proj({ safety: { scripts: { silentFixLines: 9 }, permissions: { deny: ["b"], ask: ["c"], allow: ["y", "z"] }, git: { protectedBranches: ["release"] }, requiredChildExtensions: ["ext"], bogus: { x: 1 } } });
     const res = f.load({ trustedProject: true });
     const s = P(res.config).safety;
-    assert.equal(s.review.required, true);
+    assert.equal(s.scripts.silentFixLines, 2);
     assert.deepEqual(s.permissions.deny, ["a"]);
     assert.ok(!("ask" in s.permissions));
     assert.deepEqual(s.permissions.allow, ["x", "y"]);
     assert.deepEqual(s.git.protectedBranches, ["main", "master", "release"]);
     assert.deepEqual(s.requiredChildExtensions, ["ext"]);
-    assert.ok(!("preconditionOps" in s));
-    for (const key of ["safety.review.required", "safety.preconditionOps"]) assert.ok(joined(res.warnings).includes(key), key);
-  });
-  test("test_project_can_tighten_booleans", () => {
-    const f = fx();
-    f.proj({ safety: { review: { required: true } } });
-    assert.equal(P(f.cfg({ trustedProject: true })).safety.review.required, true);
-  });
-  test("test_children_may_push_is_an_accepted_no_op", () => {
-    for (const value of [true, false]) {
-      const f = fx();
-      f.l2({ safety: { children: { mayPush: value } } });
-      f.proj({ safety: { children: { mayPush: value } } });
-      const res = f.load({ trustedProject: true });
-      assert.ok(!joined(res.warnings).includes("mayPush"));
-      assert.deepEqual(res.errors, []);
-    }
+    assert.ok(!("bogus" in s));
+    for (const key of ["safety.scripts.silentFixLines", "safety.bogus"]) assert.ok(joined(res.warnings).includes(key), key);
   });
   test("test_bridge_isolation_default_and_project_cannot_switch_off", () => {
     const f = fx();
@@ -202,10 +187,10 @@ describe("test_foreman_config.ConfigTest", () => {
   });
   test("test_unknown_key_warns", () => {
     const f = fx();
-    f.l2({ bogus: 1, fanout: { wide: 2 } });
+    f.l2({ bogus: 1, steward: { wide: 2 } });
     const res = f.load();
     assert.ok(res.warnings.includes("unknown key bogus"));
-    assert.ok(res.warnings.includes("unknown key fanout.wide"));
+    assert.ok(res.warnings.includes("unknown key steward.wide"));
     assert.deepEqual(res.errors, []);
   });
   test("test_review_by_occasion_schema", () => {
@@ -236,17 +221,17 @@ describe("test_foreman_config.ConfigTest", () => {
   });
   test("test_invalid_safety_drops_only_that_entry", () => {
     const f = fx();
-    f.l2({ safety: { review: { required: "yes" }, git: { protectedBranches: ["dev"] } } });
+    f.l2({ safety: { ops: { copyMaxBytes: "yes" }, git: { protectedBranches: ["dev"] } } });
     const res = f.load();
     assert.equal(res.safetyFallback, false);
-    assert.equal(P(res.config).safety.review.required, false);
+    assert.equal(P(res.config).safety.ops.copyMaxBytes, 104857600);
     assert.deepEqual(P(res.config).safety.git.protectedBranches, ["dev"]);
     assert.deepEqual(res.errors, []);
-    assert.ok(res.warnings.some((w) => w.includes("L2 invalid safety value dropped: safety.review.required")));
+    assert.ok(res.warnings.some((w) => w.includes("L2 invalid safety value dropped: safety.ops.copyMaxBytes")));
   });
   test("test_invalid_other_value_is_error", () => {
     const f = fx();
-    f.l2({ fanout: { max: 0 } });
+    f.l2({ steward: { minNew: 0 } });
     const res = f.load();
     assert.equal(res.safetyFallback, false);
     assert.ok(res.errors.length > 0);

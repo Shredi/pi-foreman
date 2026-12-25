@@ -1,6 +1,6 @@
-"""gate.* keys, the review model, permissions.profile and safety.preBash are tighten-only (or user-layer only) for
+"""gate.* keys, the review model and safety.preBash are tighten-only (or user-layer only) for
 the project and session layers (plan Addendum B, Addendum 5). r79 items 8, 9: gate.policy.userFile and safety.policy.files
-are gone (permissions.json holds the rules); permissions.profile is a user, organisation and default layer key."""
+are gone (permissions.json holds the rules)."""
 import json
 import os
 import sys
@@ -56,17 +56,28 @@ class GateLayerTest(unittest.TestCase):
         self.assertIs(res["config"]["gate"]["judgeReads"], False)
         self.assertEqual(res["errors"], [])
 
+    def test_judge_reads_user_layer_overrides_an_organisation_overlay(self):
+        # the overlay (L3) merges below the user layer (L2): the user's true wins over the organisation's false, no warning
+        overlay = self.agent.parent / "org.json"
+        overlay.write_text(json.dumps({"gate": {"judgeReads": False}}))
+        (self.agent / "foreman.json").write_text(json.dumps({"gate": {"judgeReads": True}}))
+        res = fc.load_config(agent_dir=str(self.agent), project_dir=str(self.project), trusted_project=True, l3_paths=[str(overlay)])
+        self.assertIs(res["config"]["gate"]["judgeReads"], True)
+        self.assertEqual(res["warnings"], [])
+        overlay_only = fc.load_config(agent_dir=str(self.agent.parent / "none"), project_dir=str(self.project), trusted_project=True, l3_paths=[str(overlay)])
+        self.assertIs(overlay_only["config"]["gate"]["judgeReads"], False)
+
+    def test_judge_reads_non_boolean_in_the_user_layer_is_an_error_and_is_kept(self):
+        res = self.load(l2={"gate": {"judgeReads": "false"}})
+        self.assertIn("gate.judgeReads: expected boolean", res["errors"])
+        self.assertEqual(res["config"]["gate"]["judgeReads"], "false")
+
     def test_timeouts_project_may_only_lower(self):
         res = self.load(l2={"gate": {"reviewTimeoutMs": 5000}}, proj={"gate": {"reviewTimeoutMs": 9000}})
         self.assertEqual(res["config"]["gate"]["reviewTimeoutMs"], 5000)
         self.warned(res, "project gate.reviewTimeoutMs ignored")
         res = self.load(l2={"gate": {"reviewTimeoutMs": 5000}}, proj={"gate": {"reviewTimeoutMs": 2000}})
         self.assertEqual(res["config"]["gate"]["reviewTimeoutMs"], 2000)
-
-    def test_ask_timeout_no_longer_tightens(self):
-        res = self.load(l2={"gate": {"askTimeoutMs": 60000}}, proj={"gate": {"askTimeoutMs": 120000}})
-        self.assertEqual(res["config"]["gate"]["askTimeoutMs"], 120000)
-        self.assertEqual(res["warnings"], [])
 
     def test_review_timeout_below_schema_minimum_is_dropped(self):
         res = self.load(proj={"gate": {"reviewTimeoutMs": 10}})
@@ -108,25 +119,10 @@ class GateLayerTest(unittest.TestCase):
             res = self.load(l2=l2)
             self.warned(res, "unknown key %s.policy" % section)
 
-    def test_permissions_profile_is_honoured_in_the_user_layer_only(self):
-        res = self.load(l2={"permissions": {"profile": "steward"}}, proj={"permissions": {"profile": "mine"}})
-        self.assertEqual(res["config"]["permissions"]["profile"], "steward")
-        self.warned(res, "project permissions.profile ignored")
-        self.assertEqual(res["errors"], [])
-        self.assertNotIn("unknown key permissions", "\n".join(res["warnings"]))
-        res = self.load(l2={"permissions": {"profile": "steward"}}, session={"permissions": {"profile": "mine"}})
-        self.assertEqual(res["config"]["permissions"]["profile"], "steward")
-        self.warned(res, "session permissions.profile ignored")
-
-    def test_permissions_profile_alone_in_a_project_leaves_none(self):
-        res = self.load(proj={"permissions": {"profile": "steward"}})
-        self.assertIsNone((res["config"].get("permissions") or {}).get("profile"))
-        self.warned(res, "project permissions.profile ignored")
-
     def test_unknown_project_gate_key_ignored_with_a_warning(self):
-        res = self.load(proj={"gate": {"mode": "off"}})
-        self.assertNotIn("mode", res["config"]["gate"])
-        self.warned(res, "project gate.mode ignored")
+        res = self.load(proj={"gate": {"bogus": "off"}})
+        self.assertNotIn("bogus", res["config"]["gate"])
+        self.warned(res, "project gate.bogus ignored")
         self.assertEqual(res["errors"], [])
 
     def test_session_layer_follows_the_same_rules(self):

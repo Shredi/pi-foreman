@@ -18,7 +18,6 @@ layer: it goes through the same rules. Neither can set a key that is not in the 
 
     key                              direction (project value)
     -------------------------------  -----------------------------------------
-    safety.review.required           true = strict; only true is accepted
     safety.requiredChildExtensions   union
     safety.git.protectedBranches     union
     safety.ops.copyMaxBytes          lower = tighter; only a lower value is accepted
@@ -37,22 +36,16 @@ Keys outside safety that the project and session layers cannot loosen either
     key                              project / session value
     -------------------------------  -----------------------------------------
     paths.hubWorkflow                ignored (it loosens: dirs outside the worktree become readable)
-    permissions.profile              ignored (it picks the permissions profile: L1/L3/L2 only)
     bridge.isolateClaudeConfig       ignored (switching it off loosens the host config isolation)
     providers.*.review               ignored (a review model approves asks)
     providers.*.roles.*.strong       ignored (picks a stronger, costlier model; L1/L3/L2 only)
     providers.*.strongOnRevision     only false is accepted (true relaunches on the strong model)
     gate.judgeReads                  only false is accepted (true sends file text to the judge model)
     providers.*.cache.ttlSeconds / warmCompact / byModel   ignored (the cache policy: L1/L3/L2 only)
-    providers.*.cache.keepalive.intervalSeconds   ignored (L1/L3/L2 only)
     providers.*.cache.keepalive.enabled   only false is accepted (true keeps the session warm at a cost)
-    providers.*.cache.keepalive.windowMinutes   lower only, minimum 1; without an earlier value at most 45
     providers.*.cache.keepalive.budgetShare   lower only (at most 0.5 without an earlier value)
-    providers.*.cache.keepalive.awayTicks   lower only (at most 0 without an earlier value)
-    providers.*.cache.keepalive.selfWarmWindowMinutes   lower only, minimum 1 (at most 180 without an earlier value)
     providers.*.cache.keepalive.compactMinTokens   higher only (at least 100000 without an earlier value)
     ladder.idleDownshift.enabled     only false is accepted; .causes: intersect (a project can only remove causes)
-    providers.*.cache.keepalive.whileWaiting / beyondPiCap   only false is accepted
     providers.*.cache.keepalive.children   only false is accepted (false stops a child's warms on any provider; true lets claude-bridge children send warms)
     providers.*.roles.*.idle         ignored (picks the model of a cold idle turn; L1/L3/L2 only)
     presence.enabled                 only true is accepted (more gating is the tightening direction)
@@ -203,16 +196,11 @@ def model_ref(ref, map_provider):
 
 # project-layer tightening of safety.* (see module docstring)
 TIGHTEN = {
-    ("review", "required"): "true_only",
     ("requiredChildExtensions",): "union",
     ("git", "protectedBranches"): "union",
     ("ops", "copyMaxBytes"): "lower_only",
     ("scripts", "silentFixLines"): "lower_only",
 }
-
-# safety.git.commit.* and safety.children.mayPush are no longer used; every layer accepts them without a warning and the value
-# passes through the merge unchanged (only the adapter's doctor reads git.commit).
-PASS_THROUGH = [("git", "commit"), ("children", "mayPush")]
 
 # safety.* keys that only loosen: never from the project or session layer
 LOOSEN_ONLY = [("subagents", "allowWorkflow")]
@@ -222,7 +210,6 @@ LOOSEN_ONLY = [("subagents", "allowWorkflow")]
 # One row per rule so a rule can be reverted on its own.
 IGNORED_KEYS = [
     (("profile",), "the setup profile is recorded in the user or overlay config"),
-    (("permissions", "profile"), "it picks the permissions profile (r79 item 8): user or overlay config only"),
     (("paths", "hubWorkflow"), "it loosens: it makes dirs outside the worktree readable; user or overlay config only"),
     (("bridge", "isolateClaudeConfig"), "it loosens the host config isolation"),
     (("bridge", "promptCacheTtl"), "the bridge cache TTL comes from the user or overlay config"),
@@ -230,14 +217,12 @@ IGNORED_KEYS = [
     (("providers", "*", "roles", "review"), "it loosens: the gate's review model approves asks; user or overlay config only"),
     (("roles", "review"), "it loosens: the gate's review model approves asks; user or overlay config only"),
     (("providers", "*", "cache", "ttlSeconds"), "the cache policy comes from the user or overlay config"),
-    (("providers", "*", "cache", "keepalive", "intervalSeconds"), "the cache policy comes from the user or overlay config"),
     (("providers", "*", "cache", "warmCompact"), "the cache policy comes from the user or overlay config"),
     (("providers", "*", "cache", "byModel"), "the cache policy comes from the user or overlay config"),
     (("providers", "*", "roles", "*", "idle"), "the idle model is picked in the user or overlay config"),
     (("presence", "command"), "SECURITY: it runs a program; user or overlay config only"),
     (("python", "path"), "it chooses the executable that runs every guard"),
     (("python", "*"), "interpreter settings come from the user or overlay config"),
-    (("roles", "*", "launch"), "the launch mode comes from the user or overlay config"),
     (("roles", "*", "file"), "a role file replaces the prompt: user or overlay config only"),
     (("roles", "*", "mcp"), "an MCP server runs a command: user or overlay config only"),
     (("mcp", "directProviders"), "the providers that get MCP tools declared up front come from the user or overlay config"),
@@ -271,7 +256,6 @@ IGNORED_KEYS = [
     (("sessions", "blockedNoticeSeconds"), "when a parent is told its child waits on the owner or for its answer comes from the user or overlay config"),
     (("sessions", "worktree"), "the branch prefix of a session's own worktree comes from the user or overlay config"),
     (("ceremony", "checkpoint"), "the checkpoint mode (human only; parent is refused) comes from the user or overlay config"),
-    (("ceremony", "highStakes"), "retired high-stakes bounds come from the user or overlay config"),
     (("ceremony", "reviewByOccasion"), "the per-occasion reviewer thinking comes from the user or overlay config"),
     (("resources", "sampleSeconds"), "the sampling interval comes from the user or overlay config"),
     (("ladder", "strongAbove"), "the ladder and the child rank policy come from the user or overlay config"),
@@ -299,13 +283,8 @@ FOREMAN_EDITS = ("readonly", "scratchpad", "bounded")
 LAYER_TIGHTEN = [
     (("providers", "*", "strongOnRevision"), "false_only"),
     (("providers", "*", "cache", "keepalive", "enabled"), "false_only"),
-    (("providers", "*", "cache", "keepalive", "windowMinutes"), "lower_only"),
     (("providers", "*", "cache", "keepalive", "budgetShare"), "lower_only_number"),
-    (("providers", "*", "cache", "keepalive", "awayTicks"), "lower_only"),
-    (("providers", "*", "cache", "keepalive", "selfWarmWindowMinutes"), "lower_only"),
     (("providers", "*", "cache", "keepalive", "compactMinTokens"), "higher_only"),
-    (("providers", "*", "cache", "keepalive", "whileWaiting"), "false_only"),
-    (("providers", "*", "cache", "keepalive", "beyondPiCap"), "false_only"),
     (("providers", "*", "cache", "keepalive", "children"), "false_only"),
     (("presence", "enabled"), "true_only"),
     (("presence", "awayAfterMinutes"), "lower_only"),
@@ -317,7 +296,8 @@ LAYER_TIGHTEN = [
     (("ceremony", "requireTriage"), "true_only"),
     (("ceremony", "reviewBeforePr"), "true_only"),
     (("ceremony", "foremanEdits"), ("ordered", FOREMAN_EDITS)),
-    (("ceremony", "foremanReads", "*", "*"), "lower_only"),
+    (("ceremony", "foremanReads", "*", "warn"), "lower_only"),
+    (("ceremony", "foremanReads", "*", "every"), "lower_only"),
     (("ceremony", "childReads", "*", "*"), "lower_only"),
     # ceremony.childScratch.keep has no rule: any layer may set it, it only retains temp data.
     (("ceremony", "childTimeoutSeconds"), "lower_only"),
@@ -355,15 +335,14 @@ LAYER_TIGHTEN = [
     (("gate", "childAsk"), ("ordered", ("deny", "parent"))),
     (("gate", "protected", "check"), ("ordered", ("ask", "read-only", "model"))),
 ]
-# gate keys the project and session layers may set (tmpAccess, judgeReads, reviewTimeoutMs, childAsk and protected have LAYER_TIGHTEN rows; askTimeoutMs, readClear and readonlyClear have no effect and load as they are); every other gate key is user or overlay only
-GATE_LAYER_KEYS = ("tmpAccess", "judgeReads", "askTimeoutMs", "reviewTimeoutMs", "childAsk", "readClear", "readonlyClear", "protected")
+# gate keys the project and session layers may set (tmpAccess, judgeReads, reviewTimeoutMs, childAsk and protected have LAYER_TIGHTEN rows); every other gate key is user or overlay only
+GATE_LAYER_KEYS = ("tmpAccess", "judgeReads", "reviewTimeoutMs", "childAsk", "protected")
 LAYER_MINIMUM = {"reviewTimeoutMs": 100, "timeoutMinutes": 1,
                  "maxTokens": 50000, "maxSeconds": 1, "maxActive": 1, "maxTimers": 1, "foremanReads": 1,
-                 "windowMinutes": 1, "childTimeoutSeconds": 1, "launchTimeoutCapMinutes": 1, "budgetUsd": 0.01,
-                 "maxLoadPerCore": 0.01, "selfWarmWindowMinutes": 1, "awayAfterMinutes": 1}
+                 "childTimeoutSeconds": 1, "launchTimeoutCapMinutes": 1, "budgetUsd": 0.01,
+                 "maxLoadPerCore": 0.01, "awayAfterMinutes": 1}
 # lower_only values with no earlier layer value may not exceed this (the built-in default).
-LAYER_CAP = {"windowMinutes": 45, "launchTimeoutCapMinutes": 120, "budgetShare": 0.5, "awayTicks": 0,
-             "selfWarmWindowMinutes": 180, "awayAfterMinutes": 11}
+LAYER_CAP = {"launchTimeoutCapMinutes": 120, "budgetShare": 0.5, "awayAfterMinutes": 11}
 # higher_only values with no earlier layer value may not fall below this (the built-in default).
 LAYER_FLOOR = {"compactMinTokens": 100000}
 # Built-in cache policy per provider (mirrors BUILTIN_CACHE in extensions/core-adapter/cachepolicy.ts).
@@ -372,8 +351,6 @@ BUILTIN_CACHE = {
     # The TTL comes from BUILTIN_BY_MODEL.
     "github-copilot": {"ttlSeconds": None},
 }
-# Smallest TTL Pi could not warm twice before its 30-minute idle cap (mirrors SELF_WARM_MIN_TTL_SECONDS in cachepolicy.ts).
-SELF_WARM_MIN_TTL_SECONDS = int(30 * 60 / (2 * 0.9)) + 1
 # Built-in per-model TTLs (mirrors BUILTIN_BY_MODEL in cachepolicy.ts); the first matching row wins.
 BUILTIN_BY_MODEL = {
     "github-copilot": [("claude-*", 300), ("gpt-*", 1800), ("o1*", 1800), ("o3*", 1800), ("o4*", 1800)],
@@ -998,17 +975,13 @@ def project_apply(base, proj, warnings, who="project", project_dir=None):
 
     def leaves(node, prefix):
         for k, v in node.items():
-            if isinstance(v, dict) and (prefix + (k,)) not in TIGHTEN and (prefix + (k,)) not in PASS_THROUGH:
+            if isinstance(v, dict) and (prefix + (k,)) not in TIGHTEN:
                 for x in leaves(v, prefix + (k,)):
                     yield x
             else:
                 yield prefix + (k,), v
 
     for keys, val in leaves(safety, ()):
-        if keys in PASS_THROUGH:
-            git = result.setdefault(keys[0], {})
-            git[keys[1]] = deep_merge(git[keys[1]], val) if keys[1] in git else copy.deepcopy(val)
-            continue
         name = "safety." + ".".join(keys)
         label = who + " " + name
         rule = TIGHTEN.get(keys)
@@ -1953,7 +1926,7 @@ def warm_policy(config, provider, model=None, bridge_ttl=None):
     """cache_policy plus the warm-policy fields (mirrors resolveWarmPolicy in cachepolicy.ts).
 
     -> cache_policy's keys and keepaliveOwned (keepalive.enabled and a TTL above 10 s: pi-foreman sends the warms),
-    budgetShare, compactMinTokens, or None. awayTicks, whileWaiting, selfWarm and selfWarmWindowMinutes are deprecated: still resolved, read by nobody.
+    budgetShare, compactMinTokens, or None.
     """
     base = cache_policy(config, provider, model, bridge_ttl)
     if base is None:
@@ -1967,17 +1940,10 @@ def warm_policy(config, provider, model=None, bridge_ttl=None):
         return min(hi, max(lo, v)) if isinstance(v, (int, float)) and not isinstance(v, bool) else default
 
     ttl = base["ttlSeconds"]
-    self_warm = bool(base["enabled"] and ttl is not None
-                     and ka.get("beyondPiCap") is not False and ttl >= SELF_WARM_MIN_TTL_SECONDS)
-    default_window = min(1440, max(45, 3 * -(-(ttl or 0) // 60)))
     out = dict(base)
     out.update({
         "keepaliveOwned": bool(base["enabled"] and ttl is not None and ttl > 10),
         "budgetShare": clamp(ka.get("budgetShare"), 0, 1, 0.5),
-        "awayTicks": int(clamp(ka.get("awayTicks"), 0, 20, 0)),
-        "whileWaiting": ka.get("whileWaiting") if isinstance(ka.get("whileWaiting"), bool) else True,
-        "selfWarm": self_warm,
-        "selfWarmWindowMinutes": int(clamp(ka.get("selfWarmWindowMinutes"), 1, 1440, default_window)),
         "compactMinTokens": int(clamp(ka.get("compactMinTokens"), 0, 2 ** 53 - 1, 100000)),
     })
     return out

@@ -40,45 +40,6 @@ export function cacheDoctorLines(i: CacheDoctorInput): string[] {
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
-/** What replaced each keepalive key that no longer does anything: accepted in a config, ignored. */
-export const DEPRECATED_KEEPALIVE_KEYS: Record<string, string> = {
-  beyondPiCap: "pi-foreman sends every idle warm itself; keepalive.enabled is the only switch",
-  windowMinutes: "the warm window has no fixed length: the activity and cost rules end the warming",
-  selfWarmWindowMinutes: "the warm window has no fixed length: the activity and cost rules end the warming",
-  awayTicks: "an owner who is away for more than 15 minutes warms under the quarter tier of the budget",
-  whileWaiting: "running subagents, background tasks and waits raise the budget tier instead of blocking the warms",
-  intervalSeconds: "a warm is sent at min(0.9 x TTL, TTL - 10 s) after the last touch",
-};
-
-const DEPRECATED_BILLING_WHY = "the keep-alive no longer depends on billing; a legacy per-request plan sets keepalive.enabled: false, a provider that is not built in sets keepalive.enabled: true to keep the keep-alive";
-
-/** One WARN per deprecated key set in a provider's cache config (merged config): keepalive keys, `billing` and byModel `billing`; the keys are read by nobody. */
-export function deprecatedKeepaliveLines(config: unknown): string[] {
-  const provs = isObj(config) ? config.providers : undefined;
-  if (!isObj(provs)) return [];
-  const out: string[] = [];
-  for (const [name, entry] of Object.entries(provs)) {
-    const cache = isObj(entry) && isObj(entry.cache) ? entry.cache : undefined;
-    if (cache && "billing" in cache) out.push(`WARN providers.${name}.cache.billing is deprecated and ignored: ${DEPRECATED_BILLING_WHY} — delete it from your foreman.json (docs/cache.md)`);
-    if (cache && Array.isArray(cache.byModel)) {
-      cache.byModel.forEach((row, i) => {
-        if (isObj(row) && "billing" in row) out.push(`WARN providers.${name}.cache.byModel[${i}].billing is deprecated and ignored: ${DEPRECATED_BILLING_WHY} — delete it from your foreman.json (docs/cache.md)`);
-      });
-    }
-    const ka = cache && isObj(cache.keepalive) ? cache.keepalive : undefined;
-    if (!ka) continue;
-    for (const [key, why] of Object.entries(DEPRECATED_KEEPALIVE_KEYS)) {
-      if (key in ka) out.push(`WARN providers.${name}.cache.keepalive.${key} is deprecated and ignored: ${why} — delete it from your foreman.json (docs/cache.md)`);
-    }
-  }
-  return out;
-}
-/** One WARN when the merged config still sets a retired size bound of the high-stakes review (`lines`, `modules`); none otherwise. */
-export function retiredHighStakesLines(config: unknown): string[] {
-  const box = isObj(config) && isObj(config.ceremony) ? config.ceremony.highStakes : undefined;
-  if (!isObj(box) || !("lines" in box || "modules" in box)) return [];
-  return ["WARN ceremony.highStakes.lines/modules are retired and ignored; the high-stakes review fires from risk tags, tier heavy or the foreman (docs/review.md)"];
-}
 /** The note the claude-bridge presets used to write on their `claude-*` 3600 row. */
 const OLD_PRESET_NOTE = "subscription within plan usage; 300 on extra-usage credits or API key";
 

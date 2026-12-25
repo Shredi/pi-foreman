@@ -24,7 +24,7 @@ const ROLES = ["explorer", "builder", "reviewer"];
 const config = {
   providers: {
     fake: { roles: Object.fromEntries(ROLES.map((r) => [r, { model: `fake/${r}` }])) },
-    pa: { roles: { ...Object.fromEntries(ROLES.map((r) => [r, { model: `pa/${r}-m` }])), foreman: { model: "pa/big" } }, cache: { ttlSeconds: 11, billing: "token", keepalive: { enabled: true, budgetShare: 0.01, compactMinTokens: 0 }, warmCompact: false } },
+    pa: { roles: { ...Object.fromEntries(ROLES.map((r) => [r, { model: `pa/${r}-m` }])), foreman: { model: "pa/big" } }, cache: { ttlSeconds: 11, keepalive: { enabled: true, budgetShare: 0.01, compactMinTokens: 0 }, warmCompact: false } },
   },
 };
 const registry = { find: (provider: string, id: string) => ({ provider, id, api: "openai-responses", contextWindow: 200_000, cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 10 } }), getProviderAuthStatus: () => ({ configured: true }) };

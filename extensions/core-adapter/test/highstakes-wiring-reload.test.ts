@@ -1,12 +1,9 @@
 // The high-stakes review wired into the adapter: the checkout of a run survives a reload (a FAIL is cleared only where it ran), the migration of a legacy
-// first HEAD, the config and doctor side of the retired size bounds.
+// first HEAD.
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
-import { get, loadMergedConfig } from "../config.ts";
-import { retiredHighStakesLines } from "../doctorcache.ts";
-import { patientSpawner } from "./_light-spawner.ts";
 import { build, commitIn, git, hsRun, launch, persisted, pr, prNote, settle, setup, worktree } from "./_hsrig.ts";
 
 const TAGGED = { size: { files: ["src/b/x.ts"] }, risk: ["design"] };
@@ -63,35 +60,4 @@ test("a [high-stakes] FAIL of a sibling worktree is restored after a reload with
   const s = await launch(c, "reviewer", "[high-stakes] review the whole change");
   assert.equal(s.blocked, null, String(s.blocked));
   assert.ok(String(s.input.task).includes(`against ${seed.slice(0, 12)}`), "the legacy first HEAD is the base");
-});
-
-const BOUNDS = "ceremony.highStakes.lines/modules are retired and ignored";
-
-test("with lines and modules set under ceremony.highStakes the doctor command prints the retired-bounds line once and the TS-side config load gives no error and no warning; without them the doctor prints none", async (t) => {
-  const { w, a, root } = await setup(t, { ceremony: { highStakes: { lines: 2000, modules: 3 } } });
-  await a.command("foreman", "doctor");
-  const text = w.notes.at(-1) ?? "";
-  assert.equal(text.split(BOUNDS).length, 2, text);
-  const cfgFile = path.join(root, "agent", "foreman.json");
-  const cfg = JSON.parse(fs.readFileSync(cfgFile, "utf8")) as { ceremony: Record<string, unknown> };
-  cfg.ceremony.highStakes = { lines: 2000, modules: -1 };
-  fs.writeFileSync(cfgFile, JSON.stringify(cfg));
-  const m = await loadMergedConfig({ python: "python3", pkgRoot: path.resolve(import.meta.dirname, "..", "..", ".."), agentDir: path.join(root, "agent"), projectDir: w.project, trusted: false, spawner: patientSpawner(), env: { ...process.env, PI_CODING_AGENT_DIR: path.join(root, "agent") } as Record<string, string> });
-  assert.equal(m.source, "cli", m.fallbackReason);
-  assert.deepEqual(m.errors, []);
-  assert.deepEqual(m.warnings.filter((x) => /highStakes|lines|modules/.test(x)), []);
-  assert.equal(get(m.config, "ceremony.highStakes.model"), undefined);
-  cfg.ceremony.highStakes = {};
-  await a.down();
-  fs.writeFileSync(cfgFile, JSON.stringify(cfg));
-  const b = await w.adapter("reload"); // the config is read at session start
-  await b.command("foreman", "doctor");
-  assert.doesNotMatch(w.notes.at(-1) ?? "", /highStakes\.lines\/modules/);
-});
-
-test("retiredHighStakesLines: one WARN when lines or modules is set, none otherwise", () => {
-  assert.equal(retiredHighStakesLines({ ceremony: { highStakes: { model: null, lines: 50 } } }).length, 1);
-  assert.equal(retiredHighStakesLines({ ceremony: { highStakes: { modules: 0 } } }).length, 1);
-  assert.deepEqual(retiredHighStakesLines({ ceremony: { highStakes: { model: "x/y" } } }), []);
-  assert.deepEqual(retiredHighStakesLines({}), []);
 });

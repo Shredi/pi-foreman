@@ -14,7 +14,7 @@ interface Case {
   isChild: boolean;
   env: Record<string, string>;
   cfg: { bridge?: { promptCacheTtl?: unknown } };
-  expect: { ttlSeconds: number | null; skip: string | null; selfWarm: boolean };
+  expect: { ttlSeconds: number | null; skip: string | null };
 }
 const CASES = (JSON.parse(readFileSync(new URL("../../../tests/fixtures/bridge_ttl_cases.json", import.meta.url), "utf8")) as { cases: Case[] }).cases;
 
@@ -25,7 +25,6 @@ test("shared cases", () => {
     const p = resolveWarmPolicy(c.cfg, c.provider, c.model, bridgeTtlS);
     assert.equal(p.skip ?? null, c.expect.skip, `${c.name}: skip`);
     assert.equal(p.ttlSeconds, c.expect.ttlSeconds, `${c.name}: ttlSeconds`);
-    assert.equal(!!p.selfWarm, c.expect.selfWarm, `${c.name}: selfWarm`);
   }
 });
 
@@ -38,7 +37,7 @@ test("a call without the bridge TTL behaves as before", () => {
 
 test("the bridge TTL does not touch other providers", () => {
   assert.equal(resolveCachePolicy({}, "github-copilot", "gpt-5", 3600).ttlSeconds, 1800);
-  assert.equal(resolveCachePolicy({ providers: { x: { cache: { billing: "token" } } } }, "x", "m", 3600).ttlSeconds, null);
+  assert.equal(resolveCachePolicy({ providers: { x: { cache: { warmCompact: true } } } }, "x", "m", 3600).ttlSeconds, null);
 });
 
 test("BUILTIN_CACHE keeps its literal; copilot rows live in BUILTIN_BY_MODEL", () => {

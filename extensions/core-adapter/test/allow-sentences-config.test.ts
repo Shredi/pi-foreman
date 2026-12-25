@@ -99,15 +99,15 @@ test("no count cap: 41 entries are all read; the doctor warns at 41 and not at 4
   assert.equal(at41.s.resolve().allow.at(-1)?.id, "A41");
 });
 
-test("doctor: the per-layer INFO count (0, 1, 41) and no 'no longer used' line for classifier.allow", () => {
+test("doctor: the per-layer INFO count (0, 1, 41) and no 'unknown entry' line for classifier.allow", () => {
   const info = (x: ReturnType<typeof store>): string => doctor(x).find((l) => l.includes("allow sentences (user"))!;
   assert.equal(info(store()), "INFO permissions: 0 allow sentences (user 0, project 0)");
   assert.equal(info(store({ user: allow("One.") })), "INFO permissions: 1 allow sentences (user 1, project 0)");
   const many = Array.from({ length: 41 }, (_, i) => `S${i}.`);
   assert.equal(info(store({ user: allow(...many.slice(0, 40)), project: allow(many[40]) })), "INFO permissions: 41 allow sentences (user 40, project 1)");
   const lines = doctor(store({ user: { ...allow("One."), allow: ["Bash(ls)"] } }));
-  assert.equal(lines.some((l) => l.includes("classifier.allow is no longer used")), false);
-  assert.ok(lines.some((l) => l.includes("user allow is no longer used")), "the other leftover keys still print");
+  assert.equal(lines.some((l) => l.includes("classifier.allow: unknown entry")), false);
+  assert.ok(lines.includes("INFO permissions: user allow: unknown entry, ignored"), "the leftover keys print");
 });
 
 test("a non-string entry is skipped with a notice; a non-list key invalidates the file like deny", () => {

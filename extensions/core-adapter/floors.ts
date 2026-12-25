@@ -2093,7 +2093,7 @@ const WRITE_TOOLS = new Set(["write", "edit", "foreman_move", "foreman_copy"]);
 const CONFIG_FILE = /(?:^|[\\/])foreman(?:[.-][\w.-]*)?\.json$/;
 /** The config keys no agent write may touch: safety.permissions*, safety.policy*, gate.* (read from the written text, fail closed). */
 const FLOOR_KEYS = /\b(?:permissions|policy[A-Za-z]*|gate)\b/;
-/** The key forms of an unread line: dotted (`safety.permissions`, `gate.mode`) or quoted (`"permissions"`); a bare word in a path (`cleanup-permissions-2`) is no key. */
+/** The key forms of an unread line: dotted (`safety.permissions`, `gate.childAsk`) or quoted (`"permissions"`); a bare word in a path (`cleanup-permissions-2`) is no key. */
 const UNREAD_KEYS = /\bsafety\.(?:permissions|policy[A-Za-z]*)|\bgate\.(?![cm]?[jt]s\b)|["'](?:permissions|policy[A-Za-z]*|gate)["']/;
 
 /**

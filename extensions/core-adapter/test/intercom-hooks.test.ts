@@ -13,8 +13,8 @@ import { INTERCOM_WAKE_TEXT } from "../usage.ts";
 const ROLES = Object.fromEntries(["explorer", "planner", "builder", "reviewer", "senior-reviewer", "finalizer"].map((r) => [r, { model: `pa/${r}-m` }]));
 const config = {
   providers: {
-    pa: { roles: { ...ROLES, foreman: { model: "pa/big", idle: { model: "pb/small", thinking: "low" } } }, cache: { ttlSeconds: 300, billing: "token" }, ranks: [{ match: "big", tier: 2 }, { match: "*-m", tier: 3 }] },
-    pb: { roles: ROLES, cache: { ttlSeconds: 1800, billing: "token" }, ranks: [{ match: "small", tier: 3 }, { match: "*-m", tier: 3 }] },
+    pa: { roles: { ...ROLES, foreman: { model: "pa/big", idle: { model: "pb/small", thinking: "low" } } }, cache: { ttlSeconds: 300 }, ranks: [{ match: "big", tier: 2 }, { match: "*-m", tier: 3 }] },
+    pb: { roles: ROLES, cache: { ttlSeconds: 1800 }, ranks: [{ match: "small", tier: 3 }, { match: "*-m", tier: 3 }] },
   },
 };
 const modelOf = (ctx: unknown): string => `${(ctx as { model: { provider: string; id: string } }).model.provider}/${(ctx as { model: { id: string } }).model.id}`;

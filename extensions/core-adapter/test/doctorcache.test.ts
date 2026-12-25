@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { resolveWarmPolicy } from "../cachepolicy.ts";
-import { cacheDoctorLines, deprecatedKeepaliveLines, type CacheDoctorInput } from "../doctorcache.ts";
+import { cacheDoctorLines, type CacheDoctorInput } from "../doctorcache.ts";
 
 const cfg = (cache: object) => ({ providers: { p: { cache } } });
-const input = (over: Partial<CacheDoctorInput> = {}, cache: object = { ttlSeconds: 3600, billing: "token", keepalive: { enabled: true } }): CacheDoctorInput => ({
+const input = (over: Partial<CacheDoctorInput> = {}, cache: object = { ttlSeconds: 3600, keepalive: { enabled: true } }): CacheDoctorInput => ({
   provider: "p",
   policy: resolveWarmPolicy(cfg(cache), "p", "m"),
   promptCache: { short: 300, long: 3600 },
@@ -30,17 +30,8 @@ test("no declared promptCache leaves the tier check to the existing prerequisite
 });
 
 test("Pi's cacheWarming setting is not read: no line either way (pi-foreman sends every warm)", () => {
-  const short = { ttlSeconds: 300, billing: "token" };
+  const short = { ttlSeconds: 300 };
   assert.deepEqual(cacheDoctorLines(input({ promptCache: { short: 300 }, retention: undefined }, short)), []);
-});
-
-test("each deprecated keepalive key set in a provider's cache config warns once", () => {
-  const keys = ["beyondPiCap", "windowMinutes", "selfWarmWindowMinutes", "awayTicks", "whileWaiting", "intervalSeconds"];
-  const ka = Object.fromEntries([["enabled", true], ...keys.map((k) => [k, 1])]);
-  const lines = deprecatedKeepaliveLines({ providers: { p: { cache: { keepalive: ka } }, q: { cache: { keepalive: { enabled: true } } } } });
-  assert.equal(lines.length, keys.length);
-  for (const k of keys) assert.ok(lines.some((l) => l.startsWith(`WARN providers.p.cache.keepalive.${k} is deprecated and ignored`)), k);
-  assert.deepEqual(deprecatedKeepaliveLines({}), []);
 });
 
 test("a recorded self-warm miss warns", () => {
@@ -60,10 +51,10 @@ test("a provider without a cache entry only reports the idle rung", () => {
 
 test("an idle rung on a provider without a cache entry or TTL warns; one with a TTL does not", () => {
   const rung = (c: object | null) => ({ spec: "q/small", provider: "q", policy: resolveWarmPolicy(c ? { providers: { q: { cache: c } } } : {}, "q", "small") });
-  for (const c of [null, { billing: "token" }]) {
+  for (const c of [null, { warmCompact: true }]) {
     const l = cacheDoctorLines(input({ idleRung: rung(c) }));
     assert.equal(l.length, 1);
     assert.match(l[0], /^WARN idle rung q\/small: provider q has no cache entry \(ttl unknown\): no cache bar and no warms while downshifted/);
   }
-  assert.deepEqual(cacheDoctorLines(input({ idleRung: rung({ ttlSeconds: 1800, billing: "token" }) })), []);
+  assert.deepEqual(cacheDoctorLines(input({ idleRung: rung({ ttlSeconds: 1800 }) })), []);
 });

@@ -1,7 +1,7 @@
 // Permission config: the three `permissions.json` files (user, project, tracked) and their trust rules. What they still hold: protected targets, work
 // folders, additional directories, `floors.noteTools`, `classifier.deny` (the protected-target check cites those sentences) and `classifier.allow` (the
-// owner's allow sentences the judge reads; user file and trusted project file only). The modes, profiles and rule lists (`allow`, `ask`, `deny`) were
-// removed: a file that still sets one is read, the key is ignored and recorded in `Resolved.ignored` (the doctor prints one INFO line per key). Pure Node, no Pi imports; git is injectable so tests stay hermetic.
+// owner's allow sentences the judge reads; user file and trusted project file only). Every other
+// top-level key is ignored and recorded in `Resolved.ignored` (the doctor prints one INFO line per key). Pure Node, no Pi imports; git is injectable so tests stay hermetic.
 //
 //   user     <agentDir>/pi-foreman/permissions.json   every key
 //   project  <main checkout>/.workflow/permissions.json   widening keys (additionalDirectories, protected) only when the file is untracked AND ignored by
@@ -40,7 +40,7 @@ export interface ProtectedEntry extends ProtectedRaw {
   source: string;
 }
 
-/** The file shape of one permissions file: what is still read (the removed keys are only recorded in `ignored`). */
+/** The file shape of one permissions file: what is read (unknown top-level keys are only recorded in `ignored`). */
 export interface PermBody {
   /** Protected targets (user file and trusted project file only; dropped everywhere else). */
   protected?: ProtectedRaw[];
@@ -48,7 +48,7 @@ export interface PermBody {
   classifier: { deny: { text: string; index: number }[]; allow: { text: string; index: number }[] };
   /** `floors.noteTools`: tool names whose prose fields skip the raw-text floors (user file only; dropped everywhere else). */
   noteTools?: string[];
-  /** The removed keys this file still sets (`mode`, `profiles`, `allow`, `ask`, `deny`, `classifier.allow`). */
+  /** The top-level keys of this file outside `KNOWN_KEYS`. */
   ignored: string[];
 }
 
@@ -89,7 +89,7 @@ export interface Resolved {
   version: number;
   /** Absolute directories the read roots widen by. */
   additionalDirectories: string[];
-  /** The removed keys still set, one per key and file: `<file kind> <key>` (the doctor prints one INFO line each). */
+  /** The unknown top-level keys, one per key and file: `<file kind> <key>` (the doctor prints one INFO line each). */
   ignored: string[];
   /** Validated work folders of the user file: absolute, normalised, never the home dir or one of its ancestors. */
   workFolders: WorkFolder[];
@@ -140,6 +140,9 @@ export function workFoldersBlock(r: Pick<Resolved, "workFolders" | "workFolderNo
 type Json = Record<string, unknown>;
 const isObj = (v: unknown): v is Json => !!v && typeof v === "object" && !Array.isArray(v);
 const clip = (s: string, n = 60): string => (s.length > n ? `${s.slice(0, n)}...` : s);
+
+/** The top-level keys a permissions file may have; which of them a file kind may use is decided below. */
+const KNOWN_KEYS = ["protected", "additionalDirectories", "classifier", "floors", "workFolders"];
 
 interface ParsedFile {
   ok: true;
@@ -219,7 +222,7 @@ function noteToolList(v: unknown, where: string, notices: string[]): string[] {
 }
 
 function parseBody(o: Json, where: string, notices: string[], dropped?: string[]): PermBody | string {
-  const body: PermBody = { additionalDirectories: [], classifier: { deny: [], allow: [] }, ignored: [] };
+  const body: PermBody = { additionalDirectories: [], classifier: { deny: [], allow: [] }, ignored: Object.keys(o).filter((k) => !KNOWN_KEYS.includes(k)).map((k) => clip(k)) };
   if (o.protected !== undefined) {
     if (dropped) dropped.push(`${where}protected`);
     else {
@@ -228,7 +231,6 @@ function parseBody(o: Json, where: string, notices: string[], dropped?: string[]
       body.protected = l;
     }
   }
-  for (const k of ["mode", "allow", "ask", "deny"] as const) if (o[k] !== undefined) body.ignored.push(k);
   const l = strList(o.additionalDirectories, `${where}additionalDirectories`, notices);
   if (l === null) return `${where}additionalDirectories must be a list of strings`;
   body.additionalDirectories = l;
@@ -288,7 +290,6 @@ function parseText(text: string, kind: FileKind): ParsedFile | { ok: false; erro
       });
     }
   }
-  if (raw.profiles !== undefined) body.ignored.push("profiles");
   if (kind === "tracked" && raw.additionalDirectories !== undefined) dropped.push("additionalDirectories");
   if (kind === "tracked") body.additionalDirectories = [];
   return { ok: true, body, dropped, workFolders, notices };

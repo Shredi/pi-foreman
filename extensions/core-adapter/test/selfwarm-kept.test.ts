@@ -2,15 +2,12 @@
 // the final-compaction gate order, the latch, settle-probe races, stale timers, error paths, trace fields, the hook in a child.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import * as fs from "node:fs";
-import * as path from "node:path";
 import { SelfWarm, settleGraceMs, type WarmReply, type WarmSignals } from "../selfwarm.ts";
 import { Presence } from "../presence.ts";
 import { warmCompact, coldAt } from "../warmcompact.ts";
 import { CompactionGate } from "../compaction.ts";
 import { sanitizeTrace } from "../trace.ts";
-import { deprecatedKeepaliveLines } from "../doctorcache.ts";
-import { resolveWarmPolicy, type CachePolicy } from "../cachepolicy.ts";
+import { type CachePolicy } from "../cachepolicy.ts";
 import { r11Rig } from "./_r11rig.ts";
 import type { UsageLine } from "../usage.ts";
 import { cacheViewOf } from "../footer.ts";
@@ -21,7 +18,7 @@ const RATES = { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 10 };
 const HIT: WarmReply = { provider: "p", model: "m", usage: { input: 5, output: 1, cacheRead: 100_000, cacheWrite: 0 }, timestamp: 0 };
 const NONE: WarmSignals = { strongA: null, turn: false, question: false, dialog: false, command: false };
 const policy = (ttl: number, over: Partial<CachePolicy> = {}): CachePolicy => ({
-  active: false, ttlSeconds: ttl, intervalSeconds: 0, windowMinutes: 0, effectiveWindowMinutes: 0, warmCompact: true, budgetShare: 0.5, keepaliveOwned: true, ...over,
+  active: false, ttlSeconds: ttl, warmCompact: true, budgetShare: 0.5, keepaliveOwned: true, ...over,
 });
 const flush = async (): Promise<void> => {
   for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
@@ -325,24 +322,11 @@ test("every trace record of a stretch keeps all its fields through the trace wri
   for (const r of skipped.traces) for (const k of Object.keys(r)) assert.ok(k in sanitizeTrace(r), `${String(r.event)}.${k}`);
 });
 
-// ---- hook and deprecated keys ------------------------------------------------------------------------------
+// ---- hook ------------------------------------------------------------------------------
 
 test("cache_warming_decision answers stop in a child session and for a claude-bridge model", async (t) => {
   for (const o of [{ child: true, model: { provider: "pa", id: "big" } }, { child: false, model: { provider: "claude-bridge", id: "claude-opus-5-5" } }]) {
     const r = await r11Rig(t, {}, { child: o.child, ctx: { model: o.model } });
     assert.deepEqual(await r.fire("cache_warming_decision", {}), { action: "stop" }, JSON.stringify(o));
   }
-});
-
-test("the shipped presets set no deprecated keepalive key: the doctor stays quiet", () => {
-  const dir = path.join(import.meta.dirname, "..", "..", "..", "config", "presets");
-  const names = fs.readdirSync(dir).filter((n) => n.endsWith(".json"));
-  assert.ok(names.length > 0);
-  for (const n of names) assert.deepEqual(deprecatedKeepaliveLines(JSON.parse(fs.readFileSync(path.join(dir, n), "utf8"))), [], n);
-});
-
-test("deprecated keys at any layer never change ownership", () => {
-  const base = { ttlSeconds: 3600, billing: "token", keepalive: { enabled: true } };
-  const dep = { ...base, keepalive: { enabled: true, beyondPiCap: false, windowMinutes: 1, selfWarmWindowMinutes: 1, awayTicks: 0, whileWaiting: false, intervalSeconds: 1 } };
-  for (const c of [base, dep]) assert.equal(resolveWarmPolicy({ providers: { p: { cache: c } } }, "p").keepaliveOwned, true);
 });
