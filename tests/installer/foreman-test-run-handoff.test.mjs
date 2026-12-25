@@ -24,8 +24,10 @@ test.after(() => {
 /**
  * The preload. It acts only in the wrapper itself. HANDOFF_AT names the moment, HANDOFF_DO the action, once per run.
  * Moments: waiting | running (the run record with that state was written), count-dir (the spawn count dir is being made), run-root (the temp root is being made), release (the lock file was removed),
- * command-exit (the command's process ended, before the wrapper's own listeners), closing-git (the first git call after the start of the command).
- * Actions: a signal name (sent to this process), stop (the stop file of the run is written), gone (the caller looks dead from now on), throw (the call fails).
+ * command-exit (the command's process ended, before the wrapper's own listeners), closing-git (the first git call after the start of the command),
+ * start-git (the first git call of a foreground run), worker-git (the first git call of a detached worker, once the record its launcher writes is there; the launcher's own git calls do not count).
+ * Actions: a signal name (sent to this process), stop (the stop file of the run is written), gone (the caller looks dead from now on), throw (the call fails), no-cwd (process.cwd() fails from now on, as in a removed folder).
+ * A detached worker writes its pid to HANDOFF_PID. The process writes the number of its stop signal listeners at its end to HANDOFF_LISTENERS.
  * Git calls after the command was started, or after its count dir was asked for, are listed in HANDOFF_LATE. HANDOFF_SLOW_FACTS=<file>: the git calls of the facts become a process that writes <file> after 60 s, and
  * their 10 s budget timer is held back.
  */
@@ -34,8 +36,18 @@ if (/foreman_test_run\\.mjs$/.test(process.argv[1] || "")) {
   const fs = require("node:fs");
   const path = require("node:path");
   const cp = require("node:child_process");
-  const { HANDOFF_AT: at, HANDOFF_DO: act, HANDOFF_LATE: late, HANDOFF_SLOW_FACTS: slow } = process.env;
+  const { HANDOFF_AT: at, HANDOFF_DO: act, HANDOFF_LATE: late, HANDOFF_SLOW_FACTS: slow, HANDOFF_PID: pidFile, HANDOFF_LISTENERS: listeners } = process.env;
   const write = fs.writeFileSync;
+  const worker = process.env.FOREMAN_TEST_DETACHED === "1";
+  if (worker && pidFile) write(pidFile, String(process.pid));
+  if (listeners) process.on("exit", () => write(listeners, String(["SIGINT", "SIGTERM", "SIGHUP"].reduce((n, s) => n + process.listenerCount(s), 0))));
+  const startGit = () => {
+    if (!worker) return process.argv.includes("--detach") || moment("start-git");
+    if (at !== "worker-git" || done) return;
+    const file = path.join(process.env.FOREMAN_TEST_LOCK_DIR, "test-runs", process.env.FOREMAN_TEST_RUN_ID + ".json");
+    for (const end = Date.now() + 60000; !fs.existsSync(file) && Date.now() < end; ) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    moment("worker-git");
+  };
   let record;
   let done = false;
   let commandTurn = false;
@@ -52,6 +64,10 @@ if (/foreman_test_run\\.mjs$/.test(process.argv[1] || "")) {
         return kill.call(process, pid, sig);
       };
       Object.defineProperty(process, "ppid", { value: 1 });
+    } else if (act === "no-cwd") {
+      process.cwd = () => {
+        throw new Error("no working folder");
+      };
     } else process.kill(process.pid, act);
   };
   fs.writeFileSync = (file, data, ...rest) => {
@@ -86,7 +102,10 @@ if (/foreman_test_run\\.mjs$/.test(process.argv[1] || "")) {
   };
   const { spawn, spawnSync } = cp;
   cp.spawnSync = (cmd, args, ...rest) => {
-    if (isGit(cmd)) git(args);
+    if (isGit(cmd)) {
+      startGit();
+      git(args);
+    }
     return spawnSync(cmd, args, ...rest);
   };
   cp.spawn = (cmd, args, ...rest) => {
@@ -145,6 +164,28 @@ function run(s, args, { at = "", act = "", env = {} } = {}) {
       resolve({ ...r, code, signal });
     }),
   );
+}
+
+/** Starts a detached run of `args` with the action `act` at the moment `at` of its worker, waits until the worker process is gone and returns what `--wait` says of the run: {id, code, signal, out, err}. */
+async function detached(s, args, { at, act, env = {} }) {
+  const pidFile = path.join(s.root, "worker.pid");
+  const start = await run(s, ["--detach", ...args], { at, act, env: { ...env, HANDOFF_PID: pidFile } });
+  const id = /run (\S+) detached/.exec(start.out)?.[1];
+  assert.ok(id, start.out + start.err);
+  const alive = () => {
+    if (!fs.existsSync(pidFile)) return true; // not started yet
+    try {
+      process.kill(Number(fs.readFileSync(pidFile, "utf8") || process.pid), 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  for (const end = Date.now() + 90_000; alive(); ) {
+    assert.ok(Date.now() < end, "the worker did not end");
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  return { id, ...(await run(s, ["--wait", id, "--max", "1"])) };
 }
 
 const list = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir) : []);
@@ -207,6 +248,67 @@ test("a signal before the wait, when the record is already written, ends the run
   assert.deepEqual([r.code, r.signal], [143, null], r.err);
   nothingLeft(s, r);
   neverStarted(s, r);
+});
+
+for (const sig of SIGNALS) {
+  test(`${sig} to a detached worker during its first git call, when its launcher has written the record, ends the run in order`, { skip: noSignals }, async () => {
+    // --light has no facts to await, so nothing but the end of the synchronous start itself lets the signal in before the command
+    for (const lane of [[], ["--light"]]) {
+      const s = setup();
+      const r = await detached(s, [...lane, ...exec(touch(s))], { at: "worker-git", act: sig });
+      const exit = 128 + os.constants.signals[sig];
+      assert.equal(r.code, exit, r.out + r.err);
+      assert.match(r.out, new RegExp(`run ${r.id} done, exit ${exit},`));
+      nothingLeft(s, r);
+      neverStarted(s, r);
+      const { row, done } = ended(s, r);
+      assert.deepEqual([row.id, row.exit, done.exit, done.stopped], [r.id, exit, exit, undefined]);
+    }
+  });
+}
+
+test("a detached worker that fails during its synchronous start leaves a done file and no record", async () => {
+  const s = setup();
+  const r = await detached(s, exec(touch(s)), { at: "worker-git", act: "no-cwd", env: { FOREMAN_TEST_OWNER: "launch:X" } });
+  assert.equal(r.code, 1, r.out + r.err);
+  assert.match(r.out, /no working folder/, "the log of the run is shown");
+  assert.match(r.out, new RegExp(`run ${r.id} done, exit 1,`));
+  nothingLeft(s, r);
+  const done = JSON.parse(fs.readFileSync(path.join(s.lock, "test-history", `${r.id}.done.json`), "utf8"));
+  assert.deepEqual([done.id, done.exit, done.owner, done.stopped], [r.id, 1, "launch:X", undefined]);
+  assert.ok(!fs.existsSync(s.ran), "the command ran");
+});
+
+test("a detached worker that refuses its arguments leaves a done file and no record", async () => {
+  const s = setup();
+  const r = await detached(s, ["--light", "a.test.mjs"], { at: "", act: "" });
+  assert.equal(r.code, 2, r.out + r.err);
+  assert.match(r.out, /--light needs a command/, "the log of the run is shown");
+  assert.match(r.out, new RegExp(`run ${r.id} done, exit 2,`));
+  nothingLeft(s, r);
+});
+
+test("a signal to a foreground run during its first git call, before it has a record, ends it at once", { skip: noSignals }, async () => {
+  for (const sig of SIGNALS) {
+    const s = setup();
+    const r = await run(s, exec(touch(s)), { at: "start-git", act: sig });
+    // the default action of the signal: the wrapper does not wait for git
+    assert.deepEqual([r.code, r.signal], [null, sig], r.err);
+    nothingLeft(s, r);
+    assert.ok(!fs.existsSync(s.ran), "the command ran");
+  }
+});
+
+test("a foreground start that is answered by a recorded run leaves no signal listener", async () => {
+  const s = setup();
+  const counts = path.join(s.root, "listeners");
+  const env = { FOREMAN_TEST_REUSE: "1", HANDOFF_LISTENERS: counts };
+  const first = await run(s, exec("0"), { env });
+  assert.equal(first.code, 0, first.err);
+  assert.equal(fs.readFileSync(counts, "utf8"), "3", "a run of its own still has them when its exit handlers begin");
+  const again = await run(s, exec("0"), { env });
+  assert.match(again.out, /reused run/, again.out + again.err);
+  assert.equal(fs.readFileSync(counts, "utf8"), "0");
 });
 
 test("a signal at the release of the lock leaves no record and no temp root", { skip: noSignals }, async () => {
@@ -320,6 +422,32 @@ test("a stop file that nobody acted on does not mark a run as stopped", async ()
   assert.equal(r.code, 4, r.err);
   nothingLeft(s, r);
   assert.equal(ended(s, r).done.stopped, undefined);
+});
+
+test("--stop-own tells a run it stopped from a run of the same owner that ended by itself", async () => {
+  const s = setup();
+  const runs = path.join(s.lock, "test-runs");
+  const history = path.join(s.lock, "test-history");
+  for (const d of [runs, history]) fs.mkdirSync(d);
+  // this test plays three runs: the first ends with exit 3 at the moment the request arrives, the second stops on request, the third has another owner
+  const started = Date.now();
+  [["own-end", "launch:X"], ["own-stop", "launch:X"], ["other", "launch:Y"]].forEach(([id, owner], i) =>
+    fs.writeFileSync(path.join(runs, `${id}.json`), JSON.stringify({ id, pid: process.pid, cwd: s.work, command: "x", started: new Date(started + i).toISOString(), state: "running", owner })),
+  );
+  const answer = run(s, ["--generic", "--stop-own"], { env: { FOREMAN_TEST_OWNER: "launch:X" } });
+  const ends = { "own-end": { exit: 3 }, "own-stop": { exit: 130, stopped: true } };
+  for (const [id, end] of Object.entries(ends)) {
+    for (const limit = Date.now() + 60_000; !fs.existsSync(path.join(runs, `${id}.stop`)); ) {
+      assert.ok(Date.now() < limit, `no stop file for ${id}`);
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    fs.writeFileSync(path.join(history, `${id}.done.json`), JSON.stringify({ id, ...end, ended: new Date().toISOString(), owner: "launch:X" }));
+    fs.rmSync(path.join(runs, `${id}.json`));
+  }
+  const r = await answer;
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.out, "foreman_test_run: run own-end ended before the stop request took effect, exit 3\nforeman_test_run: run own-stop stopped\n");
+  assert.deepEqual(list(runs), ["other.json"]);
 });
 
 test("--stop and --stop-owner say of a run that ended by itself that it was not stopped", async () => {

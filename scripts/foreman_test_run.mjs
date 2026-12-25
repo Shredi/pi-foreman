@@ -27,7 +27,9 @@
 // <id>.stop, which the run polls (waiting or running): a queued run leaves the queue, a running run's tree is stopped and the lock released;
 // the stopped run exits 130. A SIGINT, SIGTERM or SIGHUP to the wrapper itself ends it the same way: waiting, the ticket is dropped; running,
 // the whole child tree is stopped (SIGTERM, after 5 s SIGKILL), the lock is released and it exits 128+signal. These signals are handled without a gap from before the record is written
-// until the done file is. A command that ended by itself before a stop request was seen keeps its exit code; `--stop` then says so. A command that cannot be started (not found, or spawn throws) ends the run with 127.
+// until the done file is. A detached worker's first record is written by its launcher, so the worker handles them before its first git call; one that arrives during those synchronous calls ends the run when they are
+// over, before a command starts. Known limit: until the worker process has loaded this script a signal has its default action; the run then has no done file, and `--wait` says that it died. A foreground run has no
+// record during those calls, and a signal ends it at once. A command that ended by itself before a stop request was seen keeps its exit code; `--stop` then says so. A command that cannot be started (not found, or spawn throws) ends the run with 127.
 // Orphan check: a caller that is aborted (a tool timeout, a SIGKILL) can die without signalling the wrapper. The wrapper records process.ppid at start and checks it on the
 // wait poll (250 ms) and the stop poll (200 ms, also while the git facts are awaited): POSIX, the ppid changed (reparented to 1 or a subreaper); Windows, the start parent pid is no longer alive. Then it stops
 // like `--stop` (waiting: ticket dropped; running: tree stopped, lock released), prints `foreman_test_run: run <id> caller gone ...` and exits 125. The detached worker
@@ -1774,6 +1776,16 @@ function queuedDetachedRun(key, env) {
   return undefined;
 }
 
+/** Publishes the done file `<id>.done.json` of a run. Errors are ignored. */
+function writeDoneFile(historyDir, done) {
+  try {
+    fs.mkdirSync(historyDir, { recursive: true });
+    const tmp = path.join(historyDir, `.${done.id}.done.tmp`);
+    fs.writeFileSync(tmp, JSON.stringify(done));
+    fs.renameSync(tmp, path.join(historyDir, `${done.id}.done.json`));
+  } catch {}
+}
+
 /** The record of a detached run written by its parent right after the spawn (worker pid, no key), so a stop request right after the detach call finds the run. Created only when absent (flag wx): a record the worker already wrote, with its key, stays; the worker overwrites this one. Errors are ignored. */
 function preWriteRecord(argv, env, id, pid, logFile, started) {
   if (!Number.isInteger(pid)) return;
@@ -2015,6 +2027,32 @@ async function main(rawArgv, env = process.env) {
   }
   // A detached worker ignores the time limit; its caller returned long ago.
   const detachedRun = env.FOREMAN_TEST_DETACHED === "1";
+  const id = detachedRun && RUN_ID.test(env.FOREMAN_TEST_RUN_ID ?? "") ? env.FOREMAN_TEST_RUN_ID : `${started.toString(36)}-${process.pid}`;
+  const runsDir = runsDirOf(env);
+  const historyDir = historyDirOf(env);
+  const recordFile = path.join(runsDir, `${id}.json`);
+  const stopFile = path.join(runsDir, `${id}.stop`);
+  const removeRecord = () => {
+    for (const f of [recordFile, stopFile]) {
+      try {
+        fs.rmSync(f, { force: true });
+      } catch {}
+    }
+  };
+  // The launcher of a detached worker wrote its record right after the spawn, so the worker handles the stop signals before its first git call: those calls are synchronous and take up to 10 s each. Until the exit
+  // handler of the run is set below, `endEarly` closes the record after a throw or an early return. A foreground run has no record yet: a signal keeps its default action and ends it without waiting for git.
+  let signals;
+  const endEarly = (exit) => {
+    const owner = ownerOf(env);
+    const ended = Date.now();
+    writeDoneFile(historyDir, { id, exit, ended: new Date(ended).toISOString(), waitedMs: ended - started, ranMs: 0, ...(env.FOREMAN_TEST_LOG_FILE ? { log: env.FOREMAN_TEST_LOG_FILE } : {}), ...(owner ? { owner } : {}) });
+    removeRecord();
+    signals.off();
+  };
+  if (detachedRun) {
+    signals = onStopSignals((s) => process.exit(signalExitCode(s)));
+    process.on("exit", endEarly);
+  }
   const parsed = parseRunArgs(argv, env, detachedRun);
   if (!parsed) return 2;
   const { cmd, args, kind, targeted, light, targetedCfg, limitS, sessionPaths, nodeTestGuard } = parsed;
@@ -2053,25 +2091,24 @@ async function main(rawArgv, env = process.env) {
   let release = () => {}; // gives the lock back once it is taken
   // From here on a signal always ends the run through the exit handler, which removes the record, the stop file, the ticket and the temp root. This handler serves the wait and the
   // short time after the command; while a command runs, superviseCommand sets its own. The lock may be taken already while the facts are awaited: release it and kill the git children first.
-  const signals = onStopSignals((s) => {
+  const endOnSignal = (s) => {
     abortFacts();
     release();
     process.exit(signalExitCode(s));
-  });
+  };
+  if (signals) signals.handler = endOnSignal;
+  else signals = onStopSignals(endOnSignal);
   const factsPromise =
     !targeted && !light
       ? groupFacts(checkout, env, kind === "exec" ? [cmd, ...args].join(" ") : ["node", ...args].join(" "), factProcs, () => factsAborted).catch((e) => ({ fields: { changedError: String(e?.message ?? e).slice(0, 200) }, row: null }))
       : undefined;
   if (factsPromise) process.once("exit", abortFacts);
   let facts;
-  const id = detachedRun && RUN_ID.test(env.FOREMAN_TEST_RUN_ID ?? "") ? env.FOREMAN_TEST_RUN_ID : `${started.toString(36)}-${process.pid}`;
   let runEnv = commandEnv(env);
   if (generic || kind === "exec") {
     runEnv.FOREMAN_TEST_OUTER_RUN = id;
     runEnv.FOREMAN_TEST_LOCK_DIR = path.resolve(testStateDir(env));
   } else delete runEnv.FOREMAN_TEST_OUTER_RUN;
-  const runsDir = runsDirOf(env);
-  const historyDir = historyDirOf(env);
   const logFile = detachedRun ? env.FOREMAN_TEST_LOG_FILE : generic ? path.resolve(genericLogDirOf(env), `${id}.log`) : undefined;
   const record = {
     id,
@@ -2085,8 +2122,6 @@ async function main(rawArgv, env = process.env) {
     ...(logFile ? { log: logFile } : {}),
     ...(detachedRun && !lockDisabled(env) ? { key: queueKeyOf(light ? "light" : targeted ? "targeted" : "suite", commandHash, env) } : {}),
   };
-  const recordFile = path.join(runsDir, `${id}.json`);
-  const stopFile = path.join(runsDir, `${id}.stop`);
   const writeRecord = () => {
     try {
       fs.mkdirSync(runsDir, { recursive: true });
@@ -2184,20 +2219,13 @@ async function main(rawArgv, env = process.env) {
     });
     if (commandStarted && facts?.row) appendLine(path.join(historyDir, CHANGES_FILE), { id, ended: new Date(ended).toISOString(), head: facts.fields.head ?? null, ...facts.row }, { maxBytes: CHANGES_MAX_BYTES, archives: CHANGES_ARCHIVES, stem: "changes" });
     if (changedDuringRun) process.stderr.write("foreman_test_run: files changed during the run; this result is not reused\n");
-    try {
-      fs.mkdirSync(historyDir, { recursive: true });
-      const doneFile = path.join(historyDir, `${id}.done.json`);
-      const tmp = path.join(historyDir, `.${id}.done.tmp`);
-      fs.writeFileSync(tmp, JSON.stringify({ id, exit: exitCode, ended: new Date(ended).toISOString(), waitedMs: (acquiredAt ?? ended) - started, ranMs: acquiredAt === undefined ? 0 : ended - acquiredAt, ...(record.log ? { log: record.log } : {}), ...(record.owner ? { owner: record.owner } : {}), ...(outcome.stopped ? { stopped: true } : {}), ...(changedDuringRun ? { changedDuringRun: true } : {}) }));
-      fs.renameSync(tmp, doneFile);
-    } catch {}
-    for (const f of [recordFile, stopFile]) {
-      try {
-        fs.rmSync(f, { force: true });
-      } catch {}
-    }
+    writeDoneFile(historyDir, { id, exit: exitCode, ended: new Date(ended).toISOString(), waitedMs: (acquiredAt ?? ended) - started, ranMs: acquiredAt === undefined ? 0 : ended - acquiredAt, ...(record.log ? { log: record.log } : {}), ...(record.owner ? { owner: record.owner } : {}), ...(outcome.stopped ? { stopped: true } : {}), ...(changedDuringRun ? { changedDuringRun: true } : {}) });
+    removeRecord();
     signals.off(); // only now: a signal during the calls above must not leave a finished run without its history line and done file
   });
+  process.off("exit", endEarly);
+  // A signal that came during the synchronous start is seen when the event loop polls: once before the second of two immediates. Without this turn a free slot would let the command start first.
+  if (detachedRun) await new Promise((resolve) => setImmediate(() => setImmediate(resolve)));
   if (rootError) {
     abortFacts(); // else their git calls keep this process alive for up to their 10 s budget
     process.stderr.write(`foreman_test_run: no run temp root (${rootError.message})\n`);
