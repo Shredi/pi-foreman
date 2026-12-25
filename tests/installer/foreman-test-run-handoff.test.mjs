@@ -63,7 +63,7 @@ if (/foreman_test_run\\.mjs$/.test(process.argv[1] || "")) {
         if (pid === parent && sig === 0) throw Object.assign(new Error("gone"), { code: "ESRCH" });
         return kill.call(process, pid, sig);
       };
-      Object.defineProperty(process, "ppid", { value: 1 });
+      Object.defineProperty(process, "ppid", { get: () => 1, configurable: true }); // Node 22 ignores a new value without an error
     } else if (act === "no-cwd") {
       process.cwd = () => {
         throw new Error("no working folder");
