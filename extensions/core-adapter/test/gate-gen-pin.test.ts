@@ -7,7 +7,7 @@ import { CONSTRUCTS, WRAPS, buildCommand, chainNames, mulberry32, sampleChains, 
 test("sampleChains output for fixed seeds is byte-identical", () => {
   const out: string[][][] = [];
   for (const seed of [1, 2, 3, 7, 101]) for (const depth of [1, 2, 3]) out.push(sampleChains(seed, depth, 12, WRAPS, CONSTRUCTS).map(chainNames));
-  assert.equal(createHash("sha256").update(JSON.stringify(out)).digest("hex"), "1b500b1fac5ea83ed43ff26021b21af01e31628ef89835d332f6bd6bd066baad");
+  assert.equal(createHash("sha256").update(JSON.stringify(out)).digest("hex"), "9d2e7cedd1d65ae0e80b59a2ca81218e01dd535b39aab81847a7a06cab18226f");
   assert.deepEqual(out[4][0], ["rebind", "case"]);
 });
 

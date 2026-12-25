@@ -27,7 +27,8 @@ export function refusalCases(wt: string, outside: string, scratch: string): [str
     ["builder", `${git}; > '${outside}/f'`, "child-write-outside"],
     ["builder", `> '${outside}/f'; ${git}`, "child-write-outside"],
     ["builder", `${git}; a=1 > '${outside}/f'`, "child-write-outside"],
-    ["reviewer", `${git}; > f`, "child-readonly-write"],
+    // a bare redirect counts as a write now and gets the rule of its twin `${git}; : > f`
+    ["reviewer", `${git}; > f`, "child-write-outside"],
     ["builder", `git -C "$D" --namespace foo -C '${outside}' add x`, "child-write-outside"],
     ["reviewer", `git -C "$D" --namespace foo -C '${outside}' add x`, "child-readonly-write"],
     ["builder", 'git -C "$D" --namespace foo -C "$PWD" add x', "child-write-outside"],

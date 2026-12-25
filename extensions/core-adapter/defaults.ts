@@ -17,9 +17,9 @@ import { pathSelfmod } from "./selfmod.ts";
 import { childHandoffWrite, folderProtected, inAutoFolder, inOneAutoFolder, PATH_TOOL_NAMES, pathDecide, pathOutsideTarget, physicalTarget, realDefault, readRootsOfGate, resolveWord, rootHolds, stateReadExcepts, under } from "./pathrules.ts";
 import type { GateRoots } from "./pathrules.ts";
 import { nullDevice } from "./pathnorm.ts";
-import { carryFacts, type ShellSegment } from "./shellast.ts";
+import { carryFacts, type ShellRedirect, type ShellSegment } from "./shellast.ts";
 import type { Segment } from "./shellchain.ts";
-import { redirectContained, toChain } from "./shellredirect.ts";
+import { redirectContained, toChain, unresolvedWord, withTarget } from "./shellredirect.ts";
 export { toChain } from "./shellredirect.ts";
 
 /** Git facts the push and switch rules need; injected so tests stay hermetic. */
@@ -1128,7 +1128,6 @@ export function shellWriteTargets(segments: ShellSegment[], platform: string, cw
   const out: ShellWriteTarget[] = [];
   const physical: ShellWriteTarget[] = [];
   for (const seg of segments) {
-    if (seg.program === "") continue;
     for (const t of segWriteWords(seg)) {
       if (/[$`]/.test(t.w) || SINK.has(t.w) || nullDevice(platform, t.w)) continue;
       if (seg.cwd === null && !path.isAbsolute(t.w) && !path.win32.isAbsolute(t.w)) continue;
@@ -1152,7 +1151,6 @@ export function shellWriteTargets(segments: ShellSegment[], platform: string, cw
 export function unresolvedShellWriteWords(segments: ShellSegment[], platform: string): string[] {
   const out: string[] = [];
   for (const seg of segments) {
-    if (seg.program === "") continue;
     for (const t of segWriteWords(seg)) {
       if (t.any || SINK.has(t.w) || nullDevice(platform, t.w)) continue;
       const vs = braceVariants(t.w);
@@ -1162,15 +1160,6 @@ export function unresolvedShellWriteWords(segments: ShellSegment[], platform: st
   return out;
 }
 
-/** One write word that does not resolve (see `unresolvedShellWriteWords`); a `$FOREMAN_SCRATCH` form without another variable or brace counts as resolved. */
-function unresolvedWord(seg: ShellSegment, platform: string, word: string): boolean {
-  // the variable is the scratch dir only while the line has not rebound it (`harnessRebound`); after that it is unknown
-  const w = seg.harnessRebound?.includes("FOREMAN_SCRATCH") ? word : word.replace(/\$\{?FOREMAN_SCRATCH\}?/g, "");
-  const open = /[$`]|\{[^{}]*(?:,|\.\.)[^{}]*\}/.test(w);
-  if (w !== word && !open) return false;
-  return open || (seg.cwd === null && !path.isAbsolute(w) && !path.win32.isAbsolute(w)) || resolveWord(platform, seg.cwd ?? "/", w) === null;
-}
-
 /**
  * The paths the variants of a comma brace list in a named write word reach (`touch sub/{a,b}`, `{x,<scratch>}/f`), for the words `unresolvedShellWriteWords` does not
  * report: `shellWriteTargets` sees such a word as one literal name. A `$FOREMAN_SCRATCH` variant is the scratch dir and is left out.
@@ -1178,7 +1167,6 @@ function unresolvedWord(seg: ShellSegment, platform: string, word: string): bool
 export function braceWriteTargets(segments: ShellSegment[], platform: string): ShellWriteTarget[] {
   const out: ShellWriteTarget[] = [];
   for (const seg of segments) {
-    if (seg.program === "") continue;
     for (const t of segWriteWords(seg)) {
       const vs = braceVariants(t.w);
       if (t.any || vs.length < 2 || vs.length >= BRACE_LIMIT) continue;
@@ -1192,7 +1180,7 @@ export function braceWriteTargets(segments: ShellSegment[], platform: string): S
   return out;
 }
 
-/** The write words of one segment: its `taggedWriteTargets`, its write redirects and a `tee`'s operands. */
+/** The write words of one segment: its `taggedWriteTargets`, its write redirects (also of a line that is only a redirect, an empty program) and a `tee`'s operands. */
 export function segWriteWords(seg: ShellSegment): WriteTarget[] {
   const words: WriteTarget[] = [...taggedWriteTargets(seg), ...named(seg.redirects.filter((r) => r.op !== "<" && r.op !== "dup").map((r) => r.target))];
   if (progOf(seg) === "tee") words.push(...named(operands(seg.argv)));
@@ -1206,7 +1194,6 @@ export function segWriteWords(seg: ShellSegment): WriteTarget[] {
 export function unresolvedWriteWords(segments: ShellSegment[]): string[] {
   const out: string[] = [];
   for (const seg of segments) {
-    if (seg.program === "") continue;
     for (const t of segWriteWords(seg)) if (/[$`]|\{[^{}]*(?:,|\.\.)[^{}]*\}/.test(seg.harnessRebound?.includes("FOREMAN_SCRATCH") ? t.w : t.w.replace(/\$\{?FOREMAN_SCRATCH\}?/g, ""))) out.push(t.w);
   }
   return out;
@@ -1268,6 +1255,16 @@ export function unknownCwdTarget(call: DangerCall, env: DangerEnv): { word: stri
   return r.target !== null && r.unknownCwd ? { word: r.word ?? null } : null;
 }
 
+/**
+ * The spellings of a write redirect the outside check reads: the target as written, and each variant of a comma brace list (zsh writes them all) when all of them resolve.
+ * `known` segments are always read as written; of any other segment a target that does not resolve is left to the judge (`danger-write-outside`).
+ */
+function redirectSpellings(r: ShellRedirect, s: ShellSegment, platform: string, known: boolean): ShellRedirect[] {
+  const vs = braceVariants(r.target);
+  if (vs.length > 1 && vs.length < BRACE_LIMIT && !vs.some((v) => unresolvedWord(s, platform, v))) return [known ? r : withTarget(r, r.target), ...vs.map((v) => withTarget(r, v))];
+  return known || !unresolvedWord(s, platform, r.target) ? [r] : [];
+}
+
 function shellOutside(c: DangerCall, env: DangerEnv): { target: string | null; unknownCwd?: boolean; word?: string } {
   // work folders count only when every live segment is a built-in default with them as write roots; otherwise today's context
   const fa = folderAware(c, env);
@@ -1282,25 +1279,27 @@ function shellOutside(c: DangerCall, env: DangerEnv): { target: string | null; u
       return { target: shown(env, s.cwd, bad), ...(unknownCwd ? { unknownCwd, word: bad } : {}) };
     }
   }
-  for (const s of live(c)) {
+  const lives = live(c);
+  // every segment opens its redirect targets, whatever its words are: a computed argument, a builtin the parser reads as opaque (`exec 2> f`, `trap -p > f`), a line that is only a redirect
+  for (const s of c.segments ?? []) {
+    const known = lives.includes(s) || (s.opaque === "shell_builtin" && s.program !== "");
+    for (const r of s.redirects) {
+      if (r.op === "<" || r.op === "dup") continue;
+      const bad = redirectSpellings(r, s, env.platform, known).find((x) => !redirectContained(x, s, ec, env));
+      if (bad) return { target: shown(env, s.cwd, bad.target) };
+    }
+  }
+  for (const s of lives) {
     const cwd = s.cwd ?? env.cwd;
-    const chain = toChain(s);
-    if (!chain) continue;
-    for (const r of s.redirects) if (r.op !== "<" && r.op !== "dup" && !redirectContained(r, s, ec, env)) return { target: shown(env, cwd, r.target) };
     // the redirects are judged above; the effect class of the words alone (a redirect into the worktree is write-out to segmentEffect)
-    if (segmentEffect(ec, cwd, { ...chain, redirects: [] }).cls === "write-out") {
+    const chain = toChain({ ...s, redirects: [] });
+    if (chain && segmentEffect(ec, cwd, chain).cls === "write-out") {
       // a cp / mv refused for its destination names it; the cwd only when the cwd is what was refused
       const dest = progOf(s) === "cp" || progOf(s) === "mv" ? operands(s.argv).slice(-1)[0] : undefined;
       if (dest !== undefined && s.cwd !== null) return { target: shown(env, s.cwd, dest) };
       if (s.cwd === null && progOf(s) === "git") return { target: gitCWord(s) ?? cdWord(c, s) ?? cwd };
       return { target: cwd, ...(s.cwd === null ? { unknownCwd: true } : {}) };
     }
-  }
-  // a builtin the parser reads as opaque (`exec 2> f` with no command makes the redirect last for the rest of the shell, `trap -p > f`, `alias > f`) still writes its redirect targets
-  for (const s of c.segments ?? []) {
-    if (s.opaque !== "shell_builtin" || s.program === "") continue;
-    const cwd = s.cwd ?? env.cwd;
-    for (const r of s.redirects) if (r.op !== "<" && r.op !== "dup" && !redirectContained(r, s, ec, env)) return { target: shown(env, cwd, r.target) };
   }
   return { target: null };
 }

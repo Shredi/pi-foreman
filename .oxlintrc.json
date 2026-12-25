@@ -37,7 +37,7 @@
     // Existing larger files may shrink but not grow. The installer pin test keeps these limits exact.
     { "files": ["extensions/core-adapter/classifier.ts"], "rules": { "eslint/max-lines": ["error", { "max": 1198 }] } },
     { "files": ["extensions/core-adapter/configcore.ts"], "rules": { "eslint/max-lines": ["error", { "max": 1063 }] } },
-    { "files": ["extensions/core-adapter/defaults.ts"], "rules": { "eslint/max-lines": ["error", { "max": 1524 }] } },
+    { "files": ["extensions/core-adapter/defaults.ts"], "rules": { "eslint/max-lines": ["error", { "max": 1523 }] } },
     { "files": ["extensions/core-adapter/floors.ts"], "rules": { "eslint/max-lines": ["error", { "max": 2523 }] } },
     { "files": ["extensions/core-adapter/index.ts"], "rules": { "eslint/max-lines": ["error", { "max": 10384 }] } },
     { "files": ["extensions/core-adapter/paritykit.ts"], "rules": { "eslint/max-lines": ["error", { "max": 1811 }] } },
