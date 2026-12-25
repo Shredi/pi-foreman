@@ -52,9 +52,30 @@ def env(name, value=None):
         os.environ[name] = value
 
 
-ACTIONS = {"@env": env, "@tree": tree, "@age": age, "@chmod": lambda p, bits: os.chmod(p, bits), "@mkdir": lambda p: os.makedirs(p),
+REAL = {}
+
+
+def fail(*ops):
+    def full(*args, **kw):
+        raise OSError(28, "No space left on device", args[0], None, *args[1:2])
+    for op in ops:
+        REAL.setdefault(op, getattr(os, op))
+        setattr(os, op, full)
+
+
+ACTIONS = {"@env": env, "@fail": fail, "@tree": tree, "@age": age, "@chmod": lambda p, bits: os.chmod(p, bits), "@mkdir": lambda p: os.makedirs(p),
            "@rmdir": lambda p: os.rmdir(p), "@show": show}
 MASK = re.compile(r"(\.(?:sessions|trust)-)[a-z0-9_]{8}(\.json)")
+
+
+def leftovers(top):
+    names = [n for n in os.listdir(top) if MASK.search(n)]
+    for n in names:
+        os.remove(os.path.join(top, n))
+    return [MASK.sub(r"\1<random>\2", n) for n in names]
+
+
+ACTIONS["@leftovers"] = leftovers
 for name, *args in json.loads(sys.stdin.read()):
     fn = ACTIONS.get(name) or getattr(module, name)
     try:
@@ -65,6 +86,8 @@ for name, *args in json.loads(sys.stdin.read()):
     except Exception as e:
         answer = {"exception": type(e).__name__}
     print(json.dumps(answer))
+for op, real in REAL.items():  # the cover mode writes its file with os.replace after this
+    setattr(os, op, real)
 `;
 
 function tree(top: string): string[] {
@@ -76,11 +99,28 @@ function tree(top: string): string[] {
   });
 }
 
+const TEMP_NAME = /(\.(?:sessions|trust)-)[a-z0-9_]{8}(\.json)/;
 const ACTIONS: Table = {
+  // From here on these calls of Python's `os` fail with a full disk, on this side the members of the file root that stand for them.
+  "@fail": (io, ...ops) => {
+    for (const op of ops as string[]) {
+      const member = { replace: "rename", unlink: "unlink", rmdir: "rmdirEntry" }[op];
+      if (!member) throw new Error(`no member for os.${op}`);
+      const full = (p: string): never => { throw Object.assign(new Error("no space"), { code: "ENOSPC", errno: -28, path: p }); };
+      Object.assign(io.fs, { [member]: full });
+    }
+  },
   // Not LiveCase.env: runLive puts the sandbox's own PI_CODING_AGENT_DIR, HOME and temp folders over it.
   "@env": (io, name, value) => {
     delete io.env[name as string];
     if (typeof value === "string") io.env[name as string] = value;
+  },
+  // Lists the temp files that stayed and removes them: their random names would differ in the file comparison.
+  "@leftovers": (io, top) => {
+    const dir = path.join(io.cwd, top as string);
+    const names = fs.readdirSync(dir).filter((n) => TEMP_NAME.test(n));
+    for (const n of names) fs.rmSync(path.join(dir, n));
+    return names.map((n) => n.replace(TEMP_NAME, "$1<random>$2"));
   },
   "@tree": (io, top) => {
     const strip = `${io.cwd.split(path.sep).join("/")}/`;

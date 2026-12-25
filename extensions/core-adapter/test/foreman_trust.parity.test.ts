@@ -169,6 +169,16 @@ test("no rights: a store that cannot be read, a folder that takes no lock", { sk
   for (const a of await answers(t, calls, store(() => "{}"))) assert.deepEqual([a[1], a[2], a[5]], [null, false, false]);
 });
 
+test("a full disk: the store keeps its entries, the temp file goes when it can, a lock that cannot be removed stays", async (t) => {
+  const setup = store((cwd) => `{${key(cwd, "x")}: true}`, ["w", "x"]);
+  const calls: Call[] = [
+    ["@fail", "replace"], ["grant", "a", "w"], ["revoke", "a", "x"], ["@tree", "a"],
+    ["@fail", "unlink"], ["grant", "a", "w"], ["@leftovers", "a"], ["decision", "a", "x"], ["@tree", "a"],
+  ];
+  for (const a of await answers(t, calls, setup)) assert.deepEqual([a[1], a[2], a[5], a[6], a[7]], [false, false, false, [".trust-<random>.json"], true]);
+  for (const a of await answers(t, [["@fail", "rmdir"], ["grant", "a", "w"], ["revoke", "a", "w"], ["@tree", "a"]], setup)) assert.deepEqual(a.slice(1, 3), [true, false]);
+});
+
 /** a/ with a registry and a store; `sessions` and `entries` get the folder of the side. */
 const registered = (sessions: (cwd: string) => string, entries: (cwd: string) => string, agent = "a") => (r: RecordRoots): void => {
   const at = path.join(r.cwd, agent);

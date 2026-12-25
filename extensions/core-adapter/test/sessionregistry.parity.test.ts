@@ -125,6 +125,15 @@ test("a failed replace removes the temp file and reports the first error, also w
   }
 });
 
+test("write_registry: a full disk gives the error of the replace, also when the temp file cannot be removed", { skip: WIN }, async (t) => {
+  const data = { version: 1, sessions: [] };
+  const calls: Call[] = [["@fail", "replace"], ["write_registry", "a", data], ["@tree", "."], ["@fail", "unlink"], ["write_registry", "a", data], ["@leftovers", "a/pi-foreman/state"]];
+  for (const { answers: a } of (await same(t, calls)) ?? []) {
+    for (const i of [1, 4]) assert.match(a[i]!.oserror!, /No space left on device: .*<random>\.json' -> .*sessions\.json'$/);
+    assert.deepEqual(a[5]!.value, [".sessions-<random>.json"]);
+  }
+});
+
 test("a registry outside the file root is refused, never read as missing", () => {
   inTemp((dir) => {
     const r = createFileRoot(dir, { cwd: fs.realpathSync.native(dir) });
