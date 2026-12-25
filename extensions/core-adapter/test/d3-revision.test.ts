@@ -26,7 +26,7 @@ const roots = (role: string) => (): GateRoots => ({ worktree: wt, scratch: [scra
 const gate = (command: string, role: string) => gateEvaluate("bash", { command }, wt, { env: (cwd) => baseFloorEnv(cwd, { child: true, scratch: [scratch], out: scratch, home, agentDir }), roots: roots(role) });
 const blocked = (command: string, role: string): boolean => !!(gate(command, role).result as { block?: boolean } | undefined)?.block;
 
-const write = `echo '{"gate":{"mode":"auto"}}' >> ${agentDir}/foreman.json`;
+const write = `echo '{"gate":{"childAsk":"parent"}}' >> ${agentDir}/foreman.json`;
 
 test("a body fed to a shell or interpreter that writes gate keys into the user config is refused as on main", { skip: posixOnly }, () => {
   for (const head of ["X=bash; $X <<EOF", "$SHELL <<EOF", "tee >(bash) <<EOF", "bash <<EOF", "cat <<EOF | sh", "zsh <<EOF", "fish <<EOF", "busybox sh <<EOF", "env bash <<EOF", "xargs bash <<EOF"]) {
@@ -37,12 +37,12 @@ test("a body fed to a shell or interpreter that writes gate keys into the user c
 });
 
 test("a data body (cat, tee, redirect) naming the config and a gate key is still no hit", { skip: posixOnly }, () => {
-  const c = `cat > ${scratch}/notes.md <<'EOF'\nsee foreman.json: gate.mode\nEOF\n$X && mkdir ${scratch}/d`;
+  const c = `cat > ${scratch}/notes.md <<'EOF'\nsee foreman.json: gate.childAsk\nEOF\n$X && mkdir ${scratch}/d`;
   assert.notEqual(lineRule(c), "floor-config-keys");
 });
 
 test("a write to the real user config outside any heredoc is still refused", { skip: posixOnly }, () => {
-  for (const c of [write, `cat <<EOF >> ${agentDir}/foreman.json\n{"gate":{"mode":"auto"}}\nEOF`, `X=1; $X; ${write}`]) {
+  for (const c of [write, `cat <<EOF >> ${agentDir}/foreman.json\n{"gate":{"childAsk":"parent"}}\nEOF`, `X=1; $X; ${write}`]) {
     for (const role of ["builder", "reviewer"]) assert.equal(blocked(c, role), true, `${role}: ${c}`);
   }
 });
@@ -89,7 +89,7 @@ test("a body piped to a variable program or an interpreter in a substitution is 
 });
 
 test("a cat data body written to scratch still passes the settings-file rule", { skip: posixOnly }, () => {
-  const c = `cat <<EOF > ${scratch}/f\nsee foreman.json: gate.mode\nEOF`;
+  const c = `cat <<EOF > ${scratch}/f\nsee foreman.json: gate.childAsk\nEOF`;
   assert.notEqual(lineRule(c), "floor-config-keys");
   for (const role of ["builder", "reviewer"]) assert.equal(blocked(c, role), false, `${role}: ${c}`);
 });

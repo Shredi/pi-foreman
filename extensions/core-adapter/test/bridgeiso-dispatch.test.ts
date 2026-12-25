@@ -41,7 +41,7 @@ async function warmRig(t: TestContext) {
   const commands = new Map<string, Command>();
   const notes: string[] = [];
   const r = await r11Rig(t, {}, {
-    config: { providers: { router: { cache: { ttlSeconds: 3600, billing: "token", keepalive: { enabled: true }, warmCompact: false } } } },
+    config: { providers: { router: { cache: { ttlSeconds: 3600, keepalive: { enabled: true }, warmCompact: false } } } },
     ctx: { model, modelRegistry: registry, hasPendingMessages: () => false, ui: { confirm: async () => true, notify: (text: string) => notes.push(text), setStatus() {}, setWidget() {}, select: async () => undefined } },
     piExtra: { registerCommand: (n: string, c: Command) => commands.set(n, c) },
   });

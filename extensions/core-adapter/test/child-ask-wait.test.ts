@@ -229,7 +229,7 @@ async function childRig(t: T, askDir: string, ctx: Record<string, unknown> = {},
     else process.env[BINDINGS_ENV] = prev;
   });
   const reg = { ...registry(), complete: async () => ({ content: [{ type: "text", text: reply }], stopReason: "stop", usage: { input: 1, output: 1 } }) };
-  return r11Rig(t, {}, { ctx: { modelRegistry: reg, ...ctx }, config: cfg({ gate: { askTimeoutMs: 50 } }), child: true });
+  return r11Rig(t, {}, { ctx: { modelRegistry: reg, ...ctx }, config: cfg(), child: true });
 }
 const CMD = { command: "git branch -D old-topic" };
 

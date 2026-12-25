@@ -28,7 +28,6 @@
         "orientation": true,
         "git-tools": true,
         "pr-ops": true,
-        "review-required": true,
         "workflow-scripts": true,
         "remote-intercom": true,
         "idle-cache": true,

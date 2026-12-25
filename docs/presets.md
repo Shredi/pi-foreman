@@ -51,7 +51,7 @@ If your plan lacks a model, edit the ids in `foreman.json` after applying, or pa
 | key | value | why |
 |---|---|---|
 | `providers.claude-bridge.cache.ttlSeconds` and `byModel` | none | The TTL is derived from `bridge.promptCacheTtl` (1 h for the foreman, 5 m for subagents; [cache](cache.md#children-through-the-bridge)). An explicit value here would shadow it. |
-| `providers.claude-bridge.cache.keepalive.enabled` | `true` | The only switch: pi-foreman sends every idle warm itself ([cache](cache.md#keep-alive)); the owner's presence only lowers the budget tier ([presence gate](cache.md#presence-gate)). Older presets also wrote `awayTicks: 2`, which is ignored now. |
+| `providers.claude-bridge.cache.keepalive.enabled` | `true` | The only switch: pi-foreman sends every idle warm itself ([cache](cache.md#keep-alive)); the owner's presence only lowers the budget tier ([presence gate](cache.md#presence-gate)). |
 | `providers.claude-bridge.roles.foreman.idle` | Sonnet 5.5, thinking `medium` | The foreman's idle rung ([ladder](ladder.md#idle-rung-foreman-downshift)). |
 
 Earlier versions of the `claude-bridge` presets wrote `ttlSeconds: 300` and a `claude-*` 3600 s `byModel` row. Applying a preset again does not remove them from your user config; delete both ([migration](cache.md#migration-from-the-old-preset)).
@@ -130,7 +130,7 @@ your user or overlay `foreman.json` (ids are placeholders):
       "roles": { "foreman": { "idle": { "model": "<provider-b>/<cheaper-model>", "thinking": "low" } } }
     },
     "<provider-b>": {
-      "cache": { "ttlSeconds": 1800, "keepalive": { "enabled": true, "selfWarmWindowMinutes": 240 } }
+      "cache": { "ttlSeconds": 1800, "keepalive": { "enabled": true } }
     }
   }
 }

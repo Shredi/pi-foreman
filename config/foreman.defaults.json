@@ -20,19 +20,17 @@
   "roles": {
     "foreman": { "tools": [], "skills": [], "codemode": true },
     "session-foreman": { "tools": [], "skills": [], "codemode": true },
-    "explorer": { "tools": ["read", "ls", "grep", "find", "bash", "foreman_report"], "skills": [], "denyTools": ["mcp__*"], "codemode": true, "launch": "detached", "timeoutMinutes": 20, "strongAbove": 200000 },
-    "builder": { "tools": ["read", "ls", "grep", "find", "bash", "edit", "write", "foreman_report"], "searchable": ["foreman_move", "foreman_copy", "test_run"], "skills": [], "codemode": true, "launch": "detached", "timeoutMinutes": 60 },
-    "reviewer": { "tools": ["read", "ls", "grep", "find", "bash", "write", "foreman_copy", "foreman_report"], "searchable": ["test_run"], "skills": ["security-review", "finding-logic-bugs"], "denyTools": ["mcp__*"], "codemode": true, "launch": "detached", "timeoutMinutes": 60, "childMaxTurns": 100 }
+    "explorer": { "tools": ["read", "ls", "grep", "find", "bash", "foreman_report"], "skills": [], "denyTools": ["mcp__*"], "codemode": true, "timeoutMinutes": 20, "strongAbove": 200000 },
+    "builder": { "tools": ["read", "ls", "grep", "find", "bash", "edit", "write", "foreman_report"], "searchable": ["foreman_move", "foreman_copy", "test_run"], "skills": [], "codemode": true, "timeoutMinutes": 60 },
+    "reviewer": { "tools": ["read", "ls", "grep", "find", "bash", "write", "foreman_copy", "foreman_report"], "searchable": ["test_run"], "skills": ["security-review", "finding-logic-bugs"], "denyTools": ["mcp__*"], "codemode": true, "timeoutMinutes": 60, "childMaxTurns": 100 }
   },
   "providers": {},
-  "fanout": { "max": 3 },
   "ladder": { "strongAbove": 100000, "childMaxTurns": 60, "maxTurns": { "builder": 100 }, "contextCap": { "builder": 250000 }, "strongOnRevision": true, "sizing": { "enabled": true, "strongRisks": ["guard", "permission", "parser", "concurrency", "security"], "topRisks": ["design"], "topRung": null }, "idleDownshift": { "enabled": true, "causes": ["child", "wake", "intercom", "other"] }, "research": { "factCriticalRung": null }, "reviewPanel": { "shadows": [], "gates": ["pre-pr"], "visible": true, "waitSeconds": 600 } },
   "maxThinking": "high",
   "quiet": false,
   "ceremony": {
     "default": "standard",
     "heavySignals": ["delete", "migration", "safety", "auth", "ci", "release", "public-api"],
-    "overrides": {},
     "requireTriage": true,
     "required": { "trivial": ["builder"], "standard": ["builder", "reviewer"], "heavy": ["builder", "reviewer"] },
     "foremanEdits": "scratchpad",
@@ -83,8 +81,6 @@
   "safety": {
     "preBash": { "hooks": [], "strict": false },
     "requiredChildExtensions": [],
-    "children": { "mayPush": false },
-    "review": { "required": false },
     "git": {
       "protectedBranches": ["main", "master"]
     },

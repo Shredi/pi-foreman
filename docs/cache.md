@@ -11,7 +11,7 @@ session otherwise pays for a cold prompt on resume. Layer rules are below; the i
 
 Built-in values exist for `claude-bridge` (`ttlSeconds` 300; the TTL is derived from `bridge.promptCacheTtl` first, see below) and `github-copilot` (`ttlSeconds` null, plus built-in per-model rows that give Claude and GPT ids their TTL; see [github-copilot](#github-copilot)). A key set in the config wins over the built-in value. `config/foreman.defaults.json` stays `providers: {}`; the built-in table lives in code. Keep-alive is on by default for `claude-bridge` through these built-in provider defaults; the claude-bridge presets set `keepalive.enabled: true` and a foreman idle model ([presets](presets.md#claude-bridge-cache-values)). For `github-copilot` it is on for Claude (`claude-*`) and GPT (`gpt-*`) model ids, which have a built-in TTL row, and off for any other model (no TTL). It is silent for providers without any cache entry. A user on a legacy per-request plan switches the keep-alive off with `keepalive.enabled: false`. On a subscription the cost figures are list-price equivalents that count against the plan's usage.
 
-`keepalive.enabled` is the only switch. It is on by default for the built-in providers (`claude-bridge`, `github-copilot`) when the TTL is known and below 3600 s (or derived on the bridge); any other provider stays off until it has a TTL and you set `keepalive.enabled: true`. A custom provider that used `billing: "token"` to get the keep-alive now needs `keepalive.enabled: true`. pi-foreman sends every idle warm itself, for every TTL above 10 s; Pi's own cache warmer is never used (it is always told `stop`), so Pi's `cacheWarming` setting is not read.
+`keepalive.enabled` is the only switch. It is on by default for the built-in providers (`claude-bridge`, `github-copilot`) when the TTL is known and below 3600 s (or derived on the bridge); any other provider stays off until it has a TTL and you set `keepalive.enabled: true`. pi-foreman sends every idle warm itself, for every TTL above 10 s; Pi's own cache warmer is never used (it is always told `stop`), so Pi's `cacheWarming` setting is not read.
 
 | key | default | meaning |
 |---|---|---|
@@ -25,8 +25,6 @@ Built-in values exist for `claude-bridge` (`ttlSeconds` 300; the TTL is derived 
 | `presence.enabled` | true | Probe the idle input time for the presence gate. |
 | `presence.awayAfterMinutes` | 11 | Minutes without keyboard or mouse input after which the owner counts as away (1..1440). |
 | `presence.command` | unset | A command that prints the seconds since the last input, replacing the platform probe. User or overlay config only. |
-
-**Deprecated keys.** `keepalive.beyondPiCap`, `keepalive.windowMinutes`, `keepalive.selfWarmWindowMinutes`, `keepalive.awayTicks`, `keepalive.whileWaiting` and `keepalive.intervalSeconds` are accepted and ignored: nothing reads them. So are `providers.<p>.cache.billing` and `billing` on a `byModel` row; `keepalive.enabled: false` is the switch (a provider that is not built in and has a TTL sets `keepalive.enabled: true` to turn the keep-alive on). `foreman doctor` warns once per key set; delete them from your `foreman.json`. The warm window has no fixed length any more (the activity and cost rules end the warming), the interval is fixed (see Keep-alive), and `awayTicks` is replaced by the quarter tier.
 
 ### TTL by family
 
@@ -63,7 +61,7 @@ Claude Code honours the variable from roughly v2.1.242 (the exact minimum is unc
 
 #### Migration from the old preset
 
-Earlier versions of the `claude-bridge` presets wrote `providers.claude-bridge.cache.ttlSeconds: 300` and a `claude-*` `byModel` row of 3600 s. Applying a preset again does not remove them from your user config, and an explicit value wins over the derived TTL. Delete both from your user `foreman.json`; `foreman doctor` warns while they are there. A row or `ttlSeconds` you set on purpose is respected silently. The same goes for `keepalive.awayTicks: 2`, which the old presets wrote and which is now ignored.
+Earlier versions of the `claude-bridge` presets wrote `providers.claude-bridge.cache.ttlSeconds: 300` and a `claude-*` `byModel` row of 3600 s. Applying a preset again does not remove them from your user config, and an explicit value wins over the derived TTL. Delete both from your user `foreman.json`; `foreman doctor` warns while they are there. A row or `ttlSeconds` you set on purpose is respected silently.
 
 #### github-copilot
 
@@ -97,7 +95,7 @@ For Copilot see also [github-copilot](#github-copilot).
 
 ## Layers
 
-The user and overlay layers may set every cache key. The project and session layers can only tighten: `keepalive.enabled` accepts only `false`; `keepalive.budgetShare` only a lower value (at most 0.5); `keepalive.children` accepts only `false`; `keepalive.compactMinTokens` only a higher value (at least 100000 without an earlier value); `presence.enabled` accepts only `true` (more gating is the tightening direction), `presence.awayAfterMinutes` only a lower value (at most 11). `presence.command` (it runs a program), `ttlSeconds` and `warmCompact` are ignored there. The deprecated keepalive keys keep their old layer rule and do nothing; `billing` (provider level or a `byModel` row) is accepted in any layer and ignored there too. An ignored or loosening value is dropped with a warning, and a `cache` or `keepalive` value that is not an object is dropped with an "expected an object" warning.
+The user and overlay layers may set every cache key. The project and session layers can only tighten: `keepalive.enabled` accepts only `false`; `keepalive.budgetShare` only a lower value (at most 0.5); `keepalive.children` accepts only `false`; `keepalive.compactMinTokens` only a higher value (at least 100000 without an earlier value); `presence.enabled` accepts only `true` (more gating is the tightening direction), `presence.awayAfterMinutes` only a lower value (at most 11). `presence.command` (it runs a program), `ttlSeconds` and `warmCompact` are ignored there. An ignored or loosening value is dropped with a warning, and a `cache` or `keepalive` value that is not an object is dropped with an "expected an object" warning.
 
 ## Keep-alive
 

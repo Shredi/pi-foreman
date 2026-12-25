@@ -20,7 +20,7 @@ test("blankHeredocBodies blanks the body only, same length", () => {
 });
 
 test("a heredoc body naming foreman.json and a gate. key is data on an opaque line", () => {
-  const l = "cat > /s/scr/notes.md <<'EOF'\nsee foreman.json: gate.mode\nEOF\n$X && mkdir /s/scr/d";
+  const l = "cat > /s/scr/notes.md <<'EOF'\nsee foreman.json: gate.childAsk\nEOF\n$X && mkdir /s/scr/d";
   assert.notEqual(rule(l), "floor-config-keys");
 });
 

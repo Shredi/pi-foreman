@@ -52,7 +52,7 @@ class LayerRulesTest(unittest.TestCase):
 
     def test_roles_narrow_only_and_no_new_ids(self):
         res = self.load(proj={"roles": {
-            "explorer": {"tools": ["read", "edit", "write"], "launch": "detached"},
+            "explorer": {"tools": ["read", "edit", "write"], "mcp": ["x"]},
             "intruder": {"tools": ["bash", "edit"]}}},
             session={"roles": {"reviewer": {"tools": ["read", "foreman_move"]}}})
         roles = res["config"]["roles"]
@@ -61,7 +61,7 @@ class LayerRulesTest(unittest.TestCase):
         self.assertNotIn("intruder", roles)
         joined = "\n".join(res["warnings"])
         for key in ("roles.explorer.tools: entries not extended: edit, write", "roles.intruder ignored",
-                    "roles.explorer.launch ignored", "roles.reviewer.tools: entries not extended: foreman_move"):
+                    "roles.explorer.mcp ignored", "roles.reviewer.tools: entries not extended: foreman_move"):
             self.assertIn(key, joined)
 
     def test_role_file_ignored_prompt_append_kept(self):
@@ -110,13 +110,13 @@ class LayerRulesTest(unittest.TestCase):
     def test_invalid_project_value_keeps_lower_tightening(self):
         res = self.load(l3={"safety": {"git": {"protectedBranches": ["hotfix"]}}},
                         l2={"safety": {"git": {"protectedBranches": ["release"]}}},
-                        proj={"safety": {"review": {"required": "no"},
+                        proj={"safety": {"ops": {"copyMaxBytes": "no"},
                                          "git": {"protectedBranches": ["stable", 7]}}})
         s = res["config"]["safety"]
         self.assertFalse(res["safetyFallback"])
         self.assertEqual(s["git"]["protectedBranches"], ["release", "stable"])
         joined = "\n".join(res["warnings"])
-        self.assertIn("project invalid safety value dropped: safety.review.required", joined)
+        self.assertIn("project invalid safety value dropped: safety.ops.copyMaxBytes", joined)
         self.assertIn("project invalid safety value dropped: safety.git.protectedBranches[1]", joined)
 
     def test_trace_dir_must_stay_in_workspace(self):
@@ -417,16 +417,6 @@ class LayerRulesTest(unittest.TestCase):
             self.assertIn("project %s ignored" % key, warnings)
         res = self.load(l2={"ceremony": {"planReview": {"heavy": False}}}, proj={}, session={})
         self.assertEqual(res["config"]["ceremony"]["planReview"]["heavy"], False)
-
-    def test_high_stakes_user_only(self):
-        hs = {"modules": 9, "lines": 50}
-        res = self.load(proj={"ceremony": {"highStakes": hs}}, session={})
-        merged = res["config"]["ceremony"].get("highStakes")
-        self.assertTrue(merged is None or (merged.get("model") is None and merged.get("modules") != hs["modules"]), merged)
-        self.assertIn("project ceremony.highStakes ignored", "\n".join(res["warnings"]))
-        res = self.load(l2={"ceremony": {"highStakes": hs}}, proj={}, session={})
-        self.assertEqual(res["config"]["ceremony"]["highStakes"], hs)
-        self.assertEqual([w for w in res["warnings"] if "highStakes ignored" in w], [])
 
     def test_fact_critical_rung_user_only(self):
         res = self.load(proj={"ladder": {"research": {"factCriticalRung": "p/x"}}}, session={})

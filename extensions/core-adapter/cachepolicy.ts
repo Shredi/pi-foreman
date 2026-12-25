@@ -1,9 +1,6 @@
 // Prompt-cache policy of one provider (idle-cache). Pure: no Pi imports.
 // Mirrors cache_policy / BUILTIN_CACHE in scripts/foreman_config.py.
 
-/** @deprecated Pi's own idle limit; unread since pi-foreman sends every warm itself (kept for the pinned exports). */
-export const PI_IDLE_CAP_MINUTES = 30;
-
 /** Built-in cache values per provider; a config key wins per key. */
 export const BUILTIN_CACHE: Record<string, { ttlSeconds: number | null }> = {
   "claude-bridge": { ttlSeconds: 300 },
@@ -28,24 +25,10 @@ export interface CachePolicy {
   active: boolean;
   skip?: CacheSkip;
   ttlSeconds: number | null;
-  /** @deprecated Resolved, read by nobody (no fixed tick: the tick is min(0.9 x TTL, TTL - 10 s)). */
-  intervalSeconds: number;
-  /** @deprecated Resolved, read by nobody (the warm window has no fixed length). */
-  windowMinutes: number;
-  /** @deprecated Resolved, read by nobody. */
-  effectiveWindowMinutes: number;
   warmCompact: boolean;
   // Warm policy (resolveWarmPolicy); an absent field keeps the old behaviour.
   /** Per-idle warm spend cap as a share of a cold re-cache (the half tier; the quarter tier is half of it). Absent = 0.5. */
   budgetShare?: number;
-  /** @deprecated Resolved, read by nobody (the away grace replaces it). */
-  awayTicks?: number;
-  /** @deprecated Resolved, read by nobody. */
-  whileWaiting?: boolean;
-  /** @deprecated Resolved as before (`beyondPiCap`, TTL >= 1001 s), read by nobody: see `keepaliveOwned`. */
-  selfWarm?: boolean;
-  /** @deprecated Resolved, read by nobody (the warm window has no fixed length). */
-  selfWarmWindowMinutes?: number;
   /** pi-foreman sends every idle warm of this cache itself (selfwarm.ts): keepalive on, TTL above 10 s. Pi's own warmer is told `stop`. */
   keepaliveOwned?: boolean;
   /** Warms are off because this is a child session on claude-bridge and `keepalive.children` is not true (set by warmwire.ts). */
@@ -97,15 +80,8 @@ function resolve(config: unknown, provider: string | undefined | null, model?: s
         ? bridgeTtlS
         : (id ? rows.find((r) => matchModel(r.match, id))?.ttlSeconds : undefined) ?? built?.ttlSeconds;
   const ttlSeconds = isInt(ttlRaw) && ttlRaw >= 1 ? ttlRaw : null;
-  const intervalSeconds = isInt(ka.intervalSeconds)
-    ? Math.min(3600, Math.max(30, ka.intervalSeconds))
-    : Math.max(30, Math.round((ttlSeconds ?? 0) * 0.9));
-  const windowMinutes = isInt(ka.windowMinutes) ? Math.min(60, Math.max(1, ka.windowMinutes)) : 45;
   const base = {
     ttlSeconds,
-    intervalSeconds,
-    windowMinutes,
-    effectiveWindowMinutes: Math.min(windowMinutes, PI_IDLE_CAP_MINUTES),
     warmCompact: typeof cfg.warmCompact === "boolean" ? cfg.warmCompact : true,
   };
   if (!built && Object.keys(cfg).length === 0) return { policy: { ...base, active: false, skip: "no_entry" }, enabled: false };
@@ -121,11 +97,8 @@ function resolve(config: unknown, provider: string | undefined | null, model?: s
   return { policy: skip ? { ...base, active: false, skip } : { ...base, active: true }, enabled };
 }
 
-/** @deprecated Smallest TTL Pi could not warm twice before its idle cap; unread (pi-foreman owns every warm). Kept for the pinned exports. */
-export const SELF_WARM_MIN_TTL_SECONDS = Math.floor((PI_IDLE_CAP_MINUTES * 60) / (2 * 0.9)) + 1;
-
 /**
- * resolveCachePolicy plus the warm-policy fields (budget, away ticks, waiting, self-warm) with their defaults.
+ * resolveCachePolicy plus the warm-policy fields (budget, keep-alive, warm compaction) with their defaults.
  * A separate function: resolveCachePolicy itself keeps its pinned shape.
  */
 export function resolveWarmPolicy(config: unknown, provider: string | undefined | null, model?: string | null, bridgeTtlS?: number | null): CachePolicy {
@@ -137,17 +110,11 @@ export function resolveWarmPolicy(config: unknown, provider: string | undefined 
   const ka = isObj(cfg.keepalive) ? cfg.keepalive : {};
   const clamp = (v: unknown, lo: number, hi: number, d: number): number => (typeof v === "number" && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d);
   const ttl = base.ttlSeconds;
-  const selfWarm = enabled && ttl !== null && ka.beyondPiCap !== false && ttl >= SELF_WARM_MIN_TTL_SECONDS;
   const keepaliveOwned = enabled && ttl !== null && ttl > 10;
-  const fallbackWindow = Math.min(1440, Math.max(45, 3 * Math.ceil((ttl ?? 0) / 60)));
   return {
     ...base,
     budgetShare: clamp(ka.budgetShare, 0, 1, 0.5),
-    awayTicks: Math.trunc(clamp(ka.awayTicks, 0, 20, 0)),
-    whileWaiting: typeof ka.whileWaiting === "boolean" ? ka.whileWaiting : true,
-    selfWarm,
     keepaliveOwned,
-    selfWarmWindowMinutes: Math.trunc(clamp(ka.selfWarmWindowMinutes, 1, 1440, fallbackWindow)),
     compactMinTokens: Math.trunc(clamp(ka.compactMinTokens, 0, Number.MAX_SAFE_INTEGER, 100000)),
   };
 }

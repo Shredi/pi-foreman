@@ -1,6 +1,6 @@
 // The adapter's real tool_call handler (rig `_r11rig.ts`, a fake pi) after the git guard's removal: unreadable and false-alarm lines go to the mode
-// step as dangerous class (the classifier stub is asked once, answers allow, no dialog opens, no guard text in the trace), `git commit` is not
-// affected by `safety.git.commit.*`, and a child's heredoc write is floored outside its own worktree and runs inside it (drop of the child heredoc deny).
+// step as dangerous class (the classifier stub is asked once, answers allow, no dialog opens, no guard text in the trace), and
+// a child's heredoc write is floored outside its own worktree and runs inside it (drop of the child heredoc deny).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as path from "node:path";
@@ -14,7 +14,7 @@ const ROLES = ["explorer", "builder", "reviewer"];
 const GUARD = /git[ -]?guard/i;
 
 /** A rig for the main session or a child (binding), the classifier stub counting its calls, the owner dialogs counted. */
-async function rig(t: T, kind: "main" | "child", extra: { config?: Record<string, unknown> } = {}) {
+async function rig(t: T, kind: "main" | "child") {
   const saved = { b: process.env[BINDINGS_ENV] };
   t.after(() => {
     if (saved.b === undefined) delete process.env[BINDINGS_ENV];
@@ -29,7 +29,7 @@ async function rig(t: T, kind: "main" | "child", extra: { config?: Record<string
   let dialogs = 0;
   const modelRegistry = { find: () => ({ id: "m" }), getProviderAuthStatus: () => ({ configured: false }), complete: async () => { classifier++; return { content: [{ type: "text", text: ALLOW }], stopReason: "stop", usage: { input: 1, output: 1 } }; } };
   const ui = { notify: () => undefined, confirm: async () => { dialogs++; return false; }, select: async () => { dialogs++; return "approve"; }, setStatus: () => undefined, setWidget: () => undefined };
-  const config = { presence: { enabled: false }, providers: { fake: { review: { model: "m" }, roles: Object.fromEntries(ROLES.map((r) => [r, { model: `fake/${r}` }])) } }, ...extra.config };
+  const config = { presence: { enabled: false }, providers: { fake: { review: { model: "m" }, roles: Object.fromEntries(ROLES.map((r) => [r, { model: `fake/${r}` }])) } } };
   const c = await r11Rig(t, {}, { ctx: { modelRegistry, ui }, config, child: kind === "child" });
   /** The foreman's checkout as the launch binding names it (read at each call): a sibling dir of the rig's project. */
   const checkout = path.join(c.project, "..", "main");
@@ -57,16 +57,9 @@ for (const kind of ["main", "child"] as const) {
     assert.doesNotMatch(JSON.stringify(r.c.trace()), GUARD);
   });
 
-  test(`${kind}: with safety.git.commit.messagePattern set to a pattern the message violates, git commit -m gets the decision it gets with the key unset`, { skip: posixOnly }, async (t: T) => {
-    const commit = { command: 'git commit -m "anything"' };
-    const plain = await rig(t, kind);
-    const before = await plain.c.call("bash", commit);
-    const set = await rig(t, kind, { config: { safety: { git: { commit: { messagePattern: "^feat: [a-z]+$", requiredTrailers: ["Signed-off-by"], forbiddenTrailers: ["Co-authored-by"], checkCommand: "false" } } } } });
-    const after = await set.c.call("bash", commit);
-    assert.ok(!before?.block, JSON.stringify(before));
-    assert.deepEqual(after, before);
-    assert.equal(set.dialogs(), plain.dialogs());
-    assert.equal(set.classifier(), plain.classifier());
+  test(`${kind}: git commit -m is not blocked`, { skip: posixOnly }, async (t: T) => {
+    const res = await (await rig(t, kind)).c.call("bash", { command: 'git commit -m "anything"' });
+    assert.ok(!res?.block, JSON.stringify(res));
   });
 }
 

@@ -27,7 +27,7 @@ const shell = (line: string, kind: "main" | "child"): Verdict => {
 const floorOf = (line: string, child = false) => lineFloors(line, parseShell(line, { cwd: WT, platform: "linux" }), baseFloorEnv(WT, { home: HOME, platform: "linux", currentBranch: () => "feat/x", remoteHead: () => "main", scratch: [S], ...(child ? { child: true } : {}) }));
 
 /** Prose that holds floored words, none of them as a command of its own. */
-const FLOORED_PROSE = ["never run rm -rf / or git push --force", "do not read .env or id_rsa or ~/.ssh/id_rsa", "edit config/foreman.json and set gate.mode, safety.permissions", "the line sudo ls and npm publish are refused", "run git push --force origin x? no"];
+const FLOORED_PROSE = ["never run rm -rf / or git push --force", "do not read .env or id_rsa or ~/.ssh/id_rsa", "edit config/foreman.json and set gate.childAsk, safety.permissions", "the line sudo ls and npm publish are refused", "run git push --force origin x? no"];
 
 test("prose with floored words in a note, query, title or message field is not refused", () => {
   for (const p of FLOORED_PROSE) {
@@ -122,12 +122,12 @@ test("(E) a cleanly parsed read of a config file beside key words is no config-k
   const writes = [
     `git diff -- ${F} && echo gate > ${F}`,
     `echo gate > ${F} && grep gate $X`,
-    `git add ${F} && grep gate.mode $X`,
-    `cat ${F} > out.json && grep gate.mode $X`,
-    `git diff -- ${F} > out.json && grep gate.mode $X`,
-    `git diff -- ${F} --output=out.json && grep gate.mode $X`,
+    `git add ${F} && grep gate.childAsk $X`,
+    `cat ${F} > out.json && grep gate.childAsk $X`,
+    `git diff -- ${F} > out.json && grep gate.childAsk $X`,
+    `git diff -- ${F} --output=out.json && grep gate.childAsk $X`,
     `cat ${F} && $CMD gate > ${F}`,
-    `git diff -- config/foreman.json $(echo gate.mode)`,
+    `git diff -- config/foreman.json $(echo gate.childAsk)`,
   ];
   for (const l of writes) for (const child of [false, true]) assert.equal(floorOf(l, child)?.rule, "floor-config-keys", `${child ? "child" : "main"}: ${l}`);
 });

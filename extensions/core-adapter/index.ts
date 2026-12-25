@@ -16,7 +16,7 @@ import type { CeremonyState, Tier } from "./ceremony.ts";
 import { get, loadMergedConfig, pythonPathHint, readProjectDeferred } from "./config.ts";
 import type { Json, MergedConfig } from "./config.ts";
 import { loadRegister, registrationPathLabel, requiredChildExtensions } from "./childext.ts";
-import { addonHeadLines, addonTailLines, bridgeLines, childExtensionFileLines, compactionLines, configLines, doctorVersionLine, installLines, permissionLines, pressureLines, prFeedOnConfig, profileLines, subagentsLines, trackerLine, unusedKeyLines } from "./doctorlines.ts";
+import { addonHeadLines, addonTailLines, bridgeLines, childExtensionFileLines, compactionLines, configLines, doctorVersionLine, installLines, permissionLines, pressureLines, prFeedOnConfig, profileLines, subagentsLines, trackerLine } from "./doctorlines.ts";
 import { childHandoffDirs, isSelfHost, ledgerClosedRoots, openedHandoffDirs, literalOwnedDirs, npmRootOnce, ownedRoots, ownHandoffDirs, underOwned } from "./owned.ts";
 import { recheckExempt } from "./recheckexempt.ts";
 import type { OwnedRoots } from "./owned.ts";
@@ -211,7 +211,7 @@ import { OpenPrsRefresher, ReloadingConfig, realGh } from "./openprs.ts";
 import { CompactionGate } from "./compaction.ts";
 import { runtimePoint } from "./compaction-point.mjs";
 import { resolveCachePolicy, resolveWarmPolicy } from "./cachepolicy.ts";
-import { bridgeTtlDoctorLines, cacheDoctorLines, deprecatedKeepaliveLines, retiredHighStakesLines } from "./doctorcache.ts";
+import { bridgeTtlDoctorLines, cacheDoctorLines } from "./doctorcache.ts";
 import { BridgeCacheTtl, bridgeTtlSetting, derivedBridgeTtlS, type BridgeTtlSetting } from "./bridgettl.ts";
 import type { Presence } from "./presence.ts";
 import type { SelfWarm, WarmSignals } from "./selfwarm.ts";
@@ -10206,7 +10206,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (s.registration) ok(`required child extensions registered (${s.registrationVia}, requireForAllRunners)`);
     else fail(`required child extensions not registered${s.registrationError ? `: ${s.registrationError}` : ""}`, "check the paths above and restart the session.");
     out.push(`INFO required child extension registration path: ${registrationPathLabel(s.registrationVia)}`);
-    out.push(...unusedKeyLines(s.config.config));
 
     out.push(...(await pressureLines({ agentDir: s.agentDir, cwd: s.cwd, config: s.config.config, env: process.env, now: pressureNow, run: deps.pressureRun ?? ((a) => runScript(s, "foreman_pressure.py", a, 20_000)) })));
 
@@ -10308,8 +10307,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (!s.isChild) {
       const idleSpec = get(s.config.config, `providers.${dm?.provider}.roles.foreman.idle.model`);
       const idleRef = typeof idleSpec === "string" && idleSpec && dm ? splitSpec(idleSpec, dm.provider) : null;
-      out.push(...deprecatedKeepaliveLines(s.config.config));
-      out.push(...retiredHighStakesLines(s.config.config));
       out.push(...cacheDoctorLines({
         provider: dm?.provider,
         policy: resolveWarmPolicy(s.config.config, dm?.provider, dm?.id, bridgeTtlS),

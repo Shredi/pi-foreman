@@ -163,7 +163,7 @@ test("path tools: writes to policy files and config keys, secret paths in the ex
   assert.equal(pathFloors({ src: `${A}/permissions.json`, dst: "/tmp/a" }, penv, "foreman_move")?.rule, "floor-policy-file");
   assert.equal(pathFloors({ src: `${A}/permissions.json`, dst: "/tmp/a" }, penv, "foreman_copy"), null);
   assert.equal(pathFloors({ path: `${A}/permissions.json` }, penv, "read"), null);
-  assert.equal(pathFloors({ path: "/h/me/.pi/agent/foreman.json", content: '{"gate":{"mode":"off"}}' }, penv, "write")?.rule, "floor-config-keys");
+  assert.equal(pathFloors({ path: "/h/me/.pi/agent/foreman.json", content: '{"gate":{"childAsk":"parent"}}' }, penv, "write")?.rule, "floor-config-keys");
   assert.equal(pathFloors({ path: "/h/me/.pi/agent/foreman.json", content: '{"trace":{}}' }, penv, "write"), null);
   assert.equal(pathFloors({ path: "/w/repo/src/a.ts", content: "x" }, penv, "write"), null);
   for (const p of ["/h/me/.config/glab-cli/config.yml", "/h/me/.config/gh/hosts.yml", "/w/repo/prod.env", "/w/repo/.env.local", "/w/repo/credentials.json"]) assert.equal(pathFloors({ path: p }, penv, "read")?.rule, "floor-secret-path", p);

@@ -47,13 +47,13 @@ class ConfigTest(unittest.TestCase):
 
     def test_layer_order_last_wins(self):
         l3 = Path(self.tmp.name) / "l3.json"
-        l3.write_text(json.dumps({"fanout": {"max": 5}, "maxThinking": "low"}))
-        self.l2({"fanout": {"max": 2}})
+        l3.write_text(json.dumps({"steward": {"minNew": 5}, "maxThinking": "low"}))
+        self.l2({"steward": {"minNew": 2}})
         self.proj({"maxThinking": "medium"})
         res = self.load(l3_paths=[str(l3)], trusted_project=True,
                         session_json='{"maxThinking": "xhigh"}')
         self.assertEqual(res["layers"], ["L1", "L3:l3.json", "L2", "project", "session"])
-        self.assertEqual(res["config"]["fanout"]["max"], 2)
+        self.assertEqual(res["config"]["steward"]["minNew"], 2)
         self.assertEqual(res["config"]["maxThinking"], "xhigh")
         self.assertEqual(res["errors"], [])
 
@@ -61,7 +61,7 @@ class ConfigTest(unittest.TestCase):
         for pkg in ("org-pkg", "@scope/other"):
             d = self.agent / "npm" / "node_modules" / pkg
             d.mkdir(parents=True)
-            (d / "foreman.json").write_text(json.dumps({"fanout": {"max": 4}}))
+            (d / "foreman.json").write_text(json.dumps({"steward": {"minNew": 4}}))
             (d / "package.json").write_text(json.dumps(
                 {"name": pkg, "pi": {"foreman": {"config": "foreman.json"}}}))
         plain = self.agent / "npm" / "node_modules" / "plain"
@@ -69,7 +69,7 @@ class ConfigTest(unittest.TestCase):
         (plain / "package.json").write_text('{"name": "plain"}')
         res = self.load()
         self.assertEqual(res["layers"], ["L1", "L3:@scope/other", "L3:org-pkg"])
-        self.assertEqual(res["config"]["fanout"]["max"], 4)
+        self.assertEqual(res["config"]["steward"]["minNew"], 4)
 
     def test_read_roots_user_only(self):
         self.l2({"gate": {"policy": {"userFile": "~/my-policy.md"}}})
@@ -160,45 +160,32 @@ class ConfigTest(unittest.TestCase):
         self.assertTrue(any("sampleSeconds" in e for e in msgs))
 
     def test_project_ignored_without_trust(self):
-        self.proj({"fanout": {"max": 9}})
-        self.assertEqual(self.load()["config"]["fanout"]["max"], 3)
-        self.assertEqual(self.load(trusted_project=True)["config"]["fanout"]["max"], 9)
+        self.proj({"steward": {"minNew": 9}})
+        self.assertEqual(self.load()["config"]["steward"]["minNew"], 3)
+        self.assertEqual(self.load(trusted_project=True)["config"]["steward"]["minNew"], 9)
 
     def test_project_tightens_but_never_loosens(self):
-        self.l2({"safety": {"review": {"required": True},
+        self.l2({"safety": {"scripts": {"silentFixLines": 2},
                             "permissions": {"deny": ["a"], "allow": ["x", "y"]}}})
         self.proj({"safety": {
-            "review": {"required": False},
+            "scripts": {"silentFixLines": 9},
             "permissions": {"deny": ["b"], "ask": ["c"], "allow": ["y", "z"]},
             "git": {"protectedBranches": ["release"]},
             "requiredChildExtensions": ["ext"],
-            "preconditionOps": {"x": 1}}})
+            "bogus": {"x": 1}}})
         res = self.load(trusted_project=True)
         s = res["config"]["safety"]
-        self.assertIs(s["review"]["required"], True)  # project false ignored
+        self.assertEqual(s["scripts"]["silentFixLines"], 2)  # the higher project value is ignored
         # safety.permissions is gone from the tighten table: the project value changes nothing
         self.assertEqual(s["permissions"]["deny"], ["a"])
         self.assertNotIn("ask", s["permissions"])
         self.assertEqual(s["permissions"]["allow"], ["x", "y"])
         self.assertEqual(s["git"]["protectedBranches"], ["main", "master", "release"])
         self.assertEqual(s["requiredChildExtensions"], ["ext"])
-        self.assertNotIn("preconditionOps", s)
+        self.assertNotIn("bogus", s)
         joined = "\n".join(res["warnings"])
-        for key in ("safety.review.required", "safety.preconditionOps"):
+        for key in ("safety.scripts.silentFixLines", "safety.bogus"):
             self.assertIn(key, joined)
-
-    def test_project_can_tighten_booleans(self):
-        self.proj({"safety": {"review": {"required": True}}})
-        s = self.load(trusted_project=True)["config"]["safety"]
-        self.assertIs(s["review"]["required"], True)
-
-    def test_children_may_push_is_an_accepted_no_op(self):
-        for value in (True, False):
-            self.l2({"safety": {"children": {"mayPush": value}}})
-            self.proj({"safety": {"children": {"mayPush": value}}})
-            res = self.load(trusted_project=True)
-            self.assertNotIn("mayPush", "\n".join(res["warnings"]))
-            self.assertEqual(res["errors"], [])
 
     def test_bridge_isolation_default_and_project_cannot_switch_off(self):
         self.assertEqual(self.load()["config"]["bridge"]["isolateClaudeConfig"], "auto")
@@ -226,10 +213,10 @@ class ConfigTest(unittest.TestCase):
         self.assertIn("gate.allow ignored", "\n".join(res["warnings"]))
 
     def test_unknown_key_warns(self):
-        self.l2({"bogus": 1, "fanout": {"wide": 2}})
+        self.l2({"bogus": 1, "steward": {"wide": 2}})
         res = self.load()
         self.assertIn("unknown key bogus", res["warnings"])
-        self.assertIn("unknown key fanout.wide", res["warnings"])
+        self.assertIn("unknown key steward.wide", res["warnings"])
         self.assertEqual(res["errors"], [])
 
     def test_review_by_occasion_schema(self):
@@ -256,16 +243,16 @@ class ConfigTest(unittest.TestCase):
         self.assertIs(res["config"]["sidebar"]["strip"]["enabled"], False)
 
     def test_invalid_safety_drops_only_that_entry(self):
-        self.l2({"safety": {"review": {"required": "yes"}, "git": {"protectedBranches": ["dev"]}}})
+        self.l2({"safety": {"ops": {"copyMaxBytes": "yes"}, "git": {"protectedBranches": ["dev"]}}})
         res = self.load()
         self.assertFalse(res["safetyFallback"])
-        self.assertIs(res["config"]["safety"]["review"]["required"], False)
+        self.assertEqual(res["config"]["safety"]["ops"]["copyMaxBytes"], 104857600)
         self.assertEqual(res["config"]["safety"]["git"]["protectedBranches"], ["dev"])
         self.assertEqual(res["errors"], [])
-        self.assertTrue(any("L2 invalid safety value dropped: safety.review.required" in w for w in res["warnings"]))
+        self.assertTrue(any("L2 invalid safety value dropped: safety.ops.copyMaxBytes" in w for w in res["warnings"]))
 
     def test_invalid_other_value_is_error(self):
-        self.l2({"fanout": {"max": 0}})
+        self.l2({"steward": {"minNew": 0}})
         res = self.load()
         self.assertFalse(res["safetyFallback"])
         self.assertTrue(res["errors"])
@@ -463,19 +450,19 @@ class ConfigTest(unittest.TestCase):
         return rc, out.getvalue(), err.getvalue()
 
     def test_apply_preset_merges_and_backs_up(self):
-        self.l2({"quiet": True, "fanout": {"max": 2}, "ladder": {"childPolicy": "any"}})
+        self.l2({"quiet": True, "steward": {"minNew": 2}, "ladder": {"childPolicy": "any"}})
         rc, _o, _e = self.apply("google")
         self.assertEqual(rc, 0)
         text = (self.agent / "foreman.json").read_text(encoding="utf-8")
         self.assertTrue(text.endswith("}\n"))
         got = json.loads(text)
-        self.assertEqual((got["quiet"], got["fanout"]["max"]), (True, 2))
+        self.assertEqual((got["quiet"], got["steward"]["minNew"]), (True, 2))
         self.assertEqual(got["ladder"]["childPolicy"], "at-or-below")  # preset wins
         self.assertIn("google", got["providers"])
         baks = sorted(p.name for p in self.agent.glob("foreman.json.bak-*"))
         self.assertEqual(len(baks), 1)
         self.assertTrue(re.fullmatch(r"foreman\.json\.bak-\d{8}", baks[0]))
-        self.assertEqual(json.loads((self.agent / baks[0]).read_text(encoding="utf-8"))["fanout"]["max"], 2)
+        self.assertEqual(json.loads((self.agent / baks[0]).read_text(encoding="utf-8"))["steward"]["minNew"], 2)
         self.assertEqual(self.load()["errors"], [])
         self.apply("google")
         baks = sorted(p.name for p in self.agent.glob("foreman.json.bak-*"))

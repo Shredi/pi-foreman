@@ -47,7 +47,7 @@ State is the fresh-install state with the package defaults: `on`, `off` (a switc
 | [doctor-providers](#doctor-providers) | install |  | on | `/foreman doctor` prints `providers: <list>`, the providers the model registry holds in this session; a missing `claude-bridge` there means the bridge is not loaded or has not registered yet (see the opened-session note). | on by default | [sessions](sessions.md#providers-in-opened-sessions) |
 | [model-map](#model-map) | models |  | opt-in | Maps each role to a model and thinking level per provider; until a model is mapped, children run on Pi's default model and an interactive session shows one notice. | `{"providers": {"<provider>": {"roles": {"foreman": {"model": "<provider>/<big-model>"}, "builder": {"model": "<provider>/<mid-model>"}}}}}` | [install](install.md#what-setup-writes) |
 | [presets](#presets) | models |  | opt-in | Opt-in model maps under `config/presets/` (role models, ranks, builder and explorer strong rungs, reviewer lists) merged into your `foreman.json` on request, never by default. The `inexpensive` preset names roles by rank tier and resolves them from your `providers.<x>.ranks` at apply time (docs/presets.md). | `/foreman config apply-preset claude-bridge --dry-run` | [presets](presets.md) |
-| [roles](#roles) | models |  | on | Per-role prompt file, appended prompt text, tool allowlist, launch mode and run-time default of the neutral roles; a launch timeoutMs wins, capped by ceremony.launchTimeoutCapMinutes. roles.<x>.mcp is the ceiling of MCP servers a child may load on demand through tool_search (a child gets only the servers or tools its launch mcp field names; without that field it gets no MCP). mcp.directProviders lists the providers that fix a turn's tool list (default claude-bridge): a child on one gets its allowed deferred MCP tools declared before the first prompt, none when they are more than mcp.directMaxTools (default 40). | on by default | [roles](roles.md#further-role-and-provider-keys) |
+| [roles](#roles) | models |  | on | Per-role prompt file, appended prompt text, tool allowlist and run-time default of the neutral roles; a launch timeoutMs wins, capped by ceremony.launchTimeoutCapMinutes. roles.<x>.mcp is the ceiling of MCP servers a child may load on demand through tool_search (a child gets only the servers or tools its launch mcp field names; without that field it gets no MCP). mcp.directProviders lists the providers that fix a turn's tool list (default claude-bridge): a child on one gets its allowed deferred MCP tools declared before the first prompt, none when they are more than mcp.directMaxTools (default 40). | on by default | [roles](roles.md#further-role-and-provider-keys) |
 | [display-names](#display-names) | ui |  | on | Shows roles under a display-name preset (`classic` personal names, `plain` ids) or your own map; no code compares a display name. | on by default | [roles](roles.md#roles) |
 | [codemode](#codemode) | tools | toggle | on | Gives a role the `codemode` tool, whose script calls each pass the guards and permissions on their own (on by default for every role: foreman, opened sessions, explorer, builder and reviewer). | on by default | [ceremony](ceremony.md#triage-and-delegation) |
 | [ladder](#ladder) | models |  | opt-in | A child climbs to its role's strong model through the foreman after a context, turns, stuck or review-FAIL handoff; with no strong rung mapped nothing climbs. | `{"providers": {"<provider>": {"roles": {"builder": {"strong": {"model": "<provider>/<stronger-model>"}}}}}}` | [ladder](ladder.md#rungs-and-the-live-rung) |
@@ -65,16 +65,16 @@ State is the fresh-install state with the package defaults: `on`, `off` (a switc
 | [bench-climb](#bench-climb) | ops |  | opt-in | Explores cheap-to-strong reviewer climb policies offline over review-bench cells; the runtime has no climb on a finding. | `foreman bench review --tasks bench/review-samples --mode climb --rungs <cheap-model>,<strong-model> --dry-run` | [bench](bench.md#review-bench) |
 | [ceremony-tiers](#ceremony-tiers) | ceremony |  | on | The foreman records a tier (trivial, standard, heavy) that the adapter checks, and may only finish once the tier's required steps and review gate are met, or when the session changed nothing (no builder run, no foreman edit, a work tree clean of project files: the harness's own `.workflow/` and scratch files do not count). The loop guard stops builder and reviewer launches after two consecutive primary code FAILs in a checkout, or after a repeat or stalled plan review. An owner message, answered question, parent brief or owner tier change lifts the stop. | on by default | [ceremony](ceremony.md#triage-and-delegation) |
 | [read-budgets](#read-budgets) | ceremony |  | on | Reminds the foreman to delegate once its own reads pass a budget (never refuses a read; coordination calls do not count), and gives child roles their own read budgets. Whole-change pre-PR and high-stakes reviews scale by changed paths within the configured maximum. | on by default | [ceremony](ceremony.md#triage-and-delegation) |
-| [launch-wait](#launch-wait) | ceremony |  | on | Returns a foreman launch at once with its receipt (the completion notice starts the next turn; "block" holds it until the child ends, for replay rigs and bench), drops duplicate completion notices and caps concurrent children. | on by default | [ceremony](ceremony.md#triage-and-delegation) |
+| [launch-wait](#launch-wait) | ceremony |  | on | Returns a foreman launch at once with its receipt (the completion notice starts the next turn; "block" holds it until the child ends, for replay rigs and bench) and drops duplicate completion notices. | on by default | [ceremony](ceremony.md#triage-and-delegation) |
 | [waits](#waits) | sessions |  | on | The foreman-only `foreman_wait` tool waits on timers (seconds, a clock time, or a repeating schedule that survives a reload or restart), files, processes, CI runs and child sessions within concurrency limits; the first notice wakes the agent at once, later ones inside the batch window are batched, and event waits open for a day are listed in a daily note. | on by default | [sessions](sessions.md#further-session-keys) |
 | [foreman-show](#foreman-show) | tools |  | on | The foreman-only `foreman_show` tool publishes a markdown or HTML note as a page (text, tables, code fences, mermaid diagrams) that the Herdr sidebar lists as a page button on the session card and opens in the browser; each call adds a page. | on by default | [herdr](herdr.md#notes) |
 | [background-tasks-addon](#background-tasks-addon) | tools |  | on | The pi-background-tasks add-on ships with pi-foreman and runs background commands with its `bg_run` tool (status, logs and kill beside it), in the foreman session only. pi-foreman starts it with `PI_BG_FEATURES=process` and `PI_BG_DISABLE_UPDATE_CHECK=1` unless you set them: `/foreman doctor` reports it, `/foreman waits` lists its tasks, and `bg_run` passes the same bash guards as a foreground call. | on by default | [herdr](herdr.md#bundled-add-on-background-tasks) |
 | [orientation](#orientation) | ceremony | toggle | on | Adds a short repository overview (file tree, AGENTS.md or README head, build and test commands) to the foreman's system prompt once per session. | on by default | [ceremony](ceremony.md#triage-and-delegation) |
 | [child-scratch](#child-scratch) | ceremony |  | on | Gives every single-child launch its own scratch dir (`$FOREMAN_SCRATCH`, under the worktree root, else the temp dir) that the guards allow writes in and the harness removes when the run ends. | on by default | [safety](safety.md#child-scratch) |
-| [permissions](#permissions) | safety |  | on | Default judge: the gate refuses the floors (a short fixed list of dangerous commands), and the judge looks first at any line nothing else names (`gate.unclassified: judge`; `allow` runs those unchecked) and at the judge-first kinds (deletes and writes whose target the gate cannot read, git config and remotes, losing local git work, terminal inject, whole-disk scans, protected targets); the owner is asked only when it answers owner with one of six danger classes, and any other answer short of clear (refuse, unsure, timeout, invalid, no model) refuses the call with the reason. Your `permissions.json` (user, project and session layers) holds protected entries and work folders (`/foreman perms list` shows them). Old mode, profile and rule-list keys are accepted and ignored; the doctor names each one still set. | on by default | [permissions](permissions.md) |
+| [permissions](#permissions) | safety |  | on | Default judge: the gate refuses the floors (a short fixed list of dangerous commands), and the judge looks first at any line nothing else names (`gate.unclassified: judge`; `allow` runs those unchecked) and at the judge-first kinds (deletes and writes whose target the gate cannot read, git config and remotes, losing local git work, terminal inject, whole-disk scans, protected targets); the owner is asked only when it answers owner with one of six danger classes, and any other answer short of clear (refuse, unsure, timeout, invalid, no model) refuses the call with the reason. Your `permissions.json` (user, project and session layers) holds protected entries and work folders (`/foreman perms list` shows them). An entry the file format does not know is ignored; the doctor names it. | on by default | [permissions](permissions.md) |
 | [owned-install-reads](#owned-install-reads) | safety |  | on | Shell reads (`ls`, `cat`) of Pi's own install releases and the pi-subagents run root need no dialog; the gate's path rules compute them at runtime from the session's roots. | on by default | [permissions](permissions.md#owned-paths) |
 | [auto-review](#auto-review) | safety |  | on | Before a call runs, the judge reads it when it is on the judge-first list (deletes and writes whose target the gate cannot read, writes outside the session, git config and remotes, losing local git work, remote commands and inline code, kills by process name, terminal inject, whole-disk scans, protected targets); every other call that no floor refuses and no rule names also goes to the judge (`gate.unclassified: judge`, the default; `allow` runs it with no judge call). Unset, the judge model is the inexpensive rung of the role map, and with none the call is refused with the no-model reason. | on by default | [roles](roles.md#auto-review-model) |
-| [headless-review](#headless-review) | review |  | on | A subagent child's plain policy ask goes to its parent's pane (`gate.childAsk`, `parent` by default); `deny` denies it with a text naming what to report; the child's ask ends after 15 minutes without a ruling, with a refusal, and the parent's dialog for it closes (main-session dialogs keep waiting). A headless session always denies an ask. `gate.askTimeoutMs` has no effect; it is kept so existing configs load. | on by default | [permissions](permissions.md#child-asks) |
+| [headless-review](#headless-review) | review |  | on | A subagent child's plain policy ask goes to its parent's pane (`gate.childAsk`, `parent` by default); `deny` denies it with a text naming what to report; the child's ask ends after 15 minutes without a ruling, with a refusal, and the parent's dialog for it closes (main-session dialogs keep waiting). A headless session always denies an ask. | on by default | [permissions](permissions.md#child-asks) |
 | [protected-targets](#protected-targets) | safety |  | on | `protected` entries in permissions.json (user and trusted project file) name hosts, paths and commands. A call that acts on one goes to a short model check on the `review` rung that sees the command, its effect classes and the session's task; read-rated calls run, on-task non-reads run in a session with UI that is not a child or in a child with a route to its parent (whatever the owner's presence) except that a remote write the harness reads directly and classes as a write asks when the model says read, while in mode `model` a write verdict lets the model decide (read-only and ask mode still ask; see docs/permissions.md#protected-targets for the exact rule), everything else asks with the reasoning when the model says the call needs the owner, and an unsure or low-confidence answer, a timeout, an invalid answer, a provider error or no model refuses with the reason (`gate.protected.check`; a protected entry's own `check` can tighten it, and its note is the judge's policy for that target). The foreman adds entries on request with `foreman_protect` behind a confirm dialog. | on by default | [permissions](permissions.md#protected-targets) |
 | [review-critic](#review-critic) | review |  | on | Every reviewer task carries the `review.critic` questions (default: four lean/friction/dispensable/direction questions) and the instruction to answer each once per ledger item as a `CRITIC: <item> Q<k>: <answer>` line; the harness does not parse the lines. | on by default | [roles](roles.md#review-critic) |
 | [git-tools](#git-tools) | tools | toggle, relaxes safety | off | Structured, capped git read tools (git_status, git_log, git_diff_stat, git_branch_state) for the foreman and for children with bash; the checked move, copy and worktree-remove tools count as pack members in the trace. | `{"tools": {"git": true}}` | [tools](tools.md#git-tool-pack) |
@@ -82,8 +82,6 @@ State is the fresh-install state with the package defaults: `on`, `off` (a switc
 | [pr-sources](#pr-sources) | tools |  | opt-in | Lets the PR tracker run programs you configure per open PR to learn checks and comments GitHub does not have (an internal CI, a review bot), and lets ordered wake rules pick which watch events wake the session; source output is untrusted data and both settings are read from user or overlay config only. | `{"tools": {"prSources": {"ci": {"command": "ci-status --repo {repo} --pr {number} --sha {head}"}}}}` | [tools](tools.md#sources) |
 | [sidebar-strip](#sidebar-strip) | ui |  | on | Shows CPU, memory, the load guard's level, disk free space and usage rows (the Claude week and 5-hour windows from reply headers, plus rows from usage scripts you configure) in a strip at the top of the herdr-app Agents view; the numbers come from the computer Pi runs on and the whole block is read from user or overlay config only. | on by default | [herdr](herdr.md#status-strip) |
 | [sidebar-watch](#sidebar-watch) | ui |  | opt-in | A bell at the right end of the title bar of the herdr-app Agents view (after the Needs me and Idle 1h+ chips and the legend) opens a floating window with failing CI jobs (from scripts you configure under sidebar.watch.sources, user or overlay config only), bot PRs and your open PRs; the bell counts the items new since the window was last opened. Rows new or changed since the last open get a new/changed badge with a reason; sources with kind issues list GitHub issues (or any tracker) in an Issues section; Open PRs leaves out PRs a session row already shows. | `{"sidebar": {"watch": {"sources": {"github-ci": {"command": "node /path/to/examples/watch-sources/github-failed-runs.mjs --repo example-org/widgets"}}}}}` | [herdr](herdr.md#watch-window) |
-| [children-may-push](#children-may-push) | safety |  | on | The setting has no effect: a builder from a single launch pushes its own branch like the main session, every other child never pushes, and no child opens or merges PRs. | on by default | [safety](safety.md#what-the-gate-floors-cover) |
-| [review-required](#review-required) | review | toggle | off | Requires a review before close-out in every session. | `{"safety": {"review": {"required": true}}}` | [safety](safety.md#further-safety-and-runtime-keys) |
 | [workflow-scripts](#workflow-scripts) | safety | toggle, relaxes safety | off | Lets the foreman run pi-subagents workflow scripts and `schedule.*` calls, which can launch any agent outside the role map; they stay refused at tier heavy. | `{"safety": {"subagents": {"allowWorkflow": true}}}` | [ceremony](ceremony.md#triage-and-delegation) |
 | [guards](#guards) | safety |  | on | Loads the guard extensions into every child, sets the limits of the precondition-checked copy and worktree-remove tools, and picks the Python that runs every guard. | on by default | [safety](safety.md#further-safety-and-runtime-keys) |
 | [bridge-isolation](#bridge-isolation) | safety |  | on | When the Claude bridge is installed, points `CLAUDE_CONFIG_DIR` at a separate folder so bridge calls (including judges on other providers) do not load the host's Claude Code settings, hooks or plugins. `bridge.promptCacheTtl` sets Claude Code's prompt-cache TTL for bridge turns: 1h for the foreman, 5m for subagents. | on by default | [safety](safety.md#bridge-isolation) |
@@ -98,7 +96,7 @@ State is the fresh-install state with the package defaults: `on`, `off` (a switc
 | [round-state](#round-state) | sessions |  | on | In a session opened by another session with `PI_FOREMAN_HANDOFF_DIR` set, `<handoff dir>/round-state.json` keeps the checkpointed plan's topic and hash, its plan-review verdict and counters, so `/reload` keeps them. It never keeps an approval: the checkpoint approval, always the owner's dialog answer, returns only from the session's own state entry, never from the approval store; no file from the parent approves a plan. | on by default | [sessions](sessions.md#child-orchestrator-sessions) |
 | [remote-intercom](#remote-intercom) | sessions | toggle, relaxes safety | off | Allows intercom across machines and opening panes; both are off by default. | `{"intercom": {"allowRemote": true}}` | [safety](safety.md#further-safety-and-runtime-keys) |
 | [sync](#sync) | ops |  | opt-in | `/sync` runs the retro, then pulls, commits (explicit paths only) and pushes the repositories you list, and prints the CLOSE report; it does nothing until you list one. | `{"sync": {"repos": [{"path": "<absolute path of a repository you trust>", "branch": "main", "paths": ["<glob of paths to sync>"]}]}}` | [sessions](sessions.md#commands) |
-| [retro](#retro) | retro | toggle | on | `/retro` and `foreman retro` print the session's friction metrics; they create no report entries. `foreman backlog` is retired: `foreman reports` replaces it. `retro.proposalMinReviews` has no effect; it is kept so existing configs load. | on by default | [retro](retro.md#switches) |
+| [retro](#retro) | retro | toggle | on | `/retro` and `foreman retro` print the session's friction metrics; they create no report entries. `foreman backlog` is retired: `foreman reports` replaces it. | on by default | [retro](retro.md#switches) |
 | [reports](#reports) | retro | toggle | on | Every role reports a fault of the harness, a rule, a prompt, a permission, routing or a skill with one `foreman_report` call at the moment it happens. The reports go to a small list in the notes of the repository (`.workflow/reports/`, never committed), each entry with a state; the foreman session manages it with `foreman_reports` and every session with `foreman reports`. `/foreman flag-ask` writes a report too. A main session without a parent gets the repeated open entries once at its first prompt (`retro.startNote`); `foreman reports migrate` moves the retired backlog over, and the reports of a remote or parent-opened session are imported when its notice arrives (`foreman reports import`). | `{"retro": {"report": true}}` | [retro](retro.md#reporting-at-the-source) |
 | [steward](#steward) | retro | toggle | off | Opt-in. `/foreman steward on` makes one main session the steward of the repository's report list: it groups the reports, starts one read-only helper on the strongest ranked model (`model: "top"`) to check each group, writes a steward report with the review-round numbers and the safe gate log table from the `reviewing-permissions` skill, and proposes rounds, one question per round; it never starts a round without the owner's yes. A watch wakes it when enough new reports arrived or the oldest waited too long. Without a steward the main session is shown the repeated open reports at its start. | `{"steward": {"enabled": true}}` | [retro](retro.md#steward) |
 | [close](#close) | sessions |  | on | Records what a session creates, prints a CLOSE report and removes its own worktrees and scratch only when every precondition passes. | on by default | [close](close.md#config) |
@@ -110,7 +108,7 @@ State is the fresh-install state with the package defaults: `on`, `off` (a switc
 | [deferred-tools](#deferred-tools) | tools |  | on | Rarely used tools (the `fusion_*` family, `bg_delegate`, `bg_result`, `bg_kill`, some `foreman_*` and `pr_*` tools, the plan-mode tools outside plan mode) stay registered and callable but their declarations are left out of requests, which shrinks the cached prefix. The harness `tool_search` finds them (and Pi's own searchable tools and MCP tools): with codemode it prints the schema and the `tools.<name>()` call and leaves the declarations unchanged; without codemode the found tool is declared from the next request and stays declared for the session. `tools.deferred` is the list; `[]` turns it off. `foreman doctor` names patterns that match nothing and recommends `PI_BG_FEATURES=process` when the add-on's optional tools are registered. | on by default | [tools](tools.md) |
 | [skill-visibility](#skill-visibility) | tools |  | on | Rarely used skills leave the default skill list and are found with `tool_search`, then read as usual; `/skill:<name>` keeps working. `skills.visible`, `skills.hidden` and a skill's frontmatter `metadata.visibility: search` decide, in that order. A child role's `roles.<role>.skills` follow the same rule, and `roles.<role>.searchable` names extra tools a child may find (the builder's `foreman_move` and `foreman_copy`); a child still declares them, since pi-subagents 0.89 aborts a child whose allowlisted tool is missing from its request. | on by default | [tools](tools.md) |
 | [ask-user-question](#ask-user-question) | ui |  | on | The `ask_user_question` tool comes from the bundled `@juicesharp/rpiv-ask-user-question` (1 to 4 questions with a header chip and 2 to 4 labelled options, notes as `user notes:` / `global note:`); without a human at the pane the package does not register it and the agent asks by file (ask.md, unchanged). The harness keeps a hook on the tool name: `tool_call` counts the dialog for `foreman_dialogs`; an answer is never filed as `ruling-<n>.md`, and the idle model reads the answer. | on by default | [sessions](sessions.md#ask-by-file-parent-that-is-not-a-pi-session) |
-| [auto-review-overlay](#auto-review-overlay) | safety |  | on | The gate decides every tool call: the floors first, then the self-modification rules (a dialog by rule, never judge-cleared), then the built-in allows, then the judge-first list. There are no modes and no rule lists. A judge that cannot vouch for a call (unsure, too slow, unreadable, no model) gives the agent a refusal with the reason; an escalation opens the owner dialog (only for a fixed ask, a protected-target ask or a judge answer naming one of six danger classes) (a session opened by another session asks in its own pane; a child's ask goes to its parent's pane; headless sessions are denied with what to report). `gate.mode`, `gate.readClear` and `gate.readonlyClear` have no effect; they are kept so existing configs load. | on by default | [permissions](permissions.md#the-steps) |
+| [auto-review-overlay](#auto-review-overlay) | safety |  | on | The gate decides every tool call: the floors first, then the self-modification rules (a dialog by rule, never judge-cleared), then the built-in allows, then the judge-first list. There are no modes and no rule lists. A judge that cannot vouch for a call (unsure, too slow, unreadable, no model) gives the agent a refusal with the reason; an escalation opens the owner dialog (only for a fixed ask, a protected-target ask or a judge answer naming one of six danger classes) (a session opened by another session asks in its own pane; a child's ask goes to its parent's pane; headless sessions are denied with what to report). | on by default | [permissions](permissions.md#the-steps) |
 | [allow-sentences](#allow-sentences) | safety |  | on | Short sentences in `classifier.allow` of your user file or trusted project file tell the judge what you are fine with. The judge reads all of them with every call it looks at and, where it would have asked you and one sentence plainly covers the exact call, answers `clear` and names the sentence (`A<n>`), which the log records. No code reads the sentence; floors, protected entries and the fixed limits are decided before the judge. The tracked `.pi/permissions.json` and an untrusted project file are never read. Step 1: you edit the file by hand. | on by default | [permissions](permissions.md#your-allow-sentences) |
 | [owner-script](#owner-script) | safety |  | on | For a change the guards close to every agent (user config, global installs, protected files) the foreman proposes a script with `foreman_script`: a dialog shows its description, risk, undo, path and hash (not the script body) with approve, revise and reject, in that order. The call returns at once and the dialog stays open; the owner's answer wakes the session with one message, and on approve the harness runs the dry run first and its output is in that message. The real run follows on request, from a private copy of the approved bytes, and with `detach: true` as a background job of up to 24 hours (1 hour by default) whose end wakes the session; the processes a script leaves in its process group are ended at its end and named in the result; a script that declares the undo marker line can be undone through the tool after a real run. An approved script runs with the owner's rights and no guard reads it. A fix of up to `safety.scripts.silentFixLines` changed lines reruns with a notice; a larger one needs a new dialog. Without an answer the proposal stays pending; subagent children never propose. | on by default | [safety](safety.md#owner-scripts) |
 | [knowledge](#knowledge) | install |  | on | `foreman knowledge check` fetches the pages the bundled skills and design notes digest, compares them with the hashes in `config/knowledge.json`, caches the text per user and reports changed, unreachable and newly discovered pages; `accept` records a reread. `foreman update-check` and `/sync` print a one-line nudge when the last check is older than `knowledge.nudgeDays`. | on by default | [sessions](sessions.md#knowledge-sources) |
@@ -120,7 +118,7 @@ State is the fresh-install state with the package defaults: `on`, `off` (a switc
 | [resources](#resources) | ops |  | on | Samples load, free memory, free disk and used swap against RAM size. Swap is shown in the strip and defers launches only when swap is high and free memory is low. At high pressure child launches run one at a time and the strong climb pauses; at critical pressure launches are deferred until the host recovers (10 minutes at most). For critical load, swap or both, one new launch can start when the owner says Yes in a dialog (one Yes, one launch). `/foreman doctor` prints the current level and the last swap crossing with its top processes; `/foreman status` shows the last sample. `foreman test-run -- <cmd>` runs any command in any repository under the machine-wide test lock and slots, so parallel sessions do not overload the host (see docs/development.md). | on by default | [resources](resources.md) |
 | [page-server](#page-server) | ui |  | on | One small background server per machine serves the plan, note and brief pages of the sessions on this machine over HTTP, so a link opens in the browser you use (also a Windows browser under WSL, and a phone over a VPN when you set an address). Each page folder has its own secret link; the server lists nothing and writes nothing. It listens on 127.0.0.1 by default, stops after 12 hours of no use or when `pages.server.enabled` is false, and links stay file links when it is off or cannot start. `foreman pages` starts, finds and stops it. | on by default | [pages](pages.md) |
 | [plan-share](#plan-share) | ui |  | on | Share the plan page of one session with colleagues for a limited time (8 hours by default, 72 at most). A separate small HTTPS server on this machine serves only that plan; colleagues log in with a name and a PIN, comment on list elements and see what your agent did with each comment. Comments reach your session as one data message, at most once a minute; only you approve the plan. Nothing listens until you confirm a share: there is no on/off setting. `pages.share.port`, `pages.share.host` and `pages.share.masterName` are read when a share opens. A colleague's agent joins with `/foreman share join` (link, PIN and the certificate fingerprint the owner told them), reads the plan and comments through the `foreman_share_remote` tool, and checks that exact certificate on every request. | on by default | [share](share.md) |
-| [idle-cache](#idle-cache) | models | toggle | off | Per-provider prompt-cache TTL and keep-alive so an idle session does not resume cold; on by default for claude-bridge through the built-in defaults (the claude-bridge TTL is derived from `bridge.promptCacheTtl`, 3600 s for the foreman and 300 s for subagents; the claude-bridge preset keeps the keep-alive on and gives the foreman role an idle rung); github-copilot has built-in per-model TTLs (claude-* 300 s, gpt-* 1800 s; keep-alive on, children included, keepalive.children false stops them); a legacy per-request plan sets keepalive.enabled false; any other provider stays off until it has a TTL and keepalive.enabled: true; silent without an entry. keepalive.enabled is the only switch: pi-foreman sends every idle warm itself (Pi's own warmer is never used), at min(0.9 x TTL, TTL - 10 s) after the last touch, for any TTL above 10 s. A budget tier caps the spend per idle: half a cold re-cache while a subagent, background task or wait runs (or the owner is present and a turn, question, dialog or command is open), a quarter otherwise; the last warm is followed by one compaction above 0.6 x the context window. keepalive.beyondPiCap, windowMinutes, selfWarmWindowMinutes, awayTicks, whileWaiting and intervalSeconds are deprecated: accepted, ignored, and doctor warns. A downshifted session uses the cache entry of the idle model's provider. | `set providers.claude-bridge.cache.keepalive.enabled to false (off) or true (on) in user or overlay config, or /foreman config apply-preset claude-bridge --dry-run   # or: {"providers": {"<provider>": {"cache": {"ttlSeconds": 300, "keepalive": {"enabled": true}}}}}` | [cache](cache.md#config) |
+| [idle-cache](#idle-cache) | models | toggle | off | Per-provider prompt-cache TTL and keep-alive so an idle session does not resume cold; on by default for claude-bridge through the built-in defaults (the claude-bridge TTL is derived from `bridge.promptCacheTtl`, 3600 s for the foreman and 300 s for subagents; the claude-bridge preset keeps the keep-alive on and gives the foreman role an idle rung); github-copilot has built-in per-model TTLs (claude-* 300 s, gpt-* 1800 s; keep-alive on, children included, keepalive.children false stops them); a legacy per-request plan sets keepalive.enabled false; any other provider stays off until it has a TTL and keepalive.enabled: true; silent without an entry. keepalive.enabled is the only switch: pi-foreman sends every idle warm itself (Pi's own warmer is never used), at min(0.9 x TTL, TTL - 10 s) after the last touch, for any TTL above 10 s. A budget tier caps the spend per idle: half a cold re-cache while a subagent, background task or wait runs (or the owner is present and a turn, question, dialog or command is open), a quarter otherwise; the last warm is followed by one compaction above 0.6 x the context window. A downshifted session uses the cache entry of the idle model's provider. | `set providers.claude-bridge.cache.keepalive.enabled to false (off) or true (on) in user or overlay config, or /foreman config apply-preset claude-bridge --dry-run   # or: {"providers": {"<provider>": {"cache": {"ttlSeconds": 300, "keepalive": {"enabled": true}}}}}` | [cache](cache.md#config) |
 
 ## Profiles
 
@@ -130,7 +128,7 @@ State is the fresh-install state with the package defaults: `on`, `off` (a switc
 |---|---|---|---|
 | `orchestration` | The ceremony, ladder and review machinery without the extra UI, PR tools, herdr integration, idle cache keepalive, idle downshift, retro and trace. | shipped states | `pr-ops`, `herdr`, `footer-ui`, `idle-cache`, `idle-downshift`, `retro`, `trace` |
 | `standard` | Every toggleable feature in its shipped state; the package defaults. | shipped states | none |
-| `full` | Every toggleable feature on, safety relaxations included (git tools, workflow scripts, remote intercom). | `codemode`, `plan-review`, `orientation`, `git-tools`, `pr-ops`, `review-required`, `workflow-scripts`, `remote-intercom`, `idle-cache`, `idle-downshift`, `herdr`, `footer-ui`, `retro`, `reports`, `steward`, `trace` | none |
+| `full` | Every toggleable feature on, safety relaxations included (git tools, workflow scripts, remote intercom). | `codemode`, `plan-review`, `orientation`, `git-tools`, `pr-ops`, `workflow-scripts`, `remote-intercom`, `idle-cache`, `idle-downshift`, `herdr`, `footer-ui`, `retro`, `reports`, `steward`, `trace` | none |
 
 Toggleable features (`on` and `off` write these leaves into the user config; `*` = every provider present):
 
@@ -142,7 +140,6 @@ Toggleable features (`on` and `off` write these leaves into the user config; `*`
 | [orientation](#orientation) | ceremony | `ceremony.orientation.enabled` = `true` | `ceremony.orientation.enabled` = `false` | on | no |
 | [git-tools](#git-tools) | tools | `tools.git` = `true` | `tools.git` = `false` | off | yes |
 | [pr-ops](#pr-ops) | tools | `tools.pr` = `true` | `tools.pr` = `false` | on | no |
-| [review-required](#review-required) | review | `safety.review.required` = `true` | `safety.review.required` = `false` | off | no |
 | [workflow-scripts](#workflow-scripts) | safety | `safety.subagents.allowWorkflow` = `true` | `safety.subagents.allowWorkflow` = `false` | off | yes |
 | [remote-intercom](#remote-intercom) | sessions | `intercom.allowRemote` = `true` | `intercom.allowRemote` = `false` | off | yes |
 | [retro](#retro) | retro | `retro.enabled` = `null` | `retro.enabled` = `false` | on | no |
@@ -193,12 +190,10 @@ Switch: `providers` is non-empty.
 
 | Key | Default | Layer |
 |---|---|---|
-| `providers.<x>.costTier` | unset | any layer |
 | `providers.<x>.roles.reviewer.thinking` | unset | any layer |
 | `providers.<x>.roles.<x>.model` | unset | any layer |
 | `providers.<x>.roles.<x>.thinking` | unset | any layer |
 | `providers.<x>.fallback.provider` | unset | any layer |
-| `providers.<x>.fallback.confirm` | unset | any layer |
 | `childMaxThinking` | unset | tighten-only (toward off; tightest first: off, minimal, low, medium, high, xhigh, max) |
 | `quiet` | `false` | any layer |
 | `maxThinking` | `"high"` | any layer |
@@ -213,7 +208,7 @@ Switch: `providers` is non-empty.
 
 ### roles
 
-**Role definitions.** Per-role prompt file, appended prompt text, tool allowlist, launch mode and run-time default of the neutral roles; a launch timeoutMs wins, capped by ceremony.launchTimeoutCapMinutes. roles.<x>.mcp is the ceiling of MCP servers a child may load on demand through tool_search (a child gets only the servers or tools its launch mcp field names; without that field it gets no MCP). mcp.directProviders lists the providers that fix a turn's tool list (default claude-bridge): a child on one gets its allowed deferred MCP tools declared before the first prompt, none when they are more than mcp.directMaxTools (default 40).
+**Role definitions.** Per-role prompt file, appended prompt text, tool allowlist and run-time default of the neutral roles; a launch timeoutMs wins, capped by ceremony.launchTimeoutCapMinutes. roles.<x>.mcp is the ceiling of MCP servers a child may load on demand through tool_search (a child gets only the servers or tools its launch mcp field names; without that field it gets no MCP). mcp.directProviders lists the providers that fix a turn's tool list (default claude-bridge): a child on one gets its allowed deferred MCP tools declared before the first prompt, none when they are more than mcp.directMaxTools (default 40).
 
 | Key | Default | Layer |
 |---|---|---|
@@ -223,7 +218,6 @@ Switch: `providers` is non-empty.
 | `roles.<x>.denyTools` | `explorer`: `["mcp__*"]`, `reviewer`: `["mcp__*"]` | any layer |
 | `roles.<x>.mcp` | unset | not in project/session (an MCP server runs a command: user or overlay config only) |
 | `roles.<x>.skills` | `foreman`: `[]`, `session-foreman`: `[]`, `explorer`: `[]`, `builder`: `[]`, `reviewer`: `["security-review", "finding-logic-bugs"]` | not in project/session (the skills a role gets come from the user or overlay config) |
-| `roles.<x>.launch` | `explorer`: `"detached"`, `builder`: `"detached"`, `reviewer`: `"detached"` | not in project/session (the launch mode comes from the user or overlay config) |
 | `roles.<x>.timeoutMinutes` | `explorer`: `20`, `builder`: `60`, `reviewer`: `60` | tighten-only (lower only, minimum 1) |
 | `ceremony.childTimeoutSeconds` | `1800` | tighten-only (lower only, minimum 1) |
 | `ceremony.launchTimeoutCapMinutes` | `120` | tighten-only (lower only, minimum 1, at most 120 without an earlier value) |
@@ -340,11 +334,7 @@ Switch: `ceremony.reviewByOccasion` is non-empty.
 
 **High-stakes review.** An extra review after the normal PASS for a heavy task that built something, a risky builder launch, or the foreman's own request. It uses the same reviewer list. A due review only reminds; an uncleared FAIL holds the PR and finish gates, and the failed head stays blocked unless cleared on that head. After one PASS, a different known HEAD permits one optional repeat after a normal PASS. At most two verdicts per checkout.
 
-| Key | Default | Layer |
-|---|---|---|
-| `ceremony.highStakes.modules` | unset | not in project/session (retired high-stakes bounds come from the user or overlay config) |
-| `ceremony.highStakes.lines` | unset | not in project/session (retired high-stakes bounds come from the user or overlay config) |
-| `ceremony.highStakes.paths` | unset | not in project/session (retired high-stakes bounds come from the user or overlay config) |
+No config key.
 
 ### checkpoint-verdict
 
@@ -399,7 +389,6 @@ No config key.
 |---|---|---|
 | `ceremony.default` | `"standard"` | tighten-only (raise only: trivial < standard < heavy) |
 | `ceremony.heavySignals` | `["delete", "migration", "safety", "auth", "ci", "release", "public-api"]` | tighten-only (entries are added, never removed) |
-| `ceremony.overrides` | `{}` | any layer |
 | `ceremony.requireTriage` | `true` | tighten-only (only true is accepted) |
 | `ceremony.required.trivial` | `["builder"]` | tighten-only (entries are added, never removed) |
 | `ceremony.required.standard` | `["builder", "reviewer"]` | tighten-only (entries are added, never removed) |
@@ -419,10 +408,8 @@ No config key.
 |---|---|---|
 | `ceremony.foremanReads.before.warn` | `8` | tighten-only (lower only, minimum 1) |
 | `ceremony.foremanReads.before.every` | `8` | tighten-only (lower only, minimum 1) |
-| `ceremony.foremanReads.before.deny` | unset | tighten-only (lower only, minimum 1) |
 | `ceremony.foremanReads.after.warn` | `8` | tighten-only (lower only, minimum 1) |
 | `ceremony.foremanReads.after.every` | `8` | tighten-only (lower only, minimum 1) |
-| `ceremony.foremanReads.after.deny` | unset | tighten-only (lower only, minimum 1) |
 | `ceremony.childReads.<x>.warn` | `reviewer`: `15` | tighten-only (lower only) |
 | `ceremony.childReads.<x>.deny` | `reviewer`: `30` | tighten-only (lower only) |
 | `ceremony.childReads.<x>.perFile` | `reviewer`: `2` | tighten-only (lower only) |
@@ -430,11 +417,10 @@ No config key.
 
 ### launch-wait
 
-**Launch wait and fan-out.** Returns a foreman launch at once with its receipt (the completion notice starts the next turn; "block" holds it until the child ends, for replay rigs and bench), drops duplicate completion notices and caps concurrent children.
+**Launch wait.** Returns a foreman launch at once with its receipt (the completion notice starts the next turn; "block" holds it until the child ends, for replay rigs and bench) and drops duplicate completion notices.
 
 | Key | Default | Layer |
 |---|---|---|
-| `fanout.max` | `3` | any layer |
 | `ceremony.launchWait` | `"detach"` | tighten-only (toward block; tightest first: block, detach) |
 | `ceremony.dedupeNotify` | `true` | tighten-only (only true is accepted) |
 | `ceremony.longCommands` | `["npm test", "npm run test", "npx vitest", "npx jest", "node --test", "pytest", "python -m unittest", "python -m pytest", "cargo test", "go test", "mvn test", "gradle test", "dotnet test", "make test", "pnpm test", "yarn test", "foreman test-run", "(?:\\S*/)?bin/foreman test-run"]` | any layer |
@@ -484,11 +470,10 @@ Switch: `ceremony.orientation.enabled` is true.
 
 ### permissions
 
-**Permission settings.** Default judge: the gate refuses the floors (a short fixed list of dangerous commands), and the judge looks first at any line nothing else names (`gate.unclassified: judge`; `allow` runs those unchecked) and at the judge-first kinds (deletes and writes whose target the gate cannot read, git config and remotes, losing local git work, terminal inject, whole-disk scans, protected targets); the owner is asked only when it answers owner with one of six danger classes, and any other answer short of clear (refuse, unsure, timeout, invalid, no model) refuses the call with the reason. Your `permissions.json` (user, project and session layers) holds protected entries and work folders (`/foreman perms list` shows them). Old mode, profile and rule-list keys are accepted and ignored; the doctor names each one still set.
+**Permission settings.** Default judge: the gate refuses the floors (a short fixed list of dangerous commands), and the judge looks first at any line nothing else names (`gate.unclassified: judge`; `allow` runs those unchecked) and at the judge-first kinds (deletes and writes whose target the gate cannot read, git config and remotes, losing local git work, terminal inject, whole-disk scans, protected targets); the owner is asked only when it answers owner with one of six danger classes, and any other answer short of clear (refuse, unsure, timeout, invalid, no model) refuses the call with the reason. Your `permissions.json` (user, project and session layers) holds protected entries and work folders (`/foreman perms list` shows them). An entry the file format does not know is ignored; the doctor names it.
 
 | Key | Default | Layer |
 |---|---|---|
-| `permissions.profile` | unset | not in project/session (it picks the permissions profile (r79 item 8): user or overlay config only) |
 | `paths.hubWorkflow` | `[]` | not in project/session (it loosens: it makes dirs outside the worktree readable; user or overlay config only) |
 
 ### owned-install-reads
@@ -508,11 +493,10 @@ No config key.
 
 ### headless-review
 
-**Child asks to the parent.** A subagent child's plain policy ask goes to its parent's pane (`gate.childAsk`, `parent` by default); `deny` denies it with a text naming what to report; the child's ask ends after 15 minutes without a ruling, with a refusal, and the parent's dialog for it closes (main-session dialogs keep waiting). A headless session always denies an ask. `gate.askTimeoutMs` has no effect; it is kept so existing configs load.
+**Child asks to the parent.** A subagent child's plain policy ask goes to its parent's pane (`gate.childAsk`, `parent` by default); `deny` denies it with a text naming what to report; the child's ask ends after 15 minutes without a ruling, with a refusal, and the parent's dialog for it closes (main-session dialogs keep waiting). A headless session always denies an ask.
 
 | Key | Default | Layer |
 |---|---|---|
-| `gate.askTimeoutMs` | unset | any layer |
 | `gate.childAsk` | `"parent"` | tighten-only (toward deny; tightest first: deny, parent) |
 
 ### protected-targets
@@ -610,24 +594,6 @@ Switch: `sidebar.watch.sources` is non-empty.
 | `sidebar.watch.sources.<x>.exclude` | unset | not in project/session (the watch window (its sources run programs) comes from the user or overlay config) |
 | `sidebar.watch.sources.<x>.repos` | unset | not in project/session (the watch window (its sources run programs) comes from the user or overlay config) |
 
-### children-may-push
-
-**Children may push.** The setting has no effect: a builder from a single launch pushes its own branch like the main session, every other child never pushes, and no child opens or merges PRs.
-
-| Key | Default | Layer |
-|---|---|---|
-| `safety.children.mayPush` | `false` | any layer (no longer used) |
-
-### review-required
-
-**Review required before close-out.** Requires a review before close-out in every session.
-
-Switch: `safety.review.required` is true.
-
-| Key | Default | Layer |
-|---|---|---|
-| `safety.review.required` | `false` | tighten-only (only true is accepted) |
-
 ### workflow-scripts
 
 **Workflow scripts and schedules.** Lets the foreman run pi-subagents workflow scripts and `schedule.*` calls, which can launch any agent outside the role map; they stay refused at tier heavy.
@@ -652,7 +618,6 @@ Switch: `safety.subagents.allowWorkflow` is true.
 | `safety.ops.baseBranch` | `null` | not in project/session (no tighten rule for this safety key) |
 | `safety.preBash.hooks` | `[]` | not in project/session (no tighten rule for this safety key) |
 | `safety.preBash.strict` | `false` | not in project/session (no tighten rule for this safety key) |
-| `safety.preconditionOps` | unset | not in project/session (no tighten rule for this safety key) |
 | `python.path` | `null` | not in project/session (it chooses the executable that runs every guard) |
 
 ### bridge-isolation
@@ -773,11 +738,10 @@ Switch: `sync.repos` is non-empty.
 
 ### retro
 
-**Retro report.** `/retro` and `foreman retro` print the session's friction metrics; they create no report entries. `foreman backlog` is retired: `foreman reports` replaces it. `retro.proposalMinReviews` has no effect; it is kept so existing configs load.
+**Retro report.** `/retro` and `foreman retro` print the session's friction metrics; they create no report entries. `foreman backlog` is retired: `foreman reports` replaces it.
 
 | Key | Default | Layer |
 |---|---|---|
-| `retro.proposalMinReviews` | unset | any layer |
 | `retro.enabled` | `null` | any layer |
 | `retro.workspaceKey` | `null` | not in project/session (the workspace key comes from the user or overlay config) |
 
@@ -882,14 +846,11 @@ No config key.
 
 ### auto-review-overlay
 
-**Gate classifier and dialog.** The gate decides every tool call: the floors first, then the self-modification rules (a dialog by rule, never judge-cleared), then the built-in allows, then the judge-first list. There are no modes and no rule lists. A judge that cannot vouch for a call (unsure, too slow, unreadable, no model) gives the agent a refusal with the reason; an escalation opens the owner dialog (only for a fixed ask, a protected-target ask or a judge answer naming one of six danger classes) (a session opened by another session asks in its own pane; a child's ask goes to its parent's pane; headless sessions are denied with what to report). `gate.mode`, `gate.readClear` and `gate.readonlyClear` have no effect; they are kept so existing configs load.
+**Gate classifier and dialog.** The gate decides every tool call: the floors first, then the self-modification rules (a dialog by rule, never judge-cleared), then the built-in allows, then the judge-first list. There are no modes and no rule lists. A judge that cannot vouch for a call (unsure, too slow, unreadable, no model) gives the agent a refusal with the reason; an escalation opens the owner dialog (only for a fixed ask, a protected-target ask or a judge answer naming one of six danger classes) (a session opened by another session asks in its own pane; a child's ask goes to its parent's pane; headless sessions are denied with what to report).
 
 | Key | Default | Layer |
 |---|---|---|
-| `gate.mode` | unset | not in project/session (user or overlay config only) |
 | `gate.reviewTimeoutMs` | `60000` | tighten-only (lower only, minimum 100) |
-| `gate.readClear` | unset | any layer |
-| `gate.readonlyClear` | unset | any layer |
 | `gate.judgeReads` | `true` | tighten-only (only false is accepted) |
 | `gate.tmpAccess` | `true` | tighten-only (only false is accepted) |
 | `gate.readTools` | `{}` | not in project/session (user or overlay config only) |
@@ -898,10 +859,6 @@ No config key.
 | `gate.unclassified` | `"judge"` | not in project/session (user or overlay config only) |
 | `gate.trustedSkillFolders` | `[]` | not in project/session (user or overlay config only) |
 | `safety.git.protectedBranches` | `["main", "master"]` | tighten-only (entries are added, never removed) |
-| `safety.git.commit.messagePattern` | unset | any layer (no longer used) |
-| `safety.git.commit.requiredTrailers` | unset | any layer (no longer used) |
-| `safety.git.commit.forbiddenTrailers` | unset | any layer (no longer used) |
-| `safety.git.commit.checkCommand` | unset | any layer (no longer used) |
 
 ### allow-sentences
 
@@ -988,7 +945,7 @@ No config key.
 
 ### idle-cache
 
-**Idle prompt-cache policy.** Per-provider prompt-cache TTL and keep-alive so an idle session does not resume cold; on by default for claude-bridge through the built-in defaults (the claude-bridge TTL is derived from `bridge.promptCacheTtl`, 3600 s for the foreman and 300 s for subagents; the claude-bridge preset keeps the keep-alive on and gives the foreman role an idle rung); github-copilot has built-in per-model TTLs (claude-* 300 s, gpt-* 1800 s; keep-alive on, children included, keepalive.children false stops them); a legacy per-request plan sets keepalive.enabled false; any other provider stays off until it has a TTL and keepalive.enabled: true; silent without an entry. keepalive.enabled is the only switch: pi-foreman sends every idle warm itself (Pi's own warmer is never used), at min(0.9 x TTL, TTL - 10 s) after the last touch, for any TTL above 10 s. A budget tier caps the spend per idle: half a cold re-cache while a subagent, background task or wait runs (or the owner is present and a turn, question, dialog or command is open), a quarter otherwise; the last warm is followed by one compaction above 0.6 x the context window. keepalive.beyondPiCap, windowMinutes, selfWarmWindowMinutes, awayTicks, whileWaiting and intervalSeconds are deprecated: accepted, ignored, and doctor warns. A downshifted session uses the cache entry of the idle model's provider.
+**Idle prompt-cache policy.** Per-provider prompt-cache TTL and keep-alive so an idle session does not resume cold; on by default for claude-bridge through the built-in defaults (the claude-bridge TTL is derived from `bridge.promptCacheTtl`, 3600 s for the foreman and 300 s for subagents; the claude-bridge preset keeps the keep-alive on and gives the foreman role an idle rung); github-copilot has built-in per-model TTLs (claude-* 300 s, gpt-* 1800 s; keep-alive on, children included, keepalive.children false stops them); a legacy per-request plan sets keepalive.enabled false; any other provider stays off until it has a TTL and keepalive.enabled: true; silent without an entry. keepalive.enabled is the only switch: pi-foreman sends every idle warm itself (Pi's own warmer is never used), at min(0.9 x TTL, TTL - 10 s) after the last touch, for any TTL above 10 s. A budget tier caps the spend per idle: half a cold re-cache while a subagent, background task or wait runs (or the owner is present and a turn, question, dialog or command is open), a quarter otherwise; the last warm is followed by one compaction above 0.6 x the context window. A downshifted session uses the cache entry of the idle model's provider.
 
 Switch: `providers.*.cache.keepalive.enabled` is true.
 
@@ -999,16 +956,9 @@ Switch: `providers.*.cache.keepalive.enabled` is true.
 | `providers.<x>.roles.<x>.idle.model` | unset | not in project/session (the idle model is picked in the user or overlay config) |
 | `providers.<x>.roles.<x>.idle.thinking` | unset | not in project/session (the idle model is picked in the user or overlay config) |
 | `providers.<x>.cache.ttlSeconds` | unset | not in project/session (the cache policy comes from the user or overlay config) |
-| `providers.<x>.cache.billing` | unset | any layer |
 | `providers.<x>.cache.byModel` | unset | not in project/session (the cache policy comes from the user or overlay config) |
 | `providers.<x>.cache.keepalive.enabled` | unset | tighten-only (only false is accepted) |
-| `providers.<x>.cache.keepalive.intervalSeconds` | unset | not in project/session (the cache policy comes from the user or overlay config) |
-| `providers.<x>.cache.keepalive.windowMinutes` | unset | tighten-only (lower only, minimum 1, at most 45 without an earlier value) |
 | `providers.<x>.cache.keepalive.budgetShare` | unset | tighten-only (lower only, at most 0.5 without an earlier value) |
-| `providers.<x>.cache.keepalive.awayTicks` | unset | tighten-only (lower only, at most 0 without an earlier value) |
-| `providers.<x>.cache.keepalive.whileWaiting` | unset | tighten-only (only false is accepted) |
-| `providers.<x>.cache.keepalive.beyondPiCap` | unset | tighten-only (only false is accepted) |
-| `providers.<x>.cache.keepalive.selfWarmWindowMinutes` | unset | tighten-only (lower only, minimum 1, at most 180 without an earlier value) |
 | `providers.<x>.cache.keepalive.compactMinTokens` | unset | tighten-only (raise only, at least 100000 without an earlier value) |
 | `providers.<x>.cache.keepalive.children` | unset | tighten-only (only false is accepted) |
 | `providers.<x>.cache.warmCompact` | unset | not in project/session (the cache policy comes from the user or overlay config) |
@@ -1085,7 +1035,6 @@ Keys the project and session layers may not set (`IGNORED_KEYS`; `*` = any entry
 | Key | Reason |
 |---|---|
 | `profile` | the setup profile is recorded in the user or overlay config |
-| `permissions.profile` | it picks the permissions profile (r79 item 8): user or overlay config only |
 | `paths.hubWorkflow` | it loosens: it makes dirs outside the worktree readable; user or overlay config only |
 | `bridge.isolateClaudeConfig` | it loosens the host config isolation |
 | `bridge.promptCacheTtl` | the bridge cache TTL comes from the user or overlay config |
@@ -1093,14 +1042,12 @@ Keys the project and session layers may not set (`IGNORED_KEYS`; `*` = any entry
 | `providers.*.roles.review` | it loosens: the gate's review model approves asks; user or overlay config only |
 | `roles.review` | it loosens: the gate's review model approves asks; user or overlay config only |
 | `providers.*.cache.ttlSeconds` | the cache policy comes from the user or overlay config |
-| `providers.*.cache.keepalive.intervalSeconds` | the cache policy comes from the user or overlay config |
 | `providers.*.cache.warmCompact` | the cache policy comes from the user or overlay config |
 | `providers.*.cache.byModel` | the cache policy comes from the user or overlay config |
 | `providers.*.roles.*.idle` | the idle model is picked in the user or overlay config |
 | `presence.command` | SECURITY: it runs a program; user or overlay config only |
 | `python.path` | it chooses the executable that runs every guard |
 | `python.*` | interpreter settings come from the user or overlay config |
-| `roles.*.launch` | the launch mode comes from the user or overlay config |
 | `roles.*.file` | a role file replaces the prompt: user or overlay config only |
 | `roles.*.mcp` | an MCP server runs a command: user or overlay config only |
 | `mcp.directProviders` | the providers that get MCP tools declared up front come from the user or overlay config |
@@ -1134,7 +1081,6 @@ Keys the project and session layers may not set (`IGNORED_KEYS`; `*` = any entry
 | `sessions.blockedNoticeSeconds` | when a parent is told its child waits on the owner or for its answer comes from the user or overlay config |
 | `sessions.worktree` | the branch prefix of a session's own worktree comes from the user or overlay config |
 | `ceremony.checkpoint` | the checkpoint mode (human only; parent is refused) comes from the user or overlay config |
-| `ceremony.highStakes` | retired high-stakes bounds come from the user or overlay config |
 | `ceremony.reviewByOccasion` | the per-occasion reviewer thinking comes from the user or overlay config |
 | `resources.sampleSeconds` | the sampling interval comes from the user or overlay config |
 | `ladder.strongAbove` | the ladder and the child rank policy come from the user or overlay config |

@@ -314,7 +314,7 @@ test("foreman.json template is written only if absent and validates cleanly", ()
   assert.deepEqual(v.data.errors, []);
 
   const env2 = fresh();
-  const mine = '{"version": 1, "providers": {}, "fanout": {"max": 2}}\n';
+  const mine = '{"version": 1, "providers": {}, "steward": {"minNew": 2}}\n';
   fs.writeFileSync(path.join(env2.agentDir, "foreman.json"), mine);
   assert.equal(run(env2, []).code, 0);
   assert.equal(fs.readFileSync(path.join(env2.agentDir, "foreman.json"), "utf8"), mine);
@@ -1469,7 +1469,7 @@ test("--profile orchestration writes toggles, profile key, backup and diff; the 
   assert.equal(run(plain, [], NO_PICKER).code, 0);
   const env = fresh();
   seed(env);
-  const mine = { fanout: { max: 2 }, providers: { tp: { roles: { builder: { model: "tp/big" } } } } };
+  const mine = { steward: { minNew: 2 }, providers: { tp: { roles: { builder: { model: "tp/big" } } } } };
   writeUser(env, mine);
   const r = run(env, ["--profile", "orchestration"], NO_PICKER);
   assert.equal(r.code, 0, r.out);
@@ -1484,7 +1484,7 @@ test("--profile orchestration writes toggles, profile key, backup and diff; the 
   assert.equal(cfg.trace.enabled, false);
   assert.equal(cfg.providers.tp.cache.keepalive.enabled, false);
   assert.equal(cfg.roles, undefined, "features in their shipped state write nothing");
-  assert.deepEqual(cfg.fanout, { max: 2 });
+  assert.deepEqual(cfg.steward, { minNew: 2 });
   assert.equal(foremanBackups(env).length, 1);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(env.agentDir, foremanBackups(env)[0]), "utf8")), { version: 1, ...mine });
   assert.match(r.out, /^--- a\/foreman\.json/m);

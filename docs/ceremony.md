@@ -44,7 +44,7 @@ A version or hash bump is trivial when CI is green on the commit it bumps and it
 | `ceremony.foremanEdits` | `scratchpad` (`readonly`, `scratchpad`, `bounded`) | project/session can only move toward `readonly` |
 | `ceremony.scratchDir` | `.workflow/scratch` | project/session can only narrow it to a subpath |
 | `ceremony.reviewBeforePr` | `true` | project/session cannot turn it off |
-| `ceremony.foremanReads.<before\|after>.<warn\|every>` | before 8/8, after 8/8 | project/session can only lower (minimum 1); `deny` is deprecated and ignored |
+| `ceremony.foremanReads.<before\|after>.<warn\|every>` | before 8/8, after 8/8 | project/session can only lower (minimum 1) |
 | `ceremony.reviewGate` | `pass` (`pass`, `verdict`) | project/session can only move to `pass` |
 | `ceremony.orientation` | `{enabled: true, maxLines: 120}` | free per layer |
 | `ceremony.launchWait` | `detach` (`detach`, `block`: the test hook of the replay rigs and bench) | project/session can only move to `block` |
@@ -168,10 +168,9 @@ A session a parent opened finishes its brief and puts follow-ups beyond it in it
 |---|---|---|
 | `ceremony.default` | `standard` | Tier assumed when no signal applies (`trivial`, `standard`, `heavy`). |
 | `ceremony.heavySignals` | `delete, migration, safety, auth, ci, release, public-api` | Keywords or areas that hint at heavy (a hint only). `release` counts only when the prompt also names a version, changelog or manifest bump; slash-command prompts have no signals. |
-| `ceremony.overrides` | `{}` | Per-repository-path tier, `{path: tier}`. |
 | `ceremony.requireTriage` | `true` | The foreman records a tier before it edits workspace files itself; project/session can only set true. |
 | `ceremony.required.standard` | `[builder, reviewer]` | Steps a standard session completes before the foreman may finish (trivial and heavy are above); steps are added, never removed, by a project. |
-| `ceremony.foremanReads.before.warn`, `ceremony.foremanReads.before.every`, `ceremony.foremanReads.after.warn`, `ceremony.foremanReads.after.every` | 8/8, 8/8 | The read-budget pairs per phase (see the table above). `ceremony.foremanReads.before.deny` and `ceremony.foremanReads.after.deny` are deprecated: accepted so old configs validate, ignored. `/foreman budget lift` only says there is nothing to lift. |
+| `ceremony.foremanReads.before.warn`, `ceremony.foremanReads.before.every`, `ceremony.foremanReads.after.warn`, `ceremony.foremanReads.after.every` | 8/8, 8/8 | The read-budget pairs per phase (see the table above). `/foreman budget lift` only says there is nothing to lift. |
 | `ceremony.childReads.<role>.warn`, `ceremony.childReads.<role>.deny` | reviewer 15/30 | Read budget per child role; a role without an entry has none (builder: none by default, configure `builder` to add one). |
 | `ceremony.childReads.<role>.perFile`, `ceremony.childReads.<role>.max` | reviewer 2/120 (builder 5/120 once configured) | Reads added to the deny per file beyond 3, and the cap of a launch's deny (see above). |
 | `ceremony.childScratch.keep` | `false` | Keep the child scratch dirs after the run and at shutdown; any layer may set it (it only retains temporary data). |

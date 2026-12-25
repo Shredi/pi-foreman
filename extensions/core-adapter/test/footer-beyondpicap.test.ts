@@ -1,4 +1,4 @@
-// The footer warm projection at TTL >= 3600 does not depend on the deprecated `keepalive.beyondPiCap`.
+// The footer warm projection at TTL >= 3600.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { cacheViewOf, type CacheSource } from "../footer.ts";
@@ -7,9 +7,8 @@ import { resolveWarmPolicy } from "../cachepolicy.ts";
 const NOW = 2_000_000_000_000;
 const TTL = 3600;
 
-function view(beyondPiCap: boolean | undefined) {
-  const keepalive = beyondPiCap === undefined ? { enabled: true } : { enabled: true, beyondPiCap };
-  const policy = resolveWarmPolicy({ providers: { p: { cache: { ttlSeconds: TTL, billing: "token", keepalive } } } }, "p");
+function view() {
+  const policy = resolveWarmPolicy({ providers: { p: { cache: { ttlSeconds: TTL, keepalive: { enabled: true } } } } }, "p");
   const src: CacheSource = {
     policy,
     now: NOW,
@@ -28,13 +27,8 @@ function view(beyondPiCap: boolean | undefined) {
   return cacheViewOf(src);
 }
 
-test("TTL 3600: beyondPiCap false, true and absent show the same warms and tier", () => {
-  const absent = view(undefined);
-  assert.equal(absent?.warms?.count, 3);
-  assert.equal(absent?.warms?.tier, "half");
-  for (const v of [false, true]) {
-    const got = view(v);
-    assert.deepEqual(got?.warms, absent?.warms, `beyondPiCap ${v}`);
-    assert.equal(got?.glyphs.half, absent?.glyphs.half);
-  }
+test("TTL 3600: the footer shows the warms and the tier", () => {
+  const got = view();
+  assert.equal(got?.warms?.count, 3);
+  assert.equal(got?.warms?.tier, "half");
 });

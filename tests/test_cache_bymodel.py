@@ -16,16 +16,15 @@ def cache(**kw):
 
 class ByModelTest(unittest.TestCase):
     def test_first_row_wins_over_provider_ttl(self):
-        c = cache(ttlSeconds=300, billing="token",
+        c = cache(ttlSeconds=300,
                   byModel=[{"match": "haiku", "ttlSeconds": 120}, {"match": "claude-*", "ttlSeconds": 600}])
         self.assertEqual(fc.cache_policy(c, P, "claude-bridge/claude-opus-5-5")["ttlSeconds"], 600)
         self.assertEqual(fc.cache_policy(c, P, "claude-haiku-5-5")["ttlSeconds"], 120)
         self.assertEqual(fc.cache_policy(c, P, "other")["ttlSeconds"], 300)
         self.assertEqual(fc.cache_policy(c, P)["ttlSeconds"], 300)
 
-    def test_request_billing_row_is_ignored(self):
-        c = cache(ttlSeconds=300, billing="token", keepalive={"enabled": True},
-                  byModel=[{"match": "gpt-*", "billing": "request"}])
+    def test_a_row_keeps_the_keepalive_on(self):
+        c = cache(ttlSeconds=300, keepalive={"enabled": True}, byModel=[{"match": "gpt-*", "ttlSeconds": 600}])
         self.assertTrue(fc.cache_policy(c, P, "gpt-6")["enabled"])
         self.assertTrue(fc.cache_policy(c, P, "claude-opus-5-5")["enabled"])
 

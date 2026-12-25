@@ -34,7 +34,7 @@ test("FORCE_PROMPT_CACHING_5M and DISABLE_PROMPT_CACHING* warn", () => {
 
 test("stale preset: the exact old row and ttlSeconds 300 warn", () => {
   const row = { match: "claude-*", ttlSeconds: 3600, note: OLD_NOTE };
-  const both = bridgeTtlDoctorLines(bridgeCache({ ttlSeconds: 300, billing: "token", byModel: [row] }), DEFAULTS, {}).filter((l) => l.startsWith("WARN"));
+  const both = bridgeTtlDoctorLines(bridgeCache({ ttlSeconds: 300, byModel: [row] }), DEFAULTS, {}).filter((l) => l.startsWith("WARN"));
   assert.equal(both.length, 1);
   assert.match(both[0], /ttlSeconds \(300\) and the claude-\* 3600 byModel row/);
   assert.match(both[0], /delete them/);

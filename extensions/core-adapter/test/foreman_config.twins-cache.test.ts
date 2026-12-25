@@ -30,20 +30,18 @@ function cl() {
 describe("test_config_cache.CacheLayerTest", () => {
   test("test_user_sets_all_keys", () => {
     const { load } = cl();
-    const full = cache({ ttlSeconds: 600, billing: "token", warmCompact: false, keepalive: { enabled: true, intervalSeconds: 100, windowMinutes: 20 } }) as any;
+    const full = cache({ ttlSeconds: 600, warmCompact: false, keepalive: { enabled: true, budgetShare: 0.2, compactMinTokens: 5000, children: true } }) as any;
     const { res, cfg } = load({ l2: full });
     assert.deepEqual(res.errors, []);
     assert.deepEqual(cfg.providers[P].cache, full.providers[P].cache);
   });
   test("test_project_untightenable_keys_dropped", () => {
     const { load, warned } = cl();
-    const { res, cfg } = load({ l2: cache({ ttlSeconds: 600 }), proj: cache({ ttlSeconds: 60, billing: "request", warmCompact: false, keepalive: { intervalSeconds: 40 } }) });
+    const { res, cfg } = load({ l2: cache({ ttlSeconds: 600 }), proj: cache({ ttlSeconds: 60, warmCompact: false }) });
     assert.equal(cfg.providers[P].cache.ttlSeconds, 600);
     assert.ok(!("warmCompact" in cfg.providers[P].cache));
     warned(res, `project providers.${P}.cache.warmCompact ignored`);
-    assert.ok(!("intervalSeconds" in (cfg.providers[P].cache.keepalive ?? {})));
     warned(res, "cache.ttlSeconds ignored");
-    warned(res, "cache.keepalive.intervalSeconds ignored");
   });
   test("test_enabled_only_false", () => {
     const { load, warned } = cl();
@@ -59,23 +57,23 @@ describe("test_config_cache.CacheLayerTest", () => {
     assert.equal(cfg.providers[P].cache.keepalive.enabled, false);
     warned(res, `session providers.${P}.cache.keepalive.enabled ignored`);
   });
-  test("test_window_lower_only", () => {
+  test("test_budget_share_lower_only", () => {
     const { load, warned } = cl();
-    let { res, cfg } = load({ l2: cache({ keepalive: { windowMinutes: 45 } }), proj: cache({ keepalive: { windowMinutes: 10 } }) });
-    assert.equal(cfg.providers[P].cache.keepalive.windowMinutes, 10);
-    ({ res, cfg } = load({ l2: cache({ keepalive: { windowMinutes: 45 } }), proj: cache({ keepalive: { windowMinutes: 60 } }) }));
-    assert.equal(cfg.providers[P].cache.keepalive.windowMinutes, 45);
-    warned(res, "windowMinutes ignored");
+    let { res, cfg } = load({ l2: cache({ keepalive: { budgetShare: 0.4 } }), proj: cache({ keepalive: { budgetShare: 0.1 } }) });
+    assert.equal(cfg.providers[P].cache.keepalive.budgetShare, 0.1);
+    ({ res, cfg } = load({ l2: cache({ keepalive: { budgetShare: 0.4 } }), proj: cache({ keepalive: { budgetShare: 0.6 } }) }));
+    assert.equal(cfg.providers[P].cache.keepalive.budgetShare, 0.4);
+    warned(res, "budgetShare ignored");
   });
-  test("test_window_cap_without_base", () => {
+  test("test_budget_share_cap_without_base", () => {
     const { load, warned } = cl();
-    let { res, cfg } = load({ proj: cache({ keepalive: { windowMinutes: 60 } }) });
-    assert.ok(!("windowMinutes" in cfg.providers[P].cache.keepalive));
-    warned(res, "windowMinutes ignored: above the default 45");
-    ({ res, cfg } = load({ proj: cache({ keepalive: { windowMinutes: 30 } }) }));
-    assert.equal(cfg.providers[P].cache.keepalive.windowMinutes, 30);
-    ({ res } = load({ proj: cache({ keepalive: { windowMinutes: 0 } }) }));
-    warned(res, "below the minimum 1");
+    let { res, cfg } = load({ proj: cache({ keepalive: { budgetShare: 0.6 } }) });
+    assert.ok(!("budgetShare" in cfg.providers[P].cache.keepalive));
+    warned(res, "budgetShare ignored: above the default 0.5");
+    ({ res, cfg } = load({ proj: cache({ keepalive: { budgetShare: 0.3 } }) }));
+    assert.equal(cfg.providers[P].cache.keepalive.budgetShare, 0.3);
+    ({ res } = load({ proj: cache({ keepalive: { budgetShare: -1 } }) }));
+    warned(res, "below the minimum 0");
   });
   test("test_non_object_nodes_dropped_without_schema_error", () => {
     const { load, warned } = cl();
@@ -100,12 +98,11 @@ describe("test_config_cache.CacheSchemaTest", () => {
     return out.filter(([kind]) => kind === "error").map((i) => i[2]);
   };
   test("test_valid", () => {
-    assert.deepEqual(issues({ ttlSeconds: null, billing: "request", warmCompact: true, keepalive: { enabled: true, intervalSeconds: 30, windowMinutes: 60 } }), []);
+    assert.deepEqual(issues({ ttlSeconds: null, warmCompact: true, keepalive: { enabled: true, budgetShare: 1, compactMinTokens: 0 } }), []);
   });
   test("test_rejects", () => {
-    assert.ok(issues({ keepalive: { windowMinutes: 61 } }).length > 0);
-    assert.ok(issues({ keepalive: { intervalSeconds: 29 } }).length > 0);
-    assert.equal(issues({ billing: "x" }).length, 0); // deprecated key: any string is accepted and ignored
+    assert.ok(issues({ keepalive: { budgetShare: 1.1 } }).length > 0);
+    assert.ok(issues({ keepalive: { compactMinTokens: -1 } }).length > 0);
     assert.ok(issues({ ttlSeconds: 0 }).length > 0);
     assert.ok(issues({ keepalive: false }).length > 0);
   });
