@@ -668,8 +668,9 @@ let holders = 0;
  */
 function holdRun(dir, cwd, code, extra, before = "") {
   const file = path.join(dir, `release-${holders++}`);
-  const wait = `const fs = require("fs"); setInterval(() => { if (fs.existsSync(${JSON.stringify(file)}) || !fs.existsSync(${JSON.stringify(dir)})) process.exit(${code}); }, 20); setTimeout(() => process.exit(98), 120_000);`;
-  return Object.assign(launch(dir, cwd, execArgs(before + wait), extra), { release: () => fs.writeFileSync(file, "") });
+  // The paths travel as arguments, not inside the program text (CodeQL: improper code sanitization).
+  const wait = `const fs = require("fs"); setInterval(() => { if (fs.existsSync(process.argv[1]) || !fs.existsSync(process.argv[2])) process.exit(${code}); }, 20); setTimeout(() => process.exit(98), 120_000);`;
+  return Object.assign(launch(dir, cwd, [...execArgs(before + wait), file, dir], extra), { release: () => fs.writeFileSync(file, "") });
 }
 const controlRun = (dir, cwd, args) => finish(spawn(process.execPath, [SCRIPT, ...args], { cwd, env: env(dir), stdio: ["ignore", "pipe", "pipe"] }));
 
