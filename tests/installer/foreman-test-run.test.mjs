@@ -158,12 +158,13 @@ test("the lock is taken during the run, released after it, and the exit code pro
 test("a second run waits with one line until the first releases", async () => {
   const dir = tmp();
   try {
-    const first = run(dir, `setTimeout(() => {}, 1500)`);
-    const firstDone = finish(first);
-    while (!fs.existsSync(lockFile(dir))) await new Promise((r) => setTimeout(r, 20));
-    const second = await finish(run(dir, `console.log("second ran")`));
-    await firstDone;
-    assert.equal(second.code, 0);
+    const first = holdRun(dir, dir, 0);
+    await waitFor(() => fs.existsSync(lockFile(dir)));
+    const second = launch(dir, dir, execArgs(`console.log("second ran")`));
+    await waitFor(() => /waiting for the test lock/.test(second.err));
+    first.release();
+    assert.equal(await first.done, 0);
+    assert.equal(await second.done, 0);
     assert.match(second.out, /second ran/);
     const lines = noStart(second.err).trim().split("\n");
     assert.equal(lines.length, 1);
@@ -660,15 +661,23 @@ const waitFor = async (cond, ms = 10_000) => {
     await new Promise((r) => setTimeout(r, 20));
   }
 };
-/** A holder run that exits with `code` after `ms`, in its own cwd. */
-const holdRun = (dir, cwd, ms, code, extra) => launch(dir, cwd, execArgs(`setTimeout(() => process.exit(${code}), ${ms})`), extra);
+let holders = 0;
+/**
+ * A holder run in its own cwd: it runs `before`, then exits with `code` once the test calls `release()`, so the test sees the state it needs first however slow the machine is.
+ * It never leaks: it also ends when the test's `dir` is removed, and after 120 s (exit 98).
+ */
+function holdRun(dir, cwd, code, extra, before = "") {
+  const file = path.join(dir, `release-${holders++}`);
+  const wait = `const fs = require("fs"); setInterval(() => { if (fs.existsSync(${JSON.stringify(file)}) || !fs.existsSync(${JSON.stringify(dir)})) process.exit(${code}); }, 20); setTimeout(() => process.exit(98), 120_000);`;
+  return Object.assign(launch(dir, cwd, execArgs(before + wait), extra), { release: () => fs.writeFileSync(file, "") });
+}
 const controlRun = (dir, cwd, args) => finish(spawn(process.execPath, [SCRIPT, ...args], { cwd, env: env(dir), stdio: ["ignore", "pipe", "pipe"] }));
 
 test("a run prints its run id line, keeps a record while it runs and removes it on exit, also with the lock off", async () => {
   const dir = tmp();
   try {
     for (const extra of [{}, { FOREMAN_TEST_LOCK: "0" }]) {
-      const h = launch(dir, dir, execArgs(`setTimeout(() => {}, 800)`), extra);
+      const h = holdRun(dir, dir, 0, extra);
       const id = await waitFor(() => h.id());
       assert.match(h.err, new RegExp(`^foreman_test_run: run ${id} \\(pid ${h.child.pid}, cwd ${dir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\); stop it with: node scripts/foreman_test_run\\.mjs --stop ${id} \\(agents: the test_run tool, action stop\\)\n`));
       const rec = await waitFor(() => recordOf(dir, id)?.state === "running" && recordOf(dir, id));
@@ -676,6 +685,7 @@ test("a run prints its run id line, keeps a record while it runs and removes it 
       assert.equal(rec.cwd, dir);
       assert.match(rec.command, /-e/);
       assert.ok(!Number.isNaN(Date.parse(rec.started)));
+      h.release();
       assert.equal(await h.done, 0);
       assert.equal(recordOf(dir, id), undefined);
     }
@@ -702,7 +712,7 @@ test("--stop of a queued run drops it (exit 130, nothing run) and the holder in 
   const cwdA = tmp();
   const cwdB = tmp();
   try {
-    const a = holdRun(dir, cwdA, 2500, 7);
+    const a = holdRun(dir, cwdA, 7);
     const aId = await waitFor(() => a.id());
     await waitFor(() => recordOf(dir, aId)?.state === "running");
     const b = launch(dir, cwdB, execArgs(touchMarker(dir)));
@@ -715,6 +725,7 @@ test("--stop of a queued run drops it (exit 130, nothing run) and the holder in 
     assert.ok(!fs.existsSync(marker(dir)));
     assert.equal(tickets(dir).length, 0);
     assert.equal(recordOf(dir, bId), undefined);
+    a.release();
     assert.equal(await a.done, 7);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -772,7 +783,7 @@ test("--stop-cwd stops this cwd's runs only; another cwd's run stays alive and f
   const cwdA = tmp();
   const cwdB = tmp();
   try {
-    const a = holdRun(dir, cwdA, 2500, 7);
+    const a = holdRun(dir, cwdA, 7);
     const aId = await waitFor(() => a.id());
     await waitFor(() => recordOf(dir, aId)?.state === "running");
     const b = launch(dir, cwdB, execArgs(touchMarker(dir)));
@@ -783,6 +794,7 @@ test("--stop-cwd stops this cwd's runs only; another cwd's run stays alive and f
     assert.equal(await b.done, 130);
     assert.ok(!fs.existsSync(marker(dir)));
     assert.ok(recordOf(dir, aId), "the other cwd's run is still recorded");
+    a.release();
     assert.equal(await a.done, 7);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -792,7 +804,7 @@ test("--stop-cwd stops this cwd's runs only; another cwd's run stays alive and f
 test("--list prints the holder and the runs, one line each", async () => {
   const dir = tmp();
   try {
-    const a = holdRun(dir, dir, 60_000, 0);
+    const a = holdRun(dir, dir, 0);
     const aId = await waitFor(() => a.id());
     await waitFor(() => recordOf(dir, aId)?.state === "running", 30_000);
     const r = await controlRun(dir, dir, ["--list"]);
@@ -959,7 +971,7 @@ test("targeted: a full-suite lock holder does not block a targeted run, and a ta
   const dir = tmp();
   const cwd = tmp();
   try {
-    const hold = holdRun(dir, cwd, 2500, 7);
+    const hold = holdRun(dir, cwd, 7);
     const hId = await waitFor(() => hold.id());
     await waitFor(() => recordOf(dir, hId)?.state === "running");
     const rel = path.join(cwd, "rel");
@@ -970,6 +982,8 @@ test("targeted: a full-suite lock holder does not block a targeted run, and a ta
     const suite = launch(dir, cwd, execArgs("process.exit(0)"));
     await waitFor(() => /waiting for the test lock/.test(suite.err));
     assert.ok(!/targeted/.test(suite.err));
+    assert.equal(recordOf(dir, tId)?.state, "running");
+    hold.release();
     fs.writeFileSync(rel, "");
     assert.equal(await t.done, 0);
     assert.equal(await hold.done, 7);
@@ -1375,7 +1389,7 @@ test("a queued wrapper whose caller was SIGKILLed leaves the queue and a later c
   const dir = tmp();
   let h;
   try {
-    const holder = launch(dir, dir, execArgs(`setTimeout(() => process.exit(0), 4000)`));
+    const holder = holdRun(dir, dir, 0);
     await waitFor(() => holder.id() && recordOf(dir, holder.id())?.state === "running");
     h = launchBehindSh(dir, execArgs(touchMarker(dir)));
     const wpid = await waitFor(() => h.wrapperPid());
@@ -1387,6 +1401,7 @@ test("a queued wrapper whose caller was SIGKILLed leaves the queue and a later c
     assert.ok(!fs.existsSync(marker(dir)), "the orphan ran nothing");
     assert.match(h.err, /caller gone/);
     const later = launch(dir, dir, execArgs(touchMarker(dir)));
+    holder.release();
     assert.equal(await holder.done, 0);
     assert.equal(await later.done, 0);
     assert.ok(fs.existsSync(marker(dir)), "the later caller ran");
@@ -1456,7 +1471,7 @@ test("a queued wrapper whose caller is gone with closed pipes leaves the queue a
   const dir = tmp();
   let h;
   try {
-    const holder = launch(dir, dir, execArgs(`setTimeout(() => process.exit(0), 4000)`));
+    const holder = holdRun(dir, dir, 0);
     await waitFor(() => holder.id() && recordOf(dir, holder.id())?.state === "running");
     h = launchBehindSh(dir, execArgs(touchMarker(dir)));
     const wpid = await waitFor(() => h.wrapperPid());
@@ -1470,6 +1485,7 @@ test("a queued wrapper whose caller is gone with closed pipes leaves the queue a
     assert.equal(recordOf(dir, id), undefined);
     assert.equal(await waitFor(() => historyExit(dir, id)), 125);
     assert.ok(!fs.existsSync(marker(dir)), "the orphan ran nothing");
+    holder.release();
     assert.equal(await holder.done, 0);
     const later = await finish(run(dir, "process.exit(0)"));
     assert.equal(later.code, 0);
@@ -1514,7 +1530,7 @@ const stopOwner = async (dir, cwd, tag, more = []) => {
 async function queuedOwned(dir, owner) {
   const cwdA = tmp();
   const cwdB = tmp();
-  const holder = holdRun(dir, cwdA, 4000, 7);
+  const holder = holdRun(dir, cwdA, 7);
   const hId = await waitFor(() => holder.id());
   await waitFor(() => recordOf(dir, hId)?.state === "running");
   const id = await detachOwned(dir, cwdB, touchMarker(dir), { FOREMAN_TEST_OWNER: owner });
@@ -1536,6 +1552,7 @@ test("--stop-owner stops a queued detached run of that owner; the done file keep
     assert.equal(done.stopped, true);
     assert.ok(!fs.existsSync(marker(dir)), "the stopped run ran nothing");
     assert.equal(tickets(dir).length, 0);
+    holder.release();
     assert.equal(await holder.done, 7);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -1564,8 +1581,9 @@ test("a detached run has its record when the start call returns, and a record th
   const dir = tmp();
   try {
     const cwdA = tmp();
-    const holder = holdRun(dir, cwdA, 4000, 7);
-    await waitFor(() => holder.id());
+    const holder = holdRun(dir, cwdA, 7);
+    // running before the detached run starts, so that run cannot take the lock first
+    await waitFor(() => holder.id() && recordOf(dir, holder.id())?.state === "running");
     const cwdB = tmp();
     const id = await detachOwned(dir, cwdB, touchMarker(dir), { FOREMAN_TEST_OWNER: "launch:C" });
     const first = recordOf(dir, id);
@@ -1578,6 +1596,7 @@ test("a detached run has its record when the start call returns, and a record th
     assert.match(again.out, new RegExp(`already queued as run ${id}`));
     const s = await stopOwner(dir, cwdB, "launch:C");
     assert.deepEqual(s.json.stopped, [id]);
+    holder.release();
     assert.equal(await holder.done, 7);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -1588,9 +1607,10 @@ test("the started command does not see FOREMAN_TEST_OWNER, and the record owner 
   const dir = tmp();
   try {
     const long = `launch:${"x".repeat(300)}`;
-    const h = launch(dir, dir, execArgs(`console.log("OWNER=" + process.env.FOREMAN_TEST_OWNER); setTimeout(() => {}, 1500)`), { FOREMAN_TEST_OWNER: long });
+    const h = holdRun(dir, dir, 0, { FOREMAN_TEST_OWNER: long }, `console.log("OWNER=" + process.env.FOREMAN_TEST_OWNER); `);
     const id = await waitFor(() => h.id());
     assert.equal(recordOf(dir, id).owner, long.slice(0, 200));
+    h.release();
     assert.equal(await h.done, 0);
     assert.match(h.out, /OWNER=undefined/);
   } finally {
@@ -1610,6 +1630,7 @@ test("--stop-owner --since lists the runs its owner already stopped in before, a
     assert.deepEqual(again.json, { stopped: [], still: [], before: [id] });
     const later = await stopOwner(dir, cwdB, "launch:D", ["--since", String(Date.now() + 60_000)]);
     assert.deepEqual(later.json, { stopped: [], still: [], before: [] });
+    holder.release();
     await holder.done;
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
