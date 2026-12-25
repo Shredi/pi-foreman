@@ -1,0 +1,8 @@
+{
+  "platform": "win32 10.0.26100",
+  "python": "3.13.17",
+  "isatty": { "exit": 0, "bytes": 24, "firstErrorLine": "", "isatty0": true },
+  "replWithoutVariable": { "exit": "killed after 5 s", "bytes": 10545580, "firstErrorLine": "raise WinError(GetLastError())" },
+  "replWithPythonBasicRepl1": { "exit": 0, "bytes": 176, "firstErrorLine": "" },
+  "source": { "ciRun": 51732821584, "commit": "b787ec0da40ca52d8b3687688beedf333c48bd9f" }
+}

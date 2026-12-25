@@ -61,3 +61,31 @@ test("agent dir honours PI_CODING_AGENT_DIR", () => {
   assert.equal(piAgentDir({ PI_CODING_AGENT_DIR: "~/a" }, "/hd/u"), path.join("/hd/u", "a"));
   assert.equal(piAgentDir({}, "/hd/u"), path.join("/hd/u", ".pi", "agent"));
 });
+
+function replEnv(env: Record<string, string | undefined>, platform: string): Record<string, string | undefined> {
+  patchShellEnv({ env, binDir: "bin", python: null, markerDir: "state", delimiter: ";", platform, exists: () => false });
+  return Object.fromEntries(Object.entries(env).filter(([k]) => k.toUpperCase() === "PYTHON_BASIC_REPL"));
+}
+
+test("shell patch sets PYTHON_BASIC_REPL when absent", () => {
+  for (const platform of ["win32", "linux", "darwin"]) assert.deepEqual(replEnv({}, platform), { PYTHON_BASIC_REPL: "1" }, platform);
+});
+
+test("shell patch keeps an existing PYTHON_BASIC_REPL, an empty one too", () => {
+  for (const platform of ["win32", "linux"]) {
+    for (const value of ["", "0", "yes"]) {
+      assert.deepEqual(replEnv({ PYTHON_BASIC_REPL: value }, platform), { PYTHON_BASIC_REPL: value }, `${platform} ${value}`);
+    }
+  }
+});
+
+test("shell patch run twice leaves PYTHON_BASIC_REPL as after the first run", () => {
+  const env = {};
+  assert.deepEqual(replEnv(env, "linux"), replEnv(env, "linux"));
+  assert.deepEqual(replEnv(env, "linux"), { PYTHON_BASIC_REPL: "1" });
+});
+
+test("shell patch compares the PYTHON_BASIC_REPL name without case on win32 only", () => {
+  assert.deepEqual(replEnv({ Python_Basic_Repl: "" }, "win32"), { Python_Basic_Repl: "" });
+  assert.deepEqual(replEnv({ python_basic_repl: "x" }, "linux"), { python_basic_repl: "x", PYTHON_BASIC_REPL: "1" });
+});
