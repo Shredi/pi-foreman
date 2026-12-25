@@ -165,6 +165,7 @@ exec git upload-pack "${sandbox.gitRoot}\${repo%\\'}"
   sandbox.env.PATH = `${bin}${path.delimiter}${sandbox.env.PATH}`;
   const mark = (file, on) => (on ? fs.writeFileSync(file, "") : fs.rmSync(file, { force: true }));
   return {
+    bin,
     rules: (o) => (mark(headsOnly, o.headsOnly), mark(down, o.down)),
     calls: () => fs.readFileSync(log, "utf8").trim().split("\n"),
   };

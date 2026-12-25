@@ -5,8 +5,9 @@
 // is called). A body edit is a new version, so the earlier verdict no longer counts; an appended
 // ruling is not and needs no new review.
 // A FAIL sends the plan back for
-// a revision (`plan_revision_required`); the session revises and has the new version reviewed until it
-// passes. The checkpoint opens on a verdict for the current version at the round cap below, with a FAIL
+// a revision (`plan_revision_required`); the session revises and has the new version reviewed (from the
+// third FAIL in a row its instructions say cut, split or ask).
+// The checkpoint opens on a verdict for the current version at the round cap below, with a FAIL
 // for findings that need a decision, and the owner sees it in the dialog. The lineage
 // is the real plan path, in memory for the session: a new plan path starts a new one.
 // `ceremony.planReviewRounds` (default 2) generalises that: each recorded verdict is a round of its
@@ -226,7 +227,7 @@ export class PlanReviews {
 export function planReviewRefusalText(reason: PlanReviewRefusal, rel: string, tier: string, stale: boolean): string {
   const head = `pi-foreman: ${CHECKPOINT_TOOL} refused [${reason}]:`;
   if (reason === "plan_revision_required") {
-    return `${head} the plan review of ${rel} failed. Revise the plan with the review's findings. Revise the body above the appendix: an Addendum is not a revision and keeps the same plan version. Then, after a claim check on the revised version (explorer, occasion: claim-check), launch the reviewer with occasion: "plan-review" (or "[plan-review]" first in its task) on the revised plan and the ledger, and repeat until it passes; ask nobody while the findings are defects or gaps. A finding that needs a decision goes to the checkpoint with a FAIL: call ${CHECKPOINT_TOOL} again after the revised plan has a verdict, and at the round cap (ceremony.planReviewRounds) it opens with the open findings.`;
+    return `${head} the plan review of ${rel} failed. Revise the plan with the review's findings. Revise the body above the appendix: an Addendum is not a revision and keeps the same plan version. Then, after a claim check on the revised version (explorer, occasion: claim-check), launch the reviewer with occasion: "plan-review" (or "[plan-review]" first in its task) on the revised plan and the ledger, and ask nobody while the findings are defects or gaps; from the third FAIL in a row cut or split the plan, or ask. A finding that needs a decision goes to the checkpoint with a FAIL: call ${CHECKPOINT_TOOL} again after the revised plan has a verdict, and at the round cap (ceremony.planReviewRounds) it opens with the open findings.`;
   }
   const why = stale ? "the plan changed since its last review, so that verdict no longer counts" : "the plan has no review yet";
   return `${head} at tier ${tier} the checkpoint needs a reviewer verdict on the current version of the plan (ceremony.planReview), and ${why}. After a claim check on the current version (explorer, occasion: claim-check), launch the reviewer with occasion: "plan-review" (or "[plan-review]" first in its task), naming ${rel} and the ledger, wait for its verdict, then call ${CHECKPOINT_TOOL} again.`;

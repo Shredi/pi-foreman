@@ -117,7 +117,7 @@ import { GitDriftWatch, mainNeedsGitGuard, patchForemanGitEnv, safeOpDriftPrefli
 import { ClaudeConfigWatch } from "./claudedrift.ts";
 import { boundLedger, ensureSessionMarker, isLedgerTarget, isLiveLedgerName, markerPath } from "./marker.ts";
 import { filler, fromJsonText } from "./jsontext.ts";
-import { CLAIM_CHECK_ENTRY, ClaimChecks, claimCheckCompleted, claimCheckInstructions, claimCheckRequiredText, claimStuckCounts, latestClaimChecks, takeClaimCheck, type ClaimLaunch } from "./claimcheck.ts";
+import { CLAIM_CHECK_ENTRY, ClaimChecks, claimCheckCompleted, claimCheckInstructions, claimCheckRequiredText, claimStuckCounts, latestClaimChecks, prependPlanFindings, takeClaimCheck, type ClaimLaunch } from "./claimcheck.ts";
 import { checkParts, checkWorkCall, MAX_PARTS, NO_TOOL_FILE, partsLine, partsTaskLine, PART_STATUSES, writeNoToolMarker, writePartsFile, writeWork, WORK_TOOL } from "./worktool.ts";
 import { allowedItems, checkVerdictCall, consumeRecord, failedItemIds, FINDING_CLASSES, FINDING_KINDS, ITEM_RESULTS, launchItemsLine, launchItemsOf, MAX_SUITES, PRE_PR_SUITES_LINE_CI, PRE_PR_SUITES_LINE_LOCAL, SUITE_COMMAND_MAX, SUITE_RESULTS, makeRecordDir, MAX_FINDINGS, MAX_ITEMS, noToolRecord, parseItemsField, readConsumed, readContextUse, readItemsSidecar, readRecordFile, recordDir, recordOf, recordSessionDir, sweepRecords, VERDICT_FILE, VERDICT_REMINDER, VERDICT_TOOL, VERDICT_VALUES, writeContextUse, writeItemsSidecar, writeRecord, type ItemId, type VerdictItem, type VerdictRecord } from "./verdict.ts";
 import { extendSubagentDeclaration } from "./launchschema.ts";
@@ -6623,8 +6623,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           if (tags?.length) addBuilderRisk(builderRiskFile(path.join(s.agentDir, "pi-foreman", "state"), s.id), await keyOfDir(s, hsDirOf(ctx, input, e)), tags);
         }
       }
-      // a valid claim-check launch notes the plan versions its explorer reads; the launch result binds the run, the run end records them (claimcheck.ts)
       if (claimLaunch && ladderRoles) s.claimChecks.noteLaunch(event.toolCallId, claimLaunch.plans, s.launchBatch.generation, claimStuckCounts(s.config.config, ladderRoles, foremanBaseModel(ctx), claimLaunch));
+      if (claimLaunch) prependPlanFindings(claimLaunch, (p) => s.planReviews.lineage(p)?.latest, () => { if (!hsCited.has(event.toolCallId)) capSet(hsCited, event.toolCallId, citedItems(subagentTaskText(input))); });
       let limits: LadderLimits | undefined;
       const single = event.toolName === "subagent" && !s.isChild ? singleLaunchRole(input) : null;
       if (single && ladderRoles) {
