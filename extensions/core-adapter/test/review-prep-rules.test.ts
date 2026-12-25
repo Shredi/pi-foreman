@@ -45,7 +45,7 @@ test("the plan-review bullet names the Summary, unnamed-caller and platform chec
   const out = applyVariants(read("instructions/foreman.md"), DEFAULTS).split("\n");
   const line = out.find((l) => l.startsWith(PLAN_REVIEW_START));
   assert.ok(line, "the plan-review bullet renders with planReview on");
-  assert.match(line, /it reports the wrong, unverified and unread code claims, Summary contradictions, unnamed callers, unprobed OS premises\./);
+  assert.match(line, /it reports the wrong, unverified and unread code claims, Summary contradictions, unnamed callers, unprobed OS premises, failure gaps; always leftovers of a FAIL\./);
   assert.match(line, /parts of the plan and the ledger agree; an OS change needs a real-system proof step\)/);
 });
 

@@ -108,6 +108,24 @@ test("a throwing step fails, the other steps still run, and the run waits for a 
   assert.ok(summary.includes("test:ci failed: 2 step(s)"));
 });
 
+test("a skipped step does not fail the run: the later steps of its lane and the other lane run, and the summary lists it as SKIP in STEPS order", async (t) => {
+  const calls = logLines(t);
+  const ran = [];
+  const skipped = "lint-ts";
+  const lane = ci.LANES.find((names) => names.includes(skipped));
+  assert.notEqual(lane.at(-1), skipped, "no step of the lane runs after the skipped one");
+  const steps = stubSteps(Object.fromEntries(STEPS.map(({ name }) => [name, async () => {
+    ran.push(name);
+    return name === skipped ? { status: "skip", line: "stub skipped", out: "captured skip output" } : pass;
+  }])));
+  assert.equal(await ci.runSteps(null, steps), 0, printed(calls).join("\n"));
+  for (const names of ci.LANES) assert.deepEqual(ran.filter((name) => names.includes(name)), names);
+  const summary = printed(calls);
+  assert.deepEqual(summary.filter((line) => /^(PASS|FAIL|SKIP) /.test(line)).map((line) => line.split(" (")[0]),
+    STEPS.map(({ name }) => (name === skipped ? `SKIP ${name}: stub skipped` : `PASS ${name}: stub passed`)));
+  assert.ok(summary.includes("test:ci passed"));
+});
+
 for (const [label, value, want] of [["half the cores by default", undefined, Math.max(1, Math.floor(os.availableParallelism() / 2))], ["FOREMAN_TEST_CONCURRENCY when set", "3", 3]]) {
   test(`the installer step limits its test concurrency: ${label}`, async (t) => {
     const saved = process.env.FOREMAN_TEST_CONCURRENCY;
@@ -654,3 +672,21 @@ test("SIGTERM to the inner foreman_ci.mjs stops the steps of two lanes and keeps
   assert.notEqual(await waitForExit(), 0);
   assert.ok(!fs.existsSync(path.join(f.cwd, "installer-started")), "a step started after the signal");
 });
+
+for (const [code, status, line] of [[132, "skip", "the lint tool cannot run on this CPU; CI checks it"], [1, "fail", "exit 1"]]) {
+  test(`lint-ts: npm exiting ${code} gives ${status}`, async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pf-ci-lint-"));
+    const key = envKey(process.env, "PATH");
+    const saved = process.env[key];
+    t.after(() => {
+      process.env[key] = saved;
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+    const win = process.platform === "win32";
+    const stub = win ? `@exit /b ${code}\r\n` : `#!/bin/sh\nexit ${code}\n`;
+    fs.writeFileSync(path.join(dir, win ? "npm.cmd" : "npm"), stub, { mode: 0o755 });
+    process.env[key] = dir;
+    const r = await STEPS.find(({ name }) => name === "lint-ts").run();
+    assert.deepEqual([r.status, r.line], [status, line]);
+  });
+}

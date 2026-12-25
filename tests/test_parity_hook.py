@@ -354,7 +354,8 @@ class EscapedSecretMasking(Base):
             samples = [(t(64 * 1024), t(256 * 1024)) for _ in range(7)]
             ratio = statistics.median(big[1] / max(small[1], 0.02) for small, big in samples)
             self.assertLess(ratio, 6, unit)  # 4x the input: linear is about 4, quadratic about 16
-            self.assertLess(min(big[0] for _, big in samples), 1.0, unit)
+            # room for a slow machine; the ratio above judges the growth
+            self.assertLess(min(big[0] for _, big in samples), 4.0, unit)
 
 
 class Caps(Base):

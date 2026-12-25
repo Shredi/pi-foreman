@@ -84,6 +84,8 @@ export async function updateRig(t, name) {
       const text = fs.readFileSync(file, "utf8");
       const data = { ...JSON.parse(/```json\n([\s\S]*?)\n```/.exec(text)[1]), ...brief };
       if (!brief.foremanBin) data.foremanBin = path.join(data.installedPath, "bin", "foreman");
+      // the script puts pathDirs before the sandbox PATH; a distribution Node's folder also holds the real ssh
+      if (ssh) data.pathDirs = [ssh.bin, ...data.pathDirs];
       fs.writeFileSync(file, text.replace(/```json\n[\s\S]*?\n```/, () => `\`\`\`json\n${JSON.stringify(data, null, 2)}\n\`\`\``));
       const helper = (...args) => run(process.execPath, [...TS, HELPER, ...args], { cwd: dir, env: sb.env });
       const update = {

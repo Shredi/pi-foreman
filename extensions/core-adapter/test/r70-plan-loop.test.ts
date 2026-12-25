@@ -1,6 +1,6 @@
 // A plan review that fails again on a revised plan under the same checklist item does not set the [review_loop] stop
 // (loopVerdictOf); the stop text names the parent in a session a parent opened (loopRefusalParented); the plan-review
-// refusal texts say to revise until it passes; the plan gate itself is unchanged. Pure tables, plus one adapter scenario.
+// refusal texts say to revise and, from the third FAIL in a row, to cut, split or ask; the plan gate itself is unchanged. Pure tables, plus one adapter scenario.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -86,7 +86,8 @@ test("PlanReviews.gate results are as before: PASS, FAIL below the cap, FAIL at 
 test("the plan-review refusal texts", () => {
   const t = planReviewRefusalText("plan_revision_required", "plan-x.md", "heavy", false);
   assert.match(t, /\[plan_revision_required\]: the plan review of plan-x\.md failed\. Revise the plan with the review's findings/);
-  assert.match(t, /repeat until it passes/);
+  assert.match(t, /ask nobody while the findings are defects or gaps; from the third FAIL in a row cut or split the plan, or ask\./);
+  assert.doesNotMatch(t, /until it passes/);
   assert.match(t, /checkpoint with a FAIL/);
   assert.doesNotMatch(t, /\bonce\b|whatever the verdict/);
   const phase = launchRefusalText("plan_phase", null, ".workflow/scratch");

@@ -34,12 +34,15 @@ function world(flavor, { note = true, bin = true } = {}) {
   return { base, marker, stub, agentDir, rc };
 }
 
+// OSC strings (ended by BEL or ESC \) are not visible text: fish 4 reports the working folder and title in them
+const withoutOsc = (s) => s.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "");
+
 function interactive(w, argv, input, env = {}) {
   const r = spawnSync(PYTHON, ["-I", PTY, input, ...argv], {
     encoding: "utf8",
     env: { PATH: process.env.PATH, HOME: w.base, TERM: "dumb", PI_CODING_AGENT_DIR: w.agentDir, HC_TERMINAL_ID: "t1", TMPDIR: w.base, XDG_RUNTIME_DIR: "", ...env },
   });
-  return { out: r.stdout, marker: fs.existsSync(w.marker) ? fs.readFileSync(w.marker, "utf8").trim().split("\n") : [] };
+  return { out: withoutOsc(r.stdout), marker: fs.existsSync(w.marker) ? fs.readFileSync(w.marker, "utf8").trim().split("\n") : [] };
 }
 
 const shells = {
@@ -56,6 +59,11 @@ const shells = {
     return interactive(w, ["fish", "-i"], "true\nexit\n", { XDG_CONFIG_HOME: path.join(w.base, "cfg"), ...env });
   },
 };
+
+test("the OSC filter drops OSC strings with either terminator and keeps visible text", () => {
+  const out = withoutOsc("\x1b]7;file:///w/pi-foreman\x07> \x1b]0;foreman\x1b\\foreman: not found\r\n");
+  assert.equal(out, "> foreman: not found\r\n");
+});
 
 for (const [name, start] of Object.entries(shells)) {
   const skip = !posix || !PYTHON || !has(name) ? `${name} or python pty not available` : false;

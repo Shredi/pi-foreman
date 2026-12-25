@@ -6,7 +6,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { rig, settlesWithin, sleep } from "./_session-open-rig.ts";
 
-/** Limit for a call that must return: long for a loaded machine, below the default confirm window (20 s), whose end would also return the call. */
+/** Limit for a call that must return, used up only by a blocked call: long for a loaded or slow machine (the first call loads modules, over a second there), below the default confirm window (20 s), whose end would also return the call. */
 const RETURNS_MS = 15_000;
 
 test("defect 1: the open call does not block while its confirm dialog is unanswered", async () => {
