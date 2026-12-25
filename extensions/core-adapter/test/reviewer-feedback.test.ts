@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
 import { providerSessions } from "../providersession.ts";
@@ -12,11 +13,11 @@ const LOGIN = "OAuth session expired and could not be refreshed";
 const SAFETY = "This content was flagged for possible cybersecurity risk. If authorized, see support.";
 const POLICY = "Invalid prompt: your prompt was flagged as potentially violating our usage policy.";
 const noticeType = "pi-foreman-parts-not-done";
-const fixture = async (t: Parameters<typeof setup>[0], list: string[], catalog = list) => {
+const fixture = async (t: Parameters<typeof setup>[0], list: string[], catalog = list, noRepo = false) => {
   const sent: { message: { customType: string; content: string }; options: unknown }[] = [];
   const f = await setup(t, {
     cfg: { providers: { fake: { review: { model: "fake/review" }, roles: { foreman: { model: "fake/foreman" }, builder: { model: "fake/builder" }, explorer: { model: "fake/explorer", strong: { model: "fake/other-explorer" } }, reviewer: { model: list } } } } },
-    ceremony: { highStakes: {}, reviewPerRevision: false }, world: { sent },
+    ceremony: { highStakes: {}, reviewPerRevision: false }, world: { sent }, noRepo,
   });
   const getAvailable = () => catalog.map((ref) => ({ provider: ref.slice(0, ref.indexOf("/")), id: ref.slice(ref.indexOf("/") + 1) }));
   Object.assign(f.a.ctx.modelRegistry, { getAvailable });
@@ -37,7 +38,7 @@ const outcome = (a: Rig, id: string, file?: string, more: Record<string, unknown
 
 for (const [label, error, expectedNotice] of [["usage limit", LIMIT, /provider openai.*usage limit/], ["login", LOGIN, /provider openai.*login/], ["safety", SAFETY, /openai\/gpt-4o refused this review for safety/]] as const) {
   test(`routed entry is noted by launch text after ${label}; one quiet notice says what failed`, async (t) => {
-    const { a, root, notices } = await fixture(t, ["router/auto:low", "openai-codex/backup"], ["router/auto", "openai-codex/backup"]);
+    const { a, root, notices } = await fixture(t, ["router/auto:low", "openai-codex/backup"], ["router/auto", "openai-codex/backup"], error !== SAFETY);
     const r = await choose(a, "router/auto:low");
     const file = path.join(root, "child session.jsonl");
     jsonl(file, assistant(error));
@@ -66,7 +67,7 @@ test("safety matches a model, not its provider; checkout isolation, and only a v
 });
 
 test("failure of openai skips exact openai siblings but not openai-codex; an in-list named model still wins", async (t) => {
-  const { a, root } = await fixture(t, ["openai/gpt-4o", "openai/alternate", "openai-codex/backup"]);
+  const { a, root } = await fixture(t, ["openai/gpt-4o", "openai/alternate", "openai-codex/backup"], undefined, true);
   const r = await choose(a, "openai/gpt-4o");
   const file = path.join(root, "child.jsonl");
   jsonl(file, assistant(LIMIT));
@@ -80,7 +81,7 @@ test("failure of openai skips exact openai siblings but not openai-codex; an in-
 });
 
 test("only the last assistant error is evidence, not prose, tool output, envelope strings, a cut file or an abandoned run", async (t) => {
-  const { a, root, notices, w } = await fixture(t, ["openai/gpt-4o", "another/backup"]);
+  const { a, root, notices, w } = await fixture(t, ["openai/gpt-4o", "another/backup"], undefined, true);
   const file = path.join(root, "child.jsonl");
   const run = async (events: Record<string, unknown> = {}, sessionFile: string | undefined = file) => outcome(a, (await choose(a, "openai/gpt-4o")).id, sessionFile, events);
   const clean = assistant(LIMIT, "openai", "gpt-4o", "stop");
@@ -105,7 +106,7 @@ test("only the last assistant error is evidence, not prose, tool output, envelop
 });
 
 test("a run ending in a timeout or signal does not use a previous assistant error as the cause", async (t) => {
-  const { a, root, notices } = await fixture(t, ["openai/gpt-4o", "other/backup"]);
+  const { a, root, notices } = await fixture(t, ["openai/gpt-4o", "other/backup"], undefined, true);
   const file = path.join(root, "child.jsonl");
   jsonl(file, assistant(LIMIT));
   for (const flags of [{ timedOut: true }, { processSignal: "SIGINT" }]) {
@@ -119,7 +120,8 @@ test("a run ending in a timeout or signal does not use a previous assistant erro
 });
 
 test("the bounded evidence tail finds a complete assistant record with LF or CRLF and ignores a partial boundary line", async (t) => {
-  const { root } = await fixture(t, ["openai/gpt-4o"]);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pf-tail-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const file = path.join(root, "bounded.jsonl");
   const envelope = { results: [{ agent: "reviewer", sessionFile: file }] };
   const error = JSON.stringify(assistant(LIMIT));
@@ -139,7 +141,7 @@ test("the bounded evidence tail finds a complete assistant record with LF or CRL
 });
 
 test("a changed live reviewer list clears failure notes; rollout after a headless reload starts empty", async (t) => {
-  const { a, w, root } = await fixture(t, ["openai/gpt-4o", "another/backup"]);
+  const { a, w, root } = await fixture(t, ["openai/gpt-4o", "another/backup"], undefined, true);
   const file = path.join(root, "child.jsonl");
   jsonl(file, assistant(LIMIT));
   outcome(a, (await choose(a, "openai/gpt-4o")).id, file);
@@ -149,12 +151,13 @@ test("a changed live reviewer list clears failure notes; rollout after a headles
   fs.writeFileSync(config, before.replace('"another/backup"', '"another/new-backup"'));
   const first = await choose(a, "openai/gpt-4o");
   outcome(a, first.id, file);
+  await choose(a, "another/new-backup");
   await a.down();
   await choose(await w.adapter("reload"), "openai/gpt-4o");
 });
 
 test("a duplicate failure event after a list edit does not re-add the failure or its notice", async (t) => {
-  const { a, root, notices } = await fixture(t, ["openai/gpt-4o", "other/backup"]);
+  const { a, root, notices } = await fixture(t, ["openai/gpt-4o", "other/backup"], undefined, true);
   const file = path.join(root, "child.jsonl");
   jsonl(file, assistant(LIMIT));
   const failed = await choose(a, "openai/gpt-4o");
@@ -168,19 +171,39 @@ test("a duplicate failure event after a list edit does not re-add the failure or
   await choose(a, "openai/gpt-4o");
 });
 
+const repeatFixture = async (t: Parameters<typeof setup>[0], task: string) => {
+  const f = await fixture(t, ["router/auto", "openai/gpt-4o", "openai/sibling", "other/backup"]);
+  const cwd = worktree(f.w, "reviewed", true);
+  if (task.startsWith("[high-stakes]")) await build(f.a, {}, cwd);
+  const start = (rig: Rig) => launch(rig, "reviewer", task, { cwd });
+  const first = await start(f.a);
+  assert.equal(first.blocked, null);
+  assert.equal(first.input.model, "router/auto");
+  return { ...f, cwd, start, first };
+};
+const resumeRun = (rig: Rig, id: string) => launch(rig, "reviewer", "Continue", { action: "resume", id: `run-${id}` });
+
+for (const task of ["Review item 1", "[pre-pr] Review the branch"]) {
+  test(`${task}: a reload refuses the resume of the run`, async (t) => {
+    const { a, w, getAvailable, notices, start, first } = await repeatFixture(t, task);
+    outcome(a, first.id);
+    await a.down();
+    const rig = await w.adapter("reload");
+    Object.assign(rig.ctx.modelRegistry, { getAvailable });
+    const r = await resumeRun(rig, first.id);
+    assert.match(r.blocked ?? "", /was not launched by this session; launch a fresh <role> instead/);
+    assert.equal(notices().length, 0);
+    assert.equal((await start(rig)).input.model, "router/auto");
+  });
+}
+
 for (const task of ["Review item 1", "[pre-pr] Review the branch", "[high-stakes] Review the branch"]) {
   for (const [label, error, next] of [["safety", SAFETY, "openai/sibling"], ["usage limit", LIMIT, "other/backup"], ["login", LOGIN, "other/backup"]]) {
-    const ending = task.startsWith("[high-stakes]") ? "before and after reload" : "in process; reload refuses the resume";
+    const highStakes = task.startsWith("[high-stakes]");
+    const ending = highStakes ? "before and after reload" : "in process";
     test(`${task}: a ${label} failure on a repeated resume moves the next pick, ${ending}`, async (t) => {
-      for (const reload of [false, true]) {
-        const { a, w, root, getAvailable, notices } = await fixture(t, ["router/auto", "openai/gpt-4o", "openai/sibling", "other/backup"]);
-        const cwd = worktree(w, "reviewed", true);
-        const highStakes = task.startsWith("[high-stakes]");
-        if (highStakes) await build(a, {}, cwd);
-        const start = (rig: Rig) => launch(rig, "reviewer", task, { cwd });
-        const first = await start(a);
-        assert.equal(first.blocked, null);
-        assert.equal(first.input.model, "router/auto");
+      for (const reload of highStakes ? [false, true] : [false]) {
+        const { a, w, root, getAvailable, notices, start, first } = await repeatFixture(t, task);
         const failed = async (rig: Rig, id: string, file?: string, flags?: Record<string, unknown>) => {
           outcome(rig, id, file, flags);
           if (highStakes) await persisted(w, (hs) => hs?.incomplete?.runId === `run-${id}`);
@@ -189,15 +212,8 @@ for (const task of ["Review item 1", "[pre-pr] Review the branch", "[high-stakes
         if (reload) await a.down();
         const rig = reload ? await w.adapter("reload") : a;
         Object.assign(rig.ctx.modelRegistry, { getAvailable });
-        if (reload && !highStakes) {
-          const r = await launch(rig, "reviewer", "Continue", { action: "resume", id: `run-${first.id}` });
-          assert.match(r.blocked ?? "", /was not launched by this session; launch a fresh <role> instead/);
-          assert.equal(notices().length, 0);
-          assert.equal((await start(rig)).input.model, "router/auto");
-          continue;
-        }
         const resume = async (id: string) => {
-          const r = await launch(rig, "reviewer", "Continue", { action: "resume", id: `run-${id}` });
+          const r = await resumeRun(rig, id);
           assert.equal(r.blocked, null, `reload=${reload}: ${r.blocked}`);
           return r;
         };
@@ -224,7 +240,7 @@ for (const task of ["Review item 1", "[pre-pr] Review the branch", "[high-stakes
 
 for (const [label, error, next] of [["safety", SAFETY, "openai/sibling"], ["usage limit", LIMIT, "other/backup"], ["login", LOGIN, "other/backup"]] as const) {
   test(`an item review's ${label} on resume moves the pick in process, not through an old route without a checkout`, async (t) => {
-    const { a, w, root, getAvailable, notices } = await fixture(t, ["router/auto", "openai/gpt-4o", "openai/sibling", "other/backup"]);
+    const { a, w, root, getAvailable, notices } = await fixture(t, ["router/auto", "openai/gpt-4o", "openai/sibling", "other/backup"], undefined, error !== SAFETY);
     const first = await choose(a, "router/auto");
     outcome(a, first.id);
     const resume = (rig: Rig) => launch(rig, "reviewer", "Continue", { action: "resume", id: `run-${first.id}` });
@@ -236,10 +252,15 @@ for (const [label, error, next] of [["safety", SAFETY, "openai/sibling"], ["usag
     assert.equal(notices().length, 1);
     await choose(a, next);
     await a.down();
+    let rewritten = 0;
     for (const e of w.entries.filter((e) => e.customType === "pi-foreman-ledger-route")) {
       const route = e.data as { run: string; review?: { reviewer?: { model: string } } };
-      if (route.run === `run-${first.id}` && route.review) route.review.reviewer = { model: "router/auto" };
+      if (route.run === `run-${first.id}` && route.review) {
+        route.review.reviewer = { model: "router/auto" };
+        rewritten++;
+      }
     }
+    assert.ok(rewritten > 0, "the old route was rewritten");
     const b = await w.adapter("reload");
     Object.assign(b.ctx.modelRegistry, { getAvailable });
     assert.match((await resume(b)).blocked ?? "", /was not launched by this session; launch a fresh <role> instead/);
@@ -384,7 +405,7 @@ test("a high-stakes safety refusal stays incomplete; a fresh allowed model uses 
 });
 
 test("a safety record alone retains the policy stop for a builder or explorer", async (t) => {
-  const { a, root, w, notices } = await fixture(t, ["openai/gpt-4o"]);
+  const { a, root, w, notices } = await fixture(t, ["openai/gpt-4o"], undefined, true);
   const file = path.join(root, "child.jsonl");
   jsonl(file, assistant(SAFETY));
   for (const role of ["builder", "explorer"]) {
