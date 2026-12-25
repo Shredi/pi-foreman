@@ -10,6 +10,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { removeTreeWithRetry } from "../../scripts/rm_retry.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const SCRIPT = path.join(ROOT, "scripts", "foreman_test_run.mjs");
@@ -18,7 +19,7 @@ const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
 
 const dirs = [];
 test.after(() => {
-  for (const d of dirs) fs.rmSync(d, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+  for (const d of dirs) removeTreeWithRetry(d);
 });
 
 /**
@@ -27,7 +28,7 @@ test.after(() => {
  * command-exit (the command's process ended, before the wrapper's own listeners), closing-git (the first git call after the start of the command),
  * start-git (the first git call of a foreground run), worker-git (the first git call of a detached worker, once the record its launcher writes is there; the launcher's own git calls do not count).
  * Actions: a signal name (sent to this process), stop (the stop file of the run is written), gone (the caller looks dead from now on), throw (the call fails), no-cwd (process.cwd() fails from now on, as in a removed folder).
- * A detached worker writes its pid to HANDOFF_PID. The process writes the number of its stop signal listeners at its end to HANDOFF_LISTENERS.
+ * The pid of every process the wrapper starts without waiting for it (command, facts git call, detached worker) is listed in HANDOFF_STARTED. The process writes the number of its stop signal listeners at its end to HANDOFF_LISTENERS.
  * Git calls after the command was started, or after its count dir was asked for, are listed in HANDOFF_LATE. HANDOFF_SLOW_FACTS=<file>: the git calls of the facts become a process that writes <file> after 60 s, and
  * their 10 s budget timer is held back.
  */
@@ -36,10 +37,9 @@ if (/foreman_test_run\\.mjs$/.test(process.argv[1] || "")) {
   const fs = require("node:fs");
   const path = require("node:path");
   const cp = require("node:child_process");
-  const { HANDOFF_AT: at, HANDOFF_DO: act, HANDOFF_LATE: late, HANDOFF_SLOW_FACTS: slow, HANDOFF_PID: pidFile, HANDOFF_LISTENERS: listeners } = process.env;
+  const { HANDOFF_AT: at, HANDOFF_DO: act, HANDOFF_LATE: late, HANDOFF_SLOW_FACTS: slow, HANDOFF_STARTED: started, HANDOFF_LISTENERS: listeners } = process.env;
   const write = fs.writeFileSync;
   const worker = process.env.FOREMAN_TEST_DETACHED === "1";
-  if (worker && pidFile) write(pidFile, String(process.pid));
   if (listeners) process.on("exit", () => write(listeners, String(["SIGINT", "SIGTERM", "SIGHUP"].reduce((n, s) => n + process.listenerCount(s), 0))));
   const startGit = () => {
     if (!worker) return process.argv.includes("--detach") || moment("start-git");
@@ -100,7 +100,12 @@ if (/foreman_test_run\\.mjs$/.test(process.argv[1] || "")) {
     fs.appendFileSync(late, args.join(" ") + "\\n");
     moment("closing-git");
   };
-  const { spawn, spawnSync } = cp;
+  const { spawn: realSpawn, spawnSync } = cp;
+  const spawn = (...a) => {
+    const child = realSpawn(...a);
+    if (child.pid) fs.appendFileSync(started, child.pid + "\\n");
+    return child;
+  };
   cp.spawnSync = (cmd, args, ...rest) => {
     if (isGit(cmd)) {
       startGit();
@@ -131,7 +136,7 @@ if (/foreman_test_run\\.mjs$/.test(process.argv[1] || "")) {
 function setup() {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pf-handoff-")));
   dirs.push(root);
-  const s = { root, work: path.join(root, "work"), lock: path.join(root, "lock"), tmp: path.join(root, "tmp"), hook: path.join(root, "hook.cjs"), late: path.join(root, "late.calls"), ran: path.join(root, "ran") };
+  const s = { root, work: path.join(root, "work"), lock: path.join(root, "lock"), tmp: path.join(root, "tmp"), hook: path.join(root, "hook.cjs"), late: path.join(root, "late.calls"), started: path.join(root, "started.pids"), ran: path.join(root, "ran") };
   for (const d of [s.work, s.lock, s.tmp]) fs.mkdirSync(d);
   fs.writeFileSync(s.hook, HOOK);
   for (const a of [["init", "-q", "-b", "main"], ["commit", "-q", "--allow-empty", "-m", "one"]]) {
@@ -147,9 +152,25 @@ function envOf(s, extra = {}) {
   return env;
 }
 
-/** Runs the wrapper with `args` to its end, with the action `act` at the moment `at`; returns {code, signal, out, err}. */
-function run(s, args, { at = "", act = "", env = {} } = {}) {
-  const hooked = { NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --require "${s.hook.replaceAll("\\", "/")}"`.trim(), HANDOFF_AT: at, HANDOFF_DO: act, HANDOFF_LATE: s.late };
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+/** Resolves once no process that `pids()` lists is left: Windows cannot remove a folder that is the working folder of a process. */
+async function allGone(pids, note = "") {
+  for (const end = Date.now() + 90_000; pids().some(alive); ) {
+    assert.ok(Date.now() < end, `process ${pids().filter(alive)} did not end${note}`);
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
+/** Runs the wrapper with `args` to its end and to the end of every process it started, a detached worker included, with the action `act` at the moment `at`; returns {code, signal, out, err}. */
+async function run(s, args, { at = "", act = "", env = {} } = {}) {
+  const hooked = { NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --require "${s.hook.replaceAll("\\", "/")}"`.trim(), HANDOFF_AT: at, HANDOFF_DO: act, HANDOFF_LATE: s.late, HANDOFF_STARTED: s.started };
   const child = spawn(process.execPath, [SCRIPT, ...args], { cwd: s.work, env: envOf(s, { ...hooked, ...env }), stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
   const r = { out: "", err: "" };
   child.stdout.on("data", (d) => (r.out += d));
@@ -158,33 +179,18 @@ function run(s, args, { at = "", act = "", env = {} } = {}) {
     r.err += "\n(the test ended a run that hung for 90 s)";
     child.kill("SIGKILL");
   }, 90_000);
-  return new Promise((resolve) =>
-    child.on("close", (code, signal) => {
-      clearTimeout(hang);
-      resolve({ ...r, code, signal });
-    }),
-  );
+  const end = await new Promise((resolve) => child.on("close", (code, signal) => resolve({ code, signal })));
+  clearTimeout(hang);
+  await allGone(() => (fs.existsSync(s.started) ? fs.readFileSync(s.started, "utf8").trim().split("\n").map(Number) : []), `\n${r.err}`);
+  fs.rmSync(s.started, { force: true }); // a pid can be given to another process later
+  return { ...r, ...end };
 }
 
-/** Starts a detached run of `args` with the action `act` at the moment `at` of its worker, waits until the worker process is gone and returns what `--wait` says of the run: {id, code, signal, out, err}. */
+/** Starts a detached run of `args` with the action `act` at the moment `at` of its worker, to the end of the worker process, and returns what `--wait` says of the run: {id, code, signal, out, err}. */
 async function detached(s, args, { at, act, env = {} }) {
-  const pidFile = path.join(s.root, "worker.pid");
-  const start = await run(s, ["--detach", ...args], { at, act, env: { ...env, HANDOFF_PID: pidFile } });
+  const start = await run(s, ["--detach", ...args], { at, act, env });
   const id = /run (\S+) detached/.exec(start.out)?.[1];
   assert.ok(id, start.out + start.err);
-  const alive = () => {
-    if (!fs.existsSync(pidFile)) return true; // not started yet
-    try {
-      process.kill(Number(fs.readFileSync(pidFile, "utf8") || process.pid), 0);
-      return true;
-    } catch {
-      return false;
-    }
-  };
-  for (const end = Date.now() + 90_000; alive(); ) {
-    assert.ok(Date.now() < end, "the worker did not end");
-    await new Promise((r) => setTimeout(r, 20));
-  }
   return { id, ...(await run(s, ["--wait", id, "--max", "1"])) };
 }
 
@@ -406,9 +412,16 @@ test("a caller that is gone between the wait and the start starts no command, al
 
 test("a stop request after the command ended by itself keeps the exit code and marks nothing as stopped", async () => {
   const s = setup();
-  // a process the command leaves behind holds the output pipes, so the wrapper waits its 300 ms for the last output: the 200 ms stop poll falls into that time
-  const holder = `require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 3000)"], { detached: true, stdio: ["ignore", "inherit", "inherit"], windowsHide: true }).unref()`;
-  const r = await run(s, ["--generic", "--", ...node(holder)], { at: "command-exit", act: "stop" });
+  // a process the command leaves behind holds the output pipes, so the wrapper waits its 300 ms for the last output: the 200 ms stop poll falls into that time.
+  // The test ends that process itself, once the run is over.
+  const leave = `const holder = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { detached: true, stdio: ["ignore", "inherit", "inherit"], windowsHide: true }); holder.unref(); require("node:fs").writeFileSync(process.argv[1], String(holder.pid))`;
+  const pidFile = path.join(s.root, "holder.pid");
+  const r = await run(s, ["--generic", "--", ...node(leave), pidFile], { at: "command-exit", act: "stop" });
+  const holder = Number(fs.readFileSync(pidFile, "utf8"));
+  const held = alive(holder);
+  if (held) process.kill(holder);
+  await allGone(() => [holder]);
+  assert.ok(held, "the process that holds the output pipes ended before the run");
   assert.equal(r.code, 0, r.err);
   assert.doesNotMatch(r.err, /stopped on request/);
   nothingLeft(s, r);
