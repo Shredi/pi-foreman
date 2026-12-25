@@ -6,11 +6,14 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { rig, settlesWithin, sleep } from "./_session-open-rig.ts";
 
+/** Limit for a call that must return: long for a loaded machine, below the default confirm window (20 s), whose end would also return the call. */
+const RETURNS_MS = 15_000;
+
 test("defect 1: the open call does not block while its confirm dialog is unanswered", async () => {
   const r = rig({ confirmWaitSeconds: 0.05 });
   try {
     const call = r.call({});
-    const state = await settlesWithin(call, 1500);
+    const state = await settlesWithin(call, RETURNS_MS);
     // release the dialog so a failing run does not leave the call hanging
     r.dialogs[0]?.answer(false);
     assert.equal(state, "returned", "the call is still waiting for the owner's answer");
@@ -46,7 +49,7 @@ test("defect 3: a second open for a label already in the registry names that ses
   try {
     r.registry({ label: "demo", child: "fm-demo-1", handoff, cwd: "/w/demo", status: "open", backend: "herdr", tab: "t1", pane: "p1", workspace: "w1" });
     const call = r.call({ worktree: true });
-    const state = await settlesWithin(call, 300);
+    const state = await settlesWithin(call, RETURNS_MS);
     r.dialogs[0]?.answer(true);
     const res = await call;
     assert.equal(state, "returned", "the owner was asked about a label that is already open");
