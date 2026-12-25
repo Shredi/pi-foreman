@@ -1,0 +1,132 @@
+// The session registry functions of scripts/foreman_session.py beside sessionregistry.ts: the same calls on equal folders, under both flag sets.
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { test } from "node:test";
+import { createFileRoot, type FileRoot } from "../paritykit.ts";
+import { PyOSError, PyUncaught } from "../pytext.ts";
+import type { PyValue } from "../pyjson.ts";
+import { agentDir, readRegistry, registryPath, writeRegistry } from "../sessionregistry.ts";
+import { checkPortFile } from "./_parity.ts";
+import { sameCalls, type Call, type Table } from "./_pylib.ts";
+import { inTemp } from "./_oskinds.ts";
+
+const WIN = process.platform === "win32";
+const root = process.getuid?.() === 0;
+const REG = "a/pi-foreman/state/sessions.json";
+const EMPTY = { version: 1, sessions: [] };
+
+const table: Table = {
+  agent_dir: (io, given) => agentDir(io, (given ?? null) as string | null),
+  registry_path: (_io, adir) => registryPath(adir as string),
+  read_registry: (io, adir) => readRegistry(io, adir as string),
+  write_registry: (io, adir, data) => writeRegistry(io, adir as string, data as PyValue),
+};
+const same = (t: Parameters<typeof sameCalls>[0], calls: Call[], more?: Parameters<typeof sameCalls>[4]) => sameCalls(t, "foreman_session", table, calls, more);
+
+test("agent_dir: the given folder, then PI_CODING_AGENT_DIR with ~, then the home folder", async (t) => {
+  const calls: Call[] = [["agent_dir"], ["agent_dir", ""], ["agent_dir", "x//y/./z/"], ["agent_dir", "~/given"], ["registry_path", "x//y/"]];
+  for (const env of [{}, { PI_CODING_AGENT_DIR: "" }, { PI_CODING_AGENT_DIR: "~/agents//a/" }, { PI_CODING_AGENT_DIR: "~" }, { PI_CODING_AGENT_DIR: "rel/dir" }] as Record<string, string>[]) {
+    const runs = await same(t, calls, { env });
+    for (const r of runs ?? []) assert.equal(r.answers[3]!.value, path.join("~", "given"), "a given folder is not expanded");
+  }
+});
+
+const TEXTS: Record<string, string> = {
+  "a registry": '{"version": 1, "sessions": [{"id": "x", "trusted": "/w"}], "more": 1.50}',
+  "\\r\\n line ends": '{"version": 1,\r\n "sessions": []}\r\n',
+  "a byte order mark": '\ufeff{"version": 1, "sessions": [1]}',
+  "no JSON": "{not json",
+  "empty": "",
+  "a list": "[]",
+  "no sessions": '{"version": 2}',
+  "sessions is an object": '{"version": 2, "sessions": {}}',
+  "a key twice": '{"sessions": 1, "version": 3, "sessions": [2]}',
+  "an int over 4300 digits": `{"sessions": [${"9".repeat(4301)}]}`,
+  "lone surrogate": '{"sessions": ["\\ud800"]}',
+};
+for (const [name, text] of Object.entries(TEXTS)) {
+  test(`read_registry: ${name}`, async (t) => {
+    await same(t, [["read_registry", "a"]], { files: { [REG]: text } });
+  });
+}
+test("read_registry: missing, a folder, below a file and not UTF-8 give the empty registry", async (t) => {
+  const runs = await same(t, [["read_registry", "none"], ["read_registry", "folder"], ["read_registry", "file"], ["read_registry", "bytes"]], {
+    files: { file: "x" },
+    setup: ({ cwd }) => {
+      fs.mkdirSync(path.join(cwd, "folder", "pi-foreman", "state", "sessions.json"), { recursive: true });
+      fs.mkdirSync(path.join(cwd, "bytes", "pi-foreman", "state"), { recursive: true });
+      fs.writeFileSync(path.join(cwd, "bytes", "pi-foreman", "state", "sessions.json"), Buffer.from([0x7b, 0xff, 0x7d]));
+    },
+  });
+  for (const r of runs ?? []) assert.deepEqual(r.answers.map((a) => a.value), [EMPTY, EMPTY, EMPTY, EMPTY]);
+});
+
+test("write_registry: bytes, mode, new folders; an existing registry is replaced and no temp file stays", async (t) => {
+  const data = { version: 1, sessions: [{ id: "é \u2028 \ud83d\ude00", n: 1, f: 2.5, big: 12345678901234, t: true, none: null, deep: [[], {}, [1]] }], "last": "\n" };
+  const runs = await same(t, [["write_registry", "a", data], ["@show", REG], ["write_registry", "a", { sessions: [] }], ["@tree", "."], ["read_registry", "a"]]);
+  for (const { answers } of runs ?? []) {
+    assert.equal(answers[2]!.oserror, undefined);
+    if (!WIN) assert.ok((answers[3]!.value as string[]).some((l) => l.endsWith("sessions.json file 600")), JSON.stringify(answers[3]));
+    assert.equal((answers[1]!.value as string).includes("\r\n"), WIN);
+  }
+});
+
+test("write_registry: onto a folder and below a file the error is Python's and no temp file stays", async (t) => {
+  const calls: Call[] = [["write_registry", "folder", EMPTY], ["write_registry", "file", EMPTY], ["@tree", "."]];
+  const runs = await same(t, calls, { files: { file: "x", "folder/pi-foreman/state/sessions.json/inner": "x" } });
+  for (const { answers } of runs ?? []) {
+    assert.ok(answers[0]!.oserror && answers[1]!.oserror, JSON.stringify(answers));
+    assert.equal(JSON.stringify(answers[2]).includes(".sessions-"), false);
+  }
+});
+
+test("write_registry: a folder that takes no new file", { skip: WIN || root }, async (t) => {
+  const dir = path.posix.dirname(REG);
+  const runs = await same(t, [["@mkdir", dir], ["@chmod", dir, 0o500], ["write_registry", "a", EMPTY], ["@chmod", dir, 0o700], ["@tree", "."]]);
+  for (const { answers } of runs ?? []) assert.match(answers[2]!.oserror!, /^\[Errno 13\] Permission denied: '.*\.sessions-<random>\.json'$/);
+});
+
+// ---------------------------------------------------------------------------------------------------------------- what only the port has
+
+const io = (fsRoot: FileRoot, env: Record<string, string> = {}) => ({ fs: fsRoot, env });
+
+test("without HOME the user database answers on POSIX; on Windows Python's RuntimeError", () => {
+  inTemp((dir) => {
+    const r = createFileRoot(dir, { cwd: fs.realpathSync.native(dir) });
+    assert.equal(agentDir(io(r), null, "linux"), path.posix.join(os.homedir(), ".pi", "agent"));
+    assert.equal(agentDir(io(r, { PI_CODING_AGENT_DIR: "~/x" }), null, "linux"), path.posix.join(os.homedir(), "x"));
+    assert.throws(() => agentDir(io(r), null, "win32"), (e) => e instanceof PyUncaught && e.type === "RuntimeError");
+    assert.equal(agentDir(io(r, { Pi_Coding_Agent_Dir: "C:/a" }), null, "win32"), "C:\\a");
+  });
+});
+
+test("a failed replace removes the temp file and reports the first error, also when the removal fails", () => {
+  for (const stuck of [false, true]) {
+    inTemp((dir) => {
+      const r = createFileRoot(dir, { cwd: fs.realpathSync.native(dir) });
+      const removed: string[] = [];
+      const failing: FileRoot = {
+        ...r,
+        rename: () => { throw Object.assign(new Error("full"), { code: "ENOSPC" }); },
+        unlink: (p) => { removed.push(p); if (stuck) throw Object.assign(new Error("no"), { code: "EPERM" }); r.unlink!(p); },
+      };
+      assert.throws(() => writeRegistry(io(failing), "a", new Map()), (e) => e instanceof PyOSError && e.message.includes("No space left"));
+      assert.equal(removed.length, 1);
+      assert.equal(fs.readdirSync(path.join(dir, "a", "pi-foreman", "state")).length, stuck ? 1 : 0);
+    });
+  }
+});
+
+test("a registry outside the file root is refused, never read as missing", () => {
+  inTemp((dir) => {
+    const r = createFileRoot(dir, { cwd: fs.realpathSync.native(dir) });
+    assert.throws(() => readRegistry(io(r), path.dirname(dir)), /file access outside the sandbox/);
+    assert.throws(() => writeRegistry(io(r), path.dirname(dir), new Map()), /file access outside the sandbox/);
+  });
+});
+
+test("the port reaches files only through its file root", () => {
+  assert.deepEqual(checkPortFile(path.resolve(import.meta.dirname, "..", "sessionregistry.ts")), []);
+});

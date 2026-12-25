@@ -1,0 +1,151 @@
+// Live comparison of a Python library module (no `main` of its own) with its port: one driver script, written to the test's temp folder, makes a list of calls
+// and prints one JSON line per call; the TypeScript side makes the same calls. The driver is passed to runLive as a script, never as `-c`, so the cover mode of the
+// parity hook follows it into the module. Calls that start with `@` change or show the folder on both sides alike.
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { after, type TestContext } from "node:test";
+import type { PortIo, PortOutput } from "../paritykit.ts";
+import { pyJsonDumps, pyJsonParse, ValueError, type PyDict, type PyValue } from "../pyjson.ts";
+import { PyOSError, PyUncaught, PyUnicodeDecodeError } from "../pytext.ts";
+import { needPython, runLive, type LiveCase, type LiveResult } from "./_parity.ts";
+import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
+
+export const SCRIPTS = path.resolve(import.meta.dirname, "..", "..", "..", "scripts");
+/** `foreman_session.py` has a launcher route without `-X utf8`, so its library functions are compared under both. */
+export const FLAG_SETS = [["-X", "utf8", "-E", "-s"], ["-E", "-s"]];
+
+export type Call = [fn: string, ...args: unknown[]];
+/** The port's functions by their Python name; the arguments come in the value model of pyjson.ts. */
+export type Table = Record<string, (io: PortIo, ...args: PyValue[]) => unknown>;
+
+const DRIVER = String.raw`import importlib, json, os, re, stat, sys, time
+sys.path.insert(0, sys.argv[1])
+module = importlib.import_module(sys.argv[2])
+
+
+def tree(top):
+    out = []
+    for name in sorted(os.listdir(top)):
+        p = os.path.normpath(os.path.join(top, name))
+        st = os.lstat(p)
+        kind = "link" if stat.S_ISLNK(st.st_mode) else "dir" if stat.S_ISDIR(st.st_mode) else "file"
+        out.append("%s %s %o" % (p.replace(os.sep, "/"), kind, 0 if kind == "link" else st.st_mode & 0o777))
+        if kind == "dir":
+            out.extend(tree(p))
+    return out
+
+
+def age(p, seconds):
+    then = time.time() - seconds
+    os.utime(p, (then, then))
+
+
+def show(p):
+    with open(p, "rb") as f:
+        return f.read().decode("latin-1")
+
+
+ACTIONS = {"@tree": tree, "@age": age, "@chmod": lambda p, bits: os.chmod(p, bits), "@mkdir": lambda p: os.makedirs(p),
+           "@rmdir": lambda p: os.rmdir(p), "@show": show}
+MASK = re.compile(r"(\.(?:sessions|trust)-)[a-z0-9_]{8}(\.json)")
+for name, *args in json.loads(sys.stdin.read()):
+    fn = ACTIONS.get(name) or getattr(module, name)
+    try:
+        value = fn(*args)
+        answer = {"value": str(value) if isinstance(value, os.PathLike) else value}
+    except OSError as e:
+        answer = {"oserror": MASK.sub(r"\1<random>\2", str(e))}
+    except Exception as e:
+        answer = {"exception": type(e).__name__}
+    print(json.dumps(answer))
+`;
+
+function tree(top: string): string[] {
+  return fs.readdirSync(top).sort().flatMap((name) => {
+    const p = path.join(top, name);
+    const st = fs.lstatSync(p);
+    const kind = st.isSymbolicLink() ? "link" : st.isDirectory() ? "dir" : "file";
+    return [`${p.split(path.sep).join("/")} ${kind} ${(kind === "link" ? 0 : st.mode & 0o777).toString(8)}`, ...(kind === "dir" ? tree(p) : [])];
+  });
+}
+
+const ACTIONS: Table = {
+  "@tree": (io, top) => {
+    const strip = `${io.cwd.split(path.sep).join("/")}/`;
+    return tree(path.join(io.cwd, top as string)).map((line) => (line.startsWith(strip) ? line.slice(strip.length) : line));
+  },
+  "@age": (io, p, seconds) => {
+    const then = Date.now() / 1000 - Number(seconds);
+    fs.utimesSync(path.join(io.cwd, p as string), then, then);
+  },
+  "@chmod": (io, p, bits) => fs.chmodSync(path.join(io.cwd, p as string), Number(bits)),
+  "@mkdir": (io, p) => void fs.mkdirSync(path.join(io.cwd, p as string), { recursive: true }),
+  "@rmdir": (io, p) => fs.rmdirSync(path.join(io.cwd, p as string)),
+  "@show": (io, p) => fs.readFileSync(path.join(io.cwd, p as string), "latin1"),
+};
+
+function answerOf(e: unknown): PyDict {
+  if (e instanceof PyOSError) return new Map([["oserror", e.message.replace(/(\.(?:sessions|trust)-)[a-z0-9_]{8}(\.json)/g, "$1<random>$2")]]);
+  if (e instanceof PyUncaught) return new Map([["exception", e.type]]);
+  if (e instanceof ValueError || e instanceof PyUnicodeDecodeError) return new Map([["exception", "ValueError"]]);
+  throw e;
+}
+
+/** The port's side of the driver: the calls come from stdin, as in Python. */
+export function libMain(table: Table): (argv: string[], io: PortIo) => Promise<PortOutput> {
+  return async (_argv, io) => {
+    let stdout = "";
+    for (const call of pyJsonParse(io.stdin) as PyValue[][]) {
+      const [name, ...args] = call as [string, ...PyValue[]];
+      let answer: PyDict;
+      try {
+        const fn = ACTIONS[name] ?? table[name];
+        if (!fn) throw new Error(`no function ${name}`);
+        answer = new Map([["value", ((await fn(io, ...args)) ?? null) as PyValue]]);
+      } catch (e) {
+        answer = answerOf(e);
+      }
+      stdout += `${pyJsonDumps(answer)}${process.platform === "win32" ? "\r\n" : "\n"}`;
+    }
+    return { exit: 0, stdout, stderr: "" };
+  };
+}
+
+let folder: string | undefined;
+after(() => {
+  if (folder) rmTestTmp(folder);
+});
+export function driverScript(): string {
+  folder ??= mkTestTmp("pf-pylib-");
+  const script = path.join(folder, "driver.py");
+  if (!fs.existsSync(script)) fs.writeFileSync(script, DRIVER);
+  return script;
+}
+
+export function libCase(module: string, table: Table, calls: readonly Call[], more: Partial<LiveCase> = {}): LiveCase {
+  // Escaped to ASCII: without `-X utf8` Python reads stdin in the code page of the system.
+  const stdin = JSON.stringify(calls).replace(/[\u007f-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  return { python: { script: driverScript() }, main: libMain(table), argv: [SCRIPTS, module], stdin, flagSets: FLAG_SETS, ...more };
+}
+
+export interface LibRun {
+  /** One parsed line per call, as Python printed it. */
+  answers: { value?: unknown; oserror?: string; exception?: string }[];
+  result: LiveResult;
+}
+
+/** Runs the calls on both sides under each flag set; fails on any difference in the answers or the files. Null when no Python is there. */
+export async function sameCalls(t: TestContext, module: string, table: Table, calls: readonly Call[], more?: Partial<LiveCase>): Promise<LibRun[] | null> {
+  const py = await needPython(t);
+  if (!py) return null;
+  const results = await runLive(py, libCase(module, table, calls, more));
+  assert.deepEqual(results.map((r) => r.flags), FLAG_SETS);
+  return results.map((result) => {
+    assert.equal(result.python.exit, 0, result.python.stderr);
+    assert.equal(result.comparison.equal, true, `${result.flags.join(" ")}: ${JSON.stringify(result.comparison.diffs, null, 1)}`);
+    const answers = result.python.stdout.split(/\r?\n/).filter((l) => l !== "").map((l) => JSON.parse(l) as LibRun["answers"][number]);
+    assert.equal(answers.length, calls.length);
+    return { answers, result };
+  });
+}
