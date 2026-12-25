@@ -171,9 +171,13 @@ test("read npm version through the shim", () => {
   assert.match(r.stdout.trim(), /^\\d+\\.\\d+\\.\\d+/);
 });`);
   const preload = pathToFileURL(path.join(ROOT, "tests/installer/_hermetic-env.mjs")).href;
-  const r = run(["--light", "--node-test"], [process.execPath, "--import", preload, "--test", f], { cwd: dir });
+  const r = run(["--light", "--node-test"], [process.execPath, "--import", preload, "--test-reporter", "tap", "--test", f], { cwd: dir });
   assert.equal(r.status, 0, r.out);
-  assert.match(r.out, /✔ read npm version through the shim/);
+  assert.match(r.out, /^ok 1 - read npm version through the shim$/m);
+  assert.match(r.out, /^# tests 1$/m);
+  assert.match(r.out, /^# pass 1$/m);
+  assert.match(r.out, /^child processes: \d+ \([^\r\n]*\bnpm 0,/m);
+  assert.doesNotMatch(r.out, /titled npm process/);
 });
 
 test("the wrapper fixtures do not inherit an outer spawn guard", () => {
