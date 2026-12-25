@@ -25,6 +25,12 @@ test("the lanes hold each step once", () => {
   assert.deepEqual(ci.LANES.flat().sort(), STEPS.map((s) => s.name).sort());
 });
 
+test("node and installer share a lane, so their test workers never run at the same time", () => {
+  const laneOf = (name) => ci.LANES.findIndex((lane) => lane.includes(name));
+  assert.notEqual(laneOf("node"), -1);
+  assert.equal(laneOf("installer"), laneOf("node"));
+});
+
 test("importing the script runs no step (the main-module guard)", () => {
   // the import above would have run (or refused) the steps; reaching this line with the table in hand is the proof
   assert.ok(STEPS.length > 0);
@@ -73,25 +79,27 @@ test("lanes overlap, steps within a lane do not, and the timed summary is in STE
 test("a throwing step fails, the other steps still run, and the run waits for a lane that is still busy", async (t) => {
   const calls = logLines(t);
   const ran = [];
-  let finishNode;
-  const nodeDone = new Promise((resolve) => { finishNode = resolve; });
+  // the last step of its lane, so no step waits behind it
+  const busy = "installer";
+  let finishBusy;
+  const busyDone = new Promise((resolve) => { finishBusy = resolve; });
   const others = STEPS.slice(2).map(({ name }) => name);
   const steps = stubSteps({
-    ...Object.fromEntries(others.map((name) => [name, async () => { ran.push(name); return name === "node" ? nodeDone : pass; }])),
+    ...Object.fromEntries(others.map((name) => [name, async () => { ran.push(name); return name === busy ? busyDone : pass; }])),
     unit: async () => { throw new Error("injected step rejection"); },
     ruff: () => { throw new Error("injected synchronous step exception"); },
   });
   let settled = false;
   const completion = ci.runSteps(null, steps).finally(() => { settled = true; });
-  // every other step has run while node is still busy
+  // every other step has run while the busy one is still running
   for (const end = Date.now() + 5_000; ran.length < others.length && Date.now() < end; await sleep(5));
   await sleep(20);
   const settledEarly = settled;
-  const ranBeforeNodeEnded = [...ran].sort();
-  finishNode(pass);
+  const ranBeforeBusyEnded = [...ran].sort();
+  finishBusy(pass);
   assert.equal(await completion, 1);
-  assert.equal(settledEarly, false, "the run ended with the node lane still busy");
-  assert.deepEqual(ranBeforeNodeEnded, [...others].sort());
+  assert.equal(settledEarly, false, "the run ended with a lane still busy");
+  assert.deepEqual(ranBeforeBusyEnded, [...others].sort());
   const summary = printed(calls);
   assert.deepEqual(summary.filter((line) => /^(PASS|FAIL) /.test(line)).map((line) => line.split(":")[0]),
     STEPS.map(({ name }) => `${name === "unit" || name === "ruff" ? "FAIL" : "PASS"} ${name}`));
@@ -547,7 +555,7 @@ const posixOnly = process.platform === "win32" && "POSIX process groups and sign
 const slowSteps = ["node", "unit"];
 /**
  * A checkout whose first steps of two lanes (node and unit, through a stub npm) write their pid and their parent's (the inner foreman_ci.mjs), and run on
- * for `ms` after a SIGINT or SIGTERM. The installer step, later in unit's lane, would write `installer-started`.
+ * for `ms` after a SIGINT or SIGTERM. The installer step, next in node's lane, would write `installer-started`.
  */
 function slowTeardownFixture(t, ms) {
   const f = fixture(t);

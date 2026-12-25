@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// `npm run test:ci` holds the test queue once and runs the local CI steps in three lanes at once: node; replay; and the other steps one after another.
+// `npm run test:ci` holds the test queue once and runs the local CI steps in two lanes at once: node, then installer; and the other steps one after another.
 // The fresh-install job stays out (it needs the network). The timed summary follows in STEPS order, with the captured tail of each failure (replay: the runner's
 // whole failure report); exits 1 on failure.
 // `--only <step>` runs one step. FOREMAN_TEST_TIMEOUT applies to the whole queue run.
@@ -199,8 +199,11 @@ export const STEPS = [
   { name: "bench", run: bench },
 ];
 
-/** The lanes run at the same time, the steps of one lane one after another. */
-export const LANES = [["node"], ["replay"], ["unit", "ruff", "installer", "typecheck", "lint-ts", "bench"]];
+/**
+ * The lanes run at the same time, the steps of one lane one after another. node and installer each start test workers for half the cores,
+ * replay up to 4: node and installer share a lane so that at most one of them runs beside replay (12 cores: 6 + 4 workers).
+ */
+export const LANES = [["node", "installer"], ["unit", "ruff", "typecheck", "lint-ts", "bench", "replay"]];
 
 const secondsSince = (started) => ((performance.now() - started) / 1000).toFixed(1);
 
