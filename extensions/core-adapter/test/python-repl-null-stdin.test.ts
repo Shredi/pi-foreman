@@ -1,3 +1,4 @@
+// Measured on Windows: fixtures/python-repl-windows.json; no control run without the variable, as a later Python may fix the loop.
 // Pi starts shell commands with a null stdin; with PYTHON_BASIC_REPL set, a bare `python` there must end at once.
 import { test } from "node:test";
 import assert from "node:assert/strict";
