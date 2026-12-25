@@ -15,7 +15,7 @@ import { execFileSync } from "node:child_process";
 import { liveRecords } from "../reviewcover.ts";
 
 async function preAliasCase(t: Parameters<typeof world>[0], cleared: "no" | "other", freshPass: boolean): Promise<{ reason: string }> {
-  const w = world(t, { realSnapshot: true });
+  const w = world(t, { git: "real", realSnapshot: true });
   const dir = w.project;
   fs.rmSync(path.join(dir, ".git"), { recursive: true, force: true });
   const git = (d: string, ...a: string[]) => execFileSync("git", ["-C", d, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...a], { encoding: "utf8" }).trim();

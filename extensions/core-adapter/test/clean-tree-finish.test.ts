@@ -22,7 +22,7 @@ const put = (root: string, rel: string) => {
 
 /** A standard session over a real repo without `.gitignore` (the world's own `.workflow/` files are untracked); `git: false` leaves the empty `.git` (git fails). */
 async function rig(t: Parameters<typeof world>[0], o: { git?: boolean; ceremony?: Record<string, unknown> } = {}) {
-  const w = world(t, { ceremony: { default: "standard", ...o.ceremony } });
+  const w = world(t, { git: o.git === false ? undefined : "real", ceremony: { default: "standard", ...o.ceremony } });
   if (o.git !== false) {
     fs.rmSync(path.join(w.project, ".git"), { recursive: true });
     execFileSync("git", ["init", "-q", "-b", "main"], { cwd: w.project });

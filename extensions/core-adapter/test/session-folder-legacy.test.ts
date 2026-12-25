@@ -21,7 +21,7 @@ const worktrees = (dir: string) => git(dir, "worktree", "list", "--porcelain").s
 
 /** A session whose first builder ran at trivial in the primary checkout; `legacy` strips the entries only new code writes, as a session of the old code lacks them. */
 async function setup(t: Parameters<typeof world>[0], legacy: boolean) {
-  const w = world(t, { ceremony: { default: "trivial" }, headless: false });
+  const w = world(t, { git: "real", ceremony: { default: "trivial" }, headless: false });
   fs.rmSync(path.join(w.project, ".git"), { recursive: true });
   git(w.project, "init", "-q", "-b", "main");
   fs.writeFileSync(path.join(w.project, ".gitignore"), ".workflow/\n");

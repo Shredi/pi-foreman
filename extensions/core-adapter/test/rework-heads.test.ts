@@ -151,7 +151,7 @@ async function review(a: Rig, verdict: "PASS" | "FAIL", task = "[pre-pr] review 
 /** A fresh world with a repository of `commits` empty commits (their heads, oldest first) and the review counter reset. */
 function fresh(t: Parameters<typeof world>[0], commits = 1) {
   recorded = 0;
-  const w = world(t, { handoff: true });
+  const w = world(t, { git: "real", handoff: true });
   const g = repo(w.project);
   const heads = Array.from({ length: commits }, (_, i) => g.commit(`chore: ${i + 1}`));
   return { w, g, heads };

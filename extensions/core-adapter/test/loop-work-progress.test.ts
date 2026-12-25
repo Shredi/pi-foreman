@@ -22,7 +22,7 @@ function repo(dir: string): void {
 
 // One repository for the cases below: built once, put back by the world's reset. The cases do not test the python guards, so the spawn gate
 // answers allow, the config CLI runs once (nothing changes the config between the cases) and the reports name no file, so the findings record has none.
-const shared = sharedWorld({ ...standard, spawner: lightSpawner({ memoConfig: true, noFindings: true }) }, async (w) => repo(w.project));
+const shared = sharedWorld({ ...standard, git: "real", spawner: lightSpawner({ memoConfig: true, noFindings: true }) }, async (w) => repo(w.project));
 
 // the record call of a FAIL on item `n` with a finding that names no file (a text report no longer carries the item: the record does)
 // the items a record may fail are the launch's items, so the ledger holds them open

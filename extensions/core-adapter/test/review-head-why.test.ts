@@ -66,7 +66,7 @@ test("reviewedHeadWhy: a symlinked checkout matches the start map key of the rea
 });
 
 test("a PASS whose commit moved: review_recorded names head null and why; V closes with the notice", async (t) => {
-  const w = world(t);
+  const w = world(t, { git: "real" });
   const g = repo(w.project);
   g.commit("chore: a");
   const a = await w.adapter("startup");

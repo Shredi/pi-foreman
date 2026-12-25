@@ -23,7 +23,7 @@ const lines = (n: number) => "x\n".repeat(n);
 
 /** A standard-tier world over a real git repo: `main` seeded, the session on `feature`; `commit` false leaves the repo without a commit and without a base. */
 async function setup(t: Parameters<typeof world>[0], o: { commit?: boolean } = {}) {
-  const w = world(t, { ceremony: { default: "standard", highStakes: { model: MODEL } } });
+  const w = world(t, { git: "real", ceremony: { default: "standard", highStakes: { model: MODEL } } });
   const presenceFile = path.join(w.project, "..", "agent", "foreman.json");
   fs.writeFileSync(presenceFile, JSON.stringify({ ...(JSON.parse(fs.readFileSync(presenceFile, "utf8")) as object), presence: { enabled: false } })); // an owner dialog must not depend on the host's idle state
   fs.rmSync(path.join(w.project, ".git"), { recursive: true });

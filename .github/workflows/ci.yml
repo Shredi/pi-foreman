@@ -381,8 +381,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
-          distribution: temurin
-          java-version: "25.0.5+8.0.LTS"
+          # Temporary since the Adoptium incident of 2026-12-24 (api.adoptium.net offline): switch back to temurin with `verify-signature: true` once Adoptium reports its releases clean.
+          distribution: zulu
+          java-version: "25.0.5.1+2"
       - name: files the model covers (update the model when one of them changes)
         run: |
           printf '%s\n' extensions/core-adapter/reviewgates.ts extensions/core-adapter/bound.ts extensions/core-adapter/ledgercall.ts extensions/core-adapter/childblocked.ts

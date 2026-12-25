@@ -19,7 +19,7 @@ function repo(dir: string): void {
   git("commit", "-q", "-m", "base");
 }
 
-const shared = sharedWorld({ ceremony: { default: "standard" }, spawner: lightSpawner({ memoConfig: true, noFindings: true }) }, async (w) => repo(w.project));
+const shared = sharedWorld({ git: "real", ceremony: { default: "standard" }, spawner: lightSpawner({ memoConfig: true, noFindings: true }) }, async (w) => repo(w.project));
 const reportItem = (n: number, note: string): string => `${n}. FAIL: ${note}\nOverall verdict: FAIL`;
 
 test("worktreeTree(skipWorkflow): .workflow changes do not move the tree, other changes do", async () => {

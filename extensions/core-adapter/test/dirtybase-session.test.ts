@@ -56,7 +56,7 @@ function repoAt(dir: string): void {
 
 /** A session over a real repo (the world's own `.workflow/` files untracked); `pre` files exist before the session starts. */
 async function rig(t: Parameters<typeof world>[0], o: { git?: boolean; ceremony?: Record<string, unknown>; pre?: string[]; sent?: Sent; reason?: string; legacy?: boolean } = {}) {
-  const w = world(t, { ceremony: { default: "standard", ...o.ceremony }, ...(o.sent ? { sent: o.sent } : {}) });
+  const w = world(t, { git: o.git === false ? undefined : "real", ceremony: { default: "standard", ...o.ceremony }, ...(o.sent ? { sent: o.sent } : {}) });
   if (o.git !== false) {
     fs.rmSync(path.join(w.project, ".git"), { recursive: true });
     gitIn(w.project, "init", "-q", "-b", "main");
@@ -151,7 +151,7 @@ test("an own write into a second repository adds its entry before the write runs
 });
 
 test("a subagent child takes no baseline, appends no entry and writes no scope file", async (t) => {
-  const w = world(t, { ceremony: { default: "standard" } });
+  const w = world(t, { git: "real", ceremony: { default: "standard" } });
   fs.rmSync(path.join(w.project, ".git"), { recursive: true });
   gitIn(w.project, "init", "-q", "-b", "main");
   put(w.project, "pre.txt");

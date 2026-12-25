@@ -15,7 +15,7 @@ const git = (cwd: string, ...a: string[]) => execFileSync("git", ["-C", cwd, "-c
 const LEDGER = '# Ledger: x\nTier: standard\n\n- [ ] 1. the receipt says "a [high-stakes] review is due" when so\n';
 
 async function setup(t: Parameters<typeof world>[0]) {
-  const w = world(t, { ceremony: { default: "standard", highStakes: { model: MODEL } } });
+  const w = world(t, { git: "real", ceremony: { default: "standard", highStakes: { model: MODEL } } });
   fs.rmSync(path.join(w.project, ".git"), { recursive: true });
   git(w.project, "init", "-q", "-b", "main");
   fs.writeFileSync(path.join(w.project, ".gitignore"), ".workflow/\n");
