@@ -148,6 +148,26 @@ describe("TypeScript rig caches", { skip: reason }, () => {
     }
   });
 
+  test("the synchronous child ends when its gate directory is gone", async () => {
+    // A failed test writes the release file and removes the directory before the child looks again.
+    const gate = path.join(cache, "gate");
+    const project = path.join(cache, "project");
+    fs.mkdirSync(gate);
+    fs.mkdirSync(project);
+    const child = spawn(process.execPath, [path.join(import.meta.dirname, "fixtures", "sync-child.cjs"), gate, "child"], { cwd: project, stdio: "ignore" });
+    const exited = once(child, "exit");
+    try {
+      await waitUntil(() => fs.existsSync(path.join(gate, "sync-child-pid")), { interval: 0.02 });
+      fs.writeFileSync(path.join(gate, "sync-child-release"), "");
+      fs.rmSync(gate, { recursive: true });
+      await waitUntil(() => child.exitCode !== null, { timeout: 15, interval: 0.02, describe: () => "the child still runs" });
+      assert.equal(child.exitCode, 0);
+    } finally {
+      child.kill();
+      await exited;
+    }
+  });
+
   test("close reports a live PID at the bound without killing it", async (t) => {
     const rig = new Rig("ts-cache-bound", {});
     const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 120_000)"], { stdio: "ignore" });
