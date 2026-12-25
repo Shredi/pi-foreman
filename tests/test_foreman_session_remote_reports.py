@@ -33,9 +33,9 @@ def report(key, what="the call was refused", **over):
     return row
 
 
-@unittest.skipUnless(REAL_NODE, "needs Node >= 22.6")
 class RemoteReportsTest(RemoteBase):
     def setUp(self):
+        self.assertTrue(REAL_NODE, "node is required on PATH")
         super().setUp()
         install_script(self.pibin, "node", NODE_WRAPPER % REAL_NODE)
         self.repo = self.tmp / "parent repo"
