@@ -53,7 +53,7 @@
     "@inquirer/prompts": "8.8.2",
     "@juicesharp/rpiv-ask-user-question": "2.16.0",
     "pi-background-tasks": "2.6.10",
-    "pi-intercom": "git+https://github.com/Shredi/pi-intercom.git#6acd43decbe96ea13b22111e06cf17c15475296d",
+    "pi-intercom": "git+https://github.com/Shredi/pi-intercom.git#bad3ee11b9c35737364b1075b471f6f1be97d0f0",
     "pi-subagents": "0.90.0",
     "unbash": "6.0.6"
   },
