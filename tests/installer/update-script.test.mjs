@@ -482,6 +482,18 @@ test("the update asks nobody: a credential or passphrase question fails instead 
   for (const call of calls) assert.match(call, /prompt=0 .*BatchMode=yes/);
 });
 
+test("a folder of the brief's PATH holds another ssh (a distribution Node in /usr/bin): the rig's ssh stays first", { skip: !POSIX }, async (t) => {
+  const { rig, feed, head } = await gitRig(t, "up-ssh");
+  const c2 = feed.commit("1.1.0");
+  const other = path.join(rig.base, "other-bin");
+  fs.mkdirSync(other);
+  fs.writeFileSync(path.join(other, "ssh"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const u = await rig.handOver({ pathDirs: [other, path.dirname(process.execPath)] });
+  await u.write();
+  rig.ok(await u.sh());
+  assert.equal(head(), c2);
+});
+
 // ---- the surroundings of a run
 
 test("the script brings its own PATH: it runs where neither node, npm, pi nor foreman is found", { skip: !POSIX }, async (t) => {

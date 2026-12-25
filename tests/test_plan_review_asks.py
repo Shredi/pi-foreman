@@ -21,16 +21,18 @@ class ForemanTextTest(unittest.TestCase):
         text = (ROOT / "instructions" / "foreman.md").read_text(encoding="utf-8")
         return render_prompt(text, {**KNOBS, **over})
 
-    def test_plan_review_line_revises_until_pass(self):
+    def test_plan_review_line_revises_without_asking(self):
         out = self.rendered()
-        self.assertIn("After a FAIL (`plan_revision_required`) revise the plan and have it reviewed again, as often as needed and without asking, while the findings are defects or gaps.", out)
+        self.assertIn("After a FAIL (`plan_revision_required`) revise it and have it reviewed again without asking while the findings are defects or gaps.", out)
         self.assertIn("marked it `DECISION:`", out)
         self.assertIn("Go to the checkpoint with a FAIL only for such findings.", out)
         self.assertNotIn("revise the plan once", out)
 
-    def test_fifth_failed_review_is_reported_in_one_line(self):
+    def test_third_fail_in_a_row_cuts_splits_or_asks(self):
         out = self.rendered()
-        self.assertIn("After every fifth failed review of the same plan in a row, say so in one line with the count (to the parent by a normal update when you have one, otherwise in your chat reply) and go on.", out)
+        self.assertIn("From the third FAIL in a row (count in the ledger; a rename keeps it), do not patch: cut the failing part, split it out, or ask (the user at the pane, else the parent). Ask before a cut that changes what the user gets, or if the next review fails too.", out)
+        self.assertNotIn("as often as needed", out)
+        self.assertNotIn("every fifth", out)
 
     def test_plan_phase_asks_once_never_both(self):
         out = self.rendered()
@@ -60,7 +62,7 @@ class ReviewerIncompleteRuleTest(unittest.TestCase):
 
 class FooterTextTest(unittest.TestCase):
     def check(self, text, to_parent="by file (`ask.md`)"):
-        self.assertIn("Findings of your plan review that are defects or gaps are not questions: revise and have the plan reviewed again until it passes.", text)
+        self.assertIn("Findings of your plan review that are defects or gaps are not questions: revise and have the plan reviewed again; from the third FAIL in a row cut or split the plan, or ask.", text)
         self.assertIn("goes to the user with `ask_user_question`", text)
         self.assertIn("everything else you cannot settle goes to the parent " + to_parent, text)
         self.assertIn("When unsure whether it is a decision, ask the parent.", text)

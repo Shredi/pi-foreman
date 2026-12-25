@@ -143,6 +143,7 @@ async function typecheck() {
 
 async function lintTs() {
   const r = await launch(npm, ["run", "lint:ts"]);
+  if (r.status === 132) return { status: "skip", line: "the lint tool cannot run on this CPU; CI checks it", out: r.out };
   return { status: r.ok ? "pass" : "fail", line: r.ok ? "oxlint --type-aware" : `exit ${r.status}`, out: r.out };
 }
 

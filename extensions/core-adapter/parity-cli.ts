@@ -7,7 +7,7 @@ import { homeFor, piAgentDir } from "./env.ts";
 import { HOOK_PATH, localDate, parityDir, recordFlag } from "./parityflag.mjs";
 import { listRecords, shadowDir, dayText } from "./paritycorpus.ts";
 import { acquireLock } from "./paritylock.ts";
-import { PORTS, loadInjectedPorts, portHash, portOf } from "./parity-ports.ts";
+import { PORTS, SAFE_OPS_NAMES, loadInjectedPorts, portHash, portOf } from "./parity-ports.ts";
 import { evaluateGate, buildReport, knownModules, packageHead, readOutcomes, readReport } from "./parityreport.ts";
 import { exportCorpus } from "./parityexport.ts";
 import { shadowRecord, type OutcomeLine } from "./parityreplay.ts";
@@ -148,6 +148,22 @@ function parseFlags(args: string[], valued: string[], bare: string[]): Flags {
   return f;
 }
 
+const OP_COLUMNS = ["faithful", "masked", "unfaithful", "stale", "skipped"] as const;
+
+/** One line of counts per operation; a line that is faithful counts there whatever its outcome (`no-port` too). A name no registry knows is `other`. */
+function opLines(module: string, outcomes: OutcomeLine[]): string[] {
+  const known = [...(portOf(module)?.ops ?? []), ...(module === "safe_ops" ? SAFE_OPS_NAMES : [])];
+  const perOp = new Map<string, Record<string, number>>();
+  for (const l of outcomes) {
+    const op = known.includes(l.op) ? l.op : "other";
+    const c = perOp.get(op) ?? {};
+    const col = l.faithful ? "faithful" : l.outcome;
+    c[col] = (c[col] ?? 0) + 1;
+    perOp.set(op, c);
+  }
+  return [...perOp].sort(([a], [b]) => (a < b ? -1 : 1)).map(([op, c]) => `${op}: ${OP_COLUMNS.map((k) => `${k} ${c[k] ?? 0}`).join(", ")}`);
+}
+
 const SAFE_MODULE = /^[A-Za-z0-9_.-]+$/;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -253,8 +269,10 @@ async function shadowMain(argv: string[], out: (s: string) => void, err: (s: str
     for (const m of modules) {
       const cur = portHash(m);
       const counts: Record<string, number> = {};
-      for (const l of readOutcomes(dir, m)) if (l.portHash === cur) counts[l.outcome] = (counts[l.outcome] ?? 0) + 1;
+      const current = readOutcomes(dir, m).filter((l) => l.portHash === cur);
+      for (const l of current) counts[l.outcome] = (counts[l.outcome] ?? 0) + 1;
       lines.push(`${m}: port ${portOf(m) ? cur.slice(0, 12) : "none"}; ${Object.entries(counts).map(([k, v]) => `${k} ${v}`).join(", ") || "no outcomes"}`);
+      if (only) lines.push(...opLines(m, current));
     }
     out(`${lines.join("\n") || "no modules"}\n`);
     return 0;
