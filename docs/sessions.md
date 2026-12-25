@@ -457,7 +457,9 @@ always pass 3, the `bin/foreman*` wrappers set 3 only when the variable is unset
 terminal stays readable (`hc read <address>`) until you close it with `hc rm`. A Herdr pane, the printed command and an open
 on another machine (`--machine`) have no state to read and get no check.
 
-**Where the new terminal shows.** The same `hc get` reads the label `where`, which herdr-app sets on a terminal it shows. The
+**Where the new terminal shows.** The same `hc get` reads the label `where`, which herdr-app sets on a terminal it shows: it names
+the workspace and tab the terminal belongs to. A session opened by another session belongs to its parent's tab as a sub-agent
+and has no pane of its own there. The
 receipt `opened under herdr-core: <t> (…)` then ends with `; shown in <where>`, or with
 `; no window found at the open; attach with: hc attach <t>`. The agent's later texts (the wake after a confirmed open,
 "already open", "worktree belongs to") say `herdr-core terminal <t> (shown in <where> at the open)` or

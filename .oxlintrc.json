@@ -43,7 +43,7 @@
     { "files": ["extensions/core-adapter/paritykit.ts"], "rules": { "eslint/max-lines": ["error", { "max": 1811 }] } },
     { "files": ["extensions/core-adapter/prwatch.ts"], "rules": { "eslint/max-lines": ["error", { "max": 2100 }] } },
     { "files": ["extensions/core-adapter/remotewatch.ts"], "rules": { "eslint/max-lines": ["error", { "max": 1105 }] } },
-    { "files": ["extensions/core-adapter/session.ts"], "rules": { "eslint/max-lines": ["error", { "max": 1303 }] } },
+    { "files": ["extensions/core-adapter/session.ts"], "rules": { "eslint/max-lines": ["error", { "max": 1294 }] } },
     { "files": ["extensions/core-adapter/sessionops.ts"], "rules": { "eslint/max-lines": ["error", { "max": 1060 }] } },
     { "files": ["extensions/core-adapter/shareserver.ts"], "rules": { "eslint/max-lines": ["error", { "max": 1205 }] } },
     { "files": ["extensions/core-adapter/shellast.ts"], "rules": { "eslint/max-lines": ["error", { "max": 2522 }] } },
