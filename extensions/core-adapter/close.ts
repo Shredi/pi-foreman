@@ -8,9 +8,9 @@
 // PI_FOREMAN_PARENT_INTERCOM, the parent recorded at spawn). A refused request is traced and
 // otherwise stays plain data. An accepted intercom close replies `foreman:closed <result path>`
 // to the sender before the shutdown.
-// The extension `message_end` of the inbound intercom message is the trigger on every Pi: a busy
-// session steers it in, and on Pi 1.2+ pi-intercom (0.18.1) starts an idle session with triggerTurn
-// (no wake line, no `input` event; the close waits for that run to settle). Only on Pi before 1.2.0 an
+// The trigger is the inbound intercom message. A busy session gets it when the turn ends, without an extension
+// `message_end`: heldintercom.ts finds it and calls `inbound`. On Pi 1.2+ pi-intercom starts an idle session with
+// triggerTurn (no wake line, no `input` event; the close waits for that run to settle). Only on Pi before 1.2.0 an
 // idle foreman gets the message without `message_end`, then pi-intercom's wake line
 // (INTERCOM_WAKE_TEXT): the `input` hook reads the newest intercom entry from the branch then
 // (review S1) and replaces the wake turn with the close turn. Every session takes the message
@@ -870,9 +870,9 @@ export function registerClose(
     const started = Promise.resolve(flow.request({ source, file: file.path, shown: file.shown, replyTo }, idleFor(s.id, ctx), viaWake, inRun)).catch(() => undefined).then(() => true as const);
     return inRun ? started : true;
   };
-  // The single trigger on every Pi: a busy session steers the message in, Pi 1.2+ also runs an idle
-  // session through triggerTurn; either way the extension message_end fires. No wake line follows, so
-  // wakePending stays false.
+  // A message that starts a run (Pi 1.2+, triggerTurn) or that Pi steers into one fires the extension message_end;
+  // one that Pi appends during a run does not and comes through `inbound` (heldintercom.ts). No wake line follows,
+  // so wakePending stays false.
   pi.on("message_end", async (event, ctx) => {
     const m = event.message as { role?: string; stopReason?: unknown };
     if (m.role === "assistant") {

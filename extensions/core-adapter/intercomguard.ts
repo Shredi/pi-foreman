@@ -1,16 +1,17 @@
 // pi-intercom adoption (Phase 4, ledger items 3, 4, 22): the guard on the `intercom` tool, the
-// inbound-message turn notice and the doctor lines. Facts from pi-intercom 0.19.0 (the fork pin
-// in packages.lock.json, branch sync-0.19.0: upstream v0.19.0 (918f9735) plus the hc transport; line numbers are the fork's):
-//   - tool `intercom` (index.ts:2704), params incl. action, to, cwd, openProjectPaneIfMissing;
+// inbound-message turn notice and the doctor lines. Facts from pi-intercom 0.20.0 (the fork pin
+// in packages.lock.json: upstream v0.20.0 (7e1fc99) plus the patches named there; line numbers are the fork's):
+//   - tool `intercom` (index.ts:2766), params incl. action, to, cwd, openProjectPaneIfMissing;
 //     a `to` of the form name@machine is a cross-machine send, over SSH (crossMachine.transport
 //     "herdr", default) or `hc` (transport "hc") (cross-machine-discovery.ts).
 //   - inbound messages: pi.sendMessage({customType: "intercom_message", details: {from, message,
-//     replyCommand?, bodyText}}) (delivery index.ts:1411-1419); on Pi 1.2.0 and newer an idle
+//     replyCommand?, bodyText}}) (delivery index.ts:1425-1437); on Pi 1.2.0 and newer an idle
 //     session gets sendMessage's triggerTurn and no wake line: no `input` event, the message
 //     reaches before_agent_start (messageType "custom") and then message_end; on Pi before 1.2.0
-//     an idle session is woken with pi.sendUserMessage("New intercom message above.") (index.ts:1424)
-//     (version switch index.ts:178-185). A busy session steers the message in (message_end).
-//     intercomInbound below reads all three, keyed on the custom message, not on the wake text.
+//     an idle session is woken with pi.sendUserMessage("New intercom message above.") (index.ts:1447)
+//     (version switch index.ts:744). A busy session gets { triggerTurn: false } (index.ts:749): Pi
+//     appends the message when the turn ends, without an extension message_end (heldintercom.ts).
+//     intercomInbound below reads the other three, keyed on the custom message, not on the wake text.
 //   - config: <agentDir>/intercom/config.json (config.ts getConfigPath, broker/paths.ts).
 // Intercom messages are data: no gate is relaxed for a turn they start.
 import * as fs from "node:fs";
@@ -180,8 +181,8 @@ export type IntercomInboundEvent =
 
 /**
  * The inbound pi-intercom message an event carries, or null. Version-free: `before_agent_start`
- * (Pi 1.2+ idle triggerTurn run) and `message_end` (busy steer on every Pi, and the triggerTurn run
- * once more) read the custom message itself; `input` is the legacy wake line (Pi before 1.2.0),
+ * (Pi 1.2+ idle triggerTurn run) and `message_end` (that run once more, and a message Pi steers into
+ * a run) read the custom message itself; `input` is the legacy wake line (Pi before 1.2.0),
  * which then reads the newest intercom entry of the branch. `id` is `details.message.id` ("" when
  * absent); before_agent_start and message_end of one message report the same id.
  */

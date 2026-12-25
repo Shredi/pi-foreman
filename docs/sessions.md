@@ -258,7 +258,7 @@ The session's own `ask.md` (`ownask.ts`) is open while the same handoff dir hold
   so that wake costs no extra turn. Only a child notice that came as an intercom message while a run is in progress (whoever started the run) is already in that run,
   so its wait ends with one quiet line of its own message type, `foreman_wait_note`
   (`foreman_wait <id> (child) "<note>": ended by the notice above: child <label>: <kind> <path>`; shown, no turn, no `foreman_wake`, trace `wait` decision `taken`),
-  and the run's turn cause stays as it was. With no run in progress an idle session is started by the wake; a session that is not idle (a compaction) gets the wake
+  and the run's turn cause stays as it was. When you stop the run with Escape and Pi added the notice but no turn read it, the wait ends with a wake. With no run in progress an idle session is started by the wake; a session that is not idle (a compaction) gets the wake
   as a follow-up only when the last turn cause is intercom, otherwise the wake is held until the session settles. On Pi before 1.2 the intercom message starts its run
   only after the adapter saw it, so the doubled turn stays there.
 - **File waits.** `foreman_wait` `kind: file` resolves when the file appears or changes after the wait started. The wait takes a stat
@@ -896,8 +896,12 @@ foreman doctor                                                   # one start tes
 
 An inbound intercom message starts a turn in every session, subagent children included, under the session's normal guards
 (none of the gates is relaxed for it). pi-foreman detects the message itself (custom message type `intercom_message`), so it works with
-both delivery paths of `pi-intercom` 0.18.1: on Pi 1.2.0 and newer an idle session is started by the message (no wake line), on
-Pi before 1.2.0 `pi-intercom` wakes it with the legacy line `New intercom message above.`. An accepted `foreman:close` to an idle
+every delivery path of `pi-intercom` 0.20.0. On Pi 1.2.0 and newer an idle session is started by the message (no wake line); on
+Pi before 1.2.0 `pi-intercom` wakes it with the legacy line `New intercom message above.`. During a run Pi adds the message to the
+session when the current turn ends, and pi-foreman handles it before the next turn; a run that would end there takes one more turn to
+read it. When you stop the run with Escape, a message Pi already has starts no turn: pi-foreman handles it as the run settles, and the
+model reads it in its next turn. With `busyDelivery: "human-first"` `pi-intercom` hands over one message per turn; one it still holds
+when the run ends arrives as in an idle session. An accepted `foreman:close` to an idle
 session makes that started turn the close turn (no extra turn); to a busy session the close turn follows the run.
 
 ## Herdr
