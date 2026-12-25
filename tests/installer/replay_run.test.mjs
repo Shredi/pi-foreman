@@ -437,6 +437,75 @@ test("a failing TypeScript scenario exits 1 with its FAIL line and the failure t
   assert.match(r.stdout, /boom-marker/);
 });
 
+/** The part of the output that names the failed tests above the 80-line tail. */
+function blocksOf(stdout, module) {
+  const [, blocks] = stdout.split(`--- FAIL ${module}: failed tests before the last 80 lines ---`);
+  assert.ok(blocks !== undefined, `no section for the failed tests:\n${stdout}`);
+  return blocks.split(`--- FAIL ${module}: last 80 lines ---`)[0];
+}
+
+/** The first of two nested failures and a failed test with a TODO mark, all far above the 80-line tail. */
+const earlyFailTs = `import { describe, test } from "node:test";
+import assert from "node:assert/strict";
+
+describe("outer suite", () => {
+  test("group", async (t) => {
+    await t.test("early nested failure", () => assert.equal("actual-marker", "expected-marker", "early-boom"));
+  });
+  test("known gap", { todo: true }, () => assert.fail("todo-boom"));
+  for (let i = 0; i < 40; i += 1) test("passing " + i, () => {});
+  test("late failure", () => assert.fail("late-boom"));
+});
+`;
+
+test("a failed nested TypeScript test above the 80-line tail is reported with its error, code, values and stack", () => {
+  const r = runIn(makeDir("ts-early", { "test_early.test.ts": earlyFailTs }), []);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  const blocks = blocksOf(r.stdout, "test_early");
+  assert.match(blocks, /^ {8}not ok 1 - early nested failure$/m);
+  for (const part of [/error: [^]*early-boom/, /code: 'ERR_ASSERTION'/, /expected: 'expected-marker'/, /actual: 'actual-marker'/, /stack: [^]*test_early\.test\.ts:6:/]) {
+    assert.match(blocks, part);
+  }
+  assert.doesNotMatch(blocks, /todo-boom|passing 0|late-boom/);
+  assert.equal(r.stdout.split("not ok 43 - late failure").length, 2, "a failure inside the tail is not printed twice");
+});
+
+test("a failed Python test above the 80-line tail is reported with its traceback", () => {
+  const r = runIn(makeDir("py-early", { "test_early.py": `import unittest
+
+class T(unittest.TestCase):
+    def test_a(self):
+        self.assertEqual("actual-marker", "expected-marker", "early-boom")
+
+    def test_b(self):
+        self.fail("\\n".join("late line %03d" % i for i in range(120)))
+` }), []);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  const blocks = blocksOf(r.stdout, "test_early");
+  assert.match(blocks, /^FAIL: test_a /m);
+  assert.match(blocks, /^FAIL: test_b /m, "this one starts above the tail and ends in it");
+  assert.match(blocks, /test_early\.py", line 5, in test_a/);
+  assert.match(blocks, /'actual-marker' != 'expected-marker'[^]*early-boom/);
+});
+
+test("the report of failed tests is bounded and says what was cut", () => {
+  const r = runIn(makeDir("ts-many", { "test_many.test.ts": `import { test } from "node:test";
+
+for (let i = 0; i < 30; i += 1) {
+  test("failure " + i, () => {
+    throw new Error(Array.from({ length: 200 }, (_, k) => "test " + i + " line " + k).join("\\n"));
+  });
+}
+` }), []);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  const blocks = blocksOf(r.stdout, "test_many");
+  for (let i = 0; i < 29; i += 1) assert.match(blocks, new RegExp(`^not ok ${i + 1} - failure ${i}\\b`, "m"));
+  assert.match(blocks, /test 0 line 0$/m);
+  assert.match(blocks, /^\.\.\. \d+ lines cut \.\.\.$/m);
+  assert.match(blocks, /^not ok 29 - failure 28 \(\d+ lines cut\)$/m);
+  assert.ok(blocks.split("\n").length < 500, `${blocks.split("\n").length} lines`);
+});
+
 test("shards 1..n over Python and TypeScript stems are disjoint and their union is every module", () => {
   const all = [...MIXED_STEMS].sort();
   for (const n of [1, 2, 3, 4, 20]) {

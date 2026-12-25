@@ -143,6 +143,24 @@ test("--only runs one step and a failing step shows only its captured tail and r
   assert.match(summary, /test:ci failed: 1 step\(s\)/);
 });
 
+test("a failed replay step shows the whole failure report of the replay runner, not only its tail", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pf-ci-replay-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, "test_early.test.ts"), `import { test } from "node:test";
+test("early failure", () => { throw new Error("early-boom"); });
+for (let i = 0; i < 40; i += 1) test("passing " + i, () => {});
+`);
+  const r = await ci.launch(process.execPath, ["scripts/replay_run.mjs", "--dir", dir], { FOREMAN_REPLAY_SHARD: "" });
+  const calls = logLines(t);
+  const steps = STEPS.map(({ name }) => ({ name, run: async () => ci.replayResult(r) }));
+  assert.equal(await ci.runSteps("replay", steps), 1);
+  const summary = printed(calls).join("\n");
+  assert.match(summary, /^FAIL replay: 0 modules passed, 1 failed/);
+  assert.match(summary, /^not ok 1 - early failure$[^]*error: 'early-boom'/m);
+  assert.match(summary, /^replay modules: 0 passed, 1 failed/m);
+  assert.doesNotMatch(summary, /slowest/);
+});
+
 test("the launcher captures Node and stub npm output without inheriting DETACH", async (t) => {
   const r = await ci.launch(process.execPath, ["-e", 'console.log("out=" + process.env.FOREMAN_TEST_DETACH); console.error("err");'], { FOREMAN_TEST_DETACH: "1" });
   assert.equal(r.status, 0, r.out);
