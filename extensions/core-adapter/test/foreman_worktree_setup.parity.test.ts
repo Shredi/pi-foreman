@@ -59,13 +59,18 @@ async function verify(t: TestContext, c: Partial<LiveCase>, line: RegExp, copied
   }
 }
 
+/** runLive gives Python a regular file as stdin. Here Python puts a pipe there that already holds the bytes and is closed for writing, before the script looks. */
+function readyPipe(stdin: string): Partial<LiveCase> {
+  return { stdin, python: pythonWrapper(`r, w = os.pipe()\nos.write(w, ${JSON.stringify(stdin)}.encode())\nos.close(w)\nos.dup2(r, sys.stdin.fileno())`) };
+}
+
 for (const [label, stdin] of [["empty", ""], ["malformed", "{invalid"]] as const) {
-  test(`${label} pipe stdin still materialises cwd`, (t) => verify(t, { setup: trees, stdin }, /copied from/, "cwd"));
+  test(`${label} pipe stdin still materialises cwd`, (t) => verify(t, { setup: trees, ...readyPipe(stdin) }, /copied from/, "cwd"));
 }
 
 test("pipe stdin chooses worktreePath on POSIX and is ignored on Windows", (t) => verify(t, {
   setup: trees,
-  stdin: '{"worktreePath":"alternate"}',
+  ...readyPipe('{"worktreePath":"alternate"}'),
   main: (argv, io) => main(argv, win ? { ...io, stdin: "" } : io),
 }, /copied from/, win ? "cwd" : "alternate"));
 
@@ -269,7 +274,7 @@ test("broken link falls back to repoRoot/node_modules", (t) => verify(t, {
   },
 }, /copied from/, "cwd"));
 test("POSIX pipe stdin broken link falls back to repoRoot/node_modules", { skip: win }, (t) => verify(t, {
-  stdin: '{"repoRoot":"../repo"}',
+  ...readyPipe('{"repoRoot":"../repo"}'),
   setup(roots) {
     trees(roots);
     const nm = path.join(roots.cwd, "node_modules");
