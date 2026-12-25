@@ -206,6 +206,43 @@ test("write_registry: a full disk gives the error of the replace, also when the 
   }
 });
 
+for (const step of ["create", "write", "close"]) {
+  test(`write_registry: a full disk at the ${step} of the temp file gives Python's error, and no temp file stays`, async (t) => {
+    const calls: Call[] = [["write_registry", "a", { sessions: [1] }], ["@fail", step], ["write_registry", "a", EMPTY], ["@tree", "."], ["read_registry", "a"]];
+    for (const { answers: a } of (await same(t, calls)) ?? []) {
+      assert.match(a[2]!.oserror!, step === "create" ? /^\[Errno 28\] No space left on device: '.*\.sessions-<random>\.json'$/ : /^\[Errno 28\] No space left on device$/);
+      assert.equal(JSON.stringify(a[3]).includes(".sessions-"), false);
+      assert.deepEqual(a[4]!.value, { sessions: [1] });
+    }
+  });
+}
+
+// Python on Windows: os.open and the calls of a file object raise with the errno of the C runtime, where a sharing or access error is EACCES; never a WinError.
+const TEMP_ERRORS: [platform: NodeJS.Platform, code: string, path: string | undefined, text: string][] = [
+  ["linux", "EACCES", "/a/t.json", "[Errno 13] Permission denied: '/a/t.json'"],
+  ["linux", "EIO", undefined, "[Errno 5] Input/output error"],
+  ["win32", "EPERM", "C:\\a\\t.json", "[Errno 13] Permission denied: 'C:\\\\a\\\\t.json'"],
+  ["win32", "ENOENT", "C:\\a\\t.json", "[Errno 2] No such file or directory: 'C:\\\\a\\\\t.json'"],
+  ["win32", "ENOSPC", undefined, "[Errno 28] No space left on device"],
+  ["win32", "EBUSY", undefined, "[Errno 13] Permission denied"],
+];
+for (const [platform, code, at, text] of TEMP_ERRORS) {
+  test(`write_registry on ${platform}: ${code} ${at ? "at the create" : "in the content"} of the temp file`, () => {
+    inTemp((dir) => {
+      const failing: FileRoot = {
+        ...createFileRoot(dir),
+        mkdirExclusive: () => {},
+        writeTempExclusive: () => { throw Object.assign(new Error(code), { code }, at ? { path: at } : {}); },
+      };
+      assert.throws(() => writeRegistry(io(failing), "a", new Map(), platform), (e) => {
+        assert.ok(e instanceof PyOSError, String(e));
+        assert.equal(e.message, text);
+        return true;
+      });
+    });
+  });
+}
+
 test("a registry outside the file root is refused, never read as missing", () => {
   inTemp((dir) => {
     const r = createFileRoot(dir, { cwd: fs.realpathSync.native(dir) });

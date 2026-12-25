@@ -63,6 +63,15 @@ export function makeDirs(fs: PortIo["fs"], dir: string, platform: Platform, pare
   }
 }
 
+/** Python's error of mkstemp and of the file object: only the failed open names a file. On Windows both give the errno of the C runtime, never a WinError. */
+function tempError(e: unknown, platform: Platform): unknown {
+  const { code = "", path } = e as NodeJS.ErrnoException;
+  const names = path === undefined ? [] : [path];
+  if (platform !== "win32" || !code) return pyFsError(e, names, platform);
+  const crt = { EPERM: "EACCES", EBUSY: "EACCES", EISDIR: "EACCES", ENOTDIR: "ENOENT" }[code];
+  return pyFsError(crt ? { code: crt } : e, names, "linux");
+}
+
 /** Writes `text` to a new `<prefix>*.json` (mode 0600) beside `target`, then `os.replace`. After any failure the temp file goes and the first error is thrown. */
 export function replaceText(fs: PortIo["fs"], target: string, prefix: string, text: string, platform: Platform): void {
   const dir = pathlibFor(platform).parent(target);
@@ -71,7 +80,7 @@ export function replaceText(fs: PortIo["fs"], target: string, prefix: string, te
   try {
     tmp = writeTempExclusive(fs, dir, prefix, ".json", pyTextLines(text, platform));
   } catch (e) {
-    throw pyFsError(e, [(e as NodeJS.ErrnoException).path ?? dir], platform);
+    throw tempError(e, platform);
   }
   try {
     fs.rename(tmp, target);

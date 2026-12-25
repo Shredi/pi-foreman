@@ -2,7 +2,8 @@
 // and prints one JSON line per call; the TypeScript side makes the same calls. The driver is passed to runLive as a script, never as `-c`, so the cover mode of the
 // parity hook follows it into the module. Calls that start with `@` change or show the folder on both sides alike.
 import assert from "node:assert/strict";
-import * as fs from "node:fs";
+import nodeFs, * as fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import type { TestContext } from "node:test";
 import type { PortIo, PortOutput } from "../paritykit.ts";
@@ -61,9 +62,22 @@ REAL = {}
 def fail(*ops):
     def full(*args, **kw):
         raise OSError(28, "No space left on device", args[0], None, *args[1:2])
+    def create(name, *args, **kw):
+        raise OSError(28, "No space left on device", name)
+    def fdopen(step):
+        def nameless(*args):
+            raise OSError(28, "No space left on device")
+        def opened(*args, **kw):
+            f = REAL["fdopen"](*args, **kw)
+            close = f.close
+            setattr(f, step, nameless if step == "write" else lambda: (close(), nameless()))
+            return f
+        return opened
+    steps = {"create": ("open", create), "write": ("fdopen", fdopen("write")), "close": ("fdopen", fdopen("close"))}
     for op in ops:
-        REAL.setdefault(op, getattr(os, op))
-        setattr(os, op, full)
+        name, fn = steps.get(op, (op, full))
+        REAL.setdefault(name, getattr(os, name))
+        setattr(os, name, fn)
 
 
 ACTIONS = {"@env": env, "@fail": fail, "@tree": tree, "@age": age, "@chmod": lambda p, bits: os.chmod(p, bits), "@mkdir": lambda p: os.makedirs(p),
@@ -104,10 +118,36 @@ function tree(top: string): string[] {
 }
 
 const TEMP_NAME = /(\.(?:sessions|trust)-)[a-z0-9_]{8}(\.json)/;
+/** The steps of a new temp file: mkstemp's `os.open`, then the write and the close of its content. */
+const TEMP_STEPS = { create: "openSync", write: "writeSync", close: "closeSync" } as const;
+/** Runs `f` while one of Node's calls fails with a full disk. As the real errors, only the one of the open has a path. */
+function withFailing<T>(step: keyof typeof TEMP_STEPS, f: () => T): T {
+  const name = TEMP_STEPS[step];
+  const { [name]: real, closeSync } = nodeFs;
+  const full = (first: unknown): never => {
+    if (step === "close") closeSync(first as number);
+    throw Object.assign(new Error("no space"), { code: "ENOSPC", errno: -28, syscall: step }, step === "create" ? { path: String(first) } : {});
+  };
+  Object.assign(nodeFs, { [name]: full });
+  syncBuiltinESMExports();
+  try {
+    return f();
+  } finally {
+    Object.assign(nodeFs, { [name]: real });
+    syncBuiltinESMExports();
+  }
+}
+
 const ACTIONS: Table = {
-  // From here on these calls of Python's `os` fail with a full disk, on this side the members of the file root that stand for them.
+  // From here on these calls of Python's `os` fail with a full disk, on this side the members of the file root that stand for them; `create`, `write` and
+  // `close` are the steps of a new temp file.
   "@fail": (io, ...ops) => {
     for (const op of ops as string[]) {
+      if (Object.hasOwn(TEMP_STEPS, op)) {
+        const real = io.fs.writeTempExclusive!.bind(io.fs);
+        Object.assign(io.fs, { writeTempExclusive: (...args: Parameters<typeof real>) => withFailing(op as keyof typeof TEMP_STEPS, () => real(...args)) });
+        continue;
+      }
       const member = { replace: "rename", unlink: "unlink", rmdir: "rmdirEntry" }[op];
       if (!member) throw new Error(`no member for os.${op}`);
       const full = (p: string): never => { throw Object.assign(new Error("no space"), { code: "ENOSPC", errno: -28, path: p }); };

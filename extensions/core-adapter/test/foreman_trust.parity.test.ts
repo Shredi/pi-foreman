@@ -197,6 +197,16 @@ test("a full disk: the store keeps its entries, the temp file goes when it can, 
   for (const a of await answers(t, [["@fail", "rmdir"], ["grant", "a", "w"], ["revoke", "a", "w"], ["@tree", "a"]], setup)) assert.deepEqual(a.slice(1, 3), [true, false]);
 });
 
+test("a full disk at the create, the write or the close of the temp file: grant and revoke answer False, the store stays, no temp file and no lock", async (t) => {
+  for (const step of ["create", "write", "close"]) {
+    const calls: Call[] = [["@fail", step], ["grant", "a", "w"], ["revoke", "a", "x"], ["decision", "a", "w"], ["decision", "a", "x"], ["@tree", "a"]];
+    for (const a of await answers(t, calls, store((cwd) => `{${key(cwd, "x")}: true}`, ["w", "x"]))) {
+      assert.deepEqual(a.slice(1, 5), [false, false, null, true], step);
+      assert.equal((a[5] as string[]).length, 1, JSON.stringify(a[5]));
+    }
+  }
+});
+
 /** a/ with a registry and a store; `sessions` and `entries` get the folder of the side. */
 const registered = (sessions: (cwd: string) => string, entries: (cwd: string) => string, agent = "a") => (r: RecordRoots): void => {
   const at = path.join(r.cwd, agent);
