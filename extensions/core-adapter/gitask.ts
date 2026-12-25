@@ -33,12 +33,19 @@ export function setGitAnswerForTest(fn: GitReplacement | null): void {
   replacement = fn;
 }
 
+/** Tests only: a caller's shorter time limit is raised to `ms`; null (the default) keeps every caller's own limit. */
+let minTimeout: number | null = null;
+export function setGitMinTimeoutForTest(ms: number | null): void {
+  minTimeout = ms;
+}
+const limitOf = (timeout: number): number => (minTimeout === null ? timeout : Math.max(timeout, minTimeout));
+
 function ask(question: Question, cwd: string, timeout: number, arg?: string, maxBuffer?: number): Promise<GitAnswer> {
   return new Promise((resolve) => {
     const answer = replacement?.(question, cwd, arg);
     if (answer != null) return resolve(answer);
     // An immediate throw (e.g. invalid argv) rejects; only callback errors map to answers.
-    execFile("git", argsFor[question](arg ?? ""), { cwd, timeout, encoding: "utf8", windowsHide: true, ...(maxBuffer === undefined ? {} : { maxBuffer }) }, (err, stdout) => {
+    execFile("git", argsFor[question](arg ?? ""), { cwd, timeout: limitOf(timeout), encoding: "utf8", windowsHide: true, ...(maxBuffer === undefined ? {} : { maxBuffer }) }, (err, stdout) => {
       resolve(err ? { ok: false, status: typeof err.code === "number" ? err.code : null } : { ok: true, out: stdout });
     });
   });
@@ -47,7 +54,7 @@ function ask(question: Question, cwd: string, timeout: number, arg?: string, max
 function askSync(question: Question, cwd: string, timeout: number, arg?: string, maxBuffer?: number): GitAnswer {
   const answer = replacement?.(question, cwd, arg);
   if (answer != null) return answer;
-  const r = spawnSync("git", argsFor[question](arg ?? ""), { cwd, timeout, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true, ...(maxBuffer === undefined ? {} : { maxBuffer }) });
+  const r = spawnSync("git", argsFor[question](arg ?? ""), { cwd, timeout: limitOf(timeout), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true, ...(maxBuffer === undefined ? {} : { maxBuffer }) });
   if (r.error || r.status !== 0) {
     const status = (r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT" ? null : r.status;
     return { ok: false, status };

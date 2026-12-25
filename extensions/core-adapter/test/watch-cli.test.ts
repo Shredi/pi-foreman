@@ -216,7 +216,14 @@ test("an abort kills the running source's group, writes what it has and keeps th
     const res = await p;
     assert.equal(res.stopped, true);
     assert.deepEqual(Object.keys(r.read().sources), ["a"], "the finished source is written, the killed one is not");
-    await new Promise((res2) => setTimeout(res2, 200));
+    const alive = () => {
+      try {
+        return process.kill(sleepPid, 0);
+      } catch {
+        return false;
+      }
+    };
+    for (const end = Date.now() + 10_000; alive() && Date.now() < end; ) await new Promise((res2) => setTimeout(res2, 20));
     assert.throws(() => process.kill(sleepPid, 0), "the child of the killed group is gone");
   } finally {
     r.cleanup();

@@ -21,6 +21,16 @@ test("the step table is in CI's order", () => {
   for (const s of STEPS) assert.equal(typeof s.run, "function", s.name);
 });
 
+test("the lanes hold each step once", () => {
+  assert.deepEqual(ci.LANES.flat().sort(), STEPS.map((s) => s.name).sort());
+});
+
+test("node and installer share a lane, so their test workers never run at the same time", () => {
+  const laneOf = (name) => ci.LANES.findIndex((lane) => lane.includes(name));
+  assert.notEqual(laneOf("node"), -1);
+  assert.equal(laneOf("installer"), laneOf("node"));
+});
+
 test("importing the script runs no step (the main-module guard)", () => {
   // the import above would have run (or refused) the steps; reaching this line with the table in hand is the proof
   assert.ok(STEPS.length > 0);
@@ -40,18 +50,25 @@ const envKey = (env, name) => Object.keys(env).find((k) => k.toUpperCase() === n
 const logLines = (t) => t.mock.method(console, "log", () => {}).mock;
 const printed = (mock) => mock.calls.map(({ arguments: args }) => args.join(" "));
 
-test("steps run one at a time in STEPS order, and the timed summary is in STEPS order", async (t) => {
+test("lanes overlap, steps within a lane do not, and the timed summary is in STEPS order", async (t) => {
   const events = [];
   const calls = logLines(t);
+  const first = ci.LANES.map(([name]) => name);
   const step = (name) => async () => {
     events.push(`start ${name}`);
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    // the first step of each lane ends only after the first steps of all lanes have started
+    for (const end = Date.now() + 5_000; first.includes(name) && !first.every((n) => events.includes(`start ${n}`)); await sleep(5)) {
+      if (Date.now() >= end) throw new Error(`${name} never overlapped the other lanes`);
+    }
+    await sleep(10);
     events.push(`end ${name}`);
     return pass;
   };
   const steps = stubSteps(Object.fromEntries(STEPS.map(({ name }) => [name, step(name)])));
-  assert.equal(await ci.runSteps(null, steps), 0);
-  assert.deepEqual(events, STEPS.flatMap(({ name }) => [`start ${name}`, `end ${name}`]));
+  assert.equal(await ci.runSteps(null, steps), 0, printed(calls).join("\n"));
+  for (const lane of ci.LANES) {
+    assert.deepEqual(events.filter((e) => lane.includes(e.split(" ")[1])), lane.flatMap((name) => [`start ${name}`, `end ${name}`]));
+  }
   const summary = printed(calls);
   assert.deepEqual(summary.slice(0, STEPS.length).map((line) => /^PASS (.*?): stub passed \(\d+\.\ds\)$/.exec(line)?.[1]), STEPS.map((s) => s.name));
   assert.match(summary.join("\n"), /total wall time: \d+\.\ds/);
@@ -59,16 +76,30 @@ test("steps run one at a time in STEPS order, and the timed summary is in STEPS 
   assert.ok(summary.includes("test:ci passed"));
 });
 
-test("a throwing step fails, later steps still run, and the summary stays in STEPS order", async (t) => {
+test("a throwing step fails, the other steps still run, and the run waits for a lane that is still busy", async (t) => {
   const calls = logLines(t);
   const ran = [];
+  // the last step of its lane, so no step waits behind it
+  const busy = "installer";
+  let finishBusy;
+  const busyDone = new Promise((resolve) => { finishBusy = resolve; });
+  const others = STEPS.slice(2).map(({ name }) => name);
   const steps = stubSteps({
+    ...Object.fromEntries(others.map((name) => [name, async () => { ran.push(name); return name === busy ? busyDone : pass; }])),
     unit: async () => { throw new Error("injected step rejection"); },
     ruff: () => { throw new Error("injected synchronous step exception"); },
-    ...Object.fromEntries(STEPS.slice(2).map(({ name }) => [name, async () => { ran.push(name); return pass; }])),
   });
-  assert.equal(await ci.runSteps(null, steps), 1);
-  assert.deepEqual(ran, STEPS.slice(2).map(({ name }) => name));
+  let settled = false;
+  const completion = ci.runSteps(null, steps).finally(() => { settled = true; });
+  // every other step has run while the busy one is still running
+  for (const end = Date.now() + 5_000; ran.length < others.length && Date.now() < end; await sleep(5));
+  await sleep(20);
+  const settledEarly = settled;
+  const ranBeforeBusyEnded = [...ran].sort();
+  finishBusy(pass);
+  assert.equal(await completion, 1);
+  assert.equal(settledEarly, false, "the run ended with a lane still busy");
+  assert.deepEqual(ranBeforeBusyEnded, [...others].sort());
   const summary = printed(calls);
   assert.deepEqual(summary.filter((line) => /^(PASS|FAIL) /.test(line)).map((line) => line.split(":")[0]),
     STEPS.map(({ name }) => `${name === "unit" || name === "ruff" ? "FAIL" : "PASS"} ${name}`));
@@ -76,6 +107,48 @@ test("a throwing step fails, later steps still run, and the summary stays in STE
   assert.ok(summary.includes("injected synchronous step exception"));
   assert.ok(summary.includes("test:ci failed: 2 step(s)"));
 });
+
+test("a skipped step does not fail the run: the later steps of its lane and the other lane run, and the summary lists it as SKIP in STEPS order", async (t) => {
+  const calls = logLines(t);
+  const ran = [];
+  const skipped = "lint-ts";
+  const lane = ci.LANES.find((names) => names.includes(skipped));
+  assert.notEqual(lane.at(-1), skipped, "no step of the lane runs after the skipped one");
+  const steps = stubSteps(Object.fromEntries(STEPS.map(({ name }) => [name, async () => {
+    ran.push(name);
+    return name === skipped ? { status: "skip", line: "stub skipped", out: "captured skip output" } : pass;
+  }])));
+  assert.equal(await ci.runSteps(null, steps), 0, printed(calls).join("\n"));
+  for (const names of ci.LANES) assert.deepEqual(ran.filter((name) => names.includes(name)), names);
+  const summary = printed(calls);
+  assert.deepEqual(summary.filter((line) => /^(PASS|FAIL|SKIP) /.test(line)).map((line) => line.split(" (")[0]),
+    STEPS.map(({ name }) => (name === skipped ? `SKIP ${name}: stub skipped` : `PASS ${name}: stub passed`)));
+  assert.ok(summary.includes("test:ci passed"));
+});
+
+for (const [label, value, want] of [["half the cores by default", undefined, Math.max(1, Math.floor(os.availableParallelism() / 2))], ["FOREMAN_TEST_CONCURRENCY when set", "3", 3]]) {
+  test(`the installer step limits its test concurrency: ${label}`, async (t) => {
+    const saved = process.env.FOREMAN_TEST_CONCURRENCY;
+    if (value === undefined) delete process.env.FOREMAN_TEST_CONCURRENCY;
+    else process.env.FOREMAN_TEST_CONCURRENCY = value;
+    const spawn = t.mock.method(childProcess, "spawn", () => {
+      const child = new EventEmitter();
+      process.nextTick(() => child.emit("close", 0));
+      return child;
+    });
+    syncBuiltinESMExports();
+    t.after(() => {
+      spawn.mock.restore();
+      syncBuiltinESMExports();
+      if (saved === undefined) delete process.env.FOREMAN_TEST_CONCURRENCY;
+      else process.env.FOREMAN_TEST_CONCURRENCY = saved;
+    });
+    assert.equal((await STEPS.find(({ name }) => name === "installer").run()).status, "pass");
+    const args = spawn.mock.calls[0].arguments[1];
+    assert.deepEqual(args.filter((a) => a.startsWith("--test-concurrency")), [`--test-concurrency=${want}`]);
+    assert.ok(args.indexOf(`--test-concurrency=${want}`) < args.findIndex((a) => a.endsWith(".test.mjs")), "a node option goes before the files");
+  });
+}
 
 test("--only runs one step and a failing step shows only its captured tail and returns 1", async (t) => {
   const calls = logLines(t);
@@ -94,6 +167,24 @@ test("--only runs one step and a failing step shows only its captured tail and r
   assert.match(summary, /^log-63:/m);
   assert.match(summary, /^last error$/m);
   assert.match(summary, /test:ci failed: 1 step\(s\)/);
+});
+
+test("a failed replay step shows the whole failure report of the replay runner, not only its tail", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pf-ci-replay-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, "test_early.test.ts"), `import { test } from "node:test";
+test("early failure", () => { throw new Error("early-boom"); });
+for (let i = 0; i < 40; i += 1) test("passing " + i, () => {});
+`);
+  const r = await ci.launch(process.execPath, ["scripts/replay_run.mjs", "--dir", dir], { FOREMAN_REPLAY_SHARD: "" });
+  const calls = logLines(t);
+  const steps = STEPS.map(({ name }) => ({ name, run: async () => ci.replayResult(r) }));
+  assert.equal(await ci.runSteps("replay", steps), 1);
+  const summary = printed(calls).join("\n");
+  assert.match(summary, /^FAIL replay: 0 modules passed, 1 failed/);
+  assert.match(summary, /^not ok 1 - early failure$[^]*error: 'early-boom'/m);
+  assert.match(summary, /^replay modules: 0 passed, 1 failed/m);
+  assert.doesNotMatch(summary, /slowest/);
 });
 
 test("the launcher captures Node and stub npm output without inheriting DETACH", async (t) => {
@@ -479,30 +570,37 @@ test("the step keeps the hardening", () => {
 // Process-group signals and `ps` are POSIX: on Windows a signal to a child terminates it outright, so these tests do not run there.
 const posixOnly = process.platform === "win32" && "POSIX process groups and signal handlers";
 
-/** A step test that writes its pid (and its parent's parent, the inner foreman_ci.mjs), ignores SIGINT and SIGTERM, and runs on for `ms`. */
+const slowSteps = ["node", "unit"];
+/**
+ * A checkout whose first steps of two lanes (node and unit, through a stub npm) write their pid and their parent's (the inner foreman_ci.mjs), and run on
+ * for `ms` after a SIGINT or SIGTERM. The installer step, next in node's lane, would write `installer-started`.
+ */
 function slowTeardownFixture(t, ms) {
   const f = fixture(t);
-  fs.writeFileSync(path.join(f.cwd, "tests", "installer", "stub.test.mjs"), `
-import { spawnSync } from "node:child_process";
+  const slow = path.join(f.cwd, "slow.mjs");
+  fs.writeFileSync(slow, `
 import * as fs from "node:fs";
-import { test } from "node:test";
-test("slow teardown step", async () => {
-  const ci = spawnSync("ps", ["-o", "ppid=", "-p", String(process.ppid)], { encoding: "utf8" }).stdout.trim();
-  fs.writeFileSync("step.tmp", JSON.stringify({ step: process.pid, ci: Number(ci) }));
-  fs.renameSync("step.tmp", "step.json");
-  process.on("SIGINT", () => {});
-  process.on("SIGTERM", () => {});
-  await new Promise((r) => setTimeout(r, ${ms}));
-});
+for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => setTimeout(() => process.exit(0), ${ms}));
+const name = process.argv[2];
+fs.writeFileSync(name + ".tmp", JSON.stringify({ step: process.pid, ci: process.ppid }));
+fs.renameSync(name + ".tmp", name + ".json");
+setTimeout(() => {}, 60_000); // never outlives a broken test by long
 `);
+  const bin = path.join(f.cwd, "bin");
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, "npm"), `#!/bin/sh\ncase "$*" in\n  test) exec "${process.execPath}" "${slow}" unit;;\n  "run test:node") exec "${process.execPath}" "${slow}" node;;\nesac\n`, { mode: 0o755 });
+  f.env.PATH = `${bin}${path.delimiter}${f.env.PATH}`;
+  fs.writeFileSync(path.join(f.cwd, "tests", "installer", "stub.test.mjs"), 'import * as fs from "node:fs";\nfs.writeFileSync("installer-started", "");\n');
   return f;
 }
 
 async function startSlowCi(f) {
-  const proc = childProcess.spawn(process.execPath, ciArgs, { cwd: f.cwd, env: f.env, detached: true, stdio: "ignore" });
+  const proc = childProcess.spawn(process.execPath, ["scripts/foreman_ci.mjs"], { cwd: f.cwd, env: f.env, detached: true, stdio: "ignore" });
   const lockFile = path.join(f.env.FOREMAN_TEST_LOCK_DIR, "test-lock");
-  const stepFile = path.join(f.cwd, "step.json");
-  let wrapperPid, pids, spawnError;
+  const stepFiles = slowSteps.map((name) => path.join(f.cwd, `${name}.json`));
+  const stepsStarted = () => stepFiles.every((file) => fs.existsSync(file));
+  let wrapperPid, spawnError;
+  let pids = [];
   let started = false;
   proc.once("error", (error) => { spawnError = error; });
   const cliExited = () => proc.exitCode !== null || proc.signalCode !== null;
@@ -520,22 +618,22 @@ async function startSlowCi(f) {
       }
       assert.fail("the outer CLI or its wrapper did not exit in time");
     } finally {
-      for (const pid of [-proc.pid, wrapperPid, pids?.step]) {
+      for (const pid of [-proc.pid, wrapperPid, ...pids.map((p) => p.step)]) {
         try {
           if (pid) process.kill(pid, "SIGKILL");
         } catch {}
       }
     }
   };
-  for (let i = 0; i < 400 && !spawnError && !cliExited() && !(fs.existsSync(lockFile) && fs.existsSync(stepFile)); i++) await sleep(25);
+  for (let i = 0; i < 400 && !spawnError && !cliExited() && !(fs.existsSync(lockFile) && stepsStarted()); i++) await sleep(25);
   assert.ifError(spawnError);
   if (fs.existsSync(lockFile)) wrapperPid = JSON.parse(fs.readFileSync(lockFile, "utf8")).pid;
-  if (fs.existsSync(stepFile)) pids = JSON.parse(fs.readFileSync(stepFile, "utf8"));
+  pids = stepFiles.filter((file) => fs.existsSync(file)).map((file) => JSON.parse(fs.readFileSync(file, "utf8")));
   assert.ok(fs.existsSync(lockFile), "test-lock was never taken");
-  assert.ok(fs.existsSync(stepFile), "the step test never started");
+  assert.ok(stepsStarted(), "the slow steps of the two lanes never ran at the same time");
   assert.ok(Number.isInteger(wrapperPid) && wrapperPid > 0, "test-lock has no wrapper pid");
   started = true;
-  return { proc, lockFile, pids, waitForExit };
+  return { proc, lockFile, steps: pids.map((p) => p.step), ci: pids[0].ci, waitForExit };
 }
 
 const alive = (pid) => {
@@ -547,31 +645,32 @@ const alive = (pid) => {
   }
 };
 
-/** Polls until the lock is gone; whether the step process was still alive at that moment. */
-async function stepAliveAtRelease(lockFile, step, maxMs) {
+/** Polls until the lock is gone; the step processes that were still alive at that moment. */
+async function stepsAliveAtRelease(lockFile, steps, maxMs) {
   for (const end = Date.now() + maxMs; Date.now() < end; await sleep(20)) {
-    const stepAlive = alive(step);
-    if (!fs.existsSync(lockFile)) return stepAlive;
+    const stepsAlive = steps.filter(alive);
+    if (!fs.existsSync(lockFile)) return stepsAlive;
   }
   assert.fail("the lock was not released in time");
 }
 
-test("Ctrl-C to the CI process group keeps the lock until the step child has exited", { skip: posixOnly }, async (t) => {
+test("Ctrl-C to the CI process group stops the steps of two lanes and keeps the lock until both have exited", { skip: posixOnly }, async (t) => {
   const f = slowTeardownFixture(t, 10_000);
-  const { proc, lockFile, pids } = await startSlowCi(f);
-  assert.ok(alive(pids.step));
+  const { proc, lockFile, steps } = await startSlowCi(f);
+  assert.deepEqual(steps.filter(alive), steps);
   process.kill(-proc.pid, "SIGINT");
-  assert.equal(await stepAliveAtRelease(lockFile, pids.step, 12_000), false, `lock released while step ${pids.step} still ran`);
+  assert.deepEqual(await stepsAliveAtRelease(lockFile, steps, 12_000), [], "lock released while a step still ran");
+  assert.ok(!fs.existsSync(path.join(f.cwd, "installer-started")), "a step started after the signal");
 });
 
-test("SIGTERM to the inner foreman_ci.mjs stops its step and keeps the lock until it exits", { skip: posixOnly }, async (t) => {
+test("SIGTERM to the inner foreman_ci.mjs stops the steps of two lanes and keeps the lock until both exit", { skip: posixOnly }, async (t) => {
   const f = slowTeardownFixture(t, 1500);
-  const { proc, lockFile, pids, waitForExit } = await startSlowCi(f);
-  assert.ok(alive(pids.ci) && pids.ci !== proc.pid, `inner foreman_ci pid ${pids.ci}`);
-  process.kill(pids.ci, "SIGTERM");
-  assert.equal(await stepAliveAtRelease(lockFile, pids.step, 8000), false, `lock released while step ${pids.step} still ran`);
-  const exited = waitForExit();
-  assert.notEqual(await exited, 0);
+  const { proc, lockFile, steps, ci: inner, waitForExit } = await startSlowCi(f);
+  assert.ok(alive(inner) && inner !== proc.pid, `inner foreman_ci pid ${inner}`);
+  process.kill(inner, "SIGTERM");
+  assert.deepEqual(await stepsAliveAtRelease(lockFile, steps, 8000), [], "lock released while a step still ran");
+  assert.notEqual(await waitForExit(), 0);
+  assert.ok(!fs.existsSync(path.join(f.cwd, "installer-started")), "a step started after the signal");
 });
 
 for (const [code, status, line] of [[132, "skip", "the lint tool cannot run on this CPU; CI checks it"], [1, "fail", "exit 1"]]) {

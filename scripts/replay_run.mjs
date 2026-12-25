@@ -3,7 +3,8 @@
 // `python -m unittest`, tests/replay/test_<name>.test.ts with `node --test`. The stem is the name without .py or .test.ts;
 // a stem present as both kinds is refused (exit 2). Prints `replay scenarios: P python, T typescript (N total)` (stdout; stderr
 // with --list) before the shard is selected. Scenarios run in a pool of FOREMAN_REPLAY_JOBS workers (default min(4, availableParallelism)); SERIAL scenarios run one by one
-// after the pool. Prints one PASS|FAIL line per module, the slowest 15, the wall time and the last 80 lines of each failure.
+// after the pool. Prints one PASS|FAIL line per module, the slowest 15, the wall time and, for each failed module, the
+// failed tests that start before its last 80 lines (long ones cut in the middle, with a note) and those 80 lines.
 // Exits 0 when every module passed, 1 when one failed, 2 when no module was found or the arguments are wrong.
 // Options (for tests): --dir <path> replaces tests/replay, --serial a,b replaces the SERIAL list (stems of either kind).
 // Shards: --shard i/n (or FOREMAN_REPLAY_SHARD=i/n; the flag wins) runs shard i of n. Pool modules are dealt round-robin,
@@ -26,6 +27,9 @@ const root = path.resolve(path.dirname(script), "..");
 // test_replay_parallel_ask: timing-sensitive event ordering under parallel load.
 const SERIAL = ["test_replay_intercom", "test_replay_presence", "test_replay_session_tree", "test_replay_parallel_ask"];
 const TAIL_LINES = 80;
+// The failed tests above the tail: at most this many lines per test (its start and its end) and per module; after that one line per test.
+const BLOCK_LINES = 80;
+const BLOCKS_LINES = 400;
 const SLOWEST = 15;
 
 function usage(message) {
@@ -104,7 +108,58 @@ async function runModule(py, dir, scenario, env, start) {
     : ["-m", "unittest", "discover", "-s", dir, "-p", scenario.file, "-v"];
   const { ok, out } = await capture(start, cmd, args, ts ? { ...env, NODE_TEST_CONTEXT: undefined } : env);
   const ran = ts ? /^# tests (\d+)$/m.exec(out) || /^# pass (\d+)$/m.exec(out) : /^Ran (\d+) tests? in /m.exec(out);
-  return { module: scenario.stem, ok, tests: ran ? Number(ran[1]) : 0, secs: (Date.now() - started) / 1000, out };
+  return { module: scenario.stem, ok, tests: ran ? Number(ran[1]) : 0, secs: (Date.now() - started) / 1000, out, kind: scenario.kind };
+}
+
+/** The [start, end) lines of each failed test: a TAP `not ok` line with its YAML block (at any depth), or a unittest ERROR/FAIL section. */
+function failedTests(lines, kind) {
+  const found = [];
+  if (kind === "typescript") {
+    for (let i = 0; i < lines.length; i += 1) {
+      const m = /^( *)not ok \d+/.exec(lines[i]);
+      if (!m) continue;
+      const start = i;
+      const indent = `${m[1]}  `;
+      // The block can quote TAP lines, so the scan goes on after it. Node indents every line of it; one without its end stops at the first line outside.
+      if (lines[i + 1] === `${indent}---`) {
+        while (lines[i] !== `${indent}...` && lines[i + 1]?.startsWith(indent)) i += 1;
+      }
+      if (!/ # (?:TODO|SKIP)\b/i.test(lines[start])) found.push([start, i + 1]);
+    }
+    return found;
+  }
+  const rule = (char, i) => lines[i] === char.repeat(70);
+  // A dashed line ends the header of a real section; a message can quote the lines before it.
+  const opens = (i) => {
+    if (!rule("=", i) || !/^(?:ERROR|FAIL|UNEXPECTED SUCCESS): /.test(lines[i + 1] ?? "")) return false;
+    if (lines[i + 1].startsWith("UNEXPECTED")) return true;
+    let end = i + 2;
+    while (lines[end] && !rule("=", end) && !rule("-", end)) end += 1;
+    return rule("-", end);
+  };
+  for (let i = 0; i < lines.length; i += 1) {
+    if (!opens(i)) continue;
+    let end = i + 1;
+    while (end < lines.length && !opens(end) && !/^Ran \d+ tests? in /.test(lines[end])) end += 1;
+    found.push([i + 1, end]);
+  }
+  return found;
+}
+
+/** The report lines for the failed tests that start before line `tailStart`; [] when there is none. */
+function failedTestReport(lines, kind, tailStart) {
+  const report = [];
+  for (const [start, end] of failedTests(lines, kind)) {
+    if (start >= tailStart) continue;
+    let block = lines.slice(start, end);
+    if (block.length > BLOCK_LINES) {
+      const half = BLOCK_LINES / 2;
+      block = [...block.slice(0, half), `... ${block.length - BLOCK_LINES} lines cut ...`, ...block.slice(-half)];
+    }
+    if (block.length > 1 && report.length + block.length > BLOCKS_LINES) block = [`${lines[start]} (${end - start - 1} lines cut)`];
+    report.push(...block);
+  }
+  return report;
 }
 
 function report(result) {
@@ -248,7 +303,9 @@ export async function main(argv = process.argv.slice(2), { warmUp = warm, startS
 
   const failed = results.filter((r) => !r.ok);
   for (const r of failed) {
-    const lines = r.out.trimEnd().split("\n");
+    const lines = r.out.trimEnd().split(/\r?\n/);
+    const early = failedTestReport(lines, r.kind, lines.length - TAIL_LINES);
+    if (early.length > 0) console.log(`\n--- FAIL ${r.module}: failed tests before the last ${TAIL_LINES} lines ---\n${early.join("\n")}`);
     console.log(`\n--- FAIL ${r.module}: last ${TAIL_LINES} lines ---`);
     console.log(lines.slice(-TAIL_LINES).join("\n"));
   }
