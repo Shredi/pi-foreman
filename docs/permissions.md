@@ -446,7 +446,7 @@ A command of up to 12 lines is shown whole. A longer one shows its first 8 and l
 |---|---|
 | allow once | the call runs; nothing is stored |
 | deny with comment | the call is denied with `pi-foreman: denied by the user: <your text>`, which the agent reads |
-| deny and stop | the call is denied and the agent is told to stop and ask what to do next |
+| deny and stop | the call is denied and the agent is told to stop and ask what to do next. Every later gated call is refused the same way until your next prompt, and so is a call that was already waiting for the judge or the protected check when you answered, also when you typed a new prompt in the meantime. A dialog that is already open keeps its own answer, and a call that already runs goes on |
 
 A dismissed dialog is a deny. A repeated identical deny is handled as before (`repeatedDeny`).
 
