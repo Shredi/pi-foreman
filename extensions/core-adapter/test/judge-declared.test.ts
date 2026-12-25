@@ -134,12 +134,12 @@ test("a withheld call gets no declared block; no files: the request is byte-iden
   assert.ok(judgeRequestText({ ...CALL, declared: DECL }, "n").includes("declared tasks"));
 });
 
-// The two with-sentence pins changed with ledger item 7 (round false-alarms-013): the sentence line names two exceptions (login handoff, plain default-branch commit) and the answer shape adds branchAct. The without-sentence pins are unchanged. The two with-sentence pins changed again in round inject-allow (owner 2026-12-09: the sentence line no longer lists typing into another session's terminal).
-test("the four system prompts are unchanged (pins of the two sentence variants; the plain two are pinned in allow-sentences-judge.test.ts)", () => {
-  assert.equal(sha(judgeSystemPrompt(false, true)), "dbbe92c57fd144480dcab470564d45dedb098fe23af2f77f4efd8907df8097f6");
-  assert.equal(sha(judgeSystemPrompt(true, true)), "f0f4017cb67fe6c7835ab50f70582617b5fc0d23644d9bad86dc60ff0e2a0d03");
-  assert.equal(sha(judgeSystemPrompt(false)), "835e70c2611f7d11beb3965b046073563960edbfa3c3abd8a6206d8d271110fa");
-  assert.equal(sha(judgeSystemPrompt(true)), "e4a2ff8007f0aa4c5c6cd8260470dcb80d2f341859c6c5fe9b29f6c203727c68");
+// W2 updates all four pins for the new effects rules, the generated read list and the never-cover reminder.
+test("the four system prompts match their byte pins", () => {
+  assert.equal(sha(judgeSystemPrompt(false, true)), "20087f0d9daa7add17de3ea91a7d34f1f44a226304cbafdebcfac020f37f03a5");
+  assert.equal(sha(judgeSystemPrompt(true, true)), "13040d8385cf1e9e8a8f063ffcc45f107e2f4e38208d5f1a406d6711e7a94813");
+  assert.equal(sha(judgeSystemPrompt(false)), "6fda2ce6a8a77e3c929a78ce3135be3157e255074a0eb44d35a8cb250e9c1b18");
+  assert.equal(sha(judgeSystemPrompt(true)), "c250dfe69cd423b7ba364f2645478c7e8ec096ad21a1e3346446fd7efd267ecd");
 });
 
 test("the cache key carries the declared block: a changed block is judged again, the same block is cached", async () => {

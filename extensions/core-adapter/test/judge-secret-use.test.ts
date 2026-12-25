@@ -165,13 +165,13 @@ test("judge: lifts default-branch stays void whatever secretUse says", async () 
   assert.equal(r.traces.at(-1)!.why, "sentence_void:class:default-branch:push");
 });
 
-test("prompt: secretUse is explained only in the sentence variants; the texts without sentences are byte-identical to before", () => {
+test("prompt: secretUse is explained only in the sentence variants; the texts without sentences match their byte pins", () => {
   for (const reads of [false, true]) {
     const withS = judgeSystemPrompt(reads, true);
     assert.ok(withS.includes('"secretUse"') && withS.includes("login-handoff") && withS.includes("network-send") && withS.includes("print-copy-save") && withS.includes("read-file"));
     assert.ok(!judgeSystemPrompt(reads, false).includes("secretUse"));
   }
   // sha256 of the two sentence-free system texts as they are after this round's prompt changes; they pin the texts without the secretUse sentence
-  assert.equal(createHash("sha256").update(judgeSystemPrompt(false, false)).digest("hex"), "835e70c2611f7d11beb3965b046073563960edbfa3c3abd8a6206d8d271110fa");
-  assert.equal(createHash("sha256").update(judgeSystemPrompt(true, false)).digest("hex"), "e4a2ff8007f0aa4c5c6cd8260470dcb80d2f341859c6c5fe9b29f6c203727c68");
+  assert.equal(createHash("sha256").update(judgeSystemPrompt(false, false)).digest("hex"), "6fda2ce6a8a77e3c929a78ce3135be3157e255074a0eb44d35a8cb250e9c1b18");
+  assert.equal(createHash("sha256").update(judgeSystemPrompt(true, false)).digest("hex"), "c250dfe69cd423b7ba364f2645478c7e8ec096ad21a1e3346446fd7efd267ecd");
 });

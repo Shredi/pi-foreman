@@ -18,6 +18,8 @@ import { readRegistryStrict } from "./session.ts";
 export interface OwnFacts {
   /** Open PRs the session opened or watches by number: `host repo#n`, its checkout, the short head, the failed workflow run ids of that head. */
   prs: { pr: string; cwd: string; head: string; failedRuns: string[] }[];
+  /** Pending workflow run ids proven to belong to the checked-out branch in its own repository. */
+  cancellableRuns?: string[];
   /** Open child sessions by label, with the hc terminal address when the live terminal list shows that exact address live. */
   children: { label: string; terminal?: string }[];
   /** The session's own terminal and the hc terminals whose parent is exactly the own terminal. */
@@ -38,7 +40,7 @@ const SOURCE_TIMEOUT_MS = 2000;
 
 type Env = Record<string, string | undefined>;
 export const noOwnFacts = (): OwnFacts => ({ prs: [], children: [], terminals: [], finishedTerminals: [], worktrees: [], tests: [] });
-export const hasOwnFacts = (o: OwnFacts | undefined): o is OwnFacts => !!o && (o.prs.length > 0 || o.children.length > 0 || o.terminals.length > 0 || (o.finishedTerminals?.length ?? 0) > 0 || o.worktrees.length > 0 || o.tests.length > 0);
+export const hasOwnFacts = (o: OwnFacts | undefined): o is OwnFacts => !!o && (o.prs.length > 0 || (o.cancellableRuns?.length ?? 0) > 0 || o.children.length > 0 || o.terminals.length > 0 || (o.finishedTerminals?.length ?? 0) > 0 || o.worktrees.length > 0 || o.tests.length > 0);
 
 export interface OwnInput {
   piSessionId: string;
@@ -53,6 +55,8 @@ export interface OwnInput {
   watches: WatchRecord[];
   /** The failed workflow run ids the watcher saw for `key` on `head`. */
   failedRuns: (key: PrKey, head: string) => string[];
+  /** Optional for a judge call with file reads and no inherited repository override. */
+  cancellableRuns?: () => Promise<string[]>;
   /** `hc ls --json` parsed (any shape); undefined: not available. Default: runs `hc`. */
   hcList?: () => Promise<unknown>;
   pidAlive?: (pid: number) => boolean;
@@ -260,6 +264,10 @@ export async function sessionOwns(i: OwnInput): Promise<OwnFacts> {
     }
   };
   facts.prs = attempt(() => prsSource(i), []);
+  if (i.cancellableRuns) {
+    const ids = await bounded(attempt(i.cancellableRuns, Promise.resolve([])), SOURCE_TIMEOUT_MS, []);
+    if (ids.length) facts.cancellableRuns = ids.filter((id) => /^[0-9]{1,20}$/.test(id)).slice(0, MAX_OWN_PER_LIST);
+  }
   facts.worktrees = attempt(() => roundWorktreeEntries(path.join(i.agentDir, "pi-foreman", "state"), i.foremanSession).slice(0, MAX_OWN_PER_LIST), []);
   // children: registry entries this session opened and that are still open; the strings are checked at runtime (SessionEntry has an index signature only)
   const kids = attempt(() => openChildren(i.agentDir, i.intercomId).flatMap((e) => (typeof e.label === "string" && e.label ? [{ label: e.label.slice(0, 120), backend: e.backend, address: (e.hc as { address?: unknown } | undefined)?.address, cwd: typeof e.cwd === "string" && typeof e.machine !== "string" ? e.cwd : "" }] : [])), []);

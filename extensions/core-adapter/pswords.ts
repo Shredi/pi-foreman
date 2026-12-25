@@ -3,6 +3,7 @@
 // word (`~`, `$HOME`, `$env:USERPROFILE`, `${env:USERPROFILE}`, `%USERPROFILE%`) is the home folder; each word is resolved against the cwd to its long name form (`longForm`), with the case it was written in (the checks fold case themselves).
 import * as path from "node:path";
 import { longForm, nativeResolver, type Resolver } from "./pathnorm.ts";
+import { physicalTarget } from "./pathrules.ts";
 
 /** Characters that end an unquoted word besides white space. */
 const ENDS = new Set([";", "|", "&", "<", ">", "(", ")", "{", "}", ",", "="]);
@@ -12,11 +13,14 @@ const PARAM = /^-[A-Za-z]+:(?=[^\s;|&<>])/;
 
 const blank = (c: string): boolean => c === " " || c === "\t" || c === "\n" || c === "\r" || c === "\f" || c === "\v";
 
+export interface PhysicalPsWord { text: string; path: string }
+
 /**
  * The absolute paths of the words of `line`, in order, without repeats. Both separators are accepted (off win32 `\` becomes `/`); on win32 the result has
  * backslash separators and the spelling's case. A drive-relative word (`D:x` on win32) resolves like any other word, lexically. An empty line has no words.
+ * `physical` receives additional literal spellings for write checks, separately from the original list the other floors read.
  */
-export function psWords(line: string, cwd: string, home: string, platform: string, real: Resolver = nativeResolver): string[] {
+export function psWords(line: string, cwd: string, home: string, platform: string, real: Resolver = nativeResolver, physical?: PhysicalPsWord[]): string[] {
   const out = new Set<string>();
   const seen = new Set<string>();
   const n = line.length;
@@ -64,8 +68,16 @@ export function psWords(line: string, cwd: string, home: string, platform: strin
     // a repeated spelling is resolved once; PowerShell takes `\` as a separator on every platform
     if (buf && !buf.includes("\0") && !seen.has(buf)) {
       seen.add(buf);
-      if (platform === "win32") out.add(longForm(platform, path.win32.resolve(cwd, buf), real).replace(/\//g, "\\"));
-      else out.add(longForm(platform, path.posix.resolve(cwd, buf.replace(/\\/g, "/")), real));
+      const win = platform === "win32";
+      const x = win ? path.win32 : path.posix;
+      const word = win ? buf : buf.replace(/\\/g, "/");
+      const long = longForm(platform, x.resolve(cwd, word), real);
+      const text = win ? long.replace(/\//g, "\\") : long;
+      out.add(text);
+      if (physical && !/[$%@]/.test(word)) {
+        const other = physicalTarget(platform, cwd, word, real);
+        if (other !== null && other !== text) physical.push({ text, path: other });
+      }
     }
   }
   return [...out];

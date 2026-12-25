@@ -53,8 +53,12 @@ test("a cache entry that holds an ignored-key marker is voided on a never-cover 
   k2.cleared.set(nk!, marker);
   assert.equal((await k2.judge(callOf(NEVER), rr.c)).clear, false);
   k2.cleared.delete(nk!);
-  k2.clearedReads.set(nk!, { records: [], sentence: marker });
   const scope = { roots: [], readRoots: [], agentDir: "/a", home: "/h", cwd: "/w" } as never;
-  assert.equal((await k2.judge(callOf(NEVER, { readScope: scope }), rr.c)).clear, false);
+  const scoped = callOf(NEVER, { readScope: scope });
+  await k2.judge(scoped, rr.c);
+  const [scopedKey] = [...k2.cleared.keys()];
+  k2.cleared.delete(scopedKey!);
+  k2.clearedReads.set(scopedKey!, { records: [], sentence: marker });
+  assert.equal((await k2.judge(scoped, rr.c)).clear, false);
   assert.ok(key);
 });

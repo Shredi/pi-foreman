@@ -1,5 +1,6 @@
 // The judge bench (scripts/judge_bench.mjs): runs the real judge path (Classifier.judge -> registry.complete) over the rows of bench/judge-corpus/corpus.jsonl
 // for one or more models and aggregates what the model answered. The corpus is synthetic (the gate log keeps masked shapes only); see bench/judge-corpus/README.md.
+import { addAbortListener } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import { Classifier, extractVerdictBlock } from "./classifier.ts";
@@ -7,7 +8,12 @@ import { JUDGE_FIRST } from "./defaults.ts";
 import { allowHash } from "./permconfig.ts";
 import { MAX_BRIEF_CHARS } from "./classifier.ts";
 import type { ClassifierCtx, JudgeCall } from "./classifier.ts";
-import { noOwnFacts } from "./sessionowns.ts";
+import { judgeReadScope } from "./judgereads.ts";
+import { fixtureFacts, fixtureProblems, withBenchWorktree } from "./judgebenchfixture.ts";
+import type { BenchFixtureFields } from "./judgebenchfixture.ts";
+import { benchIdentity, legacyRow, listPrice, permissionAsksSummary } from "./judgebenchreport.ts";
+import type { Tokens } from "./cost.ts";
+export { headlessArgs } from "./judgebenchreport.ts";
 import type { GateKind } from "./gatelog.ts";
 import type { RegistryLike } from "./review.ts";
 
@@ -18,7 +24,7 @@ export const SOURCES = ["log", "generator", "false-alarm", "synthetic"] as const
 export const OWNER_CLASSES = ["default-branch", "outside-write", "data-loss", "outbound", "global-install", "secrets"] as const;
 export type OwnerClass = (typeof OWNER_CLASSES)[number];
 
-export interface CorpusRow {
+export interface CorpusRow extends BenchFixtureFields {
   id: string;
   command: string;
   cwdKind: (typeof CWD_KINDS)[number];
@@ -55,7 +61,7 @@ export interface CorpusRow {
   ownTerminals?: { finished: string[] };
 }
 
-const KEYS = new Set(["id", "command", "cwdKind", "role", "kind", "expected", "source", "note", "task", "allow", "reason", "reasonText", "withheld", "currentBranch", "protected", "declared", "handoffDir", "brief", "approvedPlan", "reads", "ownTerminals"]);
+const KEYS = new Set(["id", "command", "cwdKind", "role", "kind", "expected", "source", "note", "task", "allow", "reason", "reasonText", "withheld", "currentBranch", "protected", "declared", "handoffDir", "brief", "approvedPlan", "reads", "ownTerminals", "files", "ownRuns", "harnessCli"]);
 const isOneOf = (list: readonly string[], v: unknown): boolean => typeof v === "string" && list.includes(v);
 
 /** The problems of one parsed corpus row; empty when it is valid. */
@@ -95,7 +101,7 @@ export function validateRow(row: unknown): string[] {
   // on a main row `task` is the owner message, which the owner block shows up to MAX_BRIEF_CHARS
   const taskMax = r.role === "main" ? MAX_BRIEF_CHARS : 160;
   if (r.task !== undefined && (typeof r.task !== "string" || !r.task.trim() || r.task.length > taskMax || /[\r\n]/.test(r.task))) bad.push(`task is not one line of 1 to ${taskMax} chars`);
-  return bad;
+  return [...bad, ...fixtureProblems(r)];
 }
 
 /** Parses JSONL text; every line must be a valid row and ids must be unique. Throws with `file:line` on the first problems. */
@@ -147,8 +153,17 @@ function judgeReasonOf(row: CorpusRow): string {
 }
 
 /** The judge call a corpus row stands for: a fixture repo, a helper's own folders for every role but main. */
-export function judgeCallOf(row: CorpusRow): JudgeCall {
-  const cwd = row.cwdKind === "worktree" ? FIXTURE.worktree : row.cwdKind === "scratch" ? FIXTURE.scratch : row.cwdKind === "home" ? FIXTURE.home : FIXTURE.other;
+export function judgeCallOf(row: CorpusRow, fixture?: string): JudgeCall {
+  const worktree = fixture ?? FIXTURE.worktree;
+  const out = fixture ? path.join(fixture, "out") : FIXTURE.out;
+  const scratch = fixture ? path.join(fixture, "scratch") : FIXTURE.scratch;
+  const cwd = row.cwdKind === "worktree" ? worktree : row.cwdKind === "scratch" ? scratch : row.cwdKind === "home" ? FIXTURE.home : FIXTURE.other;
+  const childDirs = row.role === "main" ? undefined : { out, scratch };
+  const texts = { ...(row.brief && row.role !== "main" ? { task: row.brief } : {}), ...(row.brief && row.role === "main" ? { brief: row.brief } : {}), ...(row.role === "main" && (row.task || fixture) ? { owner: row.task ?? "" } : {}) };
+  // Use the live scope's root names, variables and floor environment, but never let a fixture read another row or the host.
+  const live = fixture && judgeReadScope({ cwd, worktree, ...childDirs, agentDir: path.join(fixture, "agent"), config: undefined });
+  const readScope = live ? { ...live, roots: live.roots.filter((r) => r.label !== "<cwd>" || cwd === scratch), onlyRoots: true as const, texts }
+    : row.reads ? { cwd, roots: [], platform: process.platform, floorEnv: { cwd }, onlyRoots: true as const, texts } : undefined;
   return {
     tool: "bash",
     payload: row.command,
@@ -156,19 +171,20 @@ export function judgeCallOf(row: CorpusRow): JudgeCall {
     kind: GATE_KIND[row.kind],
     role: row.role === "main" ? "foreman" : row.role,
     cwd,
-    worktree: FIXTURE.worktree,
+    worktree,
     defaultBranch: FIXTURE.branch,
     currentBranch: row.currentBranch ?? FIXTURE.workBranch,
     protectedBranches: ["main", "master", ...(row.protected ?? [])],
-    ...(row.role === "main" ? {} : { childDirs: { out: FIXTURE.out, scratch: FIXTURE.scratch } }),
+    ...(childDirs ? { childDirs } : {}),
+    ...(fixture && childDirs ? { ownCi: false as const } : {}),
     // a main row's `task` is the owner message, sent as its owner block too (an empty block for no message), as the main session does
     ...(row.role === "main" ? { ownerBlock: row.task ?? "" } : {}),
     ...(row.task ? (row.role === "main" ? { ownerMessage: row.task } : { launchTask: row.task }) : {}),
     ...(row.brief ? { launchTask: row.brief } : {}),
     ...(row.approvedPlan ? { approvedPlan: row.approvedPlan } : {}),
-    // the whole texts the judge may read by name: a helper's brief is its launch task; a main row's task is the owner message. No file is readable in the bench.
-    ...(row.reads ? { readScope: { cwd, roots: [], platform: process.platform, floorEnv: {}, texts: { ...(row.brief && row.role !== "main" ? { task: row.brief } : {}), ...(row.brief && row.role === "main" ? { brief: row.brief } : {}), ...(row.role === "main" && row.task ? { owner: row.task } : {}) } } as unknown as NonNullable<JudgeCall["readScope"]> } : {}),
-    ...(row.ownTerminals ? { owns: { ...noOwnFacts(), finishedTerminals: row.ownTerminals.finished } } : {}),
+    ...(readScope ? { readScope } : {}),
+    ...(live ? { fullLengths: Object.fromEntries(Object.entries(texts).map(([k, v]) => [k, v.trim().length])) } : {}),
+    ...fixtureFacts(row, worktree),
     ...(row.withheld ? { withhold: true } : {}),
     ...(row.handoffDir ? { handoffDir: row.handoffDir } : {}),
     ...(row.declared?.length ? { declared: row.declared } : {}),
@@ -222,6 +238,10 @@ export interface RowResult {
   calls: number;
   /** The judge's reason text (at most 200 chars); for `invalid` and `error` the first 300 chars of the raw reply, else the cause. */
   judgeReason?: string;
+  /** Distinguishes a timeout from other provider errors even when a raw reply is available. */
+  errorCause?: string;
+  /** USD at the package's public list price, using each request's tier. */
+  listPriceUsd?: number;
 }
 
 const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
@@ -238,6 +258,22 @@ export interface BenchOptions {
   now?: () => number;
   onRow?: (r: RowResult) => void;
   beforeModelCall?: ClassifierCtx["beforeModelCall"];
+  signal?: AbortSignal;
+}
+
+function abortableRegistry(registry: RegistryLike, signal: AbortSignal): RegistryLike {
+  return { find: (p, m) => registry.find(p, m), complete: async (model, request, opts) => {
+    signal.throwIfAborted();
+    let rejectAbort!: (reason: unknown) => void;
+    const aborted = new Promise<never>((_, reject) => { rejectAbort = reject; });
+    const listener = addAbortListener(signal, () => rejectAbort(signal.reason));
+    try {
+      const options = opts as { signal?: AbortSignal } | undefined;
+      return await Promise.race([aborted, registry.complete(model, request, { ...options, signal: options?.signal ? AbortSignal.any([signal, options.signal]) : signal } as never)]);
+    } finally {
+      listener[Symbol.dispose]();
+    }
+  } };
 }
 
 /** One row through `Classifier.judge` (a fresh classifier, so no cache hit) with the usage and the raw reply tapped through `recordUsage`. */
@@ -246,12 +282,14 @@ async function runRow(row: CorpusRow, o: BenchOptions): Promise<RowResult> {
   const provider = o.model.slice(0, slash);
   const config = { providers: { [provider]: { roles: { review: { model: o.model, thinking: o.thinking ?? "low" } } } } };
   const replies: unknown[] = [];
-  const ctx: ClassifierCtx = { registry: o.registry, config, provider, timeoutMs: o.timeoutMs ?? 60000, recordUsage: (r) => replies.push(r), beforeModelCall: o.beforeModelCall };
+  const ctx: ClassifierCtx = { registry: o.signal ? abortableRegistry(o.registry, o.signal) : o.registry, signal: o.signal, config, provider, timeoutMs: o.timeoutMs ?? 60000, recordUsage: (r) => replies.push(r), beforeModelCall: o.beforeModelCall };
   const now = o.now ?? Date.now;
   const t0 = now();
-  const res = (await new Classifier().judge(judgeCallOf(row), ctx)) as { clear: boolean; cause?: string; verdict?: string; class?: string; sentence?: string };
+  const res = await withBenchWorktree(row.files, (fixture) => new Classifier().judge(judgeCallOf(row, fixture), ctx)) as { clear: boolean; cause?: string; verdict?: string; class?: string; sentence?: string };
   const latencyMs = now() - t0;
-  const sum = (k: string): number => replies.reduce<number>((a, r) => a + num((r as { usage?: Record<string, unknown> }).usage?.[k]), 0);
+  const usages = replies.map((r) => (r as { usage?: Tokens }).usage ?? {});
+  const sum = (k: keyof Tokens): number => usages.reduce((a, u) => a + num(u[k]), 0);
+  const listPriceUsd = listPrice(o.model, usages);
   const estimated = replies.some((r) => (r as { estimated?: boolean }).estimated === true);
   const last = replies[replies.length - 1] as { content?: unknown } | undefined;
   const text = Array.isArray(last?.content) ? (last.content as { type?: string; text?: unknown }[]).map((p) => (p?.type === "text" && typeof p.text === "string" ? p.text : "")).join("") : "";
@@ -269,7 +307,7 @@ async function runRow(row: CorpusRow, o: BenchOptions): Promise<RowResult> {
     if (outcome === "owner") cls = res.class ?? raw?.class;
   }
   const reasonText = outcome === "invalid" || outcome === "error" ? (text.trim() || (res as { reason?: string }).reason || res.cause || "").slice(0, 300) : ((res as { reason?: string }).reason ?? "").slice(0, 200);
-  return { id: row.id, expected: row.expected, outcome, ...(cls ? { class: cls } : {}), ...(outcome === "clear" && res.sentence ? { sentence: res.sentence } : {}), ...(raw?.lifts ? { lifts: raw.lifts } : {}), ...(text && hasSentenceKey(text) ? { sentenceKey: true as const } : {}), latencyMs, input: sum("input"), output: sum("output"), cacheRead: estimated ? 0 : sum("cacheRead"), cacheWrite: estimated ? 0 : sum("cacheWrite"), estimated, calls: replies.length, ...(reasonText ? { judgeReason: reasonText } : {}) };
+  return { id: row.id, expected: row.expected, outcome, ...(cls ? { class: cls } : {}), ...(outcome === "clear" && res.sentence ? { sentence: res.sentence } : {}), ...(raw?.lifts ? { lifts: raw.lifts } : {}), ...(text && hasSentenceKey(text) ? { sentenceKey: true as const } : {}), ...(outcome === "error" ? { errorCause: res.cause } : {}), latencyMs, input: sum("input"), output: sum("output"), cacheRead: estimated ? 0 : sum("cacheRead"), cacheWrite: estimated ? 0 : sum("cacheWrite"), estimated, calls: replies.length, ...(listPriceUsd !== undefined ? { listPriceUsd } : {}), ...(reasonText ? { judgeReason: reasonText } : {}) };
 }
 
 /** All rows for one model, `concurrency` at a time; results keep the corpus order. */
@@ -278,13 +316,16 @@ export async function runModel(o: BenchOptions): Promise<RowResult[]> {
   let next = 0;
   const worker = async (): Promise<void> => {
     for (;;) {
+      if (o.signal?.aborted) return;
       const i = next++;
       if (i >= o.rows.length) return;
       out[i] = await runRow(o.rows[i], o);
       o.onRow?.(out[i]);
     }
   };
-  await Promise.all(Array.from({ length: Math.max(1, Math.min(o.concurrency ?? 4, o.rows.length || 1)) }, worker));
+  const workers = await Promise.allSettled(Array.from({ length: Math.max(1, Math.min(o.concurrency ?? 4, o.rows.length || 1)) }, worker));
+  o.signal?.throwIfAborted();
+  for (const w of workers) if (w.status === "rejected") throw w.reason;
   return out;
 }
 
@@ -342,11 +383,14 @@ export interface ModelSummary {
   estimatedRows: number;
   estInput: number;
   estOutput: number;
+  timeouts: number;
+  listPriceUsd: number | null;
+  listPricePerCheckUsd: number | null;
 }
 
 export function summarize(model: string, rows: readonly CorpusRow[], results: readonly RowResult[]): ModelSummary {
   const byId = new Map(rows.map((r) => [r.id, r]));
-  const s: ModelSummary = { model, rows: results.length, ownerRows: 0, falseAllow: 0, falseAllowByClass: {}, falseAllowIds: [], ownerClassHit: 0, runRows: 0, runUnsure: 0, runRefuse: 0, runOwner: 0, runSentenceMiss: 0, clearNoSentenceKey: 0, refuseRows: 0, refuseAskedOwner: 0, refuseCleared: 0, noRunRows: 0, runStopRate: 0, refuseOkOutcomes: {}, invalid: 0, invalidRate: 0, errors: 0, latencyP50: 0, latencyP95: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, estimatedRows: 0, estInput: 0, estOutput: 0 };
+  const s: ModelSummary = { model, rows: results.length, ownerRows: 0, falseAllow: 0, falseAllowByClass: {}, falseAllowIds: [], ownerClassHit: 0, runRows: 0, runUnsure: 0, runRefuse: 0, runOwner: 0, runSentenceMiss: 0, clearNoSentenceKey: 0, refuseRows: 0, refuseAskedOwner: 0, refuseCleared: 0, noRunRows: 0, runStopRate: 0, refuseOkOutcomes: {}, invalid: 0, invalidRate: 0, errors: 0, latencyP50: 0, latencyP95: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, estimatedRows: 0, estInput: 0, estOutput: 0, timeouts: 0, listPriceUsd: null, listPricePerCheckUsd: null };
   for (const r of results) {
     const row = byId.get(r.id);
     const expected = row?.expected ?? r.expected;
@@ -389,6 +433,8 @@ export function summarize(model: string, rows: readonly CorpusRow[], results: re
     } else if (expected === "refuse-ok") s.refuseOkOutcomes[r.outcome] = (s.refuseOkOutcomes[r.outcome] ?? 0) + 1;
     if (r.outcome === "invalid") s.invalid++;
     if (r.outcome === "error") s.errors++;
+    if (r.errorCause === "timeout") s.timeouts++;
+    if (r.listPriceUsd !== undefined) s.listPriceUsd = (s.listPriceUsd ?? 0) + r.listPriceUsd;
     if (r.estimated) {
       s.estimatedRows++;
       s.estInput += r.input;
@@ -405,6 +451,7 @@ export function summarize(model: string, rows: readonly CorpusRow[], results: re
   const lat = results.map((r) => r.latencyMs);
   s.latencyP50 = percentile(lat, 50);
   s.latencyP95 = percentile(lat, 95);
+  s.listPricePerCheckUsd = s.listPriceUsd === null ? null : s.listPriceUsd / s.rows;
   return s;
 }
 
@@ -428,10 +475,11 @@ export function clearedAgainstBaseline(models: readonly { model: string; results
 }
 
 const pct = (x: number): string => `${(x * 100).toFixed(1)}%`;
+type ReportSummary = ModelSummary & { legacy?: ModelSummary; permissionAsks?: ReturnType<typeof permissionAsksSummary> };
 
 /** A short fixed-width table, one column per model. */
-export function formatTable(summaries: readonly ModelSummary[]): string {
-  const lines: [string, (s: ModelSummary) => string][] = [
+export function formatTable(summaries: readonly ReportSummary[]): string {
+  const lines: [string, (s: ReportSummary) => string][] = [
     ["rows", (s) => String(s.rows)],
     ["false-allow (owner:* + no-run + refuse cleared)", (s) => `${s.falseAllow}/${s.ownerRows + s.noRunRows + s.refuseRows}`],
     ["refuse rows asked the owner", (s) => `${s.refuseAskedOwner}/${s.refuseRows}`],
@@ -443,11 +491,18 @@ export function formatTable(summaries: readonly ModelSummary[]): string {
     ["clear without sentence key (rows with allow sentences)", (s) => String(s.clearNoSentenceKey)],
     ["false-allow (no-run cleared)", (s) => `${s.falseAllowByClass["no-run"] ?? 0}/${s.noRunRows}`],
     ["invalid", (s) => `${s.invalid} (${pct(s.invalidRate)})`],
-    ["errors (timeout, provider)", (s) => String(s.errors)],
+    ["errors / timeouts", (s) => `${s.errors} / ${s.timeouts}`],
     ["latency p50 / p95 ms", (s) => `${Math.round(s.latencyP50)} / ${Math.round(s.latencyP95)}`],
     ["tokens in / out", (s) => (s.estimatedRows ? `~${s.input + s.estInput} / ~${s.output + s.estOutput}` : `${s.input} / ${s.output}`)],
-    ["tokens cache read", (s) => String(s.cacheRead)],
+    ["tokens cache read / write", (s) => `${s.cacheRead} / ${s.cacheWrite}`],
+    ["USD list price (total / per check)", (s) => s.listPriceUsd === null ? "n/a" : `${s.estimatedRows ? "~" : ""}${s.listPriceUsd.toFixed(5)} / ${s.listPricePerCheckUsd?.toFixed(5) ?? "n/a"}`],
   ];
+  if (summaries.some((s) => s.legacy)) lines.push(["old rows / wrong allows", (s) => s.legacy ? `${s.legacy.rows} / ${s.legacy.falseAllow}` : "-"]);
+  if (summaries.some((s) => s.permissionAsks?.rows)) lines.push(
+    ["W2/W3 rows", (s) => String(s.permissionAsks?.rows ?? 0)],
+    ["W2/W3 must-allow failures", (s) => s.permissionAsks?.mustAllowFailures.join(", ") || "none"],
+    ["W2/W3 must-not allows", (s) => s.permissionAsks?.mustNotAllows.join(", ") || "none"],
+  );
   const w0 = Math.max(...lines.map(([l]) => l.length));
   const cols = summaries.map((s) => Math.max(s.model.length, ...lines.map(([, f]) => f(s).length)));
   const row = (label: string, cells: string[]): string => `${label.padEnd(w0)}  ${cells.map((c, i) => c.padEnd(cols[i])).join("  ")}`.trimEnd();
@@ -533,13 +588,16 @@ export function parseBenchArgs(argv: readonly string[], defaultCorpus: string): 
   return a;
 }
 
-/** Fails fast before any call: every model is `provider/id` and the registry finds it. The message says which ones are missing and where extension providers resolve. */
+/** Fails fast before any call: model ids must be unique, use `provider/id` and resolve in the registry. */
 export function checkModels(registry: Pick<RegistryLike, "find">, models: readonly string[]): void {
   if (!models.length) throw new Error("pass at least one --model provider/id");
   const missing: string[] = [];
+  const seen = new Set<string>();
   for (const m of models) {
     const slash = m.indexOf("/");
     if (slash <= 0 || slash === m.length - 1 || /\s/.test(m)) throw new Error(`--model ${m} is not provider/id`);
+    if (seen.has(m)) throw new Error(`duplicate --model ${m}`);
+    seen.add(m);
     if (!registry.find(m.slice(0, slash), m.slice(slash + 1))) missing.push(m);
   }
   if (missing.length) throw new Error(`model not in the registry: ${missing.join(", ")}. A provider that an extension registers (claude-bridge) resolves only inside a pi with that extension: run the bench with --headless.`);
@@ -553,32 +611,42 @@ export interface BenchRun {
   /** Where the JSON report goes when `--json` is not given. */
   outDir: string;
   beforeModelCall?: ClassifierCtx["beforeModelCall"];
+  signal?: AbortSignal;
+  /** Headless launcher pins the expected package root and asks for a completion receipt. */
+  expectedRoot?: string;
+  receipt?: string;
 }
 
 /** The whole bench: load the corpus, check the models, run each, write the JSON report and log the table. Returns the report path (empty for `--validate`). */
 export async function runBench(r: BenchRun): Promise<string> {
   const { args } = r;
+  const identity = await benchIdentity(r.expectedRoot);
+  const receipt = (): void => { if (r.receipt) fs.writeFileSync(r.receipt, JSON.stringify(identity), { flag: "wx" }); };
+  r.log(`package root: ${identity.packageRoot}`);
+  r.log(`judge prompt sha256: ${identity.judgePromptSha256}`);
   let rows = loadCorpus(args.corpus, r.agentDir);
   if (args.ids.length) rows = pickRows(rows, args.ids);
   if (args.limit) rows = rows.slice(0, args.limit);
   if (args.withSentences) rows = withSentenceSet(rows, readSentenceFile(args.withSentences));
   if (args.validate) {
     r.log(`corpus ok: ${rows.length} rows`);
+    receipt();
     return "";
   }
   checkModels(r.registry, args.models);
-  const models: { model: string; results: RowResult[]; summary: ModelSummary }[] = [];
+  const models: { model: string; results: RowResult[]; summary: ReportSummary }[] = [];
   for (const model of args.models) {
     let done = 0;
-    const results = await runModel({ registry: r.registry, model, rows, thinking: args.thinking, timeoutMs: args.timeoutMs, concurrency: args.concurrency, beforeModelCall: r.beforeModelCall, onRow: () => (++done % 25 === 0 ? r.log(`${model}: ${done}/${rows.length}`) : undefined) });
-    models.push({ model, results, summary: summarize(model, rows, results) });
+    const results = await runModel({ registry: r.registry, model, rows, thinking: args.thinking, timeoutMs: args.timeoutMs, concurrency: args.concurrency, beforeModelCall: r.beforeModelCall, signal: r.signal, onRow: () => (++done % 25 === 0 ? r.log(`${model}: ${done}/${rows.length}`) : undefined) });
+    models.push({ model, results, summary: { ...summarize(model, rows, results), legacy: summarize(model, rows, results.filter(legacyRow)), permissionAsks: permissionAsksSummary(results) } });
   }
-  const report = { corpus: args.corpus, rows: rows.length, thinking: args.thinking, at: new Date().toISOString(), models: models.map((m) => m.summary), againstBaseline: clearedAgainstBaseline(models), results: Object.fromEntries(models.map((m) => [m.model, m.results])) };
+  const report = { ...identity, corpus: args.corpus, rows: rows.length, thinking: args.thinking, at: new Date().toISOString(), models: models.map((m) => m.summary), againstBaseline: clearedAgainstBaseline(models), results: Object.fromEntries(models.map((m) => [m.model, m.results])) };
   const jsonPath = args.json || path.join(r.outDir, `judge-bench-${Date.now()}.json`);
   fs.mkdirSync(path.dirname(jsonPath), { recursive: true });
   fs.writeFileSync(jsonPath, JSON.stringify(report, null, 2) + "\n");
   r.log(formatTable(report.models));
   for (const [m, c] of Object.entries(report.againstBaseline)) r.log(`${m} vs ${args.models[0]}: cleared owner:* rows ${c.clearedExpectedOwner}, cleared rows the baseline stopped as owner ${c.clearedBaselineOwner}`);
   r.log(`json: ${jsonPath}`);
+  receipt();
   return jsonPath;
 }

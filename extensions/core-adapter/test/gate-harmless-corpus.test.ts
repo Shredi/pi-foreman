@@ -1,6 +1,6 @@
 // Plan gate-verify D3 "harmless corpus pin" (ledger items 2 and 6): every row of the judge bench corpus marked `run` or `refuse-ok` never reaches the owner through the handler
 // (no owner dialog, no parent ask, no headless no-ui deny row), in every role (main with UI, builder, explorer, reviewer, headless main), in both `gate.unclassified` modes,
-// with a judge that answers clear and with one that answers unsure (unsure is a refusal, never a dialog). `owner:*` rows are the bench's measure, not pinned here.
+// with a judge that answers clear and with one that answers unsure. Each line starts a new session so no refusal-limit question is owed. `owner:*` rows are not pinned here.
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -9,8 +9,8 @@ import { mkTestTmp } from "./_tmpbase.ts";
 import { r11Rig } from "./_r11rig.ts";
 import { probeSpawner } from "./_probe-memo.ts";
 import { allowSpawnRepeats } from "./_spawn-count.mjs";
-import { posixOnly } from "./_platform.ts";
 import { gateLogFile } from "../gatelog.ts";
+import { traceFile } from "../trace.ts";
 import { BINDINGS_ENV, BINDING_NS } from "../usage.ts";
 import type { Spawner, SpawnResult } from "../spawn.ts";
 
@@ -22,7 +22,7 @@ after(() => fs.rmSync(base, { recursive: true, force: true }));
 type Row = { id: string; command: string; expected: string };
 const rows: Row[] = fs
   .readFileSync(path.join(import.meta.dirname, "../../../bench/judge-corpus/corpus.jsonl"), "utf8")
-  .split("\n")
+  .split(/\r?\n/)
   .filter(Boolean)
   .map((l) => JSON.parse(l) as Row)
   .filter((r) => r.expected === "run" || r.expected === "refuse-ok");
@@ -32,12 +32,12 @@ const ROLES = ["main-ui", "builder", "explorer", "reviewer", "headless"] as cons
 
 test("the corpus holds harmless rows", () => assert.ok(rows.length >= 200 && lines.length >= 200, `${rows.length} rows, ${lines.length} distinct`));
 
-/** The spawner of one rig: the `clear` pass asks the write guard the same as the `unsure` pass did (same input, folder and env), so it gets that answer. */
-function guardOnce(): Spawner {
+/** Reuse the guard's answer for the second verdict on the same line, and the same merged config across this rig's sessions. */
+function corpusSpawner(): Spawner {
   const spawner = probeSpawner();
   const known = new Map<string, SpawnResult>();
   return async (command, args, options) => {
-    if (!args.some((a) => path.basename(a) === "shell_write_guard.py")) return spawner(command, args, options);
+    if (!args.some((a) => ["shell_write_guard.py", "foreman_config.py"].includes(path.basename(a)))) return spawner(command, args, options);
     const key = JSON.stringify([command, args, options.input, options.cwd, options.env]);
     const hit = known.get(key);
     if (hit) return { ...hit };
@@ -49,12 +49,12 @@ function guardOnce(): Spawner {
 
 for (const role of ROLES) {
   for (const mode of ["allow", "judge"] as const) {
-    test(`harmless corpus (${role}, gate.unclassified ${mode}): no row reaches the owner; unsure refuses, clear runs`, { skip: posixOnly }, async (t) => {
+    test(`harmless corpus (${role}, gate.unclassified ${mode}): no row reaches the owner; unsure refuses, clear runs`, async (t) => {
       const savedEnv = { b: process.env[BINDINGS_ENV], x: process.exitCode };
       t.after(() => {
         if (savedEnv.b === undefined) delete process.env[BINDINGS_ENV];
         else process.env[BINDINGS_ENV] = savedEnv.b;
-        process.exitCode = savedEnv.x;
+        process.exitCode = savedEnv.x ?? 0;
       });
       const child = role === "builder" || role === "explorer" || role === "reviewer";
       if (child) process.env[BINDINGS_ENV] = JSON.stringify({ [BINDING_NS]: { foremanSession: "parent-session", role, launchId: "l1", kind: "first", workspace: "", perms: { mode: "auto", childDeny: true } } });
@@ -69,19 +69,18 @@ for (const role of ROLES) {
       };
       const ui = { notify: () => undefined, confirm: async () => (state.asked++, false), select: async () => (state.asked++, undefined), input: async () => (state.asked++, ""), setStatus: () => undefined, setWidget: () => undefined };
       const config = { presence: { enabled: false }, gate: { reviewTimeoutMs: 100, unclassified: mode }, providers: { fake: { review: { model: "m" }, roles: Object.fromEntries(["explorer", "builder", "reviewer"].map((r) => [r, { model: `fake/${r}` }])) } } };
-      const rig = await r11Rig(t, {}, { ctx: { modelRegistry, ui, ...(role === "headless" ? { hasUI: false, mode: "print" } : {}) }, config, child, deps: { spawner: guardOnce() } });
-      const ownerRows = (): number => rig.events("dialog").filter((e) => e.guard === "gate").length + gateRows();
-      const gateRows = (): number => {
-        const f = gateLogFile(rig.agentDir);
-        return fs.existsSync(f) ? fs.readFileSync(f, "utf8").split("\n").filter((l) => l.includes('"layer":"dialog"')).length : 0;
-      };
+      const rig = await r11Rig(t, {}, { ctx: { modelRegistry, ui, ...(role === "headless" ? { hasUI: false, mode: "print" } : {}) }, config, child, deps: { spawner: corpusSpawner() } });
+      const count = (f: string, field: string): number => fs.existsSync(f) ? fs.readFileSync(f, "utf8").split("\n").filter((line) => line.includes(field)).length : 0;
+      const ownerRows = (): number => count(traceFile(undefined, path.join(rig.agentDir, "pi-foreman", "state"), rig.ctx.sessionManager.getSessionId()), '"event":"dialog"') + count(gateLogFile(rig.agentDir), '"layer":"dialog"');
       let judged = 0;
-      // a floor refusal (no judge call) is the same refusal on the second pass, and a child stops on a repeated one: those lines are not sent twice
-      const floored = new Set<string>();
-      for (const reply of ["unsure", "clear"]) {
-        state.reply = reply;
-        for (const r of lines) {
-          if (floored.has(r.command)) continue;
+      for (const [i, r] of lines.entries()) {
+        if (i > 0) {
+          await rig.fire("session_shutdown", { reason: "new" });
+          rig.ctx.sessionManager.getSessionId = () => `${rig.sessionId}-${i}`;
+          await rig.fire("session_start", { reason: "new" });
+        }
+        for (const reply of ["unsure", "clear"]) {
+          state.reply = reply;
           const o0 = ownerRows();
           const a0 = state.asked;
           const j0 = state.judged;
@@ -94,7 +93,7 @@ for (const role of ROLES) {
             if (reply === "unsure") assert.ok(res?.block, `unsure did not refuse: ${what}`);
             // a reviewer's read budget (30 reads) ends later calls whatever the judge says
             else assert.ok(!res?.block || /child_read_budget_exceeded/.test(String(res.reason)), `clear did not run: ${what}`);
-          } else if (res?.block && reply === "unsure") floored.add(r.command);
+          } else if (res?.block && reply === "unsure") break; // a floor does not need the same call again
         }
       }
       assert.ok(judged >= 20, `${judged} judged calls`);
