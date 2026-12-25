@@ -12,7 +12,7 @@ export interface SpawnOptions {
   /** Redirect stdout and stderr to the null device; inherit stdin unless input is provided. */
   discardOutput?: boolean;
   /**
-   * The most UTF-16 units stdout or stderr may have, at most MAX_STRING_UNITS. More is an `error` with code `output_cap` and no text: the child
+   * The most UTF-16 units stdout or stderr may have, a whole number from 0 to MAX_STRING_UNITS. More is an `error` with code `output_cap` and no text: the child
    * is killed as by an abort. Unset, each stream is silently cut near 1 MiB.
    */
   maxOutput?: number;
@@ -138,9 +138,9 @@ export const defaultSpawner: Spawner = (command, args, options) =>
       }, ABORT_KILL_GRACE_MS);
     };
     const onAbort = (): void => stop(abortError());
-    // `!(a <= b)` also refuses NaN, which would switch the cap off.
-    if (options.maxOutput !== undefined && !(options.maxOutput <= MAX_STRING_UNITS)) {
-      const error = Object.assign(new RangeError(`maxOutput must be at most ${MAX_STRING_UNITS}`), { code: "ERR_OUT_OF_RANGE" });
+    // NaN would switch the cap off; a negative cap would fail even an empty output after the child ran.
+    if (options.maxOutput !== undefined && !(Number.isInteger(options.maxOutput) && options.maxOutput >= 0 && options.maxOutput <= MAX_STRING_UNITS)) {
+      const error = Object.assign(new RangeError(`maxOutput must be a whole number from 0 to ${MAX_STRING_UNITS}`), { code: "ERR_OUT_OF_RANGE" });
       resolve({ code: null, stdout: "", stderr: "", error, timedOut: false });
       return;
     }

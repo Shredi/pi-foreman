@@ -22,7 +22,8 @@ for (const stream of STREAMS) {
     const r = await child(write(stream, "x", 3 * MIB));
     assert.equal(r.code, 0);
     assert.equal(r.error, undefined);
-    assert.ok(r[stream].length >= MIB && r[stream].length < MIB + 65536, String(r[stream].length));
+    // The last chunk is kept whole and its size depends on the runtime (above 64 KiB under Bun), so only a cut below the 3 MiB written is certain.
+    assert.ok(r[stream].length >= MIB && r[stream].length < 3 * MIB, String(r[stream].length));
   });
 
   test(`${stream}: below maxOutput everything arrives, also above 1 MiB`, async () => {
@@ -77,4 +78,27 @@ test("a maxOutput above V8's string limit, or no number, is refused before the c
   } finally {
     rmTestTmp(cwd);
   }
+});
+
+for (const options of [{ maxOutput: -1 }, { maxOutput: -0.5 }, { maxOutput: -Infinity }, { maxOutput: 1.5 }, { maxOutput: -1, discardOutput: true }]) {
+  test(`maxOutput ${options.maxOutput}${options.discardOutput ? " with discardOutput" : ""} is refused before the child starts`, async () => {
+    const cwd = mkTestTmp("pf-output-cap-");
+    try {
+      const r = await child(`require("node:fs").writeFileSync("started", "")`, { cwd, ...options });
+      assert.equal(fs.existsSync(path.join(cwd, "started")), false, "the child ran");
+      assert.equal(codeOf(r), "ERR_OUT_OF_RANGE");
+      assert.equal(r.error?.message, "maxOutput must be a whole number from 0 to 536870888");
+      assert.equal(r.code, null);
+    } finally {
+      rmTestTmp(cwd);
+    }
+  });
+}
+
+test("maxOutput 0 allows an empty output, one character is output_cap", async () => {
+  // Not an empty script: `bun -e ""` prints its usage text.
+  const r = await child(";", { maxOutput: 0 });
+  assert.equal(r.code, 0);
+  assert.equal(r.error, undefined);
+  capped(await child(write("stdout", "x", 1), { maxOutput: 0 }));
 });
