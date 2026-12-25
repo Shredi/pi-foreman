@@ -11,6 +11,7 @@ import { GIT_GREP_PAGER } from "./patternargs.ts";
 import type { EffectCtx } from "./effects.ts";
 import { BRACE_LIMIT, lineFloors, ownStdinText, braceVariants, gitGlobalWidth, gitOptSpellings, injection, nestedSegments as nestedSegmentsOf, remoteCommand, unknownTargetDelete } from "./floors.ts";
 import type { FloorEnv } from "./floors.ts";
+import { linkOperand } from "./linkoperand.ts";
 import { protectedMatch } from "./protectedmatch.ts";
 import { pathSelfmod } from "./selfmod.ts";
 import { childHandoffWrite, folderProtected, inAutoFolder, inOneAutoFolder, PATH_TOOL_NAMES, pathDecide, pathOutsideTarget, physicalTarget, realDefault, readRootsOfGate, resolveWord, rootHolds, stateReadExcepts, under } from "./pathrules.ts";
@@ -1211,19 +1212,6 @@ export function unresolvedWriteWords(segments: ShellSegment[]): string[] {
   return out;
 }
 
-/** The operand `w` of `s` is judged on the link itself: a plain `rm` / `unlink` / `rmdir` (no `-r`/`-R`/`--recursive`) of a name without a trailing slash. */
-function linkOperand(s: ShellSegment, w: string): boolean {
-  const p = progOf(s);
-  if (p !== "rm" && p !== "unlink" && p !== "rmdir") return false;
-  const opts: string[] = [];
-  for (const a of s.argv) {
-    if (a === "--") break;
-    if (a.startsWith("-") && a !== "-") opts.push(a);
-  }
-  if (opts.some((a) => a === "--recursive" || (!a.startsWith("--") && /[rR]/.test(a)))) return false;
-  return !/[\\/]$/.test(w);
-}
-
 /** The write target `w` (run from `cwd`) lies where the path rules allow a write: the worktree, scratch, and (outside children) the OS temp dir. */
 function writable(w: string, cwd: string | null, env: DangerEnv, folders = false, link = false, original = w): boolean {
   if (SINK.has(w) || nullDevice(env.platform, w)) return true;
@@ -1286,7 +1274,7 @@ function shellOutside(c: DangerCall, env: DangerEnv): { target: string | null; u
   // a cp source is a read here: only the destination is a write target (writeTargets)
   const ec = { ...(fa ? fa.ec : effectCtxOf(env)), cpSourceRead: true };
   for (const s of live(c)) {
-    const bad = intoDirTargets(s, env, ec).find(({ w, original }) => !writable(w, s.cwd, env, !!fa, linkOperand(s, w), original))?.w;
+    const bad = intoDirTargets(s, env, ec).find(({ w, original }) => !writable(w, s.cwd, env, !!fa, linkOperand(progOf(s), s.argv, w), original))?.w;
     // a git call whose `-C` target or `cd` cannot be read has no folder: the refusal names that word, not the cwd the relative `.` would resolve against
     if (bad !== undefined) {
       if (s.cwd === null && progOf(s) === "git") return { target: gitCWord(s) ?? cdWord(c, s) ?? shown(env, s.cwd, bad) };
