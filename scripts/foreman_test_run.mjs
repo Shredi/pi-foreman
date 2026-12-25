@@ -87,11 +87,12 @@
 // returns at once with the run id, the log path and the --wait command; a second detached start of the same command (same real-path cwd, lane, command,
 // FOREMAN_OUT and toolchain settings; the record carries the key) while that run still waits in the queue starts nothing and prints `foreman_test_run: same command already queued as
 // run <id>; collect it with --wait <id>` (exit 0), so it keeps its place; a running or finished run is not matched. A detached run ignores FOREMAN_TEST_TIMEOUT and --timeout (lock rules, FIFO,
-// give-up and the run cap stay). Each detach start removes done files and logs older than 7 days. Every run appends its history line first on exit, then writes
+// give-up and the run cap stay). Each detach start removes done files, kept dead records and logs older than 7 days. Every run appends its history line first on exit, then writes
 // <lockdir>/test-history/<id>.done.json {exit, ended, waitedMs, ranMs} (a done file implies the history line), then removes its record.
-// `--wait <id> [--max <s>]` (default 240, at most 540) polls and ends with one state line `foreman_test_run: run <id> <state>`: done (exit = the run's exit,
-// the line `foreman_test_run: log <path>` and the last 40 log lines before the line; died prints the same two parts), queued with position and holder or running (exit 3, the run goes on), starting (log younger than 30 s, no record
-// yet; exit 3), died (no done file and the record gone or its pid dead; exit 1), unsettled (the deadline passed with a done file that has no integer exit and
+// The live and done records carry the log path for detached and generic foreground runs. When a dead record is removed without a done file, `<id>.died.json` keeps its id and log path in test-history; a done file wins.
+// `--wait <id> [--max <s>]` (default 240, at most 540) polls and ends with one state line `foreman_test_run: run <id> <state>` preceded by `foreman_test_run: log <path>` (the last 40 log lines follow on done or died),
+// or `foreman_test_run: no log file for this run`. States: done (exit = the run's exit), queued with position and holder or running (exit 3, the run goes on), starting (log younger than 30 s, no record
+// yet; exit 3), died (a dead record or an old log with no done file; exit 1), unsettled (the deadline passed with a done file that has no integer exit and
 // no live record, or a record without pid; `record present|gone`; exit 3, ask again), unknown run (exit 2). The deadline is checked on every pass, so --max
 // always ends the wait. The run's own exit can equal 1, 2 or 3: the state line decides.
 // The command's env has the running-session variables of extensions/core-adapter/test/session-env.json removed (the lock reads its own env first).
@@ -839,7 +840,7 @@ export async function killTree(pid, { platform = process.platform, spawnSync: ru
 }
 
 const runsDirOf = (env) => path.join(path.dirname(lockPath(env)), "test-runs");
-/** History, archives, done files and detached-run logs: next to test-runs, which keeps only live records and stop files. */
+/** History, archives, done and kept dead records, and detached-run logs: next to test-runs, which keeps the live records and stop files. */
 const historyDirOf = (env) => path.join(path.dirname(lockPath(env)), "test-history");
 const RUN_ID = /^[a-z0-9-]+$/;
 /** Generic mode logs: $FOREMAN_OUT/test-runs (readable by a child session), else <tmpdir>/pi-foreman-test-runs. */
@@ -887,24 +888,36 @@ export function outerHolds(outer, env) {
 const trunc = (t, n = 120) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
 const commandHashOf = (cmd, args) => createHash("sha256").update(JSON.stringify([cmd, ...args])).digest("hex");
 
-/** The run records in `dir` as [{...record}, ...] sorted by start; records of dead pids are removed (with their stop file) and left out. */
-function liveRuns(dir) {
+/** Live run records sorted by start. Dead records are left out and cleaned up after keeping their id and log path if needed for wait. */
+function liveRuns(env) {
+  const dir = runsDirOf(env);
+  const hdir = historyDirOf(env);
   const out = [];
   let names = [];
   try {
     names = fs.readdirSync(dir).filter((n) => n.endsWith(".json") && !n.endsWith(".done.json"));
   } catch {}
   for (const n of names) {
-    let rec;
-    try {
-      rec = JSON.parse(fs.readFileSync(path.join(dir, n), "utf8"));
-    } catch {
-      continue;
-    }
-    if (!Number.isInteger(rec?.pid) || typeof rec.id !== "string") continue;
+    const recordFile = path.join(dir, n);
+    const rec = readJson(recordFile);
+    if (!Number.isInteger(rec?.pid) || typeof rec.id !== "string" || !RUN_ID.test(rec.id)) continue;
     if (!pidAlive(rec.pid)) {
-      fs.rmSync(path.join(dir, n), { force: true });
-      fs.rmSync(path.join(dir, `${rec.id}.stop`), { force: true });
+      try {
+        const diedFile = path.join(hdir, `${rec.id}.died.json`);
+        if (!fs.existsSync(path.join(hdir, `${rec.id}.done.json`)) && !fs.existsSync(diedFile)) {
+          fs.mkdirSync(hdir, { recursive: true });
+          // Publish a complete record before deleting the live one; each sweeper has its own temp file.
+          const tmp = `${diedFile}.${process.pid}.tmp`;
+          try {
+            fs.writeFileSync(tmp, JSON.stringify({ id: rec.id, log: rec.log }));
+            fs.renameSync(tmp, diedFile);
+          } finally {
+            fs.rmSync(tmp, { force: true });
+          }
+        }
+        fs.rmSync(recordFile, { force: true });
+        fs.rmSync(path.join(dir, `${rec.id}.stop`), { force: true });
+      } catch {} // Keep the live record if publication failed (e.g. a Windows sharing error); a later sweep can retry.
       continue;
     }
     out.push(rec);
@@ -1426,11 +1439,11 @@ function handedIgnored(v) {
 
 const reuseHours = (env) => (Number(env.FOREMAN_TEST_REUSE_HOURS) > 0 ? Number(env.FOREMAN_TEST_REUSE_HOURS) : 24);
 
-/** Removes done files and logs older than SWEEP_MS from the history dir `dir`. */
+/** Removes done files, kept dead records and logs older than SWEEP_MS from `dir`. */
 function sweepRunsDir(dir, now = Date.now()) {
   try {
     for (const n of fs.readdirSync(dir)) {
-      if (!n.endsWith(".done.json") && !n.endsWith(".log")) continue;
+      if (!n.endsWith(".done.json") && !n.endsWith(".died.json") && !n.endsWith(".log")) continue;
       try {
         if (now - fs.statSync(path.join(dir, n)).mtimeMs > SWEEP_MS) fs.rmSync(path.join(dir, n), { force: true });
       } catch {}
@@ -1490,29 +1503,41 @@ async function waitRun(argv, env) {
   }
   const hdir = historyDirOf(env);
   const doneFile = path.join(hdir, `${id}.done.json`);
+  const diedFile = path.join(hdir, `${id}.died.json`);
   const recFile = path.join(runsDirOf(env), `${id}.json`);
-  // the log path the run recorded (a child session's own folder), else the usual places
-  const logOf = () => {
-    for (const f of [recFile, doneFile]) {
-      const l = readJson(f)?.log;
-      if (typeof l === "string" && fs.existsSync(l)) return l;
+  // The recorded path works across sessions; the usual places cover older records and logs without a record yet.
+  const logOf = (...records) => {
+    for (const rec of records) {
+      if (typeof rec?.log === "string" && fs.existsSync(rec.log)) return rec.log;
     }
-    return logFileOf(env, id);
+    const log = logFileOf(env, id);
+    return fs.existsSync(log) ? log : undefined;
+  };
+  const showLog = (log, tail = false) => {
+    const lines = log && tail ? tailLines(log) : [];
+    if (!log || !fs.existsSync(log)) {
+      process.stdout.write("foreman_test_run: no log file for this run\n");
+      return false;
+    }
+    process.stdout.write(`foreman_test_run: log ${log}\n`);
+    for (const l of lines) process.stdout.write(`${l}\n`);
+    return true;
   };
   const say = (state) => process.stdout.write(`foreman_test_run: run ${id} ${state}\n`);
   const end = Date.now() + maxS * 1000;
   for (;;) {
+    // Both the worker and the sweeper publish the successor before removing the live record.
+    const rec = readJson(recFile);
+    const dead = readJson(diedFile);
     const done = readJson(doneFile);
     if (done && Number.isInteger(done.exit)) {
-      process.stdout.write(`foreman_test_run: log ${logOf()}\n`);
-      for (const l of tailLines(logOf())) process.stdout.write(`${l}\n`);
+      showLog(logOf(done, rec, dead), true);
       say(`done, exit ${done.exit}, waited ${minutes(done.waitedMs ?? 0)} min, ran ${Math.round((done.ranMs ?? 0) / 1000)} s${done.changedDuringRun === true ? ", files changed during the run (not reused)" : ""}`);
       return done.exit;
     }
-    const rec = readJson(recFile);
     let state;
-    let died = false;
-    if (rec && Number.isInteger(rec.pid)) {
+    let died = Boolean(dead);
+    if (!died && rec && Number.isInteger(rec.pid)) {
       if (pidAlive(rec.pid)) {
         state =
           rec.state === "waiting"
@@ -1521,10 +1546,11 @@ async function waitRun(argv, env) {
               ? `running for ${minutes(Date.now() - Date.parse(rec.acquired))} min (queued ${minutes(Date.parse(rec.acquired) - Date.parse(rec.started))} min)`
               : `running for ${minutes(Date.now() - Date.parse(rec.started))} min`;
       } else died = !fs.existsSync(doneFile);
-    } else if (!fs.existsSync(doneFile)) {
+    } else if (!died && !fs.existsSync(doneFile)) {
+      const log = logOf(rec);
       let logAge;
       try {
-        logAge = Date.now() - fs.statSync(logOf()).mtimeMs;
+        if (log) logAge = Date.now() - fs.statSync(log).mtimeMs;
       } catch {}
       if (logAge === undefined) {
         say("unknown run");
@@ -1534,13 +1560,13 @@ async function waitRun(argv, env) {
       else died = true;
     }
     if (died && !fs.existsSync(doneFile)) {
-      process.stdout.write(`foreman_test_run: log ${logOf()}\n`);
-      for (const l of tailLines(logOf())) process.stdout.write(`${l}\n`);
-      say("died: no done file and the run is gone; see the log above");
+      const hasLog = showLog(logOf(dead, rec), true);
+      say(`died: no done file and the run is gone${hasLog ? "; see the log above" : ""}`);
       return 1;
     }
     if (Date.now() >= end) {
       // the deadline holds on every pass: with no settled state (no valid done file, a record that is gone or its pid dead) the answer is "ask again"
+      showLog(logOf(rec, dead, done));
       say(state ?? `unsettled (no valid done file, record ${fs.existsSync(recFile) ? "present" : "gone"})`);
       return 3;
     }
@@ -1623,7 +1649,7 @@ async function stopOwner(argv, env, dir) {
     process.stderr.write(usage);
     return 2;
   }
-  const recs = liveRuns(dir).filter((r) => r.owner === tag);
+  const recs = liveRuns(env).filter((r) => r.owner === tag);
   const { stopped, still } = recs.length ? await stopRuns(dir, recs, { quiet: json }) : { stopped: [], still: [] };
   if (json) {
     const before = since === undefined ? [] : stoppedBefore(env, tag, since).filter((id) => !stopped.includes(id));
@@ -1648,7 +1674,7 @@ async function control(argv, env) {
       const sh = readLock(f);
       if (sh) process.stdout.write(`light slot ${k}: ${text(sh)}\n`);
     });
-    for (const r of liveRuns(dir)) process.stdout.write(`${runLine(r)}\n`);
+    for (const r of liveRuns(env)) process.stdout.write(`${runLine(r)}\n`);
     return 0;
   }
   if (argv[0] === "--history") return historyCommand(argv, env);
@@ -1659,7 +1685,7 @@ async function control(argv, env) {
       process.stderr.write("usage: foreman_test_run.mjs --stop <id>\n");
       return 1;
     }
-    const rec = liveRuns(dir).find((r) => r.id === id);
+    const rec = liveRuns(env).find((r) => r.id === id);
     if (!rec) {
       process.stderr.write(`foreman_test_run: no running run ${id}\n`);
       return 1;
@@ -1669,7 +1695,7 @@ async function control(argv, env) {
   if (argv[0] === "--stop-owner" || argv[0] === "--stop-own") return stopOwner(argv, env, dir);
   if (argv[0] === "--stop-cwd") {
     const cwd = repoKeyPath(process.cwd());
-    const recs = liveRuns(dir).filter((r) => typeof r.cwd === "string" && repoKeyPath(r.cwd) === cwd);
+    const recs = liveRuns(env).filter((r) => typeof r.cwd === "string" && repoKeyPath(r.cwd) === cwd);
     if (!recs.length) {
       process.stdout.write(`foreman_test_run: no runs in ${cwd}\n`);
       return 0;
@@ -1777,10 +1803,11 @@ function detachRun(argv, env, started, generic = false) {
   }
   // a child session's own output folder holds the log (readable by it); else the generic dir or the history dir
   const logDir = generic || env.FOREMAN_OUT ? genericLogDirOf(env) : dir;
-  const logFile = path.join(logDir, `${id}.log`);
+  const logFile = path.resolve(logDir, `${id}.log`);
   try {
     fs.mkdirSync(logDir, { recursive: true });
-    sweepRunsDir(logDir);
+    sweepRunsDir(dir);
+    if (path.resolve(logDir) !== path.resolve(dir)) sweepRunsDir(logDir);
     const fd = fs.openSync(logFile, "a");
     const childEnv = { ...env, FOREMAN_TEST_RUN_ID: id, FOREMAN_TEST_DETACHED: "1", FOREMAN_TEST_LOG_FILE: logFile, FOREMAN_TEST_IDENTITY: JSON.stringify(identity), FOREMAN_TEST_IGNORED: JSON.stringify(ignored) };
     if (generic) childEnv.FOREMAN_TEST_GENERIC = "1";
@@ -2002,6 +2029,7 @@ async function main(rawArgv, env = process.env) {
   } else delete runEnv.FOREMAN_TEST_OUTER_RUN;
   const runsDir = runsDirOf(env);
   const historyDir = historyDirOf(env);
+  const logFile = detachedRun ? env.FOREMAN_TEST_LOG_FILE : generic ? path.resolve(genericLogDirOf(env), `${id}.log`) : undefined;
   const record = {
     id,
     pid: process.pid,
@@ -2011,7 +2039,7 @@ async function main(rawArgv, env = process.env) {
     mode: light ? "light" : targeted ? "targeted" : "suite",
     state: lockDisabled(env) ? "running" : "waiting",
     ...(ownerOf(env) ? { owner: ownerOf(env) } : {}),
-    ...(detachedRun && env.FOREMAN_TEST_LOG_FILE ? { log: env.FOREMAN_TEST_LOG_FILE } : {}),
+    ...(logFile ? { log: logFile } : {}),
     ...(detachedRun && !lockDisabled(env) ? { key: queueKeyOf(light ? "light" : targeted ? "targeted" : "suite", commandHash, env) } : {}),
   };
   const recordFile = path.join(runsDir, `${id}.json`);
@@ -2134,9 +2162,8 @@ async function main(rawArgv, env = process.env) {
   process.stderr.write(`foreman_test_run: run ${id} (pid ${process.pid}, cwd ${process.cwd()}); stop it with: ${generic ? "foreman test-run" : "node scripts/foreman_test_run.mjs"} --stop ${id} (agents: the test_run tool, action stop)${generic ? "; stop all own runs with: foreman test-run --stop-own" : ""}\n`);
   // generic foreground run: the output is tee'd to one log per run
   let teeLog;
-  if (generic && !detachedRun) {
+  if (logFile && !detachedRun) {
     try {
-      const logFile = path.join(genericLogDirOf(env), `${id}.log`);
       fs.mkdirSync(path.dirname(logFile), { recursive: true });
       teeLog = fs.createWriteStream(logFile, { flags: "a" });
       process.stderr.write(`foreman_test_run: log ${logFile}\n`);

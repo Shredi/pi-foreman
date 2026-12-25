@@ -2,7 +2,7 @@
 import { test, after } from "node:test";
 import "./_sandbox-home.mjs";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -51,6 +51,49 @@ test("a foreground run in a temp repo writes one log under FOREMAN_OUT and print
   assert.match(log, /hello from generic/);
   assert.match(log, /err line/);
   assert.match(r.stdout, /hello from generic/);
+});
+
+test("--wait from another FOREMAN_OUT reports the log of a live foreground run", async () => {
+  const lock = tmp();
+  const out = tmp();
+  const repo = tmp();
+  fs.writeFileSync(path.join(lock, "test-light-slot-0"), JSON.stringify({ id: "held", pid: process.pid, started: new Date().toISOString(), cwd: repo, command: "held" }));
+  const child = spawn(process.execPath, [SCRIPT, "--generic", "--light", "--timeout", "25", "--", process.execPath, "-e", "0"], { env: env(lock, out, { FOREMAN_TEST_LIGHT_SLOTS: "1" }), cwd: repo, stdio: ["ignore", "ignore", "pipe"] });
+  const closed = new Promise((resolve) => child.once("close", resolve));
+  let err = "";
+  child.stderr.setEncoding("utf8").on("data", (text) => { err += text; });
+  try {
+    const deadline = Date.now() + 10_000;
+    const id = () => /foreman_test_run: run (\S+) \(pid/.exec(err)?.[1];
+    const log = () => path.join(out, "test-runs", `${id()}.log`);
+    while ((!id() || !fs.existsSync(log())) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.ok(id() && fs.existsSync(log()), err);
+    const waited = foreman(["--wait", id(), "--max", "0.1"], env(lock, tmp()), repo);
+    assert.equal(waited.status, 3, waited.stdout + waited.stderr);
+    assert.ok(waited.stdout.split("\n").includes(`foreman_test_run: log ${log()}`), waited.stdout);
+    assert.match(waited.stdout, /run \S+ (running|queued)/);
+  } finally {
+    child.kill();
+    await closed;
+  }
+});
+
+test("--wait from another or no FOREMAN_OUT collects the log of a finished foreground run", () => {
+  const lock = tmp();
+  const out = tmp();
+  const repo = tmp();
+  const r = foreman(["--", process.execPath, "-e", "console.log('foreground tail')"], env(lock, out), repo);
+  assert.equal(r.status, 0, r.stderr);
+  const id = /foreman_test_run: run (\S+) \(pid/.exec(r.stderr)[1];
+  const log = path.join(out, "test-runs", `${id}.log`);
+  for (const otherOut of [tmp(), undefined]) {
+    const waitEnv = env(lock, otherOut);
+    if (!otherOut) delete waitEnv.FOREMAN_OUT;
+    const waited = foreman(["--wait", id, "--max", "0.1"], waitEnv, repo);
+    assert.equal(waited.status, 0, waited.stdout + waited.stderr);
+    assert.equal(waited.stdout.split("\n")[0], `foreman_test_run: log ${log}`);
+    assert.match(waited.stdout, /foreground tail\nforeman_test_run: run \S+ done, exit 0/);
+  }
 });
 
 test("without FOREMAN_OUT the log goes to the temp dir", () => {

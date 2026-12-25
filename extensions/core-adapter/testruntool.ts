@@ -20,7 +20,7 @@ export const CHILD_CHECK_MARGIN_MS = 10_000;
 /** The deadline of a child `test_run` call that starts at `startMs` (the tool_call hook), and the deadline its checks share. */
 export const callDeadlines = (startMs: number): { deadlineAt: number; checksAt: number } => ({ deadlineAt: startMs + CHILD_WAIT_S * 1000, checksAt: startMs + CHILD_WAIT_S * 1000 - CHILD_CHECK_MARGIN_MS });
 
-export const TEST_RUN_DESCRIPTION = "Runs tests or another long command through the machine-wide test queue (the same script as `foreman test-run`, in your working folder). action run (default): give `command` (the argv as a list of words, no shell) or `tests` (node test files or globs, with optional `nodeArgs` such as [\"--import\", \"./x.mjs\"] before them; this is a targeted node run, or a light one with `lane: \"light\"`); `lane` exclusive (default for command), targeted or light (short checks); a `command` without `lane` waits for the exclusive lock behind full suites, so give short checks (lint, typecheck, a few files) `lane: \"light\"`; `detach` true starts it in the background and returns the run id; `timeout` seconds for a foreground run (main session only). In a child session a `run` without `detach` starts the run in the background and waits for it at most 150 seconds in the same call: a result that says `not finished` carries the run id; call `action: wait` with that id again, as often as needed (the run keeps its place in the queue). action wait: `id` (and `max` seconds, default 240, at most 540; in a child session at most 150) collects a run; read the state line (done, queued, running, starting, unsettled: ask again with exit 3). action stop: `id`; to stop all of this session's runs, use `foreman test-run --stop-own`. action list: the holders and queued runs. action history: `days` (default 7). The tool text starts with `exit <n>` and holds the last 200 lines of output; the full log path is in it. In a child session a finished run returns the log path and the last 200 lines of its log. `$FOREMAN_OUT` and `$FOREMAN_SCRATCH` are set inside a run in the targeted or light lane (a `command` run and a `tests` run); a full suite does not get them, and a test preload that scrubs the session env, as this repository's installer hermetic preload does, removes them for its tests, so pass literal paths there. A `tests` run also gets the spawn guard: it fails when a test file starts npm (where the tests load the counting preload) or changes a process title. Keep a reusable probe under `$FOREMAN_OUT`. The queue wait and the run time of a child's test run do not count against its work-time limit; a hard limit on the total run time (work limit plus the cap) still counts both.";
+export const TEST_RUN_DESCRIPTION = "Runs tests or another long command through the machine-wide test queue (the same script as `foreman test-run`, in your working folder). action run (default): give `command` (the argv as a list of words, no shell) or `tests` (node test files or globs, with optional `nodeArgs` before them; pass the test preload named in the repository's development doc there; this is a targeted node run, or a light one with `lane: \"light\"`); `lane` exclusive (default for command), targeted or light (short checks); a `command` without `lane` waits for the exclusive lock behind full suites, so give short checks (lint, typecheck, a few files) `lane: \"light\"`; `detach: true` starts a background run; collect it with `action: \"wait\"` and the returned `id`; `timeout` seconds for a foreground run (main session only). In a child session a `run` without `detach` starts the run in the background and waits for it at most 150 seconds in the same call: a result that says `not finished` carries the run id; call `action: wait` with that id again, as often as needed (the run keeps its place in the queue). action wait: `id` (and `max` seconds, default 240, at most 540; in a child session at most 150) collects a run; read the state line (done, queued, running, starting, unsettled: ask again with exit 3). action stop: `id`; to stop all of this session's runs, use `foreman test-run --stop-own`. action list: the holders and queued runs. action history: `days` (default 7). The tool text starts with `exit <n>` and holds the last 200 lines of output; the full log path is in it. In a child session a finished run returns the log path and the last 200 lines of its log. `$FOREMAN_OUT` and `$FOREMAN_SCRATCH` are set inside a run in the targeted or light lane (a `command` run and a `tests` run); a full suite does not get them, and a test preload that scrubs the session env, as this repository's installer hermetic preload does, removes them for its tests, so pass literal paths there. A `tests` run also gets the spawn guard: it fails when a test file starts npm (where the tests load the counting preload) or changes a process title. Keep a reusable probe under `$FOREMAN_OUT`. The queue wait and the run time of a child's test run do not count against its work-time limit; a hard limit on the total run time (work limit plus the cap) still counts both.";
 
 export const TEST_RUN_PARAMS = {
   type: "object",
@@ -28,9 +28,9 @@ export const TEST_RUN_PARAMS = {
     action: { type: "string", enum: ["run", "wait", "stop", "list", "history"], description: "run (default), wait, stop, list or history." },
     command: { type: "array", items: { type: "string" }, description: "run: the command as an argv list (no shell). Not with `tests`." },
     tests: { type: "array", items: { type: "string" }, description: "run: node test files or globs (a node test run in the targeted lane with the spawn guard, light with `lane: light`). Not with `command`." },
-    nodeArgs: { type: "array", items: { type: "string" }, description: "run with `tests`: node options placed before the files, for example [\"--import\", \"./setup.mjs\"]." },
+    nodeArgs: { type: "array", items: { type: "string" }, description: "run with `tests`: node options placed before the files, including the test preload named in the repository's development doc (e.g. [\"--import\", \"./setup.mjs\"])." },
     lane: { type: "string", enum: ["exclusive", "targeted", "light"], description: "run with `command`: exclusive (default: waits behind full suites), targeted (shared slot) or light (short checks such as lint, typecheck or a few files, 10 minute cap). `tests` runs targeted (with $FOREMAN_OUT, $FOREMAN_SCRATCH and the spawn guard), or light for a failing-first run of a few test files (not exclusive)." },
-    detach: { type: "boolean", description: "run: start in the background and return the run id." },
+    detach: { type: "boolean", description: "run: start in the background and return the run id. Collect it with `action: \"wait\"` and that `id`." },
     timeout: { type: "number", description: "run, foreground only (main session; ignored in a child session, which waits at most 150 s per call): seconds for the lock wait plus the run." },
     id: { type: "string", description: "wait, stop: the run id." },
     max: { type: "number", description: "wait: seconds to wait, default 240, at most 540; a child session waits at most 150." },
@@ -188,6 +188,7 @@ const ID = "[A-Za-z0-9][A-Za-z0-9_.-]*";
 const START_LINE = new RegExp(`foreman_test_run: run (${ID}) `);
 const SEEN_LINE = new RegExp(`foreman_test_run: (reused run|same command already queued as run) (${ID})[ ;]`);
 const LOG_LINE = /^foreman_test_run: log (.+)$/m;
+const NO_LOG_LINE = "foreman_test_run: no log file for this run";
 const STATE_LINE = /^foreman_test_run: run \S+ (.+)$/gm;
 
 function startWrapper(exec: TestRunExec, args: string[]): { child: ReturnType<typeof spawn>; done: Promise<{ exit: number; output: string }>; id: () => string | undefined; seen: () => { id: string; reused: boolean } | undefined } {
@@ -315,8 +316,11 @@ async function childWait(id: string, maxS: number, exec: TestRunExec, notes0: st
   const r = await runWrapper(exec, ["--wait", id, "--max", String(maxS)], stopOnAbort, id, exec.child ? exec.deadlineAt : undefined);
   if (r.stopNote) notes = [...notes, r.stopNote];
   const state = [...r.output.matchAll(STATE_LINE)].pop()?.[1] ?? (r.timedOut ? "has no answer in the time of this call" : "");
-  const log = LOG_LINE.exec(r.output)?.[1]?.trim() ?? logHint;
+  // A wait that explicitly has no log supersedes the path from the detach start line.
+  const noLog = r.output.startsWith(`${NO_LOG_LINE}\n`);
+  const log = noLog ? undefined : LOG_LINE.exec(r.output)?.[1]?.trim() ?? logHint;
   if (state.startsWith("done,")) {
+    if (noLog) return { text: withNotes(shapeOutput(r.exit, r.output), notes), exit: r.exit, id };
     const tail = log ? tailOfFile(log) : undefined;
     if (log && tail) {
       const text = [`exit ${r.exit}`, ...notes, `foreman_test_run: log ${log}`, ...(tail.cut ? [`(only the last ${TEST_RUN_TAIL_LINES} lines of the log; the log path is above)`] : []), ...tail.lines, `foreman_test_run: run ${id} ${state}`].join("\n");
@@ -325,7 +329,7 @@ async function childWait(id: string, maxS: number, exec: TestRunExec, notes0: st
     return { text: withNotes(shapeOutput(r.exit, r.output), [...notes, "test_run: the log could not be read; this is the wrapper's own output"]), exit: r.exit, id };
   }
   if (r.exit === 3) {
-    const text = [`exit 3`, ...notes, `foreman_test_run: run ${id} ${state}`, ...(log ? [`foreman_test_run: log ${log}`] : []), "not finished; call test_run with action wait and this id again"].join("\n");
+    const text = [`exit 3`, ...notes, `foreman_test_run: run ${id} ${state}`, ...(log ? [`foreman_test_run: log ${log}`] : noLog ? [NO_LOG_LINE] : []), "not finished; call test_run with action wait and this id again"].join("\n");
     return { text, exit: 3, id };
   }
   return { text: withNotes(shapeOutput(r.exit, r.output), notes), exit: r.exit, id };

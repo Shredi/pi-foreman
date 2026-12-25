@@ -112,6 +112,25 @@ test("a done result whose log cannot be read returns the wait output with a note
   assert.match(res.text, /run run-5 done, exit 1/);
 });
 
+test("a done child wait with no log returns the wrapper's no-log line without a read error", async (t) => {
+  const out = "foreman_test_run: no log file for this run\nforeman_test_run: run run-no-log done, exit 4, waited 0 min, ran 1 s\n";
+  const r = rig(t, { wait: { out, exit: 4 } });
+  const res = await execTestRun(call({ action: "wait", id: "run-no-log" }), r.exec());
+  assert.equal(res.exit, 4);
+  assert.equal(res.text, `exit 4\n${out.trimEnd()}`);
+});
+
+test("a child run with a no-log wait result does not fall back to its start log hint", async (t) => {
+  const r = rig(t, {});
+  const log = path.join(r.dir, "stale.log");
+  fs.writeFileSync(log, "stale output\n");
+  const out = "foreman_test_run: no log file for this run\nforeman_test_run: run run-no-log done, exit 0, waited 0 min, ran 1 s\n";
+  fs.writeFileSync(path.join(r.dir, "plan.json"), JSON.stringify({ run: { out: START("run-no-log", log) }, wait: { out } }));
+  const res = await execTestRun(call({ command: ["node", "-e", "0"] }), r.exec());
+  assert.equal(res.exit, 0);
+  assert.equal(res.text, `exit 0\n${out.trimEnd()}`);
+});
+
 test("wait max 540 in a child is lowered to 150 and the result says so; a main session keeps 540", async (t) => {
   const r = rig(t, { wait: { out: "foreman_test_run: run w-1 running for 2 min\n", exit: 3 } });
   const res = await execTestRun(call({ action: "wait", id: "w-1", max: 540 }), r.exec());
