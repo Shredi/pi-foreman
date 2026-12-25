@@ -1,9 +1,9 @@
 // The session registry of scripts/foreman_session.py (`agent_dir`, `registry_path`, `read_registry`, `write_registry`; step 09 of the ts move): the list of open
 // foreman sessions at `<agent dir>/pi-foreman/state/sessions.json`. A missing or invalid file reads as the empty registry; a write goes to a temp file that then
 // replaces the old one. A path outside the file root is a refusal and never reads as missing. Later steps import these functions.
-import { homedir } from "node:os";
 import { isDict, isList, isValueError, pathlibFor, type D, type V } from "./configvalue.ts";
 import { isDir, mkdirExclusive, unlink, writeTempExclusive } from "./fsroot-compat.ts";
+import { passwdHome } from "./guardfs.ts";
 import { envGet, isPyException, isSandboxRefusal, pyFsError, pyTextLines } from "./hookio.ts";
 import type { PortIo } from "./paritykit.ts";
 import { dict, pyJsonDumps, pyJsonReadFile } from "./pyjson.ts";
@@ -19,14 +19,15 @@ export const isPythonError = (e: unknown): boolean => !isSandboxRefusal(e) && (i
 export function agentDir(io: Pick<PortIo, "env">, given: string | null = null, platform: Platform = process.platform): string {
   const { join } = pathlibFor(platform);
   if (given) return join(given);
-  // Python asks the user database when HOME is not set, and so does homedir().
-  const env = platform === "win32" || io.env.HOME !== undefined ? io.env : { ...io.env, HOME: homedir() };
+  // Without HOME, Python asks the user database on POSIX, and keeps the `~` when the user has no entry there. (Bun then answers with HOME of the running process, if set.)
+  const home = platform === "win32" || io.env.HOME !== undefined ? null : passwdHome();
+  const env = home === null ? io.env : { ...io.env, HOME: home };
   const expand = (p: string): string => pyPathFor(platform).expanduser(p, env);
   const own = envGet(io.env, "PI_CODING_AGENT_DIR", platform);
   if (own) return join(expand(own));
-  const home = expand("~");
-  if (home.startsWith("~")) throw new PyUncaught("RuntimeError", "Could not determine home directory.");
-  return join(home, ".pi", "agent");
+  const base = expand("~");
+  if (base.startsWith("~")) throw new PyUncaught("RuntimeError", "Could not determine home directory.");
+  return join(base, ".pi", "agent");
 }
 
 export const registryPath = (adir: string, platform: Platform = process.platform): string =>

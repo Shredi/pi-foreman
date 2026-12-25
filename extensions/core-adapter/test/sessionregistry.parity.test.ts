@@ -1,7 +1,8 @@
 // The session registry functions of scripts/foreman_session.py beside sessionregistry.ts: the same calls on equal folders, under both flag sets.
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
-import * as os from "node:os";
+import { syncBuiltinESMExports } from "node:module";
+import nodeOs from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
 import { createFileRoot, type FileRoot } from "../paritykit.ts";
@@ -10,7 +11,7 @@ import type { PyValue } from "../pyjson.ts";
 import { agentDir, makeDirs, readRegistry, registryPath, writeRegistry } from "../sessionregistry.ts";
 import { checkPortFile, needPython } from "./_parity.ts";
 import { sameCalls, type Call, type Table } from "./_pylib.ts";
-import { inTemp } from "./_oskinds.ts";
+import { inTemp, py, usePython } from "./_oskinds.ts";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 
 const WIN = process.platform === "win32";
@@ -38,6 +39,68 @@ test("agent_dir: the given folder, then PI_CODING_AGENT_DIR with ~, then the hom
       assert.equal(a[4]!.value, path.join("~", "given"), "a given folder is not expanded");
     }
   }
+});
+
+/** Runs `f` while HOME of this process names a folder that is not the one of the user database. */
+async function withOtherHome<T>(f: () => Promise<T>): Promise<T> {
+  const before = process.env.HOME;
+  process.env.HOME = "/not/the/home";
+  try {
+    return await f();
+  } finally {
+    if (before === undefined) delete process.env.HOME;
+    else process.env.HOME = before;
+  }
+}
+
+test("agent_dir without HOME: the user database, never HOME of the running process; an empty HOME counts", { skip: WIN }, async (t) => {
+  const info = await needPython(t);
+  if (!info) return;
+  usePython(info.executable);
+  const home = inTemp((dir) => py(dir, `import pwd\nout({"home": pwd.getpwuid(os.getuid()).pw_dir})`).home as string);
+  await withOtherHome(async () => {
+    const calls: Call[] = [["@env", "PI_CODING_AGENT_DIR", null], ["agent_dir"], ["@env", "PI_CODING_AGENT_DIR", "~/x"], ["agent_dir"], ["@env", "PI_CODING_AGENT_DIR", "~"], ["agent_dir"]];
+    for (const { answers: a } of (await same(t, [["@env", "HOME", null], ...calls])) ?? []) {
+      assert.deepEqual([a[2], a[4], a[6]].map((x) => x!.value), [path.join(home, ".pi", "agent"), path.join(home, "x"), path.join(home)]);
+    }
+    for (const { answers: a } of (await same(t, [["@env", "HOME", ""], ...calls])) ?? []) {
+      assert.deepEqual([a[2], a[4], a[6]].map((x) => x!.value), ["/.pi/agent", "/x", "/"]);
+    }
+  });
+});
+
+test("agent_dir without HOME and without an entry in the user database: as Python", { skip: WIN }, async (t) => {
+  const info = await needPython(t);
+  if (!info) return;
+  usePython(info.executable);
+  await withOtherHome(async () => inTemp((dir) => {
+    const theirs = py(dir, `
+import pwd, foreman_session
+def unknown(uid):
+    raise KeyError(uid)
+pwd.getpwuid = unknown
+os.environ.pop("HOME", None)
+os.environ["PI_CODING_AGENT_DIR"] = "~/x"
+own = str(foreman_session.agent_dir())
+del os.environ["PI_CODING_AGENT_DIR"]
+try:
+    default = str(foreman_session.agent_dir())
+except Exception as e:
+    default = type(e).__name__
+out({"own": own, "default": default})`);
+    const r = createFileRoot(dir, { cwd: fs.realpathSync.native(dir) });
+    const { userInfo } = nodeOs;
+    Object.assign(nodeOs, { userInfo: () => { throw Object.assign(new Error("uv_os_get_passwd returned ENOENT"), { code: "ERR_SYSTEM_ERROR" }); } });
+    syncBuiltinESMExports();
+    try {
+      assert.equal(agentDir(io(r, { PI_CODING_AGENT_DIR: "~/x" })), theirs.own);
+      assert.throws(() => agentDir(io(r)), (e) => e instanceof PyUncaught && e.type === theirs.default);
+    } finally {
+      Object.assign(nodeOs, { userInfo });
+      syncBuiltinESMExports();
+    }
+    assert.deepEqual(theirs, { own: "~/x", default: "RuntimeError" });
+  }));
 });
 
 const TEXTS: Record<string, string> = {
@@ -130,11 +193,9 @@ test("sameCalls: the folder of the driver is there during the run and gone after
 
 const io = (fsRoot: FileRoot, env: Record<string, string> = {}) => ({ fs: fsRoot, env });
 
-test("without HOME the user database answers on POSIX; on Windows Python's RuntimeError", () => {
+test("without HOME on Windows: Python's RuntimeError, never a user database", () => {
   inTemp((dir) => {
     const r = createFileRoot(dir, { cwd: fs.realpathSync.native(dir) });
-    assert.equal(agentDir(io(r), null, "linux"), path.posix.join(os.homedir(), ".pi", "agent"));
-    assert.equal(agentDir(io(r, { PI_CODING_AGENT_DIR: "~/x" }), null, "linux"), path.posix.join(os.homedir(), "x"));
     assert.throws(() => agentDir(io(r), null, "win32"), (e) => e instanceof PyUncaught && e.type === "RuntimeError");
     assert.equal(agentDir(io(r, { Pi_Coding_Agent_Dir: "C:/a" }), null, "win32"), "C:\\a");
   });
