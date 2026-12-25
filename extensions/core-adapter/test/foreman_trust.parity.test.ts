@@ -75,8 +75,14 @@ test("a rewrite prints each kept value as Python does, in code point order of th
   for (const { answers: a } of runs ?? []) {
     assert.deepEqual([a[0]!.value, a[2]!.value], [true, true]);
     const shown = a[1]!.value as string;
-    assert.match(shown, /"B": 1\.0,\r?\n {2}"b": 0\.0,\r?\n {2}"c": 1,\r?\n {2}"d": 0,\r?\n {2}"e": -0\.0,/);
-    assert.ok(shown.indexOf("\\uffff") < shown.indexOf("\\ud83d\\ude00"), shown);
+    const entries = Array.from(shown.matchAll(/^ {2}("(?:[^"\\]|\\.)*"): (.*?),?$/gm), ([, k, v]): [string, string] => [JSON.parse(k!) as string, v!]);
+    // The real path of `w` starts with "/" or with a drive letter, so it sorts before "B" or between "B" and "b": its place is checked with the order of all keys.
+    assert.deepEqual(entries.filter(([k]) => !path.isAbsolute(k)), [
+      ["B", "1.0"], ["b", "0.0"], ["c", "1"], ["d", "0"], ["e", "-0.0"], ["\u00e9\n", "null"], ["\ud800", "null"], ["\ue000", "true"], ["\uffff", "false"], ["\u{1f600}", "true"],
+    ], shown);
+    assert.deepEqual(entries.filter(([k]) => path.isAbsolute(k)).map(([k, v]) => [path.basename(k), v]), [["w", "true"]], shown);
+    const points = entries.map(([k]) => Array.from(k, (c) => c.codePointAt(0)!.toString(16).padStart(6, "0")).join(""));
+    assert.deepEqual(points, [...points].sort(), shown);
   }
 });
 

@@ -13,8 +13,11 @@ import { attempt, codeOf, inTemp, kindOf, make, NotProven, PY_KIND, py, tree, us
 
 interface Row { node: Json; python: Json; same: boolean }
 
+/** The name of every row, also of those that are skipped on this OS. */
+const ROWS: string[] = [];
 /** Prints the row and settles its test. */
 function row(name: string, run: () => Row): void {
+  ROWS.push(name);
   test(`os probe: ${name}`, async (t) => {
     const info = await needPython(t);
     if (!info) return;
@@ -147,3 +150,27 @@ for (const which of ["same volume", "other volume"] as const) {
   deletes("rmdir", fs.rmdirSync, `os.rmdir("entry")`);
   deletes("unlink", fs.unlinkSync, `os.unlink("entry")`);
 }
+
+const recorded = (os: string): string[] =>
+  fs.readFileSync(path.join(import.meta.dirname, "fixtures", `safeops-os-probe.${os}.jsonl`), "utf8").split("\n").filter((l) => l.trim() !== "");
+/** Fails unless `lines` hold every row of this probe exactly once for each runtime in them. A row that was skipped is there with its reason. */
+function assertComplete(os: string, lines: string[]): void {
+  const runs = new Map<string, string[]>();
+  for (const line of lines) {
+    const { row: name, on } = JSON.parse(line) as { row: string; on: { os: string } };
+    assert.equal(on.os, os);
+    const run = JSON.stringify(on);
+    runs.set(run, [...(runs.get(run) ?? []), name]);
+  }
+  assert.ok(runs.size > 0, `${os}: no rows`);
+  for (const [run, names] of runs) assert.deepEqual({ run, rows: names.sort() }, { run, rows: [...ROWS].sort() });
+}
+for (const os of ["darwin", "linux", "win32"]) {
+  test(`the recorded outputs hold exactly the rows of this probe, once for each runtime: ${os}`, () => assertComplete(os, recorded(os)));
+}
+test("a recorded output without rows, without one of them or with one twice is not complete", () => {
+  const lines = recorded("win32");
+  assert.throws(() => assertComplete("win32", []), /win32: no rows/);
+  assert.throws(() => assertComplete("win32", lines.slice(1)), assert.AssertionError);
+  assert.throws(() => assertComplete("win32", [...lines, lines[0]!]), assert.AssertionError);
+});
