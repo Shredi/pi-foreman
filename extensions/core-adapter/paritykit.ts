@@ -1620,6 +1620,12 @@ export function homeEnv(home: string): Record<string, string> {
 // The recorder's file (scripts/parity_hook.py `build_record`) -> ParityRecord
 // ---------------------------------------------------------------------------------------------------------------------------------
 
+/** Opening the null device for writing (`subprocess.DEVNULL` does it) changes nothing: the recorder's entry has a path and no content. */
+function isNullDeviceWrite(e: Json, os: unknown): boolean {
+  if (e.op !== "write" || typeof e.path !== "string" || Object.keys(e).some((k) => k !== "op" && k !== "path")) return false;
+  return e.path === "/dev/null" || (os === "win32" && /^(?:\\\\\.\\)?nul$/i.test(e.path));
+}
+
 /** A translated record; `skip` names why it can not be replayed (`unreadable-input`, `partial-io`, `envelope`, `format`, `malformed`). */
 export interface Hooked {
   record: ParityRecord;
@@ -1656,7 +1662,7 @@ export function flagsArgv(f: unknown): string[] {
  * `Blob`; (5) a read with `hash`/`capped`/`hashOnly`/`error` is unknown content -> `skip: unreadable-input`; (6) `lists.path` -> `dir`;
  * (7) child `envDelta` -> `env`, null streams, a raw Popen without `exit`, `error`/`output` kept; (8) rename/move/copyfile `path`+`to` ->
  * `from`+`to`, plus `rmtree`; (9) env `PATH` is a hash: dropped; (10) `exit` null (an envelope record) -> `skip: envelope`; (11)
- * `flags2.partialIO` -> `skip: partial-io`.
+ * `flags2.partialIO` -> `skip: partial-io`. An open of the null device is no effect and is dropped (`isNullDeviceWrite`).
  */
 export function fromHookRecord(json: unknown, blobsDir: string): Hooked {
   const empty = (skip: string): Hooked => ({ record: emptyRecord(), skip });
@@ -1742,6 +1748,7 @@ export function fromHookRecord(json: unknown, blobsDir: string): Hooked {
         note("malformed");
         continue;
       }
+      if (isNullDeviceWrite(e, json.os)) continue;
       const p = strOf(e.path);
       const to = strOf(e.to);
       switch (e.op) {
