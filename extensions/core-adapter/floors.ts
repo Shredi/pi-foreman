@@ -9,7 +9,7 @@ import { MAX_DEPTH, parseErrorCuts, carryFacts, blankComments, blankHeredocBodie
 import { comparableFs, lexUnder, sameOrUnder, shortNameSpellings, tildeWord, type Resolver } from "./pathnorm.ts";
 import { globMatch, globSegMatch, wildcardRegExp } from "./glob.ts";
 import { linkOperand } from "./linkoperand.ts";
-import { foldFor, formsOf, inOwnTemp, insideRoot, insideWriteRoots, physicalTarget, realDeep, realDefault, realSpelling, slash } from "./pathrules.ts";
+import { expandWord, foldFor, formsOf, inOwnTemp, insideRoot, insideWriteRoots, physicalTarget, realDeep, realDefault, realPlace, realSpelling, slash, wordPaths } from "./pathrules.ts";
 import type { PhysicalPsWord } from "./pswords.ts";
 import { FIND_BAD, GIT_READ, READ_CLASS, READ_PROGS, RUNNERS, WRITE_FLAGS, gitReadWrites } from "./effects.ts";
 import { nonPathArgs } from "./patternargs.ts";
@@ -456,30 +456,6 @@ function resolveWord(word: string, cwd: string | null, env: FloorEnv, keepGlob =
 }
 
 const px_ = (win: boolean): typeof path.posix => (win ? path.win32 : path.posix);
-
-/** `word` with `~` and `$HOME` expanded and a glob or variable tail cut to its literal directory prefix; not yet made absolute. */
-function expandWord(word: string, env: FloorEnv, win: boolean = (env.platform ?? process.platform) === "win32", keepGlob = false, preserveParents = false): string | null {
-  const px = win ? path.win32 : path.posix;
-  const w = word.replace(/^(["'])(.*)\1$/, "$2");
-  const home = env.home ?? "";
-  let v = w;
-  if (v === "~" || v.startsWith("~/") || v.startsWith("~\\")) {
-    if (!home) return null;
-    v = preserveParents ? home + v.slice(1) : px.join(home, v.slice(1));
-  } else if (v === "$HOME" || v.startsWith("$HOME/") || v === "${HOME}" || v.startsWith("${HOME}/")) {
-    if (!home) return null;
-    const tail = v.replace(/^\$\{?HOME\}?/, "");
-    v = preserveParents ? home + tail : px.join(home, tail);
-  }
-  // a glob or variable tail: judge the literal directory prefix
-  const cut = v.search(keepGlob ? /[$`{]/ : /[$`*?[{]/);
-  if (cut >= 0) {
-    const pre = v.slice(0, cut);
-    v = pre.endsWith("/") || pre.endsWith("\\") ? pre : px.dirname(pre === "" ? "." : pre);
-    if (pre === "") return null;
-  }
-  return v;
-}
 
 /** The second spelling of a shell floor operand, after the usual home and literal-prefix handling. */
 function physicalFloorWord(word: string, cwd: string | null, env: FloorEnv): string | null {
@@ -1040,7 +1016,7 @@ export function secretPath(word: string, env: FloorEnv, read = false, links: Lin
 
 /**
  * The secret places a word reaches through a link: `word` is the path as written, `judged` the real path the name tests hit. A path that passes no link gives none, so the
- * verdict of its name stands: a relative word is compared with the real folder it is written in (below the session folder: the real session folder, so a link below it counts),
+ * verdict of its name stands: a relative word is compared with the real folder it is written in (in the session folder, however `cd` spells it: `realPlace`, so a link below it counts),
  * an absolute one with itself. Below a session folder that itself has a secret name (a project called `credentials`) only the part below that folder is judged.
  */
 function secretTargets(word: string, env: FloorEnv, read: boolean, links: LinkCheck): { word: string; judged: string }[] {
@@ -1052,15 +1028,15 @@ function secretTargets(word: string, env: FloorEnv, read: boolean, links: LinkCh
   const key = (p: string): string => (foldFor(env) ? slash(p).toLowerCase() : slash(p));
   const at = env.segCwd === undefined ? env.cwd : env.segCwd;
   const root = spell(env.cwd);
+  const inSession = at !== null && lexUnder(plat, env.cwd, at);
+  const place = at === null ? null : realPlace(plat, env.cwd, at, spell) ?? spell(at);
   const out: { word: string; judged: string }[] = [];
-  for (const p of linkWords(word.replace(/^(["'])(.*)\1$/, "$2"))) {
-    const v = expandWord(p, env, undefined, false, true);
-    if (!v || (at === null && !px.isAbsolute(v)) || (read && p.endsWith(".pub") && sshPublicKey(p, env))) continue;
+  for (const p of linkWords(word.replace(/^(["'])(.*)\1$/, "$2"))) for (const { path: v, prefix } of wordPaths(p, env, plat === "win32")) {
+    if ((place === null && !px.isAbsolute(v)) || (read && p.endsWith(".pub") && sshPublicKey(p, env))) continue;
     // the literal folder before a wildcard or a variable is passed through, so it is never the deleted link itself
-    const self = links === "self" && !/[$`*?[{]/.test(p.replace(/^\$\{?HOME\}?/, ""));
+    const self = links === "self" && !prefix;
     const lex = px.resolve(at ?? env.cwd, v);
-    const inSession = at !== null && lexUnder(plat, env.cwd, at);
-    const plain = px.isAbsolute(v) ? lex : inSession ? px.resolve(root, px.relative(env.cwd, at), v) : px.resolve(spell(at as string), v);
+    const plain = px.isAbsolute(v) ? lex : px.resolve(place as string, v);
     const physical = physicalTarget(plat, at, v, real);
     for (const target of new Set([lex, ...(physical === null ? [] : [physical])].map((x) => spell(x, self)))) {
       if (key(target) === key(plain) && (px.isAbsolute(v) || inSession || secretName(lex, env) !== null)) continue;
