@@ -30,6 +30,8 @@ export interface SetupOpts {
   onMain?: boolean;
   /** No `/ceremony` command and no ledger: the tier comes from `ceremony.default` alone (source default). */
   noOwner?: boolean;
+  /** No real repository: the world keeps its `.git` placeholder and its default without Git, `seed` is ""; `remote` and `onMain` have no effect. */
+  noRepo?: boolean;
   /** More options of the world (e.g. a handoff dir and a parent: a session opened by another session). */
   world?: Record<string, unknown>;
   /** Runs on the seeded checkout before the session starts (a checkout that is already dirty). */
@@ -38,14 +40,16 @@ export interface SetupOpts {
 
 export async function setup(t: Parameters<typeof world>[0], o: SetupOpts = {}) {
   const tier = o.tier ?? "standard";
-  const w = world(t, { spawner: patientSpawner(), ...o.world, git: "real", ceremony: { default: tier, highStakes: { model: MODEL }, ...o.ceremony } });
-  fs.rmSync(path.join(w.project, ".git"), { recursive: true });
-  git(w.project, "init", "-q", "-b", "main");
-  fs.writeFileSync(path.join(w.project, ".gitignore"), ".workflow/\n");
-  git(w.project, "add", "-A");
-  git(w.project, "commit", "-q", "-m", "seed");
+  const w = world(t, { spawner: patientSpawner(), ...o.world, git: o.noRepo ? undefined : "real", ceremony: { default: tier, highStakes: { model: MODEL }, ...o.ceremony } });
+  if (!o.noRepo) {
+    fs.rmSync(path.join(w.project, ".git"), { recursive: true });
+    git(w.project, "init", "-q", "-b", "main");
+    fs.writeFileSync(path.join(w.project, ".gitignore"), ".workflow/\n");
+    git(w.project, "add", "-A");
+    git(w.project, "commit", "-q", "-m", "seed");
+  }
   const root = fs.realpathSync.native(path.join(w.project, ".."));
-  if (o.remote) {
+  if (o.remote && !o.noRepo) {
     const origin = path.join(root, "origin.git");
     execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
     git(w.project, "remote", "add", "origin", origin);
@@ -58,7 +62,7 @@ export async function setup(t: Parameters<typeof world>[0], o: SetupOpts = {}) {
   cfg.presence = { enabled: false };
   Object.assign(cfg, o.cfg);
   fs.writeFileSync(cfgFile, JSON.stringify(cfg));
-  if (!o.onMain) git(w.project, "checkout", "-q", "-b", "feature");
+  if (!o.onMain && !o.noRepo) git(w.project, "checkout", "-q", "-b", "feature");
   o.before?.(w.project);
   const a = await w.adapter("startup");
   if (!o.noOwner) {
@@ -70,7 +74,7 @@ export async function setup(t: Parameters<typeof world>[0], o: SetupOpts = {}) {
     assert.equal(await a.review("PASS"), null);
     assert.equal((await a.checkpoint()).decision, "approve");
   }
-  return { w, a, root, seed: git(w.project, "rev-parse", "HEAD") };
+  return { w, a, root, seed: o.noRepo ? "" : git(w.project, "rev-parse", "HEAD") };
 }
 
 /** A worktree of the repo of `w` on a new branch off HEAD; `own`: with a commit of its own. */
