@@ -62,7 +62,7 @@ const commandOf = (call: ShellCall): unknown => (call.input as { command?: unkno
 const adapterError = (err: unknown): string => `pi-foreman: adapter error in the shell write guard (${(err as Error).message}); the call is blocked. Run /foreman doctor.`;
 
 export class ShellWriteGate<C extends { cwd: string }> {
-  /** By tool call id, in memory only: a reload keeps no clear. */
+  /** By tool call id, in memory only: a reload keeps no clear, and index.ts empties it at a session's start and end (resume and fork may keep this instance). */
   private readonly seen = new Map<string, { command: unknown; shell: string; verdict: ShellWriteVerdict; cleared: boolean }>();
   private readonly deps: Deps<C>;
 
@@ -82,12 +82,17 @@ export class ShellWriteGate<C extends { cwd: string }> {
     };
   }
 
-  /** The later handler's answer: a clear passes once, for this call id and the same command text; any other line is judged by the script's answer. */
-  async take(ctx: C, id: string, call: ShellCall): Promise<Block | undefined> {
+  /**
+   * The later handler takes the entry of its call out first, before anything can end that handler, so no early return or throw leaves a clear behind.
+   * The returned function gives the answer: a clear passes for the same command text only; any other line is judged by the script's answer.
+   */
+  take(id: string): (ctx: C, call: ShellCall) => Promise<Block | undefined> {
     const entry = this.seen.get(id);
     this.seen.delete(id);
-    const same = entry?.command === commandOf(call) && entry?.shell === shellOf(call) ? entry : undefined;
-    return same?.cleared ? undefined : this.block(ctx, call, same?.verdict);
+    return async (ctx, call) => {
+      const same = entry?.command === commandOf(call) && entry?.shell === shellOf(call) ? entry : undefined;
+      return same?.cleared ? undefined : this.block(ctx, call, same?.verdict);
+    };
   }
 
   forget(id: string): void {

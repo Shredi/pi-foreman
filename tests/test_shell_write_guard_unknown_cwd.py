@@ -89,6 +89,83 @@ class UnknownCwd(unittest.TestCase):
         self.assertEqual(hit[0], "unreadable")
         self.assertFalse(hit.unresolved)
 
+    def test_git_in_the_workspace_or_an_unknown_folder_leaves_no_flag_for_an_unreadable_operand(self):
+        self.flags((
+            'git rm "$V"',
+            'git rm -r -- "$V"',
+            'git rm --pathspec-from-file="$V"',
+            'git mv "$A" "$B"',
+            'git mv "$A" .workflow/b',
+            'git -C src rm "$V"',
+            'git -C src mv "$A" "$B"',
+            'cd src; git rm "$V"',
+            'env -C src git rm "$V"',
+            'uv run git rm "$V"',
+            'find . -exec git rm "$V" \\;',
+            'find . -execdir git rm "$V" \\;',
+            'git --work-tree src rm "$V"',
+            'git --work-tree=src mv "$A" "$B"',
+            'git -C /tmp/other --work-tree=WS rm "$V"',
+            'git --work-tree "$P" rm "$V"',
+            'git --work-tree="$P" rm "$V"',
+            'git -C /tmp/other --work-tree "$P" rm "$V"',
+            'git -C /tmp/other --work-tree="$P" rm "$V"',
+            'git rm "$V"; echo x > "$W"',
+        ), False)
+        self.flags(("git rm $V", "Set-Location src; git mv $A $B"), False, "powershell")
+
+    def test_git_outside_the_workspace_and_an_allowed_literal_target_keep_their_answer(self):
+        self.flags((
+            'git -C /tmp/other rm "$V"',
+            'git -C /tmp/other mv "$A" "$B"',
+            'cd /tmp/other; git rm "$V"',
+            'git --work-tree=/tmp/other rm "$V"',
+            'git rm .workflow/x; echo x > "$V"',
+        ), True)
+        for cmd in ("git rm .workflow/x", "git mv .workflow/a .workflow/b", "git -C /tmp/other rm f"):
+            with self.subTest(command=cmd):
+                self.assertIsNone(self.decide(cmd))
+
+    def test_other_git_writes_and_patch_in_the_workspace_leave_no_flag(self):
+        folders = ("", "-C src ", '-C "$P" ', "--work-tree src ", "--work-tree=src ", '-C /tmp/other --work-tree "$P" ', '-C /tmp/other --work-tree="$P" ')
+        writes = ('checkout "$V"', 'switch "$V"', 'restore "$V"', 'clean -fd "$V"', 'apply "$V"', 'apply --directory="$V" p',
+                  'am "$V"', 'stash pop "$V"', 'reset --hard "$V"')
+        self.flags(["git %s%s" % (f, w) for f in folders for w in writes], False)
+        self.flags((
+            'patch -p1 < "$V"',
+            'patch -o "$V" f p',
+            'patch -i "$V"',
+            'patch "$V" p',
+            'patch -d src -i "$V"',
+            'patch -d "$P" -i "$V"',
+            'patch --directory="$P" -i p',
+        ), False)
+        self.flags(('patch -d /tmp/other -o "$V" f p',), True)   # -o may name a file anywhere, the folder is outside
+
+    def test_other_tools_that_write_into_their_working_folder_leave_no_flag(self):
+        self.flags((
+            'tar -xf "$V"',
+            'unzip "$V"',
+            'curl -O "$V"',
+            'wget "$V"',
+            'ln -s "$V"',
+            'echo a | xargs git rm',
+        ), False)
+
+    def test_execdir_below_a_start_folder_the_line_names_leaves_no_flag(self):
+        self.flags((
+            'find . -execdir touch f \\;',
+            'find -execdir touch f \\;',
+            'find src -name "$N" -execdir rm f \\;',
+        ), False)
+        self.flags((
+            'find "$P" -execdir touch f \\;',
+            'cd "$P"; find . -execdir touch f \\;',
+            'cd "$P"; find -execdir touch f \\;',
+            'find . -execdir rm "$V" \\;',
+            'find . -execdir grep x f \\; ; cd "$P"; touch f',
+        ), True)
+
     def test_the_reason_names_the_unknown_directory_and_the_way_out(self):
         payload = {"tool_input": {"command": 'cd "$P"; mv x gone'}, "cwd": self.ws, "workspace": self.ws}
         out = io.StringIO()

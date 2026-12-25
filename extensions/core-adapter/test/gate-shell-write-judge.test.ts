@@ -114,6 +114,57 @@ test("a clear does not survive a reload", { skip }, async (t) => {
   assert.match(String(res?.reason), refusal);
 });
 
+/** The handlers after the gate handler, in order; the first block wins. */
+async function later(r: Awaited<ReturnType<typeof setup>>, event: unknown, ctx: unknown = r.ctx): Promise<Block> {
+  let res: Block;
+  for (const h of r.handlersOf("tool_call").slice(1)) res ??= (await h(event, ctx)) as Block;
+  return res;
+}
+
+for (const reason of ["resume", "fork"]) {
+  for (const events of [["session_shutdown", "session_start"], ["session_shutdown"], ["session_start"]]) {
+    test(`a clear does not survive ${events.join(" and ")} with reason ${reason} in the same extension instance`, { skip }, async (t) => {
+      const r = await setup(t);
+      const event = { toolName: "bash", toolCallId: `${reason}1`, input: { command: PLAIN } };
+      assert.equal(await r.handlersOf("tool_call")[0](event, r.ctx), undefined);
+      for (const name of events) for (const h of r.handlersOf(name)) await h({ type: name, reason }, r.ctx);
+      assert.match(String((await later(r, event))?.reason), refusal);
+    });
+  }
+}
+
+test("a clear ends with its call when the later handler blocks early or throws", { skip }, async (t) => {
+  const r = await setup(t);
+  const call = (id: string) => ({ toolName: "bash", toolCallId: id, input: { command: PLAIN } as Record<string, unknown> });
+  const gate = r.handlersOf("tool_call")[0];
+  const blocked = call("early1");
+  assert.equal(await gate(blocked, r.ctx), undefined);
+  blocked.input.extra = "added after the gate";
+  assert.match(String((await later(r, blocked))?.reason), /changed after the permission gate checked it/);
+  assert.match(String((await later(r, call("early1")))?.reason), refusal);
+
+  const thrown = call("early2");
+  assert.equal(await gate(thrown, r.ctx), undefined);
+  const broken = Object.create(r.ctx, { cwd: { get: () => { throw new Error("fixture: no folder"); } } }) as unknown;
+  await assert.rejects(later(r, thrown, broken), /fixture: no folder/);
+  assert.match(String((await later(r, thrown))?.reason), refusal);
+
+  // a normal cleared call runs exactly once
+  const normal = call("early3");
+  assert.equal(await gate(normal, r.ctx), undefined);
+  assert.equal(await later(r, normal), undefined);
+  assert.match(String((await later(r, normal))?.reason), refusal);
+});
+
+test("git that writes in the workspace is refused with no judge look when it cannot be read", { skip }, async (t) => {
+  const r = await setup(t);
+  for (const line of ['git rm "$V"', 'git mv "$A" "$B"', 'git -C src rm "$V"', 'git --work-tree=src rm "$V"', 'git -C "$P" rm "$V"', "find . -execdir touch f \\;"]) {
+    assert.match(String((await r.bash(line))?.reason), refusal, line);
+    assert.equal(r.state.asked.length, 0, line);
+    assert.equal(r.state.dialogs, 0, line);
+  }
+});
+
 test("no clear refuses with both reasons, without a dialog and without a limit question, whatever the cause", { skip }, async (t) => {
   for (const reply of NO_CLEAR) {
     const r = await setup(t);

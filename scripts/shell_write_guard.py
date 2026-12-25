@@ -103,6 +103,7 @@ Blind spots (not a sandbox; these belong to the OS-boundary round):
 """
 from __future__ import annotations
 
+import itertools
 import json
 import ntpath
 import os
@@ -1362,9 +1363,16 @@ class Analyzer(object):
                 while j < len(args) and args[j].text not in (";", "+"):
                     inner.append(unknown() if "{}" in args[j].text else args[j])
                     j += 1
-                if inner:
-                    where = None if t.endswith("dir") else cwd
-                    self.run(inner, where, depth + 1, None)
+                if inner and t.endswith("dir"):
+                    # the command runs in a folder below the start paths (none: the cwd): the line shows it when every one is known
+                    s = self.scope
+                    known = s.known_dir_lost
+                    starts = list(itertools.takewhile(lambda w: not w.text.startswith("-"), args)) or [lit(".")]
+                    s.known_dir_lost = known or all(absolute(w.text, cwd) is not None for w in starts)
+                    self.run(inner, None, depth + 1, None)
+                    s.known_dir_lost = known
+                elif inner:
+                    self.run(inner, cwd, depth + 1, None)
                 i = j
             elif t in ("-fprint", "-fprint0", "-fprintf", "-fls") and i + 1 < len(args):
                 _hit(self.scope, "find", args[i + 1], cwd)
@@ -1559,9 +1567,13 @@ class Analyzer(object):
         if sub in ("rm", "mv"):
             _, ops = _positionals(args[i + 1:], long_with_arg=("--pathspec-from-file",))
             kind = "delete" if sub == "rm" else "rename"
-            if not ops or (where is None and self.scope.ignore_unresolved):   # git in an unknown folder is never set aside
+            if not ops:
                 raise Found(kind, "git " + sub)
+            # git changes only its own work tree: in the workspace or an unknown folder an operand the guard cannot read is a project file, never set aside
+            own_tree = self.scope.ignore_unresolved and self.scope.dir_in_ws(where)
             for w in ops:
+                if own_tree and (w.unresolvable or self.scope.lost_cwd(w, where)):
+                    raise Found(kind, _show(w))
                 _hit(self.scope, kind, w, where)
             return
         if sub == "clean" and not (set(rest) & {"-n", "--dry-run"}) and self.scope.dir_in_ws(where):

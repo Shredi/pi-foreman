@@ -3014,6 +3014,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   // ------------------------------------------------------------------ events
 
   pi.on("session_start", async (event, ctx) => {
+    shellWrites.clear(); // resume and fork may keep this extension instance: no clear passes from one session to the next
     markCoreStarted(core.claim); // from here on no other copy may take the claim over (registry.ts)
     toolUsage = new ToolUsageTracker();
     const folderStartEntries = ctx.sessionManager.getEntries?.().length ?? null;
@@ -3331,6 +3332,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   }
 
   pi.on("session_shutdown", async (event, ctx) => {
+    shellWrites.clear();
     const s = sessionFor(ctx);
     if (!s) return;
     clearInterval(s.outageScan);
@@ -5353,6 +5355,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   };
 
   pi.on("tool_call", async (event, ctx) => {
+    const shellWriteBlock = shellWrites.take(event.toolCallId); // first: whatever ends this handler, no clear stays behind
     // D279: a handler between the gate and this one may have changed a tool this handler rewrites afterwards (the others are locked at the gate's end)
     const movedSince = changedField(gateSnapshotOf(event.input));
     if (movedSince !== null) {
@@ -5528,7 +5531,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     // the gate's view of the call (a test_run run call is the bash call it stands for)
     if (gv.toolName === "bash" || gv.toolName === "powershell" || gv.toolName === ADDON_BG_TOOL) {
       // the add-on's bg_run is checked as a bash call: the same script, the same verdicts.
-      const shellWrite = await shellWrites.take(ctx, event.toolCallId, gv);
+      const shellWrite = await shellWriteBlock(ctx, gv);
       if (shellWrite) return shellWrite;
     }
     if (OUTWARD_TOOLS.has(event.toolName)) {
