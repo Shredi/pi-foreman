@@ -13,7 +13,7 @@ import { rmTestTmp, waitQuiet } from "./_tmpbase.ts";
 import { useGit } from "./_gitask.ts";
 import { reportRigErrors, restoreRigEnv, rigTeardown, runRigCleanup } from "./_rig-teardown.ts";
 import { plansNamed, runClaimCheck } from "./_claimcheck-rig.ts";
-import { patientSpawner } from "./_light-spawner.ts";
+import { patientGit, patientSpawner } from "./_light-spawner.ts";
 import { writeFromReport, writeSpec, type RecSpec } from "./_verdict-rig.ts";
 import type { Spawner } from "../spawn.ts";
 import type { TestRunStopper } from "../testrunowner.ts";
@@ -64,6 +64,7 @@ function makeWorld(t: Parameters<typeof rigTeardown>[0], o: WorldOpts, teardown:
   const saved = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]));
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "pf-r46-")));
   const endGit = useGit(t, root, o.git ?? "none");
+  patientGit();
   const shutdowns: (() => Promise<unknown>)[] = [];
   teardown(t, saved, (restoreEnv) => [
     ...shutdowns,

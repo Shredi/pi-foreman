@@ -9,7 +9,7 @@ import coreAdapter from "../index.ts";
 import { mkTestTmp, rmTestTmp, waitQuiet } from "./_tmpbase.ts";
 import { useGit } from "./_gitask.ts";
 import { rigTeardown } from "./_rig-teardown.ts";
-import { patientSpawner } from "./_light-spawner.ts";
+import { patientGit, patientSpawner } from "./_light-spawner.ts";
 import type { Spawner } from "../spawn.ts";
 import { runClaimCheck } from "./_claimcheck-rig.ts";
 import { reportOf, writeFromReport, writeSpec, type RecSpec } from "./_verdict-rig.ts";
@@ -30,6 +30,7 @@ export async function r11Rig(t: { after(fn: () => void | Promise<void>): void },
   // inTmp: the rig lives in the OS temp dir (a gate tmp root even on Linux, where mkTestTmp stays out of /tmp), for a case that relies on the tmp class
   const root = fs.realpathSync(opts.inTmp ? fs.mkdtempSync(path.join(os.tmpdir(), "pf-r11-p2-")) : mkTestTmp("pf-r11-p2-"));
   const endGit = useGit(t, root, opts.git ?? "none");
+  patientGit();
   let shutdown: (() => Promise<unknown>) | undefined;
   rigTeardown(t, saved, (restoreEnv) => [
     () => shutdown?.(),

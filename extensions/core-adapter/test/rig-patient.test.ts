@@ -1,14 +1,21 @@
 // The shared rigs give every spawn at least 60 s. On a saturated machine the config CLI can pass the adapter's 10 s limit; the session then runs
 // on the built-in defaults (`launchWait: "detach"`), and a rig configured with `launchWait: "block"` returns a launch at once.
+// The same holds for the git questions of gitask.ts: a HEAD read that passes its 2 s limit makes unchanged, reviewed work look changed.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { branchMerge, pushConfig, setGitMinTimeoutForTest } from "../gitask.ts";
 import { detachedLaunchLine } from "../launchwait.ts";
 import type { Spawner } from "../spawn.ts";
 import { probeSpawner } from "./_probe-memo.ts";
 import { patientSpawner } from "./_light-spawner.ts";
+import { build, launch, setup, traces } from "./_hsrig.ts";
 import { r11Rig } from "./_r11rig.ts";
 import { world } from "./_r46world.ts";
 import { asyncRig } from "./_script-async-rig.ts";
+import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 
 const input = { agent: "builder", task: "build it" };
 const textOf = (res: unknown): string => ((res as { content?: { text: string }[] } | undefined)?.content ?? []).map((c) => c.text).join("\n");
@@ -63,4 +70,53 @@ test("rig patience: asyncRig's spawner gives the config call at least 60 s", asy
   const limits: number[] = [];
   await asyncRig(t, { baseSpawner: slowConfig(limits) });
   patient(limits);
+});
+
+/** A repository whose git config takes git more than 1 ms to read, so a question with a 1 ms limit times out (as in gitask-contract.test.ts). */
+function slowRepo(t: { after(fn: () => void): void }): string {
+  const dir = fs.realpathSync.native(mkTestTmp("pf-rig-patient-"));
+  t.after(() => rmTestTmp(dir));
+  execFileSync("git", ["init", "-q", "--template="], { cwd: dir, windowsHide: true });
+  fs.appendFileSync(path.join(dir, ".git", "config"), `[padding]\n${"key = abcdefghijklmnop\n".repeat(200_000)}[branch "main"]\nmerge = refs/heads/main\npushRemote = origin\n`);
+  return dir;
+}
+
+const rigs: [string, (t: import("node:test").TestContext) => Promise<unknown>][] = [
+  ["r11Rig", (t) => r11Rig(t)],
+  ["the r46 world", async (t) => world(t)],
+  ["asyncRig", (t) => asyncRig(t)],
+];
+for (const [name, make] of rigs) {
+  test(`rig patience: ${name} raises the time limit of the git questions; a case can take the callers' own limits back`, async (t) => {
+    const repo = slowRepo(t);
+    setGitMinTimeoutForTest(null); // an earlier rig of this file raised it
+    await make(t);
+    assert.deepEqual(await branchMerge(repo, 1, "main"), { ok: true, out: "refs/heads/main\n" });
+    assert.deepEqual(pushConfig(repo, 1), { ok: true, out: "branch.main.pushremote origin\n" });
+    setGitMinTimeoutForTest(null);
+    assert.deepEqual(await branchMerge(repo, 1, "main"), { ok: false, status: null });
+    assert.deepEqual(pushConfig(repo, 1), { ok: false, status: null });
+  });
+}
+
+test("rig patience: one HEAD read slower than its 2 s limit does not make passed work look changed", { skip: process.platform === "win32" ? "POSIX-only fake git on PATH (a #!/bin/sh script)" : false }, async (t) => {
+  const s = await setup(t);
+  await build(s.a);
+  const bin = mkTestTmp("pf-slow-git-");
+  t.after(() => rmTestTmp(bin));
+  const armed = path.join(bin, "armed"); // the first HEAD read takes the file away and waits; every other call runs at once
+  const real = execFileSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  fs.writeFileSync(armed, "");
+  fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh\nif [ "$*" = "rev-parse --verify --quiet HEAD^{commit}" ] && rm '${armed}' 2>/dev/null; then sleep 2.5; fi\nexec '${real}' "$@"\n`, { mode: 0o755 });
+  const saved = process.env.PATH;
+  process.env.PATH = `${bin}${path.delimiter}${saved}`;
+  let again: Awaited<ReturnType<typeof launch>>;
+  try {
+    again = await launch(s.a, "reviewer", "review the branch again");
+  } finally {
+    process.env.PATH = saved;
+  }
+  assert.equal(fs.existsSync(armed), false, "a HEAD read of the launch was slow");
+  assert.deepEqual((await traces(s.w, "review_dup_allowed")).map((e) => e.signals), [], "no signal of a change");
+  assert.match(again.blocked ?? "", /the last review passed/);
 });

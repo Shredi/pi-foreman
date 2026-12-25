@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { mkTestTmp, rmTestTmp, waitQuiet } from "./_tmpbase.ts";
 import coreAdapter from "../index.ts";
-import { patientSpawner } from "./_light-spawner.ts";
+import { patientGit, patientSpawner } from "./_light-spawner.ts";
 import type { Spawner } from "../spawn.ts";
 import { openDialogFile } from "../opendialog.ts";
 
@@ -29,6 +29,7 @@ export interface AsyncRigOpts {
 export async function asyncRig(t: import("node:test").TestContext, o: AsyncRigOpts = {}) {
   const saved = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]));
   const root = fs.realpathSync(mkTestTmp("pf-scriptasync-"));
+  patientGit();
   let shutdownDone = false;
   const handlers = new Map<string, Handler>();
   let ctxRef: unknown;
