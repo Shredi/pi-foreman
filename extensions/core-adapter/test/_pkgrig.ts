@@ -3,8 +3,10 @@ import type { TestContext } from "node:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { GITHUB_API } from "../forksource.ts";
 import { readUpdateState, updatesStateFile, type UpdateState } from "../pkgupdates.ts";
 import { runCheck, type CheckInput, type PackageEntry } from "../pkgcheck.ts";
+import { github, type Fake } from "./_forkrig.ts";
 import type { SpawnOptions, SpawnResult } from "../spawn.ts";
 
 export const DAY = 24 * 60 * 60 * 1000;
@@ -34,6 +36,16 @@ export function pkgRig(t: TestContext) {
     npmCommand: ["npm"],
     /** Answers of the feeds by "<npm spec> <field>" or "<url> <refs…>"; a missing one is a failed call. */
     feeds: new Map<string, Answer>(),
+    /** The GitHub of a fork; without one every call fails. `asked` holds the addresses. */
+    github: undefined as Fake | undefined,
+    asked: [] as string[],
+    fetch: (async (url) => {
+      if (typeof url !== "string" || !url.startsWith(GITHUB_API)) throw new Error("not a GitHub call");
+      rig.asked.push(url);
+      if (!rig.github) throw new TypeError("fetch failed");
+      const { status, remaining, body } = await github(rig.github).get(url.slice(GITHUB_API.length), 0);
+      return new Response(body, { status, headers: remaining === null ? {} : { "x-ratelimit-remaining": remaining } });
+    }) as typeof fetch,
     writeSettings: () => fs.writeFileSync(path.join(agentDir, "settings.json"), JSON.stringify({ packages: entries.map((e) => e.source) })),
     /** Installs a package: its folder with a manifest, and its entry. `clone` makes it a git clone: origin, branch ("" = detached), head, further config. */
     install(source: string, manifest: Record<string, unknown> | null, clone?: { origin: string; branch?: string; head?: string; config?: Record<string, string> }) {
@@ -61,7 +73,7 @@ export function pkgRig(t: TestContext) {
     /** The calls that would reach a server. */
     network: () => calls.filter((c) => c.args.includes("ls-remote") || c.args.includes("view")),
     input: (names: string[], more: Partial<CheckInput> = {}): CheckInput => ({
-      agentDir, pkgRoot, piRoot: path.join(base, "pi"), names, env: { PATH: "/bin" }, spawner: rig.spawner, now: () => rig.now, platform: "linux",
+      agentDir, pkgRoot, piRoot: path.join(base, "pi"), names, env: { PATH: "/bin" }, spawner: rig.spawner, fetch: rig.fetch, now: () => rig.now, platform: "linux",
       packages: async () => ({ entries, npmCommand: rig.npmCommand }), ...more,
     }),
     async check(names: string[], more: Partial<CheckInput> = {}): Promise<UpdateState> {

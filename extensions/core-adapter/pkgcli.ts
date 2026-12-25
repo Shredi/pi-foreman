@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { loadMergedConfig, pythonPathHint, type MergedConfig } from "./config.ts";
 import { homeFor, piAgentDir, type Env } from "./env.ts";
+import { commitsText, releasesText, type SourceResult } from "./forksource.ts";
 import { bundledNames, runCheck, type CheckInput } from "./pkgcheck.ts";
 import { handOver, startLine } from "./pkghandover.ts";
 import { attemptedToday, currentUpdates, interruptedText, isOffline, offerText, readUpdateState, updatePackages } from "./pkgupdates.ts";
@@ -73,16 +74,24 @@ export interface PackageLine {
   /** `RowStatus`, or `unchecked` without a stored row. */
   status: RowStatus | "unchecked";
   reason?: SkipReason;
+  /** Pinned to a commit of a GitHub fork: what the fork's source has that this commit lacks. */
+  source?: SourceResult;
   text: string;
 }
 const minute = (ms: number): string => `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 
+function sourceText(s: SourceResult): string {
+  // the first question failed: nobody knows whether it is a fork
+  if (!s.repo) return `${REASONS["pinned-commit"]}; source not checked (${s.error})`;
+  return `pinned to commit ${s.commit!.slice(0, 8)} of the fork ${s.fork}; source ${s.repo}${s.error ? ` not checked (${s.error})` : `: ${commitsText(s)}, ${releasesText(s)}`}`;
+}
+
 function packageLine(name: string, state: UpdateState, current: CurrentUpdates, bundled: ReadonlySet<string>): PackageLine {
   const status = current.status.get(name);
-  const reason = state.skipped.find((s) => s.name === name)?.reason;
+  const { reason, source } = state.skipped.find((s) => s.name === name) ?? {};
   if (!status) {
     const none = bundled.has(name) ? "part of pi-foreman, updated with it" : "no result: not one of your Pi packages, or not checked yet";
-    return { name, status: "unchecked", ...(reason && { reason }), text: `${name}: ${reason ? REASONS[reason] : none}` };
+    return { name, status: "unchecked", ...(reason && { reason }), ...(source && { source }), text: `${name}: ${source ? sourceText(source) : reason ? REASONS[reason] : none}` };
   }
   const offer = current.updates.find((r) => r.name === name);
   const text = offer ? offerText(offer) : `${name}: ${status === "current" ? "nothing newer" : "the last result no longer fits, check again"}`;

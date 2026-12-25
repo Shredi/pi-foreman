@@ -6,8 +6,10 @@ import { request } from "node:http";
 import * as path from "node:path";
 import { test } from "node:test";
 import { main, REGISTRY } from "../foreman-update-check.ts";
+import { GITHUB_API } from "../forksource.ts";
 import { opOfRecord } from "../parity-ports.ts";
 import { pySourceFile } from "./_fuzz-py.ts";
+import { PIN } from "./_forkrig.ts";
 import { pyBatch } from "./_parity-fuzz.ts";
 import { emptyRecord, needPython, runLive } from "./_parity.ts";
 import { TARGETS } from "./parity-fuzz-targets.ts";
@@ -28,13 +30,34 @@ const routes = {
   '/bad-json': [200, '{bad'],
   '/no-tags': [200, '{}'],
 };
+// GitHub API under /gh: the fork me/<name> of them/<name>. In a name "<call>-<failure>" that call fails; "ok" has encoded names and one new release.
+const json = 'application/json';
+const failures = {
+  limit: [403, 'no', {'x-ratelimit-remaining': '0'}], 403: [403, 'no', {'x-ratelimit-remaining': '7'}], 'bare403': [403, 'no'], 429: [429, 'no'], 404: [404, 'no'], 500: [500, 'no'],
+  json: [200, '{bad'], constant: [200, '{"fork":NaN}'], binary: [200, Buffer.from([255])], types: [200, '{"fork":"yes","ahead_by":"18"}'], drop: null,
+};
+const github = (url) => {
+  const m = /^\/gh\/repos\/(me|them)\/([^/?]+)(?:\/(compare|releases)[/?](.*))?$/.exec(url);
+  if (!m) return [400, 'bad url'];
+  const [, owner, name, kind, rest] = m;
+  const ref = kind === 'compare' && /:([^:?]+)\?per_page=1&page=2$/.exec(rest)?.[1];
+  const call = !kind ? 'repo' : kind === 'releases' ? kind : ref === 'v2' ? 'tag' : 'compare';
+  const [at, failure] = name.split('-');
+  if (at === call) return failures[failure];
+  const encoded = {'x%2F1%23a%2Bb%40c%3Dd%2Ce': 18, 'rel%2F2%23b': 3, 'v1': 0, 'v2': 2, main: 4};
+  if (call === 'repo') return [200, JSON.stringify({fork: name !== 'plain', parent: {full_name: 'them/' + name, default_branch: name === 'ok' ? 'x/1#a+b@c=d,e' : 'main'}})];
+  if (call === 'releases') return [200, JSON.stringify([['rc', true], [name === 'ok' ? 'rel/2#b' : 'v2', false], ['v1', false]].map(([tag_name, prerelease]) => ({tag_name, prerelease, draft: false, published_at: '2026-10-04T10:00:00Z'})))];
+  return ref in encoded ? [200, JSON.stringify({ahead_by: encoded[ref]})] : [404, 'no such ref'];
+};
 const s = http.createServer((req, res) => {
   if (req.url === '/_hits') return res.end(JSON.stringify(hits));
   const side = req.headers['x-parity-side'] || (req.headers['user-agent'] || '').startsWith('Python-urllib') && 'python' || 'unexpected';
   const key = side + ':' + req.headers.accept + ':' + req.url;
   hits[key] = (hits[key] || 0) + 1;
-  const [status, body] = routes[req.url] || [404, 'missing'];
-  res.writeHead(status, {'content-type': 'application/json'});
+  const answer = req.url.startsWith('/gh/') ? github(req.url) : routes[req.url] || [404, 'missing'];
+  if (!answer) return req.socket.destroy();
+  const [status, body, headers] = answer;
+  res.writeHead(status, {'content-type': json, ...headers});
   res.end(body);
 });
 s.listen(0, '127.0.0.1', () => process.send(s.address().port));
@@ -48,15 +71,33 @@ function assertParity(results: Awaited<ReturnType<typeof runLive>>, exit: number
   }
 }
 
-test("real local HTTP parity, request counts and positive/error rows on both flag sets", async (t) => {
-  const py = await needPython(t);
-  if (!py) return;
+async function withServer(run: (base: string) => Promise<void>): Promise<void> {
   const child = spawn(process.execPath, ["-e", server], { stdio: ["ignore", "ignore", "inherit", "ipc"], windowsHide: true });
   const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
   try {
     const port: unknown = await Promise.race([once(child, "message").then(([port]) => port), closed.then(() => { throw new Error("local registry child closed before readiness"); })]);
     assert.ok(typeof port === "number");
-    const base = `http://127.0.0.1:${port}/`;
+    await run(`http://127.0.0.1:${port}/`);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await closed;
+  }
+}
+
+/** The port's fetch, sent to the local server. */
+const localFetch = (base: string): typeof fetch => (url, opts) => {
+  assert.ok(typeof url === "string");
+  const local = url.startsWith(GITHUB_API) ? `${base}gh${url.slice(GITHUB_API.length)}` : base + url.slice(REGISTRY.length);
+  assert.ok(url.startsWith(GITHUB_API) || url.startsWith(REGISTRY));
+  const headers = new Headers(opts?.headers);
+  headers.set("x-parity-side", "ts");
+  return fetch(local, { ...opts, headers });
+};
+
+test("real local HTTP parity, request counts and positive/error rows on both flag sets", async (t) => {
+  const py = await needPython(t);
+  if (!py) return;
+  await withServer(async (base) => {
     const python = { code: `
 import os, sys
 from pathlib import Path
@@ -64,6 +105,7 @@ sys.path.insert(0, ${JSON.stringify(path.dirname(script))})
 import foreman_update_check as uc
 uc.ROOT = Path.cwd()
 uc.REGISTRY = ${JSON.stringify(base)}
+uc.GITHUB_API = ${JSON.stringify(`${base}gh`)}
 os.environ['PI_CODING_AGENT_DIR'] = ${JSON.stringify(agent)}
 if os.name == 'nt':
     older = uc.older_sessions
@@ -72,18 +114,12 @@ sys.argv[0] = 'foreman_update_check.py'
 sys.exit(uc.main())
 ` };
     const pkg = (name: string, version = "1.0.0") => ({ name, version });
-    const packages = [{ ...pkg("@scope/name"), notes: "https://example.test/é/v{version}\r\n続き" }, pkg("fallback"), pkg("404"), pkg("500"), pkg("bad-json"), pkg("no-tags"), pkg("fork", "git+ssh://git@example.test/fork"), { ...pkg("local"), mode: "local" }];
+    const packages = [{ ...pkg("@scope/name"), notes: "https://example.test/é/v{version}\r\n続き" }, pkg("fallback"), pkg("404"), pkg("500"), pkg("bad-json"), pkg("no-tags"), pkg("fork", "git+ssh://git@example.test/fork"), pkg("hub", `github:me/ok#${PIN}`), { ...pkg("local"), mode: "local" }];
     const packageRoot = ".";
     const argv = ["--lo", lock, "--js"];
     const rec = emptyRecord();
     rec.argv = argv;
     assert.equal(opOfRecord("foreman_update_check", rec), "json");
-    const fetchRegistry: typeof fetch = (url, opts) => {
-      assert.ok(typeof url === "string" && url.startsWith(REGISTRY));
-      const headers = new Headers(opts?.headers);
-      headers.set("x-parity-side", "ts");
-      return fetch(base + url.slice(REGISTRY.length), { ...opts, headers });
-    };
     const stamp = { heartbeatAt: "2099-01-01T00:00:00Z", sessionId: "旧セッション", label: "révision", parentIntercom: "fm-parent", pid: true, harness: { version: "0.1.0", commit: null } };
     const files = { [lock]: JSON.stringify({ packages }, null, 2).replace(/\n/g, "\r\n"), "package.json": '{"version":"2.0.0"}', [`${agent}/pi-foreman/state/live/古い.json`]: JSON.stringify(stamp) };
     const spawnGit: NonNullable<Parameters<typeof runLive>[1]["spawn"]> = async (command, args, opts) => {
@@ -93,7 +129,7 @@ sys.exit(uc.main())
       return { code: 128, stdout: "", stderr: "", timedOut: false };
     };
     const probe = process.platform === "win32" ? t.mock.method(process, "kill", (pid: number, sig?: string | number) => pid === 1 && sig === 0) : undefined;
-    const shared = { python, main: (args: string[], io: Parameters<typeof main>[1]) => main(args, { ...io, env: { ...io.env, PI_CODING_AGENT_DIR: agent } }), flagSets, packageRoot, fetch: fetchRegistry, spawn: spawnGit, env: { NO_PROXY: "127.0.0.1" } };
+    const shared = { python, main: (args: string[], io: Parameters<typeof main>[1]) => main(args, { ...io, env: { ...io.env, PI_CODING_AGENT_DIR: agent } }), flagSets, packageRoot, fetch: localFetch(base), spawn: spawnGit, env: { NO_PROXY: "127.0.0.1" } };
     try {
       const results = await runLive(py, { ...shared, argv, files });
       assertParity(results, 0);
@@ -104,9 +140,15 @@ sys.exit(uc.main())
         assert.deepEqual(rows[1].newer, [{ version: "1.1.0", published: "2026-10-04" }]);
         assert.deepEqual(rows.slice(2, 6).map((row: { error: string }) => row.error), ["HTTP 404", "HTTP 500", "registry unreachable (JSONDecodeError)", "no latest version in the registry answer"]);
         assert.equal(rows[6].fork, true);
-        assert.equal(rows[7].name, "pi-claude-bridge");
-        assert.equal(rows[7].pinned, null);
-        assert.equal(rows[7].latest, "0.5.0");
+        assert.equal(rows[6].source.error, "not a GitHub address");
+        assert.deepEqual(rows[7].source, {
+          fork: "me/ok", commit: PIN, repo: "them/ok", branch: "x/1#a+b@c=d,e", newCommits: 18,
+          releases: [{ version: "rel/2#b", published: "2026-10-04", url: "https://github.com/them/ok/releases/tag/rel%2F2%23b" }], releasesListed: 3, stableListed: 2,
+          url: `https://github.com/me/ok/compare/${PIN}...them:ok:x%2F1%23a%2Bb%40c%3Dd%2Ce`, error: null, releasesError: null,
+        });
+        assert.equal(rows[8].name, "pi-claude-bridge");
+        assert.equal(rows[8].pinned, null);
+        assert.equal(rows[8].latest, "0.5.0");
         assert.deepEqual(olderSessions, [{ sessionId: stamp.sessionId, label: stamp.label, cwd: "", pid: true, restart: "foreman session restart révision" }]);
       }
       // Text renders the note's original CRLF through the stream translator; unlike JSON it is not escaped.
@@ -116,11 +158,48 @@ sys.exit(uc.main())
       for (const r of text) assert.ok(r.ts.stdout.includes(`  notes: https://example.test/v2.0.0\r${eol}continued${eol}`));
     } finally { probe?.mock.restore(); }
     const response = await fetch(`${base}_hits`);
-    assert.deepEqual(await response.json(), Object.fromEntries(["python", "ts"].flatMap((side) => ["@scope%2Fname", "fallback", "404", "500", "bad-json", "no-tags", "pi-claude-bridge"].map((name) => [`${side}:application/json:/${name}`, 4]))));
-  } finally {
-    if (child.exitCode === null && child.signalCode === null) child.kill();
-    await closed;
-  }
+    assert.deepEqual(await response.json(), Object.fromEntries(["python", "ts"].flatMap((side) => ["@scope%2Fname", "fallback", "404", "500", "bad-json", "no-tags", "pi-claude-bridge"].map((name) => [`${side}:application/json:/${name}`, 4]).concat(
+      ["/me/ok", ...["x%2F1%23a%2Bb%40c%3Dd%2Ce", "rel%2F2%23b", "v1"].map((ref) => `/me/ok/compare/${PIN}...them:ok:${ref}?per_page=1&page=2`), "/them/ok/releases?per_page=30"].map((url) => [`${side}:application/vnd.github+json:/gh/repos${url}`, 4])))));
+  });
+});
+
+test("parity of every failed GitHub answer at each of the four calls: not checked with the reason, no fact without an answer", async (t) => {
+  const py = await needPython(t);
+  if (!py) return;
+  const reasons = {
+    limit: "rate limited", 403: "HTTP 403", bare403: "HTTP 403", 429: "rate limited", 404: "HTTP 404", 500: "HTTP 500",
+    json: "unexpected answer", constant: "unexpected answer", binary: "unexpected answer", types: "unexpected answer", drop: "no answer",
+  };
+  await withServer(async (base) => {
+    const python = { code: `
+import sys
+from pathlib import Path
+sys.path.insert(0, ${JSON.stringify(path.dirname(script))})
+import foreman_update_check as uc
+uc.ROOT = Path.cwd()
+uc.REGISTRY = ${JSON.stringify(base)}
+uc.GITHUB_API = ${JSON.stringify(`${base}gh`)}
+sys.exit(uc.main())
+` };
+    for (const call of ["repo", "compare", "releases", "tag"]) {
+      const names = Object.keys(reasons).map((failure) => `${call}-${failure}`);
+      const results = await runLive(py, {
+        python, main, flagSets: flagSets.slice(0, 1), packageRoot: ".", argv: ["--lock", "lock.json"], fetch: localFetch(base), env: { NO_PROXY: "127.0.0.1" },
+        files: { "lock.json": JSON.stringify({ packages: [...names, "plain"].map((name) => ({ name, version: `github:me/${name}#${PIN}` })) }) },
+        spawn: async () => ({ code: 128, stdout: "", stderr: "", timedOut: false }),
+      });
+      assert.deepEqual(results.map((r) => r.comparison.diffs), [[]]);
+      const lines = Object.entries(reasons).flatMap(([failure, reason]) => {
+        const name = `${call}-${failure}`;
+        if (call === "repo") return [`${name}: git pin 01234567 of me/${name}`, `  source not checked (${reason})`];
+        const first = `${name}: fork pin 01234567 of me/${name}, source them/${name}`;
+        if (call === "compare") return [first, `  source not checked (${reason})`];
+        return [first, `  4 new commits on main: https://github.com/me/${name}/compare/${PIN}...them:${name}:main`, `  releases not checked (${reason})`, "  to take them, see docs/install.md"];
+      });
+      const text = results[0]!.ts.stdout.replaceAll(eol, "\n");
+      assert.equal(text.slice(0, text.indexOf("pi-claude-bridge:")), [...lines, "plain: git pin 01234567 of me/plain", "  source not checked (not a fork on GitHub)", ""].join("\n"));
+    }
+  });
 });
 
 test("direct script help, argparse and lock read errors perform no fetch", async (t) => {

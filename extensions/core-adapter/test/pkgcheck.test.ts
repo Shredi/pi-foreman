@@ -295,3 +295,55 @@ test("a package is checked with npmCommand NPM.CMD on Windows", { skip: process.
   await rig.check(["plain"], { platform: "win32", env: { Path: bin, PATHEXT: ".CMD" } });
   assert.ok(rig.calls[0]?.args[3]?.startsWith(`""${path.join(bin, "NPM.CMD")}" view plain@latest version`), rig.calls[0]?.args[3]);
 });
+
+test("a clone on a commit of a GitHub fork: the source is asked for its HEAD, for a commit pin and for a tag that is no version", async (t) => {
+  const rig = pkgRig(t);
+  const origin = "https://github.com/me/fork.git";
+  rig.github = { ahead: { main: 18, v2: 1 }, releases: [{ tag_name: "v2", published_at: "2026-10-04T10:00:00Z" }, { tag_name: "v1" }] };
+  rig.install(`https://github.com/me/fork@${sha("a")}`, { name: "tool", version: "1.0.0" }, { origin, head: sha("a") });
+  rig.install("https://github.com/me/fork@stable", { name: "tool2", version: "1.0.0" }, { origin: "git@github.com:me/fork.git", head: sha("b") });
+  rig.feeds.set("git@github.com:me/fork.git refs/tags/stable refs/heads/stable", refs({ "refs/tags/stable": sha("b") }));
+  const { skipped, packages } = await rig.check(["tool", "tool2"]);
+  assert.deepEqual(packages, []);
+  assert.deepEqual(skipped.map((s) => [s.name, s.reason, s.source?.commit, s.source?.repo, s.source?.newCommits, s.source?.releases.map((r) => r.version)]), [
+    ["tool", "pinned-commit", sha("a"), "them/source", 18, ["v2"]], ["tool2", "pinned-commit", sha("b"), "them/source", 18, ["v2"]],
+  ]);
+  assert.equal(rig.asked.length, 10);
+});
+
+test("no source: other host, no fork, unreadable HEAD, custom ssh and a failed ls-remote; a failed first question is kept as not checked", async (t) => {
+  const rig = pkgRig(t);
+  const add = (name: string, origin: string, more: object = {}, ref = sha("a")) => rig.install(`https://github.com/me/${name}@${ref}`, { name, version: "1.0.0" }, { origin, ...more });
+  add("other", `${URL}`);
+  add("nohead", "https://github.com/me/fork", { config: { "rev-parse HEAD": "" } });
+  add("ssh", "https://github.com/me/fork", { config: { "config --get core.sshCommand": "ssh -i key" } });
+  add("dead", "https://github.com/me/fork", {}, "stable");
+  assert.deepEqual((await rig.check(["other", "nohead", "ssh", "dead"])).skipped, [
+    { name: "other", reason: "pinned-commit" }, { name: "nohead", reason: "pinned-commit" }, { name: "ssh", reason: "custom-ssh" }, { name: "dead", reason: "failed" },
+  ]);
+  assert.deepEqual(rig.asked, []);
+  add("own", "https://github.com/me/fork");
+  rig.github = { fail: { repo: { body: '{"fork":false}' } } };
+  assert.deepEqual((await rig.check(["own"])).skipped, [{ name: "own", reason: "pinned-commit" }]);
+  rig.github = undefined;
+  const [entry] = (await rig.check(["own"])).skipped;
+  assert.deepEqual([entry!.source?.error, entry!.source?.repo, entry!.source?.newCommits], ["no answer", null, null]);
+});
+
+test("the source questions of all packages share 20 s; the npm rows are stored", async (t) => {
+  const rig = pkgRig(t);
+  let clock = 0;
+  t.mock.method(performance, "now", () => clock);
+  rig.github = { ahead: { main: 1 } };
+  for (const name of ["one", "two"]) rig.install(`https://github.com/me/fork@${sha("a")}`, { name, version: "1.0.0" }, { origin: "https://github.com/me/fork" });
+  rig.install("npm:plain", { name: "plain", version: "1.0.0" });
+  rig.feeds.set("plain@latest version", '"1.1.0"');
+  const slow: typeof fetch = (url, init) => {
+    clock += 8000;
+    return rig.fetch(url, init);
+  };
+  const state = await rig.check(["one", "two", "plain"], { fetch: slow });
+  assert.equal(rig.asked.length, 3);
+  assert.deepEqual(state.skipped.map((s) => [s.source?.newCommits, s.source?.error]), [[1, null], [null, "no answer"]]);
+  assert.equal(state.packages[0]!.latest, "1.1.0");
+});
