@@ -1,7 +1,9 @@
 // The entry members of FileRoot (fsroot-ops.ts): each one beside the Python call it stands for, on equal folders of the running OS, then the
 // sandbox rules (a link out of the root is an entry, never its target) and the fallbacks of fsroot-compat.ts.
 import assert from "node:assert/strict";
+import nodeCrypto from "node:crypto";
 import * as fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import { test, type TestContext } from "node:test";
 import * as compat from "../fsroot-compat.ts";
@@ -68,6 +70,10 @@ same("rmdir a missing entry", () => {}, (r) => r.rmdirEntry("entry"), `os.rmdir(
 for (const onto of ["file", "dangling-link", "nothing"] as const) {
   same(`hard link onto ${onto}`, (d) => { make(d, "src", "file"); if (onto !== "nothing") make(d, "dst", onto); }, (r) => r.link("src", "dst"), `os.link("src", "dst")`,
     onto === "nothing" ? null : "EEXIST");
+}
+for (const kind of ["file-link", "folder-link", "dangling-link"] as const) {
+  // link(2) follows the link on macOS and takes the link itself on Linux.
+  same(`hard link of a ${kind}`, (d) => make(d, "src", kind), (r) => r.link("src", "dst"), `os.link("src", "dst")`);
 }
 same("hard link of a missing file", () => {}, (r) => r.link("src", "dst"), `os.link("src", "dst")`, "ENOENT");
 same("exclusive folder", () => {}, (r) => r.mkdirExclusive("dst", 0o700), `os.mkdir("dst", 0o700)`, null);
@@ -351,6 +357,81 @@ test("a link or junction out of the root, as src, dst, .git and disposable path:
     await r.rmtree("wt"); // holds .git, a link out of the root
     assert.equal(r.entryExists("wt"), false);
     intact();
+  });
+});
+
+test("no member reaches the target of a link out of the root, whether its system call follows the last link or not", async (t) => {
+  await inTempAsync(async (dir) => {
+    const made = escape(t, dir);
+    if (!made) return;
+    const { r, outside } = made;
+    const secret = path.join(outside, "secret");
+    fs.utimesSync(secret, 1500000000, 1400000000);
+    const facts = (): Json => {
+      const { mode, nlink, mtimeMs } = fs.statSync(secret);
+      return { entries: tree(outside), mode, nlink, mtimeMs };
+    };
+    const before = facts();
+    const refused = (what: string, f: () => unknown): void => {
+      assert.throws(f, /outside the sandbox/, what);
+      assert.deepEqual(facts(), before, what);
+    };
+    fs.writeFileSync(path.join(r.root, "plain"), "p");
+    if (!WIN) fs.chmodSync(path.join(r.root, "plain"), 0o600);
+    fs.symlinkSync("filesrc", path.join(r.root, "chain"), "file");
+    for (const from of ["filesrc", "chain", "newdst"]) {
+      refused(`link ${from}`, () => r.link(from, "hard"));
+      assert.equal(r.entryExists("hard"), false, from);
+      refused(`copyStat from ${from}`, () => r.copyStat(from, "plain"));
+      refused(`copyStat to ${from}`, () => r.copyStat("plain", from));
+      refused(`copyTimes from ${from}`, () => r.copyTimes!(from, "plain"));
+      refused(`copyTimes to ${from}`, () => r.copyTimes!("plain", from));
+    }
+    r.copyTimes!("plain", "filesrc", { followSymlinks: false }); // the times of the link itself
+    assert.deepEqual(facts(), before);
+    refused("scandir", () => r.scandir("src"));
+    // A trailing separator makes the system follow the last link in every call.
+    for (const p of ["src/", "newdst/"]) {
+      for (const [name, f] of Object.entries({
+        lstat: () => r.lstat(p), entryExists: () => r.entryExists(p), link: () => r.link(p, "x"), linkTo: () => r.link("plain", p), renameEntry: () => r.renameEntry(p, "x"), renameTo: () => r.renameEntry("plain", p),
+        unlink: () => r.unlink(p), rmdirEntry: () => r.rmdirEntry(p), mkdirExclusive: () => r.mkdirExclusive(p), copyExclusive: () => r.copyExclusive(p, "x"), copyTo: () => r.copyExclusive("plain", p),
+        writeTempExclusive: () => r.writeTempExclusive(p, "a", "b", ""),
+      })) refused(`${name} ${p}`, f);
+      await assert.rejects(r.rmtree(p), /outside the sandbox/);
+      assert.deepEqual(facts(), before, `rmtree ${p}`);
+    }
+    // The fallbacks of fsroot-compat.ts use the older members, which check the target as well.
+    const old = { ...r, entryExists: undefined, renameEntry: undefined, unlink: undefined, rmdirEntry: undefined, mkdirExclusive: undefined } as unknown as compat.CompatRoot;
+    for (const n of ["filesrc", "src"]) {
+      for (const [name, f] of Object.entries({
+        entryExists: () => compat.entryExists(old, n), renameEntry: () => compat.renameEntry(old, n, "x"), renameTo: () => compat.renameEntry(old, "plain", n), unlink: () => compat.unlink(old, n), rmdirEntry: () => compat.rmdirEntry(old, n),
+      })) refused(`fallback ${name} ${n}`, f);
+    }
+    assert.throws(() => compat.mkdirExclusive(old, "newdst"), { code: "EEXIST" });
+    // renaming onto a link and removing one take the entry
+    if (!WIN) r.renameEntry("plain", "filedst");
+    r.unlink("filesrc");
+    assert.deepEqual(facts(), before);
+  });
+});
+
+test("writeTempExclusive: a dangling link out of the root at the random name is passed over, its target never made", (t) => {
+  inTemp((dir) => {
+    const made = escape(t, dir);
+    if (!made) return;
+    const { r, outside } = made;
+    fs.symlinkSync(path.join(outside, "new"), path.join(r.root, ".t-aaaaaaaa.json"), "file");
+    const { randomInt } = nodeCrypto;
+    let calls = 0;
+    Object.assign(nodeCrypto, { randomInt: () => (calls++ < 8 ? 0 : 1) });
+    syncBuiltinESMExports();
+    try {
+      assert.equal(path.basename(r.writeTempExclusive(".", ".t-", ".json", "text")), ".t-bbbbbbbb.json");
+    } finally {
+      Object.assign(nodeCrypto, { randomInt });
+      syncBuiltinESMExports();
+    }
+    assert.deepEqual(tree(outside), { secret: "file with s" });
   });
 });
 

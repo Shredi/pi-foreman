@@ -12,7 +12,7 @@
 // - Windows: a file that appears at the target between the check and the rename can be replaced.
 // - `rmtree` works by path (Node has no openat): like Python on Windows it checks each folder again before it lists it, but does not hold it open.
 // - Windows `rmtree`: a folder with a foreign mark is refused at the top and never entered inside (Python walks into it when a driver answers): less is removed.
-// - Windows `copyExclusive`: any existing entry at the target is EEXIST; Python creates the missing target of a dangling link.
+// - Windows `copyExclusive` and `writeTempExclusive`: any existing entry at the target is EEXIST; Python creates the missing target of a dangling link.
 // - Copied times go through Node's float seconds: up to 2 microseconds off (`copyTimes`).
 import { randomInt } from "node:crypto";
 import * as fs from "node:fs";
@@ -198,6 +198,12 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
     }
   };
 
+  /** Creates a file at a free name. An exclusive create on Windows follows a dangling link: any entry there is refused first. */
+  const createNew = (abs: string, mode?: number): number => {
+    if (win && exists(abs)) throw errnoError("EEXIST", "open", abs);
+    return fs.openSync(fsArg(abs), "wx", mode);
+  };
+
   /** Writes all of `data`: a write may take less than it was given. */
   const writeAll = (fd: number, data: Uint8Array): void => {
     for (let at = 0; at < data.length;) at += fs.writeSync(fd, data, at);
@@ -266,9 +272,9 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
     lstat: (p) => entryStat(look(c.resolveEntry(p, false))),
     scandir: (p) => children(c.resolve(p, false)).map((e) => ({ name: e.name, ...entryStat(e) })),
     entryExists: (p) => exists(c.resolveEntry(p, false)),
-    // The recorder has no effect for a hard link (as for a symlink).
+    // link(2) on macOS follows `from`, Linux takes the link itself: the target is checked everywhere. The recorder has no effect for a hard link (as for a symlink).
     link(from, to) {
-      fs.linkSync(fsArg(c.resolveEntry(from, false)), fsArg(c.resolveEntry(to, true)));
+      fs.linkSync(fsArg(c.resolve(from, false)), fsArg(c.resolveEntry(to, true)));
     },
     renameEntry(from, to) {
       const a = c.resolveEntry(from, true);
@@ -299,8 +305,7 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
       const dst = c.resolveEntry(to, true);
       const fin = fs.openSync(fsArg(src), fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
       try {
-        if (win && exists(dst)) throw errnoError("EEXIST", "open", dst); // an exclusive create follows a dangling link there
-        let fout: number | null = fs.openSync(fsArg(dst), "wx");
+        let fout: number | null = createNew(dst);
         let copied = 0;
         try {
           const chunk = Buffer.allocUnsafe(1024 * 1024);
@@ -335,7 +340,7 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
         const abs = c.resolveEntry(p, true);
         let fd: number | null;
         try {
-          fd = fs.openSync(fsArg(abs), "wx", 0o600);
+          fd = createNew(abs, 0o600);
         } catch (e) {
           if (codeOf(e) === "EEXIST" && tries < 100) continue;
           throw e;
