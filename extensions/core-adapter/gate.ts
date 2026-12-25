@@ -7,11 +7,11 @@ import * as os from "node:os";
 import { JUDGE_FIRST, OWN_TOOLS, braceWriteTargets, createsPullRequest, dangerMatch, mergesPullRequest, effectCtxOf, folderOwnsUnclassified, gitOutputWords, gitPlainSegment, gitWriteForm, outsideTarget, unknownCwdTarget, segmentDefault, shellWriteTargets, toolDefault, unresolvedShellWriteWords } from "./defaults.ts";
 import { FIND_BAD, segmentAlias } from "./effects.ts";
 import { psSkipOnlyOk, readGlobSegment } from "./fastallow.ts";
-import { psWords } from "./pswords.ts";
+import { psWords, type PhysicalPsWord } from "./pswords.ts";
 import * as path from "node:path";
 import { toolPath, toolPathCandidates, withLookupCache } from "./pathnorm.ts";
 import type { DangerHit, GitFacts } from "./defaults.ts";
-import { PATH_KEYS, READ_PATH_TOOLS, cutFragment, dataBodies, fieldLineFloors, lineFloors, parsedPrefixes, pathFloors, pubKeyReadWords, realDeep, scanToolFloor, secretPath, segmentFloors, sshPublicKey, strongerHit, type FloorEnv, type FloorHit } from "./floors.ts";
+import { PATH_KEYS, READ_PATH_TOOLS, cutFragment, dataBodies, fieldLineFloors, lineFloors, parsedPrefixes, pathFloors, physicalPolicyFloors, pubKeyReadWords, realDeep, scanToolFloor, secretPath, segmentFloors, sshPublicKey, strongerHit, type FloorEnv, type FloorHit } from "./floors.ts";
 
 /** The trace/log rule of a read that only an SSH public key in ~/.ssh made pass the floors (floors.ts sshPublicKey). */
 const PUBKEY_READ_RULE = "floor-pubkey-read";
@@ -132,11 +132,10 @@ function readonlyWrite(tool: string, input: unknown, segments: ShellSegment[] | 
   }
   const dctx = { roots, facts: env.facts, platform, cwd };
   const ec = effectCtxOf(dctx);
-  for (const t of shellWriteTargets(segments, platform)) {
+  for (const t of shellWriteTargets(segments, platform, cwd, roots.realpath)) {
     const git = baseProg(t.seg.program) === "git";
     if (!(t.named || t.implicit || git) || t.list || !inside(t.path)) continue;
-    const own = t.seg.redirects.some((r) => r.op !== "<" && r.op !== "dup" && resolveWord(platform, t.seg.cwd ?? cwd, r.target) === t.path);
-    const rule = own ? null : segmentDefault(t.seg, cmd ?? "", dctx, ec);
+    const rule = t.redirect ? null : segmentDefault(t.seg, cmd ?? "", dctx, ec);
     if (rule !== null && READONLY_ROLE_RUNS.has(rule)) continue;
     return { path: t.path, gitAny: !t.named && !t.implicit };
   }
@@ -175,8 +174,8 @@ function readonlyWrite(tool: string, input: unknown, segments: ShellSegment[] | 
 
 /**
  * `install-root-write`: a write the gate can name into the Pi install root, the global npm root, a bundled package root or the harness package root, from outside
- * the session's own worktree (compared by spelling: a link inside the worktree that points into a root is not followed). A path tool's write operations, and the
- * step 0 helper's targets of a shell line, the catch-all ones too. A segment a read, test-run or fetch rule accepts, with no redirect of its own into a root, is
+ * the session's own worktree. A path tool's write operations are compared by spelling. The step 0 helper's shell targets, the catch-all ones too, can also
+ * supply a physical spelling for `..`. A segment a read, test-run or fetch rule accepts, with no redirect of its own into a root, is
  * no write. Returns the ask, or undefined. Forms that name no path (`npm install -g`) are not seen.
  */
 function installRootWrite(tool: string, input: unknown, segments: ShellSegment[] | undefined, cmd: string | null, env: { roots: GateRoots; platform: string; cwd: string; facts: GitFacts }): GateResult {
@@ -200,11 +199,10 @@ function installRootWrite(tool: string, input: unknown, segments: ShellSegment[]
   }
   const dctx = { roots, facts: env.facts, platform, cwd };
   const ec = effectCtxOf(dctx);
-  for (const t of shellWriteTargets(segments, platform)) {
+  for (const t of shellWriteTargets(segments, platform, cwd, roots.realpath)) {
     const root = rootOf(t.path);
     if (!root) continue;
-    const own = t.seg.redirects.some((r) => r.op !== "<" && r.op !== "dup" && resolveWord(platform, t.seg.cwd ?? cwd, r.target) === t.path);
-    const rule = own ? null : segmentDefault(t.seg, cmd ?? "", dctx, ec);
+    const rule = t.redirect ? null : segmentDefault(t.seg, cmd ?? "", dctx, ec);
     if (rule !== null && READONLY_ROLE_RUNS.has(rule)) continue;
     return ask(t.path, root);
   }
@@ -530,10 +528,14 @@ function gateRun(toolName: string, input: unknown, cwd: string, deps: GateDeps):
       const scratchVar = roots?.child && roots.scratch[0] ? { env: { FOREMAN_SCRATCH: roots.scratch[0], ...(roots.out ? { FOREMAN_OUT: roots.out } : {}) } } : {};
       const parsed = toolName === "powershell" ? [powershellSegment(cwd)] : parseShell(cmd, { cwd, platform: env.platform, ...scratchVar });
       // a powershell line: its words go to the write-target checks below, the secret-path and policy-file floors first (a floor deny of the line itself wins)
-      const psSeg = toolName === "powershell" ? powershellWordSegment(psWords(cmd, cwd, home, platform), cwd) : null;
+      const psPhysical: PhysicalPsWord[] | undefined = toolName === "powershell" ? [] : undefined;
+      const psText = psPhysical ? psWords(cmd, cwd, home, platform, undefined, psPhysical) : null;
+      const psSeg = psText ? powershellWordSegment(psText, cwd) : null;
+      const psWrites = psText && psPhysical?.length ? powershellWordSegment([...psText, ...new Set(psPhysical.map((w) => w.path))], cwd) : psSeg;
       const lineHit = lineFloors(cmd, parsed, env);
       const wordHit = psSeg ? segmentFloors(psSeg, env, [psSeg]) : null;
-      const h = lineHit?.kind === "deny" ? lineHit : wordHit?.kind === "deny" ? wordHit : strongerHit(lineHit, wordHit);
+      const h = lineHit?.kind === "deny" ? lineHit : wordHit?.kind === "deny" ? wordHit
+        : (psSeg && psPhysical?.length ? physicalPolicyFloors(psPhysical, [psSeg], env) : null) ?? strongerHit(lineHit, wordHit);
       // A8: the floors read the line as written; a grep/rg whose only unknown words are quoted pattern or option values is a read from here on
       const segs = parsed.map(relaxPatternWords);
       // a line that does not parse: the statements before the error run, so the write checks below also read them (the judge never clears what a floor refuses)
@@ -542,19 +544,19 @@ function gateRun(toolName: string, input: unknown, cwd: string, deps: GateDeps):
       if (h && h.kind === "deny") return decided(blocked(h, toolName));
       if (!roots) return decided(h ? askFromFloor(h) : undefined);
       // the words of a powershell line are write targets for the self-modification rules and the protected folders (`.git`); no word earns an allow
-      const sm = selfmodResult(shellSelfmod(psSeg ? [psSeg] : fsegs, cwd, roots, platform), roots.child);
+      const sm = selfmodResult(shellSelfmod(psWrites ? [psWrites] : fsegs, cwd, roots, platform), roots.child);
       if (sm) return decided(sm);
       const dctx = { roots, facts, platform, cwd, floor: env, lineSegments: segs.length };
       if (roots.child) {
         // a powershell child: only its words inside a `.git` get the child deny set (what a bash write there gets: child-write-outside); the other words stay free
-        const gitWords = psSeg ? psSeg.redirects.filter((r) => r.target.split(/[\\/]+/).some((s) => segmentAlias(platform, ".git", s))) : [];
-        const cd = psSeg ? (gitWords.length ? childDenied(toolName, inp, [powershellWordSegment(gitWords.map((r) => r.target), cwd)], cmd, dctx) : undefined) : childDenied(toolName, inp, fsegs, cmd, dctx);
+        const gitWords = psWrites ? psWrites.redirects.filter((r) => r.target.split(/[\\/]+/).some((s) => segmentAlias(platform, ".git", s))) : [];
+        const cd = psWrites ? (gitWords.length ? childDenied(toolName, inp, [powershellWordSegment(gitWords.map((r) => r.target), cwd)], cmd, dctx) : undefined) : childDenied(toolName, inp, fsegs, cmd, dctx);
         if (cd) return decided(cd);
       }
       const ec = effectCtxOf(dctx);
-      if (psSeg) {
+      if (psWrites) {
         // the words as write targets (the own worktree is exempt inside installRootWrite): main is asked, a child is refused (its bash line meets child-write-outside first)
-        const ask = installRootWrite(toolName, inp, [psSeg], cmd, dctx);
+        const ask = installRootWrite(toolName, inp, [psWrites], cmd, dctx);
         installAsk = ask && "ask" in ask && roots.child ? { block: true, rule: ask.rule, layer: "floor", reason: `pi-foreman: denied for child sessions (${ask.rule}): ${ask.reason}. Report what you need to the foreman and continue with what you can.` } : ask;
       } else installAsk = installRootWrite(toolName, inp, fsegs, cmd, dctx);
       const web = webReadAllow(toolName, inp, { cwd, scratch: roots.scratch, ...(roots.child && roots.out ? { out: roots.out } : {}), platform });
@@ -753,4 +755,20 @@ export function reviewGitFacts(cwd: string): { branch: string | null; defaultBra
 /** The default floor environment: process facts and git lookups. index.ts passes richer roots when it wires the session in. */
 export function baseFloorEnv(cwd: string, extra: Partial<FloorEnv> = {}): FloorEnv {
   return { cwd, home: os.homedir(), platform: process.platform, writeRoots: [cwd, os.tmpdir(), "/tmp"], currentBranch, remoteHead, ...extra };
+}
+
+/** The refusal text of a judge answer that is no clear and no owner: why, the judge's reason and the way out. */
+export function judgeRefusalText(cause: string, judgeReason: string): string {
+  const why = cause === "model" ? "the permission judge refused it" : cause === "timeout" ? "the permission judge did not answer in time" : cause === "invalid_verdict" ? "the permission judge's answer could not be read" : cause === "no_model" ? "no permission judge model is configured" : "the permission judge failed";
+  if (cause === "no_model") {
+    const way = "Nobody is asked. No call on the judge-first list can run until the session has a working review model";
+    const report = "Report it to the foreman or the user.";
+    // callModel's not-found detail names the configured model; the other no_model detail means no review model is set at all
+    const missing = /^classifier model \S+ not found$/.exec(judgeReason);
+    if (missing) return `pi-foreman: refused: no permission judge model: the configured model ${judgeReason.slice("classifier model ".length, -" not found".length)} was not found in the model registry. ${way}: fix the model id in providers.<p>.roles.review.model in foreman.json and restart the session (the config is read at session start), or switch back to a provider that has a working one. ${report}`;
+    // noModelDetail (classifier.ts) names the provider: "... for provider <name>: it has no review model ..."
+    const prov = /for provider (\S+?): /.exec(judgeReason)?.[1];
+    return `pi-foreman: refused: no permission judge model: no review role model is set for ${prov ? `provider ${prov}` : "the current provider"}, so there is no permission judge. ${way}: set providers.<p>.roles.review.model in foreman.json and restart the session (the config is read at session start), or switch back to a provider that has one. ${report}`;
+  }
+  return `pi-foreman: refused: ${why}${judgeReason ? `: ${judgeReason}` : "."} Nobody is asked. Rewrite the call (split it, use a tool, use paths the gate can read) or report it to the foreman.`;
 }

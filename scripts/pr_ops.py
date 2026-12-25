@@ -1380,7 +1380,7 @@ def _workflow_run_id(nd):
 def watch_runs(roll, required=None):
     """One entry {id, name, bucket, url[, expected]} per check of the head. The id is the CheckRun databaseId (a rerun has a new one)
     or `context@createdAt` of a StatusContext, so a repeated failure of the same job is a new run. `expected`: see _counts_expected."""
-    out = []
+    out, branches = [], {}
     for nd in _latest_nodes(roll):
         name, group = _node_group(nd)
         if nd.get("__typename") == "StatusContext":
@@ -1396,6 +1396,11 @@ def watch_runs(roll, required=None):
         wid = _workflow_run_id(nd)
         if wid:
             entry["workflowRunId"] = wid
+            if group == "pending" and nd.get("status") in ("REQUESTED", "QUEUED", "PENDING", "WAITING", "IN_PROGRESS"):
+                branch = nd["checkSuite"].get("branch")
+                name = branch.get("name") if isinstance(branch, dict) else None
+                if isinstance(name, str) and name:
+                    branches[id(entry)] = name
         out.append(entry)
     order = ("failed", "missing", "pending", "passed")
     out.sort(key=lambda r: order.index(r["bucket"]))
@@ -1403,6 +1408,15 @@ def watch_runs(roll, required=None):
     while len(out) > 1 and len(json.dumps(out)) > 12000:   # the answer stays under the 16 KB cap; passed runs go first, required ones last
         cut = [i for i, r in enumerate(out) if r["name"] not in keep]
         out.pop(cut[-1] if cut else len(out) - 1)
+    # Branch is cancellation evidence only. Keep exactly the checks the old size cut kept; a changed name proves nothing.
+    size = len(json.dumps(out))
+    for entry in out:
+        name = branches.get(id(entry))
+        if name and s_or_none(name, 200) == name:
+            extra = len(json.dumps({"headBranch": name}))  # braces replaced by the comma and space
+            if size + extra <= 12000:
+                entry["headBranch"] = name
+                size += extra
     return out
 
 
@@ -1585,7 +1599,7 @@ def open_threads(pr):
     return {"open": len(opened), "more": bool(isinstance(page, dict) and page.get("hasNextPage") is True), "lines": lines}
 
 
-def _pr_query(count, watch=False, policy=True, runs=False, merged=(), threads=False):
+def _pr_query(count, watch=False, policy=True, runs=False, merged=(), threads=False, branch=False):
     # watch: the extra fields pr_watch reads (head, base, head repository, updatedAt, run identity and link);
     # policy: with them, the merge state and the base branch's required checks (a host without these fields is asked again without);
     # runs: each check's check suite app and workflow run event; merged: the entry indexes that also ask the merged pull requests
@@ -1597,7 +1611,7 @@ def _pr_query(count, watch=False, policy=True, runs=False, merged=(), threads=Fa
         pr_extra += THREADS_QUERY
     run_extra = "databaseId detailsUrl completedAt " if watch else ""
     if watch and runs:
-        run_extra += "checkSuite { app { slug } workflowRun { databaseId event workflow { name } } } "
+        run_extra += "checkSuite { %sapp { slug } workflowRun { databaseId event workflow { name } } } " % ("branch { name } " if branch else "")
     ctx_extra = "createdAt targetUrl " if watch else ""
     decl = ", ".join("$owner%d: String!, $name%d: String!, $n%d: Int!" % (i, i, i) for i in range(count))
     parts = []
@@ -1677,6 +1691,7 @@ def _enum(v, allowed):
     return v if v in allowed else None
 
 
+BRANCH_FIELDS = ("branch",)
 THREAD_FIELDS = ("reviewThreads", "isResolved")
 POLICY_FIELDS = ("mergeStateStatus", "baseRef", "branchProtectionRule", "requiredStatusCheckContexts", "RequiredStatusChecksParameters",
                  "requiredStatusChecks", "rules", "parameters")
@@ -1710,8 +1725,8 @@ def op_pr_batch(req):
     for i, (repo, n) in enumerate(entries):
         owner, name = two_part(repo)
         variables.update({"owner%d" % i: owner, "name%d" % i: name, "n%d" % i: n})
-    def ask(policy, runs, merged, threads):
-        path = _body_file(json.dumps({"query": _pr_query(len(entries), watch, policy, runs, [i for i, f in enumerate(flags) if f] if merged else [], threads), "variables": variables}))
+    def ask(policy, runs, merged, threads, branch):
+        path = _body_file(json.dumps({"query": _pr_query(len(entries), watch, policy, runs, [i for i, f in enumerate(flags) if f] if merged else [], threads, branch), "variables": variables}))
         try:   # the body goes through a file: 50 queries overflow the Windows command line
             argv = [host.program, "api", "graphql"] + (["--hostname", hostname] if hostname else []) + \
                 ["--input", _argpath(path)]
@@ -1731,22 +1746,24 @@ def op_pr_batch(req):
     def rate_limited(a):
         return any(x.get("type") == "RATE_LIMITED" for x in a[3])
 
-    cfg = {"policy": True, "runs": watch, "merged": watch and any(flags), "threads": watch}
+    cfg = {"policy": True, "runs": watch, "merged": watch and any(flags), "threads": watch, "branch": watch}
     dropped = None   # why the merged field was left out: "rejected" (the host does not know it) or "failed" (any other failure)
     first = ask(**cfg)
     last, tried = first, 0
-    while watch and not has_data(last) and not rate_limited(last) and tried < 3:
+    while watch and not has_data(last) and not rate_limited(last) and tried < 4:
         # a host that does not know the merge state and required check fields: without them, required unreadable; one that does not know the
         # run or merged fields: without them, no check counts as expected and no baseline comes back; any other failure with the merged
         # field asked: once without it (that poll's baseline stays unknown); any other failure (auth, network, rate limit) is not retried,
         # and a retry that fails too leaves the first error
-        if cfg["policy"] and any(_rejects_policy_fields(x) for x in last[3]):
+        if cfg["branch"] and any(_rejects_fields(x, BRANCH_FIELDS) for x in last[3]):
+            cfg = dict(cfg, branch=False)  # cancellation evidence only; keep every previous CI query field
+        elif cfg["policy"] and any(_rejects_policy_fields(x) for x in last[3]):
             cfg = dict(cfg, policy=False)
         elif cfg["threads"] and any(_rejects_fields(x, THREAD_FIELDS) for x in last[3]):
             cfg = dict(cfg, threads=False)   # a host without review threads: no count (unknown, no hold)
         elif (cfg["runs"] or cfg["merged"]) and any(_rejects_fields(x, EXPECT_FIELDS) for x in last[3]):
             dropped = "rejected" if cfg["merged"] else dropped
-            cfg = dict(cfg, runs=False, merged=False)
+            cfg = dict(cfg, runs=False, merged=False, branch=False)
         elif cfg["merged"]:
             dropped = "failed"
             cfg = dict(cfg, merged=False)

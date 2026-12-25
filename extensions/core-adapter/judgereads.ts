@@ -12,7 +12,7 @@ import { get } from "./config.ts";
 import { secretPath } from "./floors.ts";
 import { workspaceTop } from "./gitdrift.ts";
 import type { FloorEnv } from "./floors.ts";
-import { SECRET_NAME_WORDS, redactCommand, redactFileTextLine } from "./trace.ts";
+import { FILE_BARE_LITERAL, SECRET_NAME_WORDS, redactCommand, redactFileTextLine } from "./trace.ts";
 import { judgeContinuations } from "./judgecontinuations.ts";
 
 /** Entries directly under the Pi agent dir that may be read (everything else there stays closed). */
@@ -46,6 +46,8 @@ export interface JudgeReadScope {
   /** Relative paths of the judge resolve against this. */
   cwd: string;
   roots: ReadRoot[];
+  /** Fixture-only scope: do not fall back to the host filesystem outside these roots. */
+  onlyRoots?: true;
   agent?: { real: string; lex: string };
   platform: string;
   floorEnv: FloorEnv;
@@ -206,6 +208,7 @@ function placeOf(real: string, scope: JudgeReadScope): Place | null {
   let best: ReadRoot | undefined;
   for (const r of scope.roots) if (inside(pf, real, r.real) && (!best || r.real.length > best.real.length)) best = r;
   if (best) return { label: best.label, rel: segs(pf, best.real, real), agent: false };
+  if (scope.onlyRoots) return null;
   const pp = pf === "win32" ? path.win32 : path;
   const top = pp.parse(real).root;
   if (!top) return null;
@@ -398,7 +401,7 @@ const KEY_PEM_OPEN = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[A-Za-z0-9
 const KEY_B64_LINE = /^[A-Za-z0-9+/=]{40,}\r?$/;
 const KEY_NAME = new RegExp(`${SECRET_NAME_WORDS}|(?:^|[_-])auth(?:$|[_-])`, "i");
 /** A secret-named assignment. The unquoted value runs to the next space or quote (a shell operator `|`, `<`, `>` ends it); a YAML `''` inside single quotes is an escaped quote. */
-const KEY_ASSIGN = /(?<![A-Za-z0-9_-])([A-Za-z0-9_-]+)(\\?["']?\s*[:=]\s*)(\\"[^\n]*?\\"|\\'[^\n]*?\\'|"(?:\\.|[^"\\\n])*"|'(?:\\.|''(?=[^\s'])|[^'\\\n])*'|'[^'\n]*'|[^\s'",;&|<>]+)/g;
+const KEY_ASSIGN = new RegExp(String.raw`(?<![A-Za-z0-9_-])([A-Za-z0-9_-]+)(\\?["']?\s*[:=]\s*)${FILE_BARE_LITERAL}(\\"[^\n]*?\\"|\\'[^\n]*?\\'|"(?:\\.|[^"\\\n])*"|'(?:\\.|''(?=[^\s'])|[^'\\\n])*'|'[^'\n]*'|[^\s'",;&|<>]+)`, "g");
 /** A run of key data: base64 characters. */
 const KEY_B64_RUN40 = /[A-Za-z0-9+/=]{40,}/g;
 
@@ -413,8 +416,8 @@ export function maskKeys(text: string): string {
     .replace(KEY_SK, (m) => (!m.includes("-", 3) || /[\dA-Z]/.test(m.slice(3)) || /^sk-\w{20}/.test(m) ? R : m))
     // a key line cut out of its block (no BEGIN marker in the window): a long base64 run with both letter cases that ends in a string's `\n` escape
     .replace(KEY_B64_RUN40, (m: string, at: number, whole: string) => (whole.startsWith("\\n", at + m.length) && /[A-Z]/.test(m) && /[a-z]/.test(m) ? R : m))
-    // the value of a secret-named key is masked whole, quoted or not
-    .replace(KEY_ASSIGN, (m: string, name: string, sep: string, value: string) => (KEY_NAME.test(name) && value.replace(/^\\?["']|\\?["']$/g, "").length > 0 ? `${name}${sep}${R}` : m))
+    // Only the whole unquoted null, true and false literals (with or without $) are exempt.
+    .replace(KEY_ASSIGN, (m: string, name: string, sep: string, bare: string | undefined, value: string) => (!bare && KEY_NAME.test(name) && value.replace(/^\\?["']|\\?["']$/g, "").length ? `${name}${sep}${R}` : m))
     // base's per-line rules (URL userinfo, Authorization and Bearer values, secret-named values, command logins), without its long-run rules
     .split("\n")
     .map((l) => redactFileTextLine(l))

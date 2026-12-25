@@ -24,8 +24,10 @@ Documented limits:
   the check and the rename (on POSIX a rename onto an empty directory then succeeds). Files use
   `os.link` + unlink (atomic no-overwrite) and tracked paths use `git mv` (refuses an existing
   destination), so the window exists only for directories and symlinks.
-- Path checks resolve symlinks once; a symlink swapped in after the check but before the action
-  is not detected (same race as above). Files are opened with O_NOFOLLOW where available.
+- A copy's `pinnedSrcRoots` are approved real paths supplied by the adapter. The script compares
+  the resolved source against those paths without re-resolving the roots. A symlink swapped in
+  after this process's path checks but before the action is not detected (same race as above).
+  Files are opened with O_NOFOLLOW where available.
 - `git worktree remove` would also delete ignored files; that is why ignored files block the
   removal unless they sit under a `worktreeDisposable` path component. Untracked files and folders under such a
   component do not block either: remove_worktree deletes exactly those (a link is unlinked, never followed; a folder
@@ -380,14 +382,19 @@ def _scan(top, cap):
     return entries, total
 
 
-def src_roots(req):
-    """The request's top-level srcRoots (absolute dirs, realpath'd); never read from args."""
-    roots = req.get("srcRoots")
+def _src_root_list(req, key):
+    roots = req.get(key)
     if roots is None:
         return []
     if not isinstance(roots, list) or not all(isinstance(r, str) and r and "\0" not in r and os.path.isabs(r) for r in roots):
-        raise Precondition("bad_request", "srcRoots must be a list of absolute paths")
-    return [os.path.realpath(r) for r in roots if os.path.isdir(r)]
+        raise Precondition("bad_request", f"{key} must be a list of absolute paths")
+    return roots
+
+
+def src_roots(req):
+    """Extra source dirs from the request, never from args; legacy aliases still resolve here."""
+    pinned = _src_root_list(req, "pinnedSrcRoots")
+    return pinned + [os.path.realpath(r) for r in _src_root_list(req, "srcRoots") if os.path.isdir(r)]
 
 
 def dst_roots(req):

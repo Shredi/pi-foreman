@@ -76,6 +76,23 @@ test("real script: project write refused, .workflow write allowed", { skip: !py.
   }
 });
 
+test("an unresolved inline write into scratch keeps the old refusal and explains which tools to use", async (t) => {
+  assert.ok(py.ok, "Python >= 3.13 is required to exercise the shell write guard");
+  const python = py.info.executable;
+  const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pf-swg-inline-")));
+  t.after(() => fs.rmSync(ws, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(ws, ".workflow"));
+  // Data for the guard only; the interpreter command is never run.
+  const command = `node -e 'require("fs").writeFileSync(".workflow/" + process.argv[1], "x")' note.txt`;
+  const payload = shellWriteGuardPayload({ command }, { ...pc, cwd: ws }, ws);
+  const verdict = shellWriteVerdict(await runShellWriteGuard({ python, pkgRoot: repo, payload, env: { ...process.env } as Record<string, string>, cwd: ws, spawner: defaultSpawner }), python);
+  assert.equal(verdict.decision, "refuse");
+  assert.equal(verdict.kind, "node");
+  assert.ok(verdict.reason.startsWith("pi-foreman: shell write into project files refused: use the edit/write tools (measured by the trivial bound) or delegate to a builder"), verdict.reason);
+  assert.match(verdict.reason, /cannot see what inline code writes[^.]*even for scratch files; use the write or edit tool/);
+  assert.ok(verdict.reason.includes(SHELL_WRITE_REFUSAL), verdict.reason);
+});
+
 test("owned dirs: the payload carries allow_dirs; a write strictly below one passes, the dir itself and others do not", { skip: !py.ok ? "no Python >= 3.13" : false }, async () => {
   const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pf-swg-own-")));
   try {

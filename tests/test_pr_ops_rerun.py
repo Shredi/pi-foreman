@@ -122,5 +122,86 @@ class WorkflowRunIdTest(prt.RepoLessCase):
         self.assertEqual(got["runs"][0]["name"], "a")
 
 
+class WorkflowRunBranchTest(prt.RepoLessCase):
+    node = WorkflowRunIdTest.node
+
+    def in_progress(self, name="pending", branch="topic", size=0):
+        nd = self.node(name, 901)
+        nd.update(status="IN_PROGRESS", conclusion=None, detailsUrl="x" * size)
+        nd["checkSuite"]["branch"] = {"name": branch}
+        return nd
+
+    def test_branch_is_added_only_after_the_existing_cut(self):
+        passes = [dict(prt.run("required-%02d" % i), databaseId=100+i, detailsUrl="y" * 216) for i in range(41)]
+        required = [n["name"] for n in passes]
+        nodes = [self.in_progress(branch="topic/" + "x" * 190, size=120), *passes]
+        without = self.in_progress(size=120)
+        del without["checkSuite"]["branch"]
+        previous = pr_ops.watch_runs(prt.rollup(without, *passes), required)
+        self.assertEqual(len(previous), 42)
+        self.assertGreater(len(json.dumps(previous)), 11800)
+        self.assertEqual(pr_ops.watch_runs(prt.rollup(*nodes), required), previous)
+        small = pr_ops.watch_runs(prt.rollup(nodes[0]))
+        self.assertEqual((small[0]["bucket"], small[0]["headBranch"]), ("pending", nodes[0]["checkSuite"]["branch"]["name"]))
+
+    def test_batch_drops_only_branch_when_cleaning_changes_its_name(self):
+        node = self.in_progress()
+        del node["checkSuite"]["branch"]
+        self.scn({"gh api graphql": {"stdout": prt.j(exp.answer(own=[node]))}})
+        baseline = self.ok(self.at("pr_batch", prs=[exp.ENTRY], watch=True))
+        run, = baseline["prs"][0]["runs"]
+        self.assertEqual((run["bucket"], run["workflowRunId"]), ("pending", "901"))
+        for case, branch in (("token", "topic/" + "ghp_" + "a" * 24),
+                             ("control", "topic/with\x07control"),
+                             ("over cap", "topic/" + "x" * 195)):
+            with self.subTest(case=case):
+                node["checkSuite"]["branch"] = {"name": branch}
+                self.scn({"gh api graphql": {"stdout": prt.j(exp.answer(own=[node]))}})
+                got = self.ok(self.at("pr_batch", prs=[exp.ENTRY], watch=True))
+                self.assertFalse(json.dumps(branch)[1:-1] in json.dumps(got), "raw branch leaked in JSON answer")
+                self.assertEqual(got, baseline)
+
+    def test_batch_keeps_an_unchanged_branch_with_a_slash(self):
+        branch = "topic/improve-ci"
+        self.scn({"gh api graphql": {"stdout": prt.j(exp.answer(own=[self.in_progress(branch=branch)]))}})
+        got = self.ok(self.at("pr_batch", prs=[exp.ENTRY], watch=True))
+        run, = got["prs"][0]["runs"]
+        self.assertEqual((run["bucket"], run["workflowRunId"], run["headBranch"]), ("pending", "901", branch))
+
+    def ask(self, good, rejects):
+        asked = []
+
+        def fake(argv, root, subst=()):
+            with open(argv[argv.index("--input") + 1], encoding="utf-8") as f:
+                q = json.load(f)["query"]
+            asked.append(q)
+            for token, field in rejects:
+                if token in q:
+                    return 1, prt.j({"errors": [{"type": "undefinedField", "message": "Field '%s' doesn't exist on type 'Object'" % field}]}), ""
+            return 0, prt.j(good), ""
+
+        with mock.patch.object(pr_ops, "run_host", fake):
+            got = self.ok(self.at("pr_batch", prs=[exp.FLAGGED], watch=True))["prs"][0]
+        return got, asked
+
+    def test_branch_rejection_preserves_the_full_old_query_and_facts(self):
+        pending = self.in_progress()
+        good = exp.answer(own=[pending, dict(self.node("failed", 902), databaseId=6)], nodes=[exp.merged("main", exp.MERGE, exp.ck("still needed"))])
+        del pending["checkSuite"]["branch"]
+        got, asked = self.ask(good, [("branch { name }", "branch")])
+        self.assertEqual(len(asked), 2)
+        self.assertEqual(asked[0].replace("branch { name } ", ""), asked[1])
+        self.assertEqual({r["name"]: (r["workflowRunId"], r["expected"]) for r in got["runs"]}, {"pending": ("901", True), "failed": ("902", True)})
+        self.assertEqual(got["baseline"]["names"], ["still needed"])
+        self.assertTrue(all("headBranch" not in r for r in got["runs"]))
+
+    def test_four_fallbacks_reach_the_base_query(self):
+        rejects = [("branch { name }", "branch"), ("mergeStateStatus", "mergeStateStatus"), ("reviewThreads", "reviewThreads"), ("checkSuite", "checkSuite")]
+        got, asked = self.ask(exp.answer(own=[prt.run("build")]), rejects)
+        self.assertEqual(len(asked), 5)
+        self.assertEqual([next((token for token, _ in rejects if token in q), None) for q in asked], [*(token for token, _ in rejects), None])
+        self.assertEqual(got["runs"][0]["name"], "build")
+
+
 if __name__ == "__main__":
     unittest.main()

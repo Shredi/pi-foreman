@@ -2,11 +2,27 @@
 // The script re-checks every precondition right before it acts; when one fails, nothing changes
 // and the tool reports `precondition failed: <which>`. A missing Python, a timeout, a crash or
 // unreadable output is a tool error, and nothing is done either.
+import * as fs from "node:fs";
+import * as path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { nativeResolver } from "./pathnorm.ts";
 import { asciiJson } from "./payload.ts";
 import { spawnScript } from "./board.ts";
 import type { GitReadOp, PrOp } from "./gitpack.ts";
 import type { Spawner } from "./spawn.ts";
+
+/** Copy sources only. Remove with the parity recorder. */
+export function parityCopySources(agentDir: string): string[] {
+  const base = nativeResolver(agentDir);
+  if (!base) return [];
+  return ["corpus", "blobs"].flatMap((name) => {
+    const expected = path.join(base, "pi-foreman", "state", "parity", name);
+    const real = nativeResolver(expected);
+    // Do not open a different folder if any part below the agent dir was redirected by a link.
+    if (!real || path.relative(expected, real) !== "") return [];
+    try { return fs.lstatSync(expected).isDirectory() ? [real] : []; } catch { return []; }
+  });
+}
 
 export const SAFE_OP_TIMEOUT_MS = 120_000;
 /** The worktree add op runs `npm ci` (up to NPM_TIMEOUT = 540 s in foreman_worktree_setup.py, the cap the session-open path uses) after `git worktree add`: its cap covers that plus a margin. */
@@ -34,6 +50,8 @@ export interface RunSafeOpInput {
   agentDir?: string;
   /** Extra roots a `copy` source may sit under (the foreman's own handoff dirs); a top-level request key, never in `args`. */
   srcRoots?: string[];
+  /** Approved real paths for a `copy` source; unlike srcRoots, the script must not follow a redirection of these roots. */
+  pinnedSrcRoots?: string[];
   /** Extra roots a `copy` destination may sit under (a child's own scratch and kept out dir); a top-level request key, never in `args`. */
   dstRoots?: string[];
   /** `pr_comments` with `args.repo` needs no work tree (the PR poll CLI runs outside any checkout); a top-level request key, never in `config` or the model's `args`. */
@@ -58,7 +76,7 @@ export async function runSafeOp(input: RunSafeOpInput): Promise<SafeOpOutcome> {
     agentDir: input.agentDir,
     key: `safe_ops:${input.op}`,
     options: {
-      input: asciiJson({ op: input.op, args: input.args, cwd: input.cwd, config: input.config ?? {}, ...(input.op === "copy" && input.srcRoots?.length ? { srcRoots: input.srcRoots } : {}), ...(input.op === "copy" && input.dstRoots?.length ? { dstRoots: input.dstRoots } : {}), ...((input.op === "pr_comments" || input.op === "pr_status" || input.op === "pr_checks") && input.repoless === true ? { repoless: true } : {}), ...(input.op === "worktree_remove" && input.verifiedMerged && input.verifiedBranch ? { verifiedMerged: input.verifiedMerged, verifiedBranch: input.verifiedBranch } : {}), ...(input.op === "worktree_remove" && input.containRefs?.length ? { containRefs: input.containRefs } : {}), ...(input.op === "worktree_remove" && input.workflowArchive ? { workflowArchive: input.workflowArchive } : {}) }),
+      input: asciiJson({ op: input.op, args: input.args, cwd: input.cwd, config: input.config ?? {}, ...(input.op === "copy" && input.srcRoots?.length ? { srcRoots: input.srcRoots } : {}), ...(input.op === "copy" && input.pinnedSrcRoots?.length ? { pinnedSrcRoots: input.pinnedSrcRoots } : {}), ...(input.op === "copy" && input.dstRoots?.length ? { dstRoots: input.dstRoots } : {}), ...((input.op === "pr_comments" || input.op === "pr_status" || input.op === "pr_checks") && input.repoless === true ? { repoless: true } : {}), ...(input.op === "worktree_remove" && input.verifiedMerged && input.verifiedBranch ? { verifiedMerged: input.verifiedMerged, verifiedBranch: input.verifiedBranch } : {}), ...(input.op === "worktree_remove" && input.containRefs?.length ? { containRefs: input.containRefs } : {}), ...(input.op === "worktree_remove" && input.workflowArchive ? { workflowArchive: input.workflowArchive } : {}) }),
       env: input.env,
       cwd: input.cwd,
       timeoutMs,
@@ -98,7 +116,7 @@ export const SAFE_OP_TOOLS: { name: string; op: SafeOp; label: string; descripti
     op: "copy",
     label: "Copy (checked)",
     description:
-      "Copy a file or directory inside the workspace without approval and without overwriting. Runs only when both paths resolve inside the git workspace root, or the session working folder without git (the foreman may also copy from its own session handoff dir and from the kept output `$FOREMAN_OUT` of its own children, earlier runs too, into the workspace), the destination does not exist, neither is inside .git, the source has no symlinks and is under safety.ops.copyMaxBytes. A child's copy may also write into its own scratch dir and its own kept out dir (no other place outside the workspace), and may read from its own scratch dir, from the kept output of every child of the same parent session (earlier runs too, `$FOREMAN_OUT/..`) and from the Pi install and bundled package roots; never from another session's output. Otherwise it changes nothing and returns `precondition failed: <which>`. The destination's parent folder must exist; create it first.",
+      "Copy a file or directory inside the workspace without approval and without overwriting. Runs only when both paths resolve inside the git workspace root, or the session working folder without git (the foreman may also copy from its own session handoff dir and from the kept output `$FOREMAN_OUT` of its own children, earlier runs too, into the workspace), the destination does not exist, neither is inside .git, the source has no symlinks and is under safety.ops.copyMaxBytes. A child's copy may also write into its own scratch dir and its own kept out dir (no other place outside the workspace), and may read from its own scratch dir, from the kept output of every child of the same parent session (earlier runs too, `$FOREMAN_OUT/..`) from the Pi install and bundled package roots, and from the Pi agent's pi-foreman/state/parity/corpus and pi-foreman/state/parity/blobs dirs; never from another session's output. Otherwise it changes nothing and returns `precondition failed: <which>`. The destination's parent folder must exist; create it first.",
     parameters: { type: "object", properties: { src: PATH_PROP("Source file or directory."), dst: PATH_PROP("Destination path; must not exist. The destination's parent folder must exist; create it first.") }, required: ["src", "dst"], additionalProperties: false },
     foremanOnly: false,
   },
@@ -151,8 +169,10 @@ export interface SafeOpsDeps {
   env(): Record<string, string>;
   /** A child's own scratch and kept out dir (launch binding); the only extra roots a child's copy may write into. */
   childDstRoots?(): string[];
-  /** D249: the read-only roots a child's copy may read from besides the workspace (the Pi install root and the bundled package roots); missing ones are left out. */
+  /** The extra read-only roots a child's copy may read from; missing ones are left out. */
   childSrcRoots?(): Promise<string[]>;
+  /** Approved real paths of the parity recording dirs, checked before the script starts. */
+  childPinnedSrcRoots?(): string[];
   timeoutMs?: number;
   /** Runs before the script (foreman git-config drift check); a block refuses the op. */
   preflight?(ctx: ExtensionContext, op: SafeOp, callId: string, params?: Record<string, unknown>): Promise<{ block: true; reason: string } | undefined>;
@@ -192,8 +212,9 @@ export function registerSafeOps(pi: Pick<ExtensionAPI, "registerTool">, deps: Sa
           return failure(`${t.name}: ${pre.reason} Nothing was done.`, { decision: "blocked" });
         }
         if (s.packOn === true) s.trace({ event: "tool_pack", pack: "git", op: t.op });
-        // R12 item 10: a foreman copy may read from its own handoff dirs. D249: a child's copy may read from the Pi install root and the bundled package roots (copy only; a move gets none).
+        // R12 item 10: a foreman copy may read from its own handoff dirs. A child uses its extra copy source roots (a move gets none).
         const srcRoots = t.op !== "copy" ? [] : !s.isChild && !deps.isChild ? (s.handoffDirs ?? []) : s.isChild && deps.isChild ? await (deps.childSrcRoots?.() ?? Promise.resolve([])).catch((): string[] => []) : [];
+        const pinnedSrcRoots = t.op === "copy" && s.isChild && deps.isChild ? deps.childPinnedSrcRoots?.() : undefined;
         // D249: a child's copy may write into its own scratch and kept out dir (launch binding), never into any other dir outside the workspace.
         const dstRoots = t.op === "copy" && s.isChild && deps.isChild ? (deps.childDstRoots?.() ?? []) : [];
         let archive: string | undefined;
@@ -209,7 +230,7 @@ export function registerSafeOps(pi: Pick<ExtensionAPI, "registerTool">, deps: Sa
           }
           archive = plan.dir;
         }
-        const run = (fact?: { sha: string; branch: string }, refs?: string[]) => runSafeOp({ python: s.python, script: deps.script, op: t.op, args: params, cwd: ctx.cwd, config: s.opsConfig, env: deps.env(), spawner: deps.spawner, timeoutMs: deps.timeoutMs ?? (t.op === "worktree_add" ? WORKTREE_ADD_TIMEOUT_MS : undefined), ...(srcRoots.length ? { srcRoots } : {}), ...(dstRoots.length ? { dstRoots } : {}), ...(fact ? { verifiedMerged: fact.sha, verifiedBranch: fact.branch } : {}), ...(refs?.length ? { containRefs: refs } : {}), ...(archive ? { workflowArchive: archive } : {}) });
+        const run = (fact?: { sha: string; branch: string }, refs?: string[]) => runSafeOp({ python: s.python, script: deps.script, op: t.op, args: params, cwd: ctx.cwd, config: s.opsConfig, env: deps.env(), spawner: deps.spawner, timeoutMs: deps.timeoutMs ?? (t.op === "worktree_add" ? WORKTREE_ADD_TIMEOUT_MS : undefined), ...(srcRoots.length ? { srcRoots } : {}), pinnedSrcRoots, ...(dstRoots.length ? { dstRoots } : {}), ...(fact ? { verifiedMerged: fact.sha, verifiedBranch: fact.branch } : {}), ...(refs?.length ? { containRefs: refs } : {}), ...(archive ? { workflowArchive: archive } : {}) });
         let outcome = await run();
         // The PR-host lookup runs only after the script refused with not_merged, then the op is retried once with the fact.
         const notMerged = () => outcome.kind === "precondition" && outcome.precondition === "not_merged" && t.op === "worktree_remove" && !s.isChild && typeof params.path === "string";

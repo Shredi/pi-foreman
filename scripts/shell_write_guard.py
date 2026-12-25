@@ -111,7 +111,9 @@ import sys
 
 MAX_DEPTH = 4
 REFUSAL = ("shell write into project files refused: use the edit/write tools "
-           "(measured by the trivial bound) or delegate to a builder")
+           "(measured by the trivial bound) or delegate to a builder. "
+           "When the guard cannot see what inline code writes, it refuses the line even for scratch files; "
+           "use the write or edit tool.")
 
 
 class Unreadable(Exception):

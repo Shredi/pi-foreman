@@ -13,11 +13,13 @@ import { BRACE_LIMIT, lineFloors, ownStdinText, braceVariants, gitGlobalWidth, g
 import type { FloorEnv } from "./floors.ts";
 import { protectedMatch } from "./protectedmatch.ts";
 import { pathSelfmod } from "./selfmod.ts";
-import { childHandoffWrite, folderProtected, inOneAutoFolder, opsOf, PATH_TOOL_NAMES, pathDecide, realDefault, readRootsOfGate, resolveWord, rootHolds, stateReadExcepts, under, workFolderOf } from "./pathrules.ts";
+import { childHandoffWrite, folderProtected, inAutoFolder, inOneAutoFolder, PATH_TOOL_NAMES, pathDecide, pathOutsideTarget, physicalTarget, realDefault, readRootsOfGate, resolveWord, rootHolds, stateReadExcepts, under } from "./pathrules.ts";
 import type { GateRoots } from "./pathrules.ts";
 import { nullDevice } from "./pathnorm.ts";
 import { carryFacts, type ShellSegment } from "./shellast.ts";
-import type { Redirect, Segment } from "./shellchain.ts";
+import type { Segment } from "./shellchain.ts";
+import { redirectContained, toChain } from "./shellredirect.ts";
+export { toChain } from "./shellredirect.ts";
 
 /** Git facts the push and switch rules need; injected so tests stay hermetic. */
 export interface GitFacts {
@@ -97,8 +99,6 @@ function isRoleLaunch(input: unknown): boolean {
   return typeof i.agent === "string" && LAUNCH_ROLES.has(i.agent);
 }
 
-const quote = (w: string): string => (/^[A-Za-z0-9_./,:@%+=^-]+$/.test(w) ? w : `'${w.replace(/'/g, "'\\''")}'`);
-
 /** The effect context of the session: the worktree root, scratch, tmp (when allowed) and the extra read roots of its role. */
 export function effectCtxOf(c: Pick<DefaultCtx, "roots" | "platform" | "cwd">): EffectCtx {
   const r = c.roots;
@@ -150,12 +150,6 @@ function folderAware(c: DangerCall, env: DangerEnv): { ctx: DefaultCtx; ec: Effe
   const segs = (c.segments ?? []).filter((s) => s.opaque === null && s.program !== "");
   if (!ec || segs.length === 0) return null;
   return segs.every((s) => segmentDefault(s, c.text ?? "", ctx, ec) !== null) ? { ctx, ec } : null;
-}
-
-/** The write target `w` (run from `cwd`) lies in an `auto` work folder outside every protected place. */
-function inAutoFolder(env: DangerEnv, w: string, cwd: string): boolean {
-  const abs = resolveWord(env.platform, cwd, w);
-  return !!abs && workFolderOf(env.roots, env.platform, abs)?.mode === "auto";
 }
 
 /** The mode step's relaxation: a path tool whose operands all lie in one `auto` work folder, or a shell call the folders make a built-in default. Foreman only. */
@@ -446,12 +440,6 @@ function ghDefault(prog: string, argv: string[], cwd: string, ec: EffectCtx): bo
 }
 
 // ------------------------------------------------------------------ segments
-
-export function toChain(seg: ShellSegment): Segment | null {
-  if (seg.redirects.some((r) => r.op === ">|" || r.op === "<>")) return null;
-  const words = [seg.program, ...seg.argv];
-  return { words, redirects: seg.redirects as Redirect[], text: words.map(quote).join(" ") };
-}
 
 const RULING_PROGRAMS: ReadonlySet<string> = new Set(["echo", "printf", "cat", "cp", "mv"]);
 
@@ -882,25 +870,6 @@ function injectSeg(s: ShellSegment): boolean {
 
 const segs = (test: (s: ShellSegment, env: DangerEnv) => boolean) => (c: DangerCall, env: DangerEnv): boolean => live(c).some((s) => test(s, env));
 
-/** A path tool that writes where no path rule allows (`pathDecide` found no root that covers it): the path it names (absolute when it resolves), else null. */
-function pathOutsideTarget(c: DangerCall, env: DangerEnv): string | null {
-  if (!["write", "edit", "foreman_move", "foreman_copy"].includes(c.tool)) return null;
-  const i = (c.input && typeof c.input === "object" ? c.input : {}) as Record<string, unknown>;
-  if (!["path", "file_path", "filePath", "dst"].some((k) => typeof i[k] === "string")) return null;
-  if (pathDecide(c.tool, c.input, env.cwd, env.roots, env.platform) !== undefined) return null;
-  // a copy's source is only read: the secret floors judge it; the write area is checked on the destination alone
-  if (c.tool === "foreman_copy" && typeof i.dst === "string" && pathDecide("write", { path: i.dst }, env.cwd, env.roots, env.platform) !== undefined) return null;
-  const ops = c.tool === "foreman_copy" ? opsOf("write", { path: i.dst }) : opsOf(c.tool, i);
-  const covered = ([w, dir]: [unknown, "read" | "write"]): boolean => {
-    const abs = resolveWord(env.platform, env.cwd, w);
-    if (!abs) return false;
-    return dir === "write" ? pathDecide("write", { path: abs }, env.cwd, env.roots, env.platform) !== undefined || inAutoFolder(env, abs, env.cwd) : pathDecide("read", { path: abs }, env.cwd, env.roots, env.platform) !== undefined;
-  };
-  if (!env.roots.child && ops && ops.every(covered)) return null;
-  const bad = ops?.find((o) => !covered(o))?.[0] ?? ["path", "file_path", "filePath", "dst"].map((k) => i[k]).find((v) => typeof v === "string");
-  return typeof bad === "string" ? (resolveWord(env.platform, env.cwd, bad) ?? bad) : "";
-}
-
 /** Operands of a command: the words that are no option, past `--` all of them; the options in `valued` swallow the next word. */
 function operands(a: string[], valued: ReadonlySet<string> = new Set()): string[] {
   const out: string[] = [];
@@ -1140,6 +1109,8 @@ const SINK = new Set(["-", "/dev/null", "/dev/stdout", "/dev/stderr", ""]);
 export interface ShellWriteTarget {
   path: string;
   named: boolean;
+  /** the text path matched one of the segment's own write redirects */
+  redirect: boolean;
   /** the catch-all of a `git branch` in list mode: the read-only role fence does not count it (`install-root-write` still does) */
   list?: true;
   /** the implicit-cwd catch-all of `tar -x`, `unzip`, `patch` with no directory option: only the read-only role fence counts it */
@@ -1150,20 +1121,26 @@ export interface ShellWriteTarget {
 /**
  * The literal write targets of every segment, opaque ones included (`echo "$X" > f`, `env A=1 touch f`, `nohup touch f`, `xargs touch f`): `writeTargets` with its
  * tag, the segment's redirects, and a `tee`'s operands. A word that cannot be resolved (a `$` or backtick, `~`, a relative word under an unknown cwd, a standard
- * sink) is skipped, as `teeOutsideTarget` skips it.
+ * sink) is skipped, as `teeOutsideTarget` skips it. The physical spellings follow all the text records and keep the text record's tags.
  */
-export function shellWriteTargets(segments: ShellSegment[], platform: string): ShellWriteTarget[] {
+export function shellWriteTargets(segments: ShellSegment[], platform: string, cwd = "/", real?: GateRoots["realpath"]): ShellWriteTarget[] {
   const out: ShellWriteTarget[] = [];
+  const physical: ShellWriteTarget[] = [];
   for (const seg of segments) {
     if (seg.program === "") continue;
     for (const t of segWriteWords(seg)) {
       if (/[$`]/.test(t.w) || SINK.has(t.w) || nullDevice(platform, t.w)) continue;
       if (seg.cwd === null && !path.isAbsolute(t.w) && !path.win32.isAbsolute(t.w)) continue;
       const abs = resolveWord(platform, seg.cwd ?? "/", t.w);
-      if (abs) out.push({ path: abs, named: !t.any, ...(t.list ? { list: true as const } : {}), ...(t.implicit ? { implicit: true as const } : {}), seg });
+      if (!abs) continue;
+      const redirect = seg.redirects.some((r) => r.op !== "<" && r.op !== "dup" && resolveWord(platform, seg.cwd ?? cwd, r.target) === abs);
+      const target: ShellWriteTarget = { path: abs, named: !t.any, redirect, ...(t.list ? { list: true } : {}), ...(t.implicit ? { implicit: true } : {}), seg };
+      out.push(target);
+      const other = physicalTarget(platform, seg.cwd, t.w, real);
+      if (other !== null && other !== abs) physical.push({ ...target, path: other });
     }
   }
-  return out;
+  return out.concat(physical);
 }
 
 /**
@@ -1207,7 +1184,7 @@ export function braceWriteTargets(segments: ShellSegment[], platform: string): S
       for (const v of vs) {
         if (/[$`{]/.test(v) || SINK.has(v) || nullDevice(platform, v) || (seg.cwd === null && !path.isAbsolute(v) && !path.win32.isAbsolute(v))) continue;
         const abs = resolveWord(platform, seg.cwd ?? "/", v);
-        if (abs) out.push({ path: abs, named: true, seg });
+        if (abs) out.push({ path: abs, named: true, redirect: false, seg });
       }
     }
   }
@@ -1248,18 +1225,24 @@ function linkOperand(s: ShellSegment, w: string): boolean {
 }
 
 /** The write target `w` (run from `cwd`) lies where the path rules allow a write: the worktree, scratch, and (outside children) the OS temp dir. */
-function writable(w: string, cwd: string | null, env: DangerEnv, folders = false, link = false): boolean {
+function writable(w: string, cwd: string | null, env: DangerEnv, folders = false, link = false, original = w): boolean {
   if (SINK.has(w) || nullDevice(env.platform, w)) return true;
   if (cwd === null && !path.isAbsolute(w) && !path.win32.isAbsolute(w)) return false;
-  return pathDecide("write", { path: w, link }, cwd ?? env.cwd, env.roots, env.platform) !== undefined || (folders && inAutoFolder(env, w, cwd ?? env.cwd));
+  const at = cwd ?? env.cwd;
+  const inside = (p: string): boolean => pathDecide("write", { path: p, link }, at, env.roots, env.platform) !== undefined || (folders && inAutoFolder(env, p, at));
+  if (!inside(w)) return false;
+  const other = physicalTarget(env.platform, cwd, w, env.roots.realpath);
+  if (other !== null && !inside(other)) return false;
+  const beforeJoin = original === w ? null : physicalTarget(env.platform, cwd, original, env.roots.realpath);
+  return beforeJoin === null || inside(beforeJoin);
 }
 
 /**
  * `writeTargets` of a segment; a `cp` / `mv` into an existing dir writes `dest/<name>` for each source (the dir itself is no write of its own: a handoff dir's
- * `work/` is not a writable name, the files below it are). An `mv` still lists its sources.
+ * `work/` is not a writable name, the files below it are). An `mv` still lists its sources. Keep the unjoined spelling for the physical walk.
  */
-function intoDirTargets(s: ShellSegment, env: DangerEnv, ec: EffectCtx): string[] {
-  const targets = writeTargets(s);
+function intoDirTargets(s: ShellSegment, env: DangerEnv, ec: EffectCtx): Array<{ w: string; original?: string }> {
+  const targets = writeTargets(s).map((w) => ({ w }));
   const p = progOf(s);
   if (p !== "cp" && p !== "mv") return targets;
   // only when every option word is a known-safe flag of the program (WRITE_FLAGS, as the effect parser reads it): any other option (-t in any spelling, -T,
@@ -1267,10 +1250,12 @@ function intoDirTargets(s: ShellSegment, env: DangerEnv, ec: EffectCtx): string[
   const dd = s.argv.indexOf("--");
   if ((dd < 0 ? s.argv : s.argv.slice(0, dd)).some((w) => w.startsWith("-") && w !== "-" && !WRITE_FLAGS[p].test(w))) return targets;
   const ops = operands(s.argv);
-  const abs = ops.length >= 2 && s.cwd !== null ? resolveWord(env.platform, s.cwd, ops[ops.length - 1]) : null;
+  const dest = ops[ops.length - 1];
+  const abs = ops.length >= 2 && s.cwd !== null ? resolveWord(env.platform, s.cwd, dest) : null;
   if (!abs || !(ec.isDir ?? ((q: string): boolean => { try { return fs.statSync(q).isDirectory(); } catch { return false; } }))(abs)) return targets;
   const x = env.platform === "win32" ? path.win32 : path.posix;
-  return [...(p === "mv" ? ops.slice(0, -1) : []), ...ops.slice(0, -1).map((o) => x.join(ops[ops.length - 1], x.basename(o)))];
+  const sources = ops.slice(0, -1);
+  return [...(p === "mv" ? sources.map((w) => ({ w })) : []), ...sources.map((o) => ({ w: x.join(dest, x.basename(o)), original: dest + x.sep + x.basename(o) }))];
 }
 
 /** The word after the first `-C` of a git segment, or undefined. */
@@ -1283,11 +1268,6 @@ function cdWord(c: DangerCall, s: ShellSegment): string | undefined {
 }
 /** `w` run from `cwd` as an absolute path, as written when it does not resolve. */
 const shown = (env: DangerEnv, cwd: string | null, w: string): string => resolveWord(env.platform, cwd ?? env.cwd, w) ?? w;
-
-/** A shell segment that writes (a redirect, an in-place or output-flag form, a write-class effect) outside the worktree, scratch and tmp: the first such target (a write-class effect: its cwd), else null. */
-function shellOutsideTarget(c: DangerCall, env: DangerEnv): string | null {
-  return shellOutside(c, env).target;
-}
 
 /**
  * The refused target of `outsideTarget` when it came from a segment whose folder is unknown (a null cwd after a `cd` the parser cannot follow) and the target is
@@ -1306,7 +1286,7 @@ function shellOutside(c: DangerCall, env: DangerEnv): { target: string | null; u
   // a cp source is a read here: only the destination is a write target (writeTargets)
   const ec = { ...(fa ? fa.ec : effectCtxOf(env)), cpSourceRead: true };
   for (const s of live(c)) {
-    const bad = intoDirTargets(s, env, ec).find((w) => !writable(w, s.cwd, env, !!fa, linkOperand(s, w)));
+    const bad = intoDirTargets(s, env, ec).find(({ w, original }) => !writable(w, s.cwd, env, !!fa, linkOperand(s, w), original))?.w;
     // a git call whose `-C` target or `cd` cannot be read has no folder: the refusal names that word, not the cwd the relative `.` would resolve against
     if (bad !== undefined) {
       if (s.cwd === null && progOf(s) === "git") return { target: gitCWord(s) ?? cdWord(c, s) ?? shown(env, s.cwd, bad) };
@@ -1318,7 +1298,7 @@ function shellOutside(c: DangerCall, env: DangerEnv): { target: string | null; u
     const cwd = s.cwd ?? env.cwd;
     const chain = toChain(s);
     if (!chain) continue;
-    for (const r of chain.redirects) if (r.op !== "<" && r.op !== "dup" && !redirectOk(r, ec, cwd, ec.scratch ?? [], env.platform) && !contained(ec, cwd, r.target, true)) return { target: shown(env, cwd, r.target) };
+    for (const r of s.redirects) if (r.op !== "<" && r.op !== "dup" && !redirectContained(r, s, ec, env)) return { target: shown(env, cwd, r.target) };
     // the redirects are judged above; the effect class of the words alone (a redirect into the worktree is write-out to segmentEffect)
     if (segmentEffect(ec, cwd, { ...chain, redirects: [] }).cls === "write-out") {
       // a cp / mv refused for its destination names it; the cwd only when the cwd is what was refused
@@ -1332,7 +1312,7 @@ function shellOutside(c: DangerCall, env: DangerEnv): { target: string | null; u
   for (const s of c.segments ?? []) {
     if (s.opaque !== "shell_builtin" || s.program === "") continue;
     const cwd = s.cwd ?? env.cwd;
-    for (const r of s.redirects) if (r.op !== "<" && r.op !== "dup" && !redirectOk(r as Redirect, ec, cwd, ec.scratch ?? [], env.platform) && !contained(ec, cwd, r.target, true)) return { target: shown(env, cwd, r.target) };
+    for (const r of s.redirects) if (r.op !== "<" && r.op !== "dup" && !redirectContained(r, s, ec, env)) return { target: shown(env, cwd, r.target) };
   }
   return { target: null };
 }
@@ -1340,7 +1320,7 @@ function shellOutside(c: DangerCall, env: DangerEnv): { target: string | null; u
 /**
  * A subagent child's `tee` with a literal path operand outside its worktree, scratch dir and handoff names (the parser marks every `tee` opaque, so this reads
  * the opaque segment's words): the first such operand. The null device and the standard sinks are exempt; a word with a variable, substitution or `~`, and a
- * relative word under an unknown cwd, cannot be resolved and stay at the mode step.
+ * relative word under an unknown cwd, cannot be resolved and stay at the mode step. `writable` checks both spellings of a placed operand.
  */
 function teeOutsideTarget(c: DangerCall, env: DangerEnv): string | null {
   if (!env.roots.child) return null;
@@ -1451,7 +1431,7 @@ export const JUDGE_FIRST: readonly DangerRule[] = [
 
 /** The first target the call writes outside the worktree and the session's scratch (the `danger-write-outside` entry, plus a child's `tee`; gate.ts childDenied), or null. */
 export function outsideTarget(call: DangerCall, env: DangerEnv): string | null {
-  return pathOutsideTarget(call, env) ?? shellOutsideTarget(call, env) ?? teeOutsideTarget(call, env);
+  return pathOutsideTarget(call, env) ?? shellOutside(call, env).target ?? teeOutsideTarget(call, env);
 }
 
 /** True when the call writes outside the worktree and the session's scratch (gate.ts childDenied, and the `danger-write-outside` entry on its own plus a child's `tee`). */

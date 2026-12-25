@@ -1,5 +1,5 @@
 // Owner allow sentences, step 1 (D2 request part, D5 cache digest, D7 logging): what the judge gets and how a cited sentence is read and logged.
-// Without sentences the judge texts are byte-identical to what they were before sentences existed (pinned by sha256 of the pre-change texts).
+// Without sentences the prompt variants and request are pinned by SHA-256, including the helper's unchanged file-reading prompt.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -33,9 +33,10 @@ function rig(replies: Reply[]) {
 }
 const clear = (extra: Record<string, unknown> = {}): string => JSON.stringify({ verdict: "clear", reason: "ok", ...extra });
 
-test("without sentences the system texts and the request are pinned: hashes updated by the push judge rule (git facts in the request, push rule in the text)", () => {
-  assert.equal(sha(judgeSystemPrompt(false)), "835e70c2611f7d11beb3965b046073563960edbfa3c3abd8a6206d8d271110fa");
-  assert.equal(sha(judgeSystemPrompt(true)), "e4a2ff8007f0aa4c5c6cd8260470dcb80d2f341859c6c5fe9b29f6c203727c68");
+test("without sentences the system texts and the request match their byte pins", () => {
+  assert.equal(sha(judgeSystemPrompt(false)), "6fda2ce6a8a77e3c929a78ce3135be3157e255074a0eb44d35a8cb250e9c1b18");
+  assert.equal(sha(judgeSystemPrompt(true)), "c250dfe69cd423b7ba364f2645478c7e8ec096ad21a1e3346446fd7efd267ecd");
+  assert.equal(sha(judgeSystemPrompt(true, false, false, false)), "80f7735305596cf7ef494342d2ff3effd8bbcee81d7772b3f35ca655ea3c987e");
   assert.equal(sha(judgeRequestText(CALL, "abc")), "70824775fb7146b876b785bd1a6859a49e46beee9fe47299e9b9fb1e20ea8f3f");
   assert.equal(judgeRequestText({ ...CALL, allow: [] }, "abc"), judgeRequestText(CALL, "abc"));
   assert.equal(judgeSystemPrompt(false, false), judgeSystemPrompt(false));
@@ -139,15 +140,15 @@ test("judge: a cache hit logs the sentence the clear rested on; removing the sen
 test("judge: a clear that read files and cited a sentence logs it on a clearedReads hit", async () => {
   const k = new Classifier() as unknown as { clearedReads: Map<string, unknown>; judge: Classifier["judge"] };
   const { c, rows } = rig([clear({ lifts: "outside-write", sentence: "A1" })]);
-  const call: JudgeCall = { ...CALL_OK, allow: [A1] };
+  const scope = { roots: [], readRoots: [], agentDir: "/a", home: "/h", cwd: "/w" } as never;
+  const call: JudgeCall = { ...CALL_OK, allow: [A1], readScope: scope };
   await k.judge(call, c);
-  // a clear without reads is cached in `cleared`; seed the reads cache the way a read-round clear does, then hit it
+  // With no read round the clear is in `cleared`; move the scoped key to `clearedReads` to simulate a read-round clear.
   const priv = k as unknown as { cleared: Map<string, string | undefined> };
   const [key] = [...priv.cleared.keys()];
   priv.cleared.delete(key);
   k.clearedReads.set(key, { records: [], sentence: "A1" });
-  const scope = { roots: [], readRoots: [], agentDir: "/a", home: "/h", cwd: "/w" } as never;
-  const hit = await k.judge({ ...call, readScope: scope }, c);
+  const hit = await k.judge(call, c);
   assert.deepEqual([hit.clear && hit.cached, hit.clear && hit.sentence], [true, "A1"]);
   assert.equal(rows.at(-1)?.sentence, "A1#11111111");
 });

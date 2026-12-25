@@ -5,6 +5,7 @@ import json
 import socket
 import sys
 import threading
+import time
 import unittest
 import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -71,6 +72,50 @@ class UpdateCheckHTTPTest(unittest.TestCase):
                 with self.assertRaises(urllib.error.URLError):
                     uc.fetch("unreachable")
                 self.assertEqual(uc.check({"name": "unreachable"})["error"], "registry unreachable (URLError)")
+
+
+class GitHubHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        status, body, extra = {
+            "/ok": (200, b'{"a":1}', {}), "/limit": (403, b"no", {"X-RateLimit-Remaining": "0"}), "/404": (404, b"missing", {}),
+            "/binary": (200, b"\xff", {}), "/short": (200, b"abc", {"Content-Length": "100"}), "/slow": (200, b"", {"Content-Length": "100"}),
+        }[self.path]
+        if self.headers.get("Accept") != "application/vnd.github+json":
+            status = 400
+        self.send_response(status)
+        for name, value in {"Content-Length": str(len(body)), **extra}.items():
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
+        if self.path == "/slow":  # a byte now and then keeps every single read below its limit
+            try:
+                for _ in range(40):
+                    self.wfile.write(b" ")
+                    time.sleep(0.05)
+            except OSError:
+                pass
+
+    def log_message(self, *_args):
+        pass
+
+
+class GitHubHTTPTest(unittest.TestCase):
+    def test_answers_and_transport_errors(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), GitHubHandler)
+        self.addCleanup(server.server_close)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        with mock.patch.object(uc, "GITHUB_API", f"http://127.0.0.1:{server.server_port}"), mock.patch.dict("os.environ", {"no_proxy": "127.0.0.1"}):
+            self.assertEqual(uc.fetch_github("/ok", 5), (200, None, '{"a":1}'))
+            self.assertEqual(uc.fetch_github("/limit", 5), (403, "0", None))
+            self.assertEqual(uc.fetch_github("/404", 5), (404, None, None))
+            self.assertEqual(uc.fetch_github("/binary", 5), (200, None, None))
+            with self.assertRaises(ConnectionError):
+                uc.fetch_github("/short", 5)
+            with self.assertRaises(TimeoutError):
+                uc.fetch_github("/slow", 0.3)
 
 
 if __name__ == "__main__":

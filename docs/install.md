@@ -59,8 +59,8 @@ load only after the project is trusted; headless runs need `pi --approve` (`-a`)
 **`pi-intercom` is a fork pin.** `package.json` and `packages.lock.json` pin it as
 `git+https://github.com/Shredi/pi-intercom.git#<sha>` (the explicit https form, so `npm ci` needs no SSH key), the `sync-0.19.0` branch, which is upstream `pi-intercom` v0.19.0 (918f9735) plus four commits: a
 `crossMachine.transport: "hc"` option that sends `name@machine` messages through `hc exec` instead of SSH, and an optional boolean `noWake` in the extension outbox request that delivers the message without starting a turn in an idle receiver (pi-foreman sends the merge notice and the `foreman:closed` ack that way; an older pin drops the field and the notices wake as before), and a per-machine relay command `crossMachine.machines.<name>.remoteArgv` that a send uses before the single `crossMachine.remoteArgv` (an older pin ignores it), and the calm-view hook: pi-intercom listens on `pi.events` channel `intercom:calm-view` `{on}` and folds intercom messages and send rows to one line while pi-foreman's calm view is on (an older pin ignores the event). Upstream has
-no such transport yet. `/foreman update-check` prints `pi-intercom: fork pin, see docs/install.md` for it and Renovate is
-switched off for it. To take an upstream update: watch upstream, rebase or port the commit onto the new upstream main or tag in a new
+no such transport yet. Renovate is switched off for it: it follows version numbers, not the commits of upstream. `/foreman update-check` asks GitHub about upstream instead
+(see [What the source of a fork has](#what-the-source-of-a-fork-has)). To take an upstream update into this pin (work on pi-foreman itself; an installation gets it with the next pi-foreman update): rebase or port the fork's commits onto the new upstream main or tag in a new
 branch, push it to the fork and run the fork's tests, then set the new commit in both files together (the two specs must be identical) and run `npm install`. pi-foreman
 returns to the upstream `pi-intercom` at the first release that contains the transport: pin that version again in both
 files and delete the `pi-intercom` rule in `renovate.json`.
@@ -559,12 +559,40 @@ pi-foreman looks for newer versions of the Pi packages you name and tells you; t
 ```
 
 - **When.** The start of a new main session starts the check in a process of its own, at most once a day; the session does not wait for it. With `PI_OFFLINE` set to `1`, `true` or `yes` nothing is checked. A failed daily check says nothing.
-- **What it asks.** An npm package is looked up with `npm view`, a git package with `git ls-remote` at the clone's own `origin`. Both run with your own npm and git credentials and never ask for a password.
+- **What it asks.** An npm package is looked up with `npm view`, a git package with `git ls-remote` at the clone's own `origin`. Both run with your own npm and git credentials and never ask for a password. For a git package pinned to a commit it also asks the GitHub API, without a login ([what the source has](#what-the-source-of-a-fork-has)).
 - **What you see.** One line at the start of a new main session while an update waits (the model does not see it), and the section "Your packages" in `/foreman update-check`. That command shows the stored result; `/foreman update-check --now` checks first. Outside Pi: `foreman update-check --packages [--now] [--json]` (Node 22.6 or later).
 - **Which version.** A package without a pin, or with a range or dist tag, reports the version Pi would install. An exact npm version or a version tag reports the newest higher version. A prerelease is offered only when a prerelease is installed. A git package that follows a branch reports new commits.
-- **What is left out.** Only the packages of your user settings are checked, not those of a project. The packages pi-foreman bundles are updated with it. The command names the reason when a package is not checked: a local path; an address that is not https, ssh or `git@`, or that holds a credential; a custom ssh command; an `npmCommand` that does not run npm; two entries for one package; a pin to a commit; or a package that is not installed.
+- **What is left out.** Only the packages of your user settings are checked, not those of a project. The packages pi-foreman bundles are updated with it. The command names the reason when a package is not checked: a local path; an address that is not https, ssh or `git@`, or that holds a credential; a custom ssh command; an `npmCommand` that does not run npm; two entries for one package; a pin to a commit (for a commit of a GitHub fork it also names [what the source has](#what-the-source-of-a-fork-has)); or a package that is not installed.
 
 The result is in `<agentDir>/pi-foreman/state/updates-state.json`. A result older than 14 days is not shown.
+
+### What the source of a fork has
+
+A package pinned to one commit of a fork gets no version offer. For such a pin the update check asks GitHub for the repository the fork was made from (the source) and prints what the pinned commit lacks. It does this for the packages pi-foreman bundles (`/foreman update-check`, `foreman update-check`) and for your own (`updates.packages`, at most once a day or with `--now`). Example:
+
+```
+my-package: fork pin 01234567 of me/my-package, source them/my-package
+  18 new commits on main: https://github.com/me/my-package/compare/...
+  1 new release: v2.0.0 (2026-10-04)
+  to take them, see docs/install.md
+```
+
+- **Commits.** The number of commits on the source's default branch that the pinned commit does not contain. The address shows them on GitHub.
+- **Releases.** The stable GitHub releases the pinned commit does not contain, from the newest back to the first one it contains, at most five (`at least 5` when there may be more). Drafts and prereleases are left out. A project that publishes on npm only has no GitHub releases, and the line says so.
+- **Not checked.** `source not checked` or `releases not checked` names the reason: no answer, `rate limited`, an HTTP status, an unexpected answer, no fork, no GitHub address, or a pin without a commit. It never means that there is nothing new.
+- **Your own packages** get the same facts in one line, and `--json` holds them in the field `source`. They get no line at the session start and no update button. A clone that is no GitHub fork keeps the plain text "pinned to a commit".
+
+**Limits.** The check asks without a login. GitHub allows 60 such requests per hour for each network address, and one fork needs up to eight. A private fork reads `HTTP 404`, because it needs a login. Only forks on github.com are covered. All source questions of one check share 20 seconds; what is left after that reads `no answer`.
+
+**To take changes of the source into your fork**, in a clone of the fork:
+
+1. Add the source once and fetch it: `git remote add source https://github.com/<owner>/<repository>.git`, then `git fetch source --tags`.
+2. Read what is new: `git log --oneline <pinned commit>..source/main`.
+3. In a new branch from the pinned commit, take what you want: `git merge source/main` (or a release tag) for everything, `git cherry-pick <commit>` for single commits. A cherry-picked commit gets a new id, so the check goes on counting the original.
+4. Run the package's tests and push the branch to your fork.
+5. Move the pin to the new commit: `pi remove <old source>`, then `pi install <source>@<new commit>`.
+
+The pin of a bundled package belongs to pi-foreman and moves with a pi-foreman update.
 
 ### Update with an agent
 

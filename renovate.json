@@ -25,7 +25,7 @@
     {
       "matchPackageNames": ["pi-intercom"],
       "enabled": false,
-      "description": "pi-intercom is a fork pin (git+https spec) carrying the hc transport; updates are taken by rebasing the fork, see docs/install.md. Remove this rule when pi-foreman returns to upstream."
+      "description": "pi-intercom is a fork pin (git+https spec) carrying the hc transport; updates are taken by rebasing the fork, see docs/install.md. foreman update-check reports the new commits and releases of its source, which Renovate cannot see. Remove this rule when pi-foreman returns to upstream."
     },
     {
       "groupName": "npm devDependencies",

@@ -83,6 +83,8 @@ export const PORTS: Record<string, PortEntry> = {
     load: async () => (await import("./foreman-update-check.ts")).main,
     files: [
       "extensions/core-adapter/foreman-update-check.ts",
+      "extensions/core-adapter/forksource.ts",
+      "extensions/core-adapter/pkgfeed.ts",
       "extensions/core-adapter/paritykit.ts",
       "extensions/core-adapter/spawn.ts",
       "extensions/core-adapter/ledgerargs.ts",

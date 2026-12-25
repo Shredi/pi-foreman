@@ -13,7 +13,9 @@ import { baseFloorEnv, gateEvaluate } from "../gate.ts";
 import { posixOnly } from "./_platform.ts";
 import { MATRIX_PAYLOADS, WRAPS, buildCommand, letterOf, makeLayout, matrixOracle } from "./_gate-gen.ts";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
+import * as fs from "node:fs";
 import * as path from "node:path";
+import { traceFile } from "../trace.ts";
 
 const env: FloorEnv = { cwd: "/w/repo", home: "/h/me", agentDir: "/h/me/.pi/agent", writeRoots: ["/w/repo", "/s/scr", "/tmp"], protectedBranches: ["release"], currentBranch: () => "feature/x", remoteHead: () => "trunk" };
 const floor = (line: string, e: FloorEnv = env) => lineFloors(line, parseShell(line, { cwd: e.cwd }), e);
@@ -63,7 +65,7 @@ const verdictText = (verdict: string, cls?: string): string => JSON.stringify({ 
 
 for (const kind of ["main", "child"] as const) {
   for (const mode of ["owner", "unsure", "clear", "no-model", "error", "timeout"] as const) {
-    test(`end to end: ${kind}, judge ${mode}`, { skip: posixOnly }, async (t: T) => {
+    test(`end to end: ${kind}, judge ${mode}`, async (t: T) => {
       const saved = { b: process.env[BINDINGS_ENV] };
       t.after(() => {
         if (saved.b === undefined) delete process.env[BINDINGS_ENV]; else process.env[BINDINGS_ENV] = saved.b;
@@ -85,10 +87,23 @@ for (const kind of ["main", "child"] as const) {
       const ui = { notify: () => undefined, confirm: async () => false, select: async () => "approve", setStatus: () => undefined, setWidget: () => undefined };
       const config = { presence: { enabled: false }, gate: { reviewTimeoutMs: 150 }, providers: { fake: { review: { model: "m" }, roles: Object.fromEntries(ROLES.map((r) => [r, { model: `fake/${r}` }])) } } };
       const c = await r11Rig(t, {}, { ctx: { modelRegistry, ui }, config, child: kind === "child" });
+      let line = 0;
+      const singleRefusal = kind === "main" && mode === "unsure";
+      const trace = () => {
+        if (!singleRefusal) return c.trace();
+        const f = traceFile(undefined, path.join(c.agentDir, "pi-foreman", "state"), c.ctx.sessionManager.getSessionId());
+        return fs.existsSync(f) ? fs.readFileSync(f, "utf8").split("\n").filter(Boolean).map((text) => JSON.parse(text) as Record<string, unknown>) : [];
+      };
       const rule = async (tool: string, input: Record<string, unknown>): Promise<{ blocked: boolean; rule?: string; reason?: string }> => {
-        const n0 = c.trace().length;
+        // Pin each unsure refusal on its own; a series of them can open a limit question.
+        if (singleRefusal && line++ > 0) {
+          await c.fire("session_shutdown", { reason: "new" });
+          c.ctx.sessionManager.getSessionId = () => `${c.sessionId}-${line}`;
+          await c.fire("session_start", { reason: "new" });
+        }
+        const n0 = trace().length;
         const res = (await c.call(tool, input)) as { block?: boolean; reason?: string } | undefined;
-        const recs = c.trace().slice(n0).filter((x) => (x.event === "guard" && x.guard === "gate") || x.event === "dialog");
+        const recs = trace().slice(n0).filter((x) => (x.event === "guard" && x.guard === "gate") || x.event === "dialog");
         return { blocked: res?.block === true, rule: (recs[recs.length - 1] as { rule?: string } | undefined)?.rule, reason: res?.reason };
       };
       const lines = JUDGED;

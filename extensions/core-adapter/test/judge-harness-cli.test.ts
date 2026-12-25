@@ -23,7 +23,22 @@ test("the fact: absolute bin/foreman that exists, subcommands from the constant,
   assert.deepEqual([...f.subcommands], [...HARNESS_READONLY_SUBCOMMANDS]);
   assert.ok(f.subcommands.includes("rounds"));
   const dispatch = fs.readFileSync(f.bin, "utf8");
-  for (const s of f.subcommands) assert.ok(dispatch.includes(`"${s}"`), s);
+  for (const entry of f.subcommands) {
+    const [sub] = entry.split(" ");
+    assert.ok(dispatch.includes(`"${sub}"`) || dispatch.includes(`\n    ${sub})`), entry);
+  }
+});
+
+test("the harness CLI fact and rule require all leading words of a listed read", () => {
+  const cli = harnessCliFact();
+  const reads = ["dialogs", "reports list", "reports show", "parity status", "session list --peek"];
+  for (const entry of reads) assert.ok(cli.subcommands.includes(entry), entry);
+  for (const incomplete of ["reports", "parity", "session", "session list"]) assert.ok(!cli.subcommands.includes(incomplete), incomplete);
+  const block = ownsBlockText({ harnessCli: cli });
+  const line = block.split("\n")[1]!;
+  assert.deepEqual(line.slice("- foreman read-only subcommands: ".length).split("; path ")[0].split(", "), [...cli.subcommands]);
+  assert.match(JUDGE_OWNS_LINE, /Match all words of a listed entry from the first word after the tool name/);
+  assert.match(JUDGE_OWNS_LINE, /plain session list can reap and is not a read/);
 });
 
 test("the block carries the fact alone, one-lined and with the path as the last word; withheld: nothing", () => {
@@ -33,8 +48,9 @@ test("the block carries the fact alone, one-lined and with the path as the last 
   assert.equal(ownsBlockText({ harnessCli: { bin, subcommands: ["rounds"] }, withhold: true }), "");
   assert.equal(ownsBlockText({ harnessCli: { bin, subcommands: [] } }), "");
   assert.equal(ownsBlockText({}), "");
-  const t = judgeRequestText({ tool: "bash", payload: "foreman rounds", reason: "r", kind: "main", role: "x", cwd: "/w", worktree: "/w", harnessCli: harnessCliFact() } as never, "n1");
-  assert.match(t, /BEGIN DATA OWNS n1\n[\s\S]*read-only subcommands: rounds; path [^\n]*bin[\\/]foreman\n[\s\S]*END DATA OWNS n1/);
+  const harnessCli = harnessCliFact();
+  const t = judgeRequestText({ tool: "bash", payload: "foreman rounds", reason: "r", kind: "main", role: "x", cwd: "/w", worktree: "/w", harnessCli } as never, "n1");
+  assert.ok(t.includes(`BEGIN DATA OWNS n1\n${ownsBlockText({ harnessCli })}\nEND DATA OWNS n1`));
   assert.ok(JUDGE_OWNS_LINE.includes("read-only subcommands"));
 });
 
