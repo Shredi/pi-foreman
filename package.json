@@ -46,7 +46,7 @@
     "test:installer": "node --import ./tests/installer/_hermetic-env.mjs --test \"tests/installer/*.test.mjs\"",
     "test:ci": "node scripts/foreman_ci.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "lint:ts": "oxlint --type-aware --deny-warnings extensions setup"
+    "lint:ts": "node scripts/lint_ts.mjs --type-aware --deny-warnings extensions setup"
   },
   "type": "module",
   "dependencies": {
@@ -65,7 +65,7 @@
     "@earendil-works/pi-coding-agent": "1.11.0",
     "@earendil-works/pi-tui": "1.11.0",
     "@types/node": "22.20.7",
-    "oxlint": "1.96.0",
+    "oxlint": "1.99.0",
     "oxlint-tsgolint": "7.0.2009",
     "typescript": "5.9.3"
   },

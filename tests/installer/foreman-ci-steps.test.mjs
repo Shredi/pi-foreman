@@ -573,3 +573,21 @@ test("SIGTERM to the inner foreman_ci.mjs stops its step and keeps the lock unti
   const exited = waitForExit();
   assert.notEqual(await exited, 0);
 });
+
+for (const [code, status, line] of [[132, "skip", "the lint tool cannot run on this CPU; CI checks it"], [1, "fail", "exit 1"]]) {
+  test(`lint-ts: npm exiting ${code} gives ${status}`, async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pf-ci-lint-"));
+    const key = envKey(process.env, "PATH");
+    const saved = process.env[key];
+    t.after(() => {
+      process.env[key] = saved;
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+    const win = process.platform === "win32";
+    const stub = win ? `@exit /b ${code}\r\n` : `#!/bin/sh\nexit ${code}\n`;
+    fs.writeFileSync(path.join(dir, win ? "npm.cmd" : "npm"), stub, { mode: 0o755 });
+    process.env[key] = dir;
+    const r = await STEPS.find(({ name }) => name === "lint-ts").run();
+    assert.deepEqual([r.status, r.line], [status, line]);
+  });
+}
