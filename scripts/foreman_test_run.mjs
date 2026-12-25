@@ -26,14 +26,15 @@
 // Every run prints one stderr line with its run id and keeps a record <lockdir>/test-runs/<id>.json (removed on exit). `--stop <id>` writes
 // <id>.stop, which the run polls (waiting or running): a queued run leaves the queue, a running run's tree is stopped and the lock released;
 // the stopped run exits 130. A SIGINT, SIGTERM or SIGHUP to the wrapper itself ends it the same way: waiting, the ticket is dropped; running,
-// the whole child tree is stopped (SIGTERM, after 5 s SIGKILL), the lock is released and it exits 128+signal.
+// the whole child tree is stopped (SIGTERM, after 5 s SIGKILL), the lock is released and it exits 128+signal. These signals are handled without a gap from before the record is written
+// until the done file is. A command that ended by itself before a stop request was seen keeps its exit code; `--stop` then says so. A command that cannot be started (not found, or spawn throws) ends the run with 127.
 // Orphan check: a caller that is aborted (a tool timeout, a SIGKILL) can die without signalling the wrapper. The wrapper records process.ppid at start and checks it on the
 // wait poll (250 ms) and the stop poll (200 ms, also while the git facts are awaited): POSIX, the ppid changed (reparented to 1 or a subreaper); Windows, the start parent pid is no longer alive. Then it stops
 // like `--stop` (waiting: ticket dropped; running: tree stopped, lock released), prints `foreman_test_run: run <id> caller gone ...` and exits 125. The detached worker
 // (FOREMAN_TEST_DETACHED, orphaned by design) is exempt. The dead caller's stdout/stderr pipes are closed: stream errors (EPIPE) are ignored so the stop path always ends. Known limit: a wrapper whose parent is already gone at start (ppid 1 from the start) is not seen as orphaned, since ppid 1 is also a legitimate parent (init, a container). `--stop-cwd` stops this worktree's runs only; `--stop-owner <tag> [--since <epoch ms>] [--json]` stops the live runs whose record `owner` is <tag>
 // (env FOREMAN_TEST_OWNER, set by the harness per session or child run; cut at 200 characters, not passed to the started command): --json prints one line {stopped, still, before}
 // (before: runs of that owner whose done file has stopped:true and ended >= --since); exit 0 when none is still alive, 1 otherwise, 2 on a usage error. The done file also carries owner and stopped:true
-// (the run ended on a stop request). A detached start writes the run record right after the spawn (worker pid, flag wx, no key). `--list` prints the holder and the runs. No signals, no pattern kill.
+// (the run ended on a stop request; a stop file that came too late does not count, and `--stop-owner` then lists the run nowhere). A detached start writes the run record right after the spawn (worker pid, flag wx, no key). `--list` prints the holder and the runs. No signals, no pattern kill.
 // The holder touches the lock file every 5 s (heartbeat); a lock is stale when its pid is dead or the heartbeat is older than 60 s (a lock without an id, written by the old wrapper, instead when `started` is older than the max minutes). A live
 // holder is never taken over: it caps its own run at FOREMAN_TEST_LOCK_MAX_MINUTES (default 30; 60 for a full `npm run test:ci`) and exits 124.
 // `--targeted <node args and globs/files...>` is a node-mode run that takes one of FOREMAN_TEST_TARGETED_SLOTS (default 2) machine-wide
@@ -65,8 +66,8 @@
 // VIRTUAL_ENV, GOROOT, RUSTC_WRAPPER and UV_PYTHON; never PATH); the install record in <checkout top>/node_modules (npm .package-lock.json, pnpm .pnpm/lock.yaml, yarn .yarn-state.yml or .yarn-integrity: each lists
 // the installed versions) or `absent`; and the toolchain config files (go.work, rust-toolchain(.toml), .cargo/config(.toml), global.json, Directory.Build.*, NuGet.Config, .python-version, .tool-versions,
 // mise.toml, .nvmrc, .node-version, .java-version, .sdkmanrc, .npmrc) in the checkout top, every folder above it and the working folder. It is read at enqueue and again at exit; a setup that changed in between,
-// an unresolvable first word or any failure gives "", which never matches. A run that ends before its command starts (a stop, a signal, a gone caller or a give-up in the queue or while the git
-// facts are awaited) makes no closing git call: its `tree` and `envKey` are "". Known limit: a run whose command has started makes these calls synchronously after its end or stop, each with a limit of 10 s. `ignored` is the list of git-ignored entries at the checkout top taken at enqueue (`git ls-files --others --ignored
+// an unresolvable first word or any failure gives "", which never matches. A run whose command never started (a stop, a signal, a gone caller or a give-up in the queue or while the git
+// facts are awaited, no temp dir, a command that cannot be started) makes no closing git call and records no facts: its `tree` and `envKey` are "". Known limit: a run whose command has started makes these calls synchronously after its end or stop, each with a limit of 10 s; a signal in that time does not cut them short. `ignored` is the list of git-ignored entries at the checkout top taken at enqueue (`git ls-files --others --ignored
 // --exclude-standard --directory`, at most 50 then `+N more`, node_modules with its install record, null on failure); a detached launcher hands it and the setup to the background run in FOREMAN_TEST_IGNORED
 // and FOREMAN_TEST_IDENTITY, which the background run reads only with FOREMAN_TEST_DETACHED=1 (strictly) and which the started command never sees.
 // Test group map (measuring only, scripts/foreman_test_groups.mjs): a full-suite run (mode suite, not reused) also records `head`, `dirty`, `base`, `mergeBase`, `changedTotal`, `wouldSelect`, `selectAllReason`, `group`, `mapError`,
@@ -1593,8 +1594,9 @@ function historyCommand(argv, env) {
 
 const runLine = (r) => `run ${r.id} (pid ${r.pid}, cwd ${r.cwd}), ${r.state}, since ${hhmm(Date.parse(r.started))}: ${r.command}`;
 
-/** Writes the stop file of each run and waits up to STOP_WAIT_MS for their records to vanish; prints one line per run unless `quiet`; returns {stopped, still} (run ids). */
-async function stopRuns(dir, recs, { quiet = false } = {}) {
+/** Writes the stop file of each run and waits up to STOP_WAIT_MS for their records to vanish; prints one line per run unless `quiet`; returns {stopped, still} (run ids). A run whose done file says it ended otherwise before it saw the request is in neither list. */
+async function stopRuns(env, recs, { quiet = false } = {}) {
+  const dir = runsDirOf(env);
   for (const r of recs) fs.writeFileSync(path.join(dir, `${r.id}.stop`), "");
   const end = Date.now() + STOP_WAIT_MS;
   let left = recs;
@@ -1602,14 +1604,21 @@ async function stopRuns(dir, recs, { quiet = false } = {}) {
     await sleep(100);
     left = left.filter((r) => fs.existsSync(path.join(dir, `${r.id}.json`)) && pidAlive(r.pid));
   }
-  for (const r of recs) if (!left.includes(r)) fs.rmSync(path.join(dir, `${r.id}.stop`), { force: true });
+  const endedBefore = new Map(); // id -> exit code; a run without a readable done file (a crash) counts as stopped
+  for (const r of recs) {
+    if (left.includes(r)) continue;
+    fs.rmSync(path.join(dir, `${r.id}.stop`), { force: true });
+    const done = readJson(path.join(historyDirOf(env), `${r.id}.done.json`));
+    if (Number.isInteger(done?.exit) && done.stopped !== true) endedBefore.set(r.id, done.exit);
+  }
   if (!quiet) {
     for (const r of recs) {
       if (left.includes(r)) process.stderr.write(`foreman_test_run: run ${r.id} (pid ${r.pid}) is still running ${STOP_WAIT_MS / 1000} s after the stop request\n`);
+      else if (endedBefore.has(r.id)) process.stdout.write(`foreman_test_run: run ${r.id} ended before the stop request took effect, exit ${endedBefore.get(r.id)}\n`);
       else process.stdout.write(`foreman_test_run: run ${r.id} stopped\n`);
     }
   }
-  return { stopped: recs.filter((r) => !left.includes(r)).map((r) => r.id), still: left.map((r) => r.id) };
+  return { stopped: recs.filter((r) => !left.includes(r) && !endedBefore.has(r.id)).map((r) => r.id), still: left.map((r) => r.id) };
 }
 
 /** The ids of runs of `owner` that ended through a stop request at or after `since` (epoch ms): done files with owner, stopped true and ended. */
@@ -1628,7 +1637,7 @@ function stoppedBefore(env, owner, since) {
 }
 
 /** `--stop-owner <tag> [--since <epoch ms>] [--json]`: stops the live runs whose record owner is exactly <tag>. With --json one line {stopped, still, before} replaces the text lines (before: runs of that owner that ended on a stop request since --since). Exit 0 when nothing is still running, 1 otherwise, 2 on a usage error. */
-async function stopOwner(argv, env, dir) {
+async function stopOwner(argv, env) {
   const usage = "usage: foreman_test_run.mjs --stop-owner <tag> [--since <epoch ms>] [--json]\n";
   const tag = argv[1];
   let since;
@@ -1646,7 +1655,7 @@ async function stopOwner(argv, env, dir) {
     return 2;
   }
   const recs = liveRuns(env).filter((r) => r.owner === tag);
-  const { stopped, still } = recs.length ? await stopRuns(dir, recs, { quiet: json }) : { stopped: [], still: [] };
+  const { stopped, still } = recs.length ? await stopRuns(env, recs, { quiet: json }) : { stopped: [], still: [] };
   if (json) {
     const before = since === undefined ? [] : stoppedBefore(env, tag, since).filter((id) => !stopped.includes(id));
     process.stdout.write(`${JSON.stringify({ stopped, still, before })}\n`);
@@ -1686,9 +1695,9 @@ async function control(argv, env) {
       process.stderr.write(`foreman_test_run: no running run ${id}\n`);
       return 1;
     }
-    return (await stopRuns(dir, [rec])).still.length ? 1 : 0;
+    return (await stopRuns(env, [rec])).still.length ? 1 : 0;
   }
-  if (argv[0] === "--stop-owner") return stopOwner(argv, env, dir);
+  if (argv[0] === "--stop-owner") return stopOwner(argv, env);
   if (argv[0] === "--stop-cwd") {
     const cwd = repoKeyPath(process.cwd());
     const recs = liveRuns(env).filter((r) => typeof r.cwd === "string" && repoKeyPath(r.cwd) === cwd);
@@ -1696,7 +1705,7 @@ async function control(argv, env) {
       process.stdout.write(`foreman_test_run: no runs in ${cwd}\n`);
       return 0;
     }
-    return (await stopRuns(dir, recs)).still.length ? 1 : 0;
+    return (await stopRuns(env, recs)).still.length ? 1 : 0;
   }
   return undefined;
 }
@@ -1846,12 +1855,36 @@ function commandEnv(env) {
 const callerGone = (pid) => process.platform === "win32" ? !pidAlive(pid) : process.ppid !== pid;
 const callerGoneLine = (name, pid) => `foreman_test_run: ${name} caller gone (parent pid ${pid} ended); stopped the run\n`;
 
+const signalExitCode = (sig) => 128 + os.constants.signals[sig];
+
+/**
+ * One listener per stop signal from this call to `off()`, so none of them has its default action, which would end the wrapper with its lock, record and temp root left behind.
+ * `handler(signal)` is what a signal does now; assign another one at a switch. Node calls a listener only when the event loop turns, so a signal that arrives in synchronous code meets the handler set by the end of that code.
+ */
+function onStopSignals(handler) {
+  const signals = { handler };
+  const listeners = ["SIGINT", "SIGTERM", "SIGHUP"].map((s) => [s, () => signals.handler(s)]);
+  for (const [s, h] of listeners) process.on(s, h);
+  signals.off = () => {
+    for (const [s, h] of listeners) process.off(s, h);
+  };
+  return signals;
+}
+
 /** A run under a live lock or slot holder: no own queue, record or history. Keep its marker for deeper runs. */
 async function runInner(argv, env, started) {
   const parentPid = process.ppid;
   const parsed = parseRunArgs(argv, env);
   if (!parsed) return 2;
-  const { cmd, args, kind, limitS, nodeTestGuard, sessionPaths } = parsed;
+  const signals = onStopSignals((s) => process.exit(signalExitCode(s)));
+  try {
+    return await runInnerCommand(parsed, env, started, parentPid, signals);
+  } finally {
+    signals.off();
+  }
+}
+
+async function runInnerCommand({ cmd, args, kind, limitS, nodeTestGuard, sessionPaths }, env, started, parentPid, signals) {
   let countDir;
   try {
     if (kind === "node" || nodeTestGuard) countDir = fs.mkdtempSync(path.join(env.FOREMAN_TEST_TMP_ROOT ?? os.tmpdir(), "pf-spawn-count-"));
@@ -1864,7 +1897,7 @@ async function runInner(argv, env, started) {
     cmd, args, runEnv: commandEnv(env), countDir, keepKeys: sessionPaths ? SESSION_PATH_KEYS : [], name: "inner run",
     started, limitMs: limitS === undefined ? undefined : limitS * 1000,
     limitLine: () => `foreman_test_run: time limit of ${limitS} s reached after ${((Date.now() - started) / 1000).toFixed(1)} s; stopped the run\n`,
-    orphaned: () => callerGone(parentPid), orphanLine: callerGoneLine("inner run", parentPid),
+    orphaned: () => callerGone(parentPid), orphanLine: callerGoneLine("inner run", parentPid), signals,
   });
 }
 
@@ -2011,6 +2044,14 @@ async function main(rawArgv, env = process.env) {
       } catch {}
     }
   };
+  let release = () => {}; // gives the lock back once it is taken
+  // From here on a signal always ends the run through the exit handler, which removes the record, the stop file, the ticket and the temp root. This handler serves the wait and the
+  // short time after the command; while a command runs, superviseCommand sets its own. The lock may be taken already while the facts are awaited: release it and kill the git children first.
+  const signals = onStopSignals((s) => {
+    abortFacts();
+    release();
+    process.exit(signalExitCode(s));
+  });
   const factsPromise =
     !targeted && !light
       ? groupFacts(checkout, env, kind === "exec" ? [cmd, ...args].join(" ") : ["node", ...args].join(" "), factProcs, () => factsAborted).catch((e) => ({ fields: { changedError: String(e?.message ?? e).slice(0, 200) }, row: null }))
@@ -2074,7 +2115,8 @@ async function main(rawArgv, env = process.env) {
       rootError = e;
     }
   }
-  let commandStarted = false; // the run got past the queue and the facts wait
+  // what really happened: the command's process was started; the run was ended by a stop request (a stop file nobody acted on does not count)
+  const outcome = { commandStarted: false, stopped: false };
   let acquiredAt = lockDisabled(env) ? started : undefined; // epoch ms the lock was taken; with the lock off the enqueue time
   // The test marker $FOREMAN_OUT/test-queue/<id>.json {id, pid, enqueued, acquired, ended}: the child's harness reads it so the
   // time waited here and the time the run takes do not count against the child's run limit; it is touched until the run ends. Written only for a run that really queues; errors never change the run.
@@ -2107,7 +2149,8 @@ async function main(rawArgv, env = process.env) {
       if (!gone.removed) process.stderr.write(`test-run: could not remove ${runRoot}: ${gone.code}\n`);
     }
     // the checkout as it is now: the end tree key and the setup recheck share one git call. A run that ends before its command starts has
-    // no result to vouch for, so it asks git nothing: these calls block for up to 10 s each, and a stop would wait for them.
+    // no result to vouch for, so it asks git nothing and records no facts: these calls block for up to 10 s each, and a stop would wait for them.
+    const { commandStarted } = outcome;
     const endCheckout = commandStarted ? checkoutOf(record.cwd) : undefined;
     const treeEnd = commandStarted ? treeKey(record.cwd, undefined, endCheckout) : "";
     // display only: the key at the start and at the end both known and different; the run is still not reused (findReusable compares them)
@@ -2130,16 +2173,16 @@ async function main(rawArgv, env = process.env) {
       acquired: acquiredAt === undefined ? null : new Date(acquiredAt).toISOString(),
       ended: new Date(ended).toISOString(),
       exit: exitCode,
-      ...facts?.fields,
+      ...(commandStarted ? facts?.fields : {}),
       ...(changedDuringRun ? { changedDuringRun: true } : {}),
     });
-    if (facts?.row) appendLine(path.join(historyDir, CHANGES_FILE), { id, ended: new Date(ended).toISOString(), head: facts.fields.head ?? null, ...facts.row }, { maxBytes: CHANGES_MAX_BYTES, archives: CHANGES_ARCHIVES, stem: "changes" });
+    if (commandStarted && facts?.row) appendLine(path.join(historyDir, CHANGES_FILE), { id, ended: new Date(ended).toISOString(), head: facts.fields.head ?? null, ...facts.row }, { maxBytes: CHANGES_MAX_BYTES, archives: CHANGES_ARCHIVES, stem: "changes" });
     if (changedDuringRun) process.stderr.write("foreman_test_run: files changed during the run; this result is not reused\n");
     try {
       fs.mkdirSync(historyDir, { recursive: true });
       const doneFile = path.join(historyDir, `${id}.done.json`);
       const tmp = path.join(historyDir, `.${id}.done.tmp`);
-      fs.writeFileSync(tmp, JSON.stringify({ id, exit: exitCode, ended: new Date(ended).toISOString(), waitedMs: (acquiredAt ?? ended) - started, ranMs: acquiredAt === undefined ? 0 : ended - acquiredAt, ...(record.log ? { log: record.log } : {}), ...(record.owner ? { owner: record.owner } : {}), ...(fs.existsSync(stopFile) ? { stopped: true } : {}), ...(changedDuringRun ? { changedDuringRun: true } : {}) }));
+      fs.writeFileSync(tmp, JSON.stringify({ id, exit: exitCode, ended: new Date(ended).toISOString(), waitedMs: (acquiredAt ?? ended) - started, ranMs: acquiredAt === undefined ? 0 : ended - acquiredAt, ...(record.log ? { log: record.log } : {}), ...(record.owner ? { owner: record.owner } : {}), ...(outcome.stopped ? { stopped: true } : {}), ...(changedDuringRun ? { changedDuringRun: true } : {}) }));
       fs.renameSync(tmp, doneFile);
     } catch {}
     for (const f of [recordFile, stopFile]) {
@@ -2147,8 +2190,10 @@ async function main(rawArgv, env = process.env) {
         fs.rmSync(f, { force: true });
       } catch {}
     }
+    signals.off(); // only now: a signal during the calls above must not leave a finished run without its history line and done file
   });
   if (rootError) {
+    abortFacts(); // else their git calls keep this process alive for up to their 10 s budget
     process.stderr.write(`foreman_test_run: no run temp root (${rootError.message})\n`);
     return 1;
   }
@@ -2171,21 +2216,10 @@ async function main(rawArgv, env = process.env) {
   }
   const slotted = targeted || light;
   const waitWhat = light ? "light test slot" : targeted ? "targeted test slot" : "test lock";
-  let release = () => {};
   let holder; // the holder waited on, or the list of slot holders in targeted mode
   const maxMinutes = light ? lightSettings({ env }).maxMinutes : runCapMinutes({ env, cmd, args, targeted });
   const limitLine = () =>
     `foreman_test_run: time limit of ${limitS} s reached after ${elapsedS()} s; stopped the run${holder ? `; waited for the ${targeted || light ? "slots held by" : "lock held by"} ${holdersText([holder].flat(), usualOfDir(historyDirOf(env)))}` : ""}\n`;
-  // a signal while waiting ends the process; the exit handlers remove the record, the stop file and the ticket
-  // (the lock may be taken already while the facts are awaited: release it and kill the git children first)
-  const waitSignals = ["SIGINT", "SIGTERM", "SIGHUP"].map((s) => [
-    s,
-    () => {
-      abortFacts();
-      release();
-      process.exit(128 + os.constants.signals[s]);
-    },
-  ]);
   // a run that ends before its child starts: the facts are aborted and never assigned, so no history field or changes row comes from them
   const endBeforeStart = () => {
     abortFacts();
@@ -2194,12 +2228,12 @@ async function main(rawArgv, env = process.env) {
       process.stderr.write(orphanLine);
       return ORPHAN_EXIT;
     }
+    outcome.stopped = true;
     process.stderr.write(stoppedLine);
     return 130;
   };
   const mustEnd = () => stopRequested() || orphaned();
   let factsPoll;
-  for (const [s, h] of waitSignals) process.on(s, h);
   try {
     if (!lockDisabled(env)) {
       const waitMin = Number(env.FOREMAN_TEST_LOCK_WAIT_MINUTES) > 0 ? Number(env.FOREMAN_TEST_LOCK_WAIT_MINUTES) : 20;
@@ -2257,9 +2291,7 @@ async function main(rawArgv, env = process.env) {
     } else if (mustEnd()) return endBeforeStart();
   } finally {
     clearInterval(factsPoll);
-    for (const [s, h] of waitSignals) process.off(s, h);
   }
-  commandStarted = true;
   acquiredAt ??= Date.now() - skewMs;
   writeMarker(); // the touch interval keeps running through the run; the exit handler clears it
   record.state = "running";
@@ -2275,7 +2307,7 @@ async function main(rawArgv, env = process.env) {
   }
   return superviseCommand({
     cmd, args, runEnv, countDir, keepKeys: sessionPaths ? SESSION_PATH_KEYS : [], name: `run ${id}`,
-    started, skewMs, limitMs, limitLine, orphaned, orphanLine, stopRequested, stoppedLine, release, teeLog,
+    started, skewMs, limitMs, limitLine, orphaned, orphanLine, stopRequested, stoppedLine, release, teeLog, signals, outcome,
     // On Windows Git Bash cannot write to an inherited append-only log handle (exit 1, empty log); a write handle works.
     // Pipe to the detached worker, whose stdout and stderr already write synchronously to the log.
     pipeOutput: detachedRun && process.platform === "win32",
@@ -2284,15 +2316,37 @@ async function main(rawArgv, env = process.env) {
   });
 }
 
-/** Start the command and supervise its lifetime. Only the outer run has a stop file, a lane cap or a log tee. */
+/**
+ * Start the command and supervise its lifetime. Only the outer run has a stop file, a lane cap or a log tee. `signals` (see onStopSignals) gets this function's handler while the command runs and its old one back once the
+ * lock is released; `outcome` learns whether the command started and whether a stop request ended the run.
+ */
 async function superviseCommand({
   cmd, args, runEnv, countDir, keepKeys, name, started, skewMs = 0, limitMs, limitLine, orphaned, orphanLine,
-  stopRequested, stoppedLine, release, teeLog, pipeOutput, capMs, capLine,
+  stopRequested, stoppedLine, release, teeLog, pipeOutput, capMs, capLine, signals, outcome = {},
 }) {
   const pipedOutput = Boolean(teeLog) || pipeOutput;
+  const endUnstarted = (line, exit) => {
+    release?.();
+    process.stderr.write(line);
+    return finishSpawnGuard(exit, countDir, true);
+  };
+  // The last look before the start: no command starts after a stop that is already on disk or without a caller.
+  if (stopRequested?.()) {
+    outcome.stopped = true;
+    return endUnstarted(stoppedLine, 130);
+  }
+  if (orphaned()) return endUnstarted(orphanLine, ORPHAN_EXIT);
+  let child;
+  try {
+    child = spawn(cmd, args, { stdio: pipedOutput ? ["inherit", "pipe", "pipe"] : "inherit", env: countDir ? nodeRunEnv(runEnv, countDir, process.pid, keepKeys) : withoutSessionEnv(runEnv, keepKeys), shell: false, windowsHide: true });
+  } catch (e) {
+    // spawn throws for some commands (an empty word, an argument list that is too long) and reports the others (not found) with an error event: both end with 127
+    return endUnstarted(`foreman_test_run: ${e.message}\n`, 127);
+  }
+  outcome.commandStarted = child.pid !== undefined; // no pid: an error event follows
+  const idleHandler = signals.handler;
   let signalExit; // 128+signo of the signal that stopped the run, or ORPHAN_EXIT
   const code = await new Promise((resolve) => {
-    const child = spawn(cmd, args, { stdio: pipedOutput ? ["inherit", "pipe", "pipe"] : "inherit", env: countDir ? nodeRunEnv(runEnv, countDir, process.pid, keepKeys) : withoutSessionEnv(runEnv, keepKeys), shell: false, windowsHide: true });
     if (pipedOutput) {
       for (const [src, dst] of [[child.stdout, process.stdout], [child.stderr, process.stderr]]) {
         src.on("data", (d) => {
@@ -2301,29 +2355,38 @@ async function superviseCommand({
         });
       }
     }
-    const forward = (sig) => () => {
-      if (!reason) signalExit = 128 + os.constants.signals[sig];
+    signals.handler = (sig) => {
+      if (!reason) signalExit = signalExitCode(sig);
       stopRun("signal", `foreman_test_run: ${name} got ${sig}; stopped the run\n`);
     };
-    const handlers = ["SIGINT", "SIGTERM", "SIGHUP"].map((s) => [s, forward(s)]);
-    for (const [s, h] of handlers) process.on(s, h);
     let timer;
     let capTimer;
     let reason; // why the run is being stopped: limit, cap or stop (the first wins)
     let killing; // the kill step of a stop; the lock is released only after it
+    let ended = false; // the command ended (or never started); only its last output and the log are still awaited
     const stopRun = (why, line) => {
       if (reason) return;
       reason = why;
+      outcome.stopped = why === "stop";
       process.stderr.write(line);
+      if (ended) return; // a signal after the end: nothing is left to kill, and the pid may belong to another process
       killing = killTree(child.pid);
       // A detached descendant may hold the pipes open: end the run after the kill step.
       if (pipedOutput) void killing.then(() => drainThenFinish(1), () => drainThenFinish(1));
+    };
+    // A command that ended by itself keeps its exit code: a stop request, a gone caller or a limit after that changes nothing.
+    const commandEnded = () => {
+      ended = true;
+      clearTimeout(timer);
+      clearTimeout(capTimer);
+      clearInterval(stopPoll);
     };
     let finished = false;
     let drainTimer;
     const finish = (exit) => {
       if (finished) return;
       finished = true;
+      commandEnded();
       clearTimeout(drainTimer);
       for (const s of [child.stdout, child.stderr]) s?.destroy();
       if (teeLog) teeLog.end(() => done(exit));
@@ -2342,12 +2405,9 @@ async function superviseCommand({
       }
     }, STOP_POLL_MS);
     const done = async (code) => {
-      clearTimeout(timer);
-      clearTimeout(capTimer);
-      clearInterval(stopPoll);
       if (killing) await killing;
-      for (const [s, h] of handlers) process.off(s, h);
       release?.();
+      signals.handler = idleHandler;
       resolve(reason === "signal" || reason === "orphan" ? signalExit : reason === "stop" ? 130 : reason ? 124 : code);
     };
     if (limitMs !== undefined) {
@@ -2359,7 +2419,10 @@ async function superviseCommand({
       finish(127);
     });
     const exitOf = (code, signal) => (signal ? 128 + (os.constants.signals[signal] ?? 0) : (code ?? 1));
-    if (pipedOutput) child.on("exit", (code, signal) => drainThenFinish(exitOf(code, signal)));
+    child.on("exit", (code, signal) => {
+      commandEnded();
+      if (pipedOutput) drainThenFinish(exitOf(code, signal));
+    });
     child.on("close", (code, signal) => finish(exitOf(code, signal)));
   });
   return finishSpawnGuard(code, countDir, signalExit !== undefined);
@@ -2368,6 +2431,5 @@ async function superviseCommand({
 const TEE_DRAIN_MS = 300;
 
 if (process.argv[1] && repoKeyPath(process.argv[1]) === repoKeyPath(fileURLToPath(import.meta.url))) {
-  // A signal while waiting for the lock ends the process; nothing is held yet.
   process.exitCode = await main(process.argv.slice(2));
 }
