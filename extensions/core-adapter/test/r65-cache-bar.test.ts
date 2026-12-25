@@ -18,7 +18,7 @@ const SPAN = 0.95 * TTL * 1000; // touch to cold
 const TICK = 0.9 * TTL * 1000;
 const RUNG = "claude-sonnet-5-5";
 
-const policy = (over: Partial<CachePolicy> = {}): CachePolicy => ({ active: true, ttlSeconds: TTL, intervalSeconds: 3240, windowMinutes: 45, effectiveWindowMinutes: 30, warmCompact: true, selfWarm: true, ...over });
+const policy = (over: Partial<CachePolicy> = {}): CachePolicy => ({ active: true, ttlSeconds: TTL, warmCompact: true, ...over });
 
 const TOUCH = NOW - (SPAN - (38 * 60 + 12) * 1000);
 /** End of the TTL of the last of `n` warms, one tick apart from the touch. */
@@ -73,10 +73,9 @@ for (const which of ["unicode", "emoji", "nerd", "ascii"] as const) {
     assert.equal(line1(s({ downshifted: true })), `${HEAD}■■■■${mk}■■■${mk}■■${mk}□ 3h ${sym.keepalive} ${tg.half}`, "downshifted: no step");
     assert.equal(line1(s({ running: true })), `${HEAD}■■■■■■■□□□ 38:12 ${tg.half} · ${sym.downshift} ${RUNG}`, "running turn: no fresh warms left in the source = 0");
     assert.equal(line1(s({ policy: policy({ active: false, skip: "disabled" }) })), `${HEAD}■■■■■■■□□□ 38:12 ${tg.half} · ${sym.downshift} ${RUNG}`, "keep-alive disabled");
-    assert.equal(line1(s({ policy: policy({ skip: "ttl_long", selfWarm: false }) })), `${HEAD}■■■■■■■□□□ 38:12 ${tg.half} · ${sym.downshift} ${RUNG}`, "ttl_long without self-warm");
+    assert.equal(line1(s({ policy: policy({ skip: "ttl_long" }) })), `${HEAD}■■■■■■■□□□ 38:12 ${tg.half} · ${sym.downshift} ${RUNG}`, "ttl_long without self-warm");
     const preset = resolveWarmPolicy({ providers: { "claude-bridge": { cache: { ttlSeconds: 300, byModel: [{ match: "claude-*", ttlSeconds: 3600 }], keepalive: { enabled: true } } } } }, "claude-bridge", "claude-opus-5-5");
     assert.equal(preset.skip, "ttl_long");
-    assert.equal(preset.selfWarm, true);
     assert.equal(line1(s({ policy: preset })), `${HEAD}■■■■${mk}■■■${mk}■■${mk}□ 3h ${sym.keepalive} ${tg.half} · ${sym.downshift} ${RUNG}`, "ttl_long with self-warm shows the keepalive");
     assert.equal(line1(s({ idleRung: null })), `${HEAD}■■■■${mk}■■■${mk}■■${mk}□ 3h ${sym.keepalive} ${tg.half}`, "no idle rung");
   });

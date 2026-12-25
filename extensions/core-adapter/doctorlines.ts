@@ -151,22 +151,6 @@ export function childExtensionFileLines(list: readonly ChildExtension[]): string
   return out;
 }
 
-/** Keys the schema still accepts so old configs load but nothing reads. */
-export function unusedKeyLines(config: unknown): string[] {
-  const out: string[] = [];
-  // The only reader of safety.git.commit.*: the keys are accepted so old configs load, nothing else may read them. Set means a non-blank string or a list with one.
-  const commitKeySet = ["messagePattern", "requiredTrailers", "forbiddenTrailers", "checkCommand"].some((k) => {
-    const v = get(config, `safety.git.commit.${k}`);
-    return Array.isArray(v) ? v.some((x) => typeof x === "string" && x.trim() !== "") : typeof v === "string" && v.trim() !== "";
-  });
-  if (commitKeySet) out.push("INFO safety.git.commit.* is no longer used; commit messages are checked by the project's commit hooks");
-  // Keys the schema still accepts so old configs load; the shipped defaults no longer set them, so a value here comes from a user or project layer.
-  for (const k of ["gate.mode", "gate.askTimeoutMs", "gate.readClear", "gate.readonlyClear", "retro.proposalMinReviews"]) {
-    if (get(config, k) !== undefined) out.push(`INFO ${k} is no longer used and has no effect`);
-  }
-  return out;
-}
-
 /** Host pressure: a fresh sample (the sampler timer's call); a missing probe is never a FAIL. `run` takes the sampler's arguments. */
 export async function pressureLines(i: { agentDir: string; cwd: string; config: unknown; env: NodeJS.ProcessEnv; now: () => number; run: (args: string[]) => Promise<unknown> }): Promise<string[]> {
   const file = pressurePath(i.agentDir);
@@ -229,9 +213,7 @@ export function permissionLines(i: { store: PermStore; agentDir: string; cwd: st
     const chars = pr.allow.reduce((n, e) => n + e.text.length, 0);
     out.push(`WARN permissions: ${pr.allow.length} allow sentences (${chars} characters, about ${Math.ceil(chars / 4)} tokens) go to the judge with every call; each judge call gets slower and more expensive above ${ALLOW_WARN_ENTRIES}`);
   }
-  for (const k of pr.ignored) out.push(`INFO permissions: ${k} is no longer used and is ignored (the judge-first list replaces modes, profiles and rule lists)`);
-  const profileSet = get(i.config, "permissions.profile");
-  if (typeof profileSet === "string" && profileSet.trim() !== "") out.push("INFO permissions: permissions.profile is no longer used and is ignored (the judge-first list replaces modes, profiles and rule lists)");
+  for (const k of pr.ignored) out.push(`INFO permissions: ${k}: unknown entry, ignored`);
   if (fs.existsSync(i.store.filePath("project"))) {
     const why = i.store.projectDistrust();
     if (why) out.push(`WARN ${i.store.filePath("project")}: ${why}; its widening keys (allow, additionalDirectories, classifier.allow) are ignored`);

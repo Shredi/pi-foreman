@@ -35,6 +35,29 @@ class ReapTest(LocalRestartBase):
         self.assertNotIn("t1", self.terminals())
         self.assertTrue(self.stored()["reaped"])
 
+    def test_list_peek_prints_the_unreaped_session_without_changes(self):
+        def snapshot():
+            return {p.relative_to(self.tmp): (p.stat().st_mtime_ns, p.read_bytes() if p.is_file() else None)
+                    for p in self.tmp.rglob("*")}
+
+        before = snapshot()
+        for flags in ([], ["--json"]):
+            with self.subTest(flags=flags):
+                peek = subprocess.run([sys.executable, fsn.__file__, "list", "--peek", *flags],
+                                      env={**os.environ, **self.env}, capture_output=True, text=True)
+                self.assertEqual(peek.returncode, 0, peek.stderr)
+                self.assertEqual(peek.stderr, "")
+                if flags:
+                    (row,) = json.loads(peek.stdout)["sessions"]
+                    self.assertEqual(row, self.entry)
+                else:
+                    self.assertIn(f"demo  -  closed  {self.hand}  {CHILD} hc:t1", peek.stdout)
+                self.assertEqual(snapshot(), before)
+        self.assertIn("t1", self.terminals())
+        self.reap()
+        self.assertNotIn("t1", self.terminals())
+        self.assertTrue(self.stored()["reaped"])
+
     def test_live_terminal_is_killed_only_after_the_grace_period(self):
         self.set_terminals({"t1": {"address": "t1", "name": fsn.hc_name(CHILD), "state": "live", "labels": {}}})
         self.reap()

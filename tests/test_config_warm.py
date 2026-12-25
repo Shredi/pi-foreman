@@ -1,4 +1,4 @@
-"""Warm budget, presence gate and self-warm keys: layer rules (user/overlay set, project/session only tighten),
+"""Warm budget and presence gate keys: layer rules (user/overlay set, project/session only tighten),
 IGNORED_KEYS rows, schema, features inventory and the warm_policy mirror of resolveWarmPolicy."""
 import json
 import os
@@ -45,8 +45,7 @@ class WarmLayerTest(unittest.TestCase):
         self.assertIn(text, "\n".join(res["warnings"]))
 
     def test_user_sets_every_new_key(self):
-        cfg = {"providers": {P: {"cache": {"keepalive": {"budgetShare": 0.9, "awayTicks": 5, "whileWaiting": False,
-                                                          "beyondPiCap": False, "selfWarmWindowMinutes": 600}}}},
+        cfg = {"providers": {P: {"cache": {"keepalive": {"budgetShare": 0.9, "compactMinTokens": 5000}}}},
                "presence": {"enabled": False, "awayAfterMinutes": 30, "command": "my-idle"}}
         res = self.load(l2=cfg)
         self.assertEqual(res["errors"], [])
@@ -56,44 +55,36 @@ class WarmLayerTest(unittest.TestCase):
     def test_layers_may_tighten_but_not_loosen(self):
         for layer in ("proj", "session"):
             with self.subTest(layer=layer):
-                user = ka(budgetShare=0.3, awayTicks=2, whileWaiting=False, beyondPiCap=False, selfWarmWindowMinutes=100)
+                user = ka(budgetShare=0.3)
                 user["presence"] = {"enabled": True, "awayAfterMinutes": 10}
-                tighter = ka(budgetShare=0.2, awayTicks=1, selfWarmWindowMinutes=60)
+                tighter = ka(budgetShare=0.2)
                 tighter["presence"] = {"awayAfterMinutes": 5}
                 res = self.load(l2=user, **{layer: tighter})
                 got = self.keepalive(res)
-                self.assertEqual((got["budgetShare"], got["awayTicks"], got["selfWarmWindowMinutes"]), (0.2, 1, 60))
+                self.assertEqual(got["budgetShare"], 0.2)
                 self.assertEqual(res["config"]["presence"]["awayAfterMinutes"], 5)
-                looser = ka(budgetShare=0.4, awayTicks=3, whileWaiting=True, beyondPiCap=True, selfWarmWindowMinutes=200)
+                looser = ka(budgetShare=0.4)
                 looser["presence"] = {"awayAfterMinutes": 20}
                 res = self.load(l2=user, **{layer: looser})
                 got = self.keepalive(res)
-                self.assertEqual((got["budgetShare"], got["awayTicks"], got["whileWaiting"], got["beyondPiCap"],
-                                  got["selfWarmWindowMinutes"]), (0.3, 2, False, False, 100))
+                self.assertEqual(got["budgetShare"], 0.3)
                 self.assertEqual(res["config"]["presence"]["awayAfterMinutes"], 10)
-                for key in ("budgetShare", "awayTicks", "whileWaiting", "beyondPiCap", "selfWarmWindowMinutes",
-                            "awayAfterMinutes"):
+                for key in ("budgetShare", "awayAfterMinutes"):
                     self.warned(res, key + " ignored")
 
     def test_caps_without_an_earlier_value(self):
-        res = self.load(proj=ka(budgetShare=0.8, awayTicks=1, selfWarmWindowMinutes=300))
+        res = self.load(proj=ka(budgetShare=0.8))
         self.assertEqual(self.keepalive(res), {})
         self.warned(res, "above the default 0.5")
-        self.warned(res, "above the default 0")
-        self.warned(res, "above the default 180")
-        ok = self.load(proj=ka(budgetShare=0.4, awayTicks=0, selfWarmWindowMinutes=120))
-        self.assertEqual(self.keepalive(ok), {"budgetShare": 0.4, "awayTicks": 0, "selfWarmWindowMinutes": 120})
+        ok = self.load(proj=ka(budgetShare=0.4))
+        self.assertEqual(self.keepalive(ok), {"budgetShare": 0.4})
         res = self.load(proj={"presence": {"awayAfterMinutes": 30}})
         self.assertEqual(res["config"]["presence"]["awayAfterMinutes"], 11)
         self.warned(res, "awayAfterMinutes ignored")
         res = self.load(proj={"presence": {"awayAfterMinutes": 0}})
         self.warned(res, "below the minimum 1")
 
-    def test_false_only_and_true_only(self):
-        res = self.load(proj=ka(whileWaiting=False, beyondPiCap=False))
-        self.assertEqual(self.keepalive(res), {"whileWaiting": False, "beyondPiCap": False})
-        res = self.load(proj=ka(whileWaiting=True, beyondPiCap=True))
-        self.assertEqual(self.keepalive(res), {})
+    def test_presence_enabled_true_only(self):
         res = self.load(proj={"presence": {"enabled": True}})
         self.assertEqual(res["config"]["presence"]["enabled"], True)
         res = self.load(l2={"presence": {"enabled": True}}, proj={"presence": {"enabled": False}})
@@ -120,14 +111,14 @@ class WarmLayerTest(unittest.TestCase):
     def test_schema_and_features_list_every_key(self):
         schema = json.loads((ROOT / "config" / "foreman.schema.json").read_text(encoding="utf-8"))
         keepalive = schema["properties"]["providers"]["additionalProperties"]["properties"]["cache"]["properties"]["keepalive"]["properties"]
-        for key in ("budgetShare", "awayTicks", "whileWaiting", "beyondPiCap", "selfWarmWindowMinutes"):
+        for key in ("budgetShare", "compactMinTokens"):
             self.assertIn(key, keepalive)
         self.assertEqual(sorted(schema["properties"]["presence"]["properties"]), ["awayAfterMinutes", "command", "enabled"])
         role = schema["properties"]["providers"]["additionalProperties"]["properties"]["roles"]["additionalProperties"]["properties"]
         self.assertIn("idle", role)
         feats = json.loads((ROOT / "config" / "features.json").read_text(encoding="utf-8"))
         keys = next(f for f in feats["features"] if f["id"] == "idle-cache")["keys"]
-        for key in ("budgetShare", "awayTicks", "whileWaiting", "beyondPiCap", "selfWarmWindowMinutes"):
+        for key in ("budgetShare", "compactMinTokens"):
             self.assertIn("providers.<x>.cache.keepalive." + key, keys)
         for key in ("enabled", "awayAfterMinutes", "command"):
             self.assertIn("presence." + key, keys)
@@ -144,26 +135,15 @@ class WarmPolicyMirrorTest(unittest.TestCase):
 
     def test_defaults_match_the_typescript_defaults(self):
         p = fc.warm_policy({}, P)
-        self.assertEqual((p["budgetShare"], p["awayTicks"], p["whileWaiting"], p["selfWarm"], p["selfWarmWindowMinutes"]),
-                         (0.5, 0, True, False, 45))
+        self.assertEqual(p["budgetShare"], 0.5)
         self.assertEqual(p["ttlSeconds"], 300)
         self.assertIsNone(fc.warm_policy({}, "other"))
 
-    def test_self_warm_switch_and_window(self):
-        p = fc.warm_policy(self.cfg(3600, enabled=True), P)
-        self.assertEqual((p["selfWarm"], p["selfWarmWindowMinutes"]), (True, 180))
-        self.assertFalse(fc.warm_policy(self.cfg(3600), P)["selfWarm"])
-        self.assertFalse(fc.warm_policy(self.cfg(3600, enabled=True, beyondPiCap=False), P)["selfWarm"])
-        self.assertFalse(fc.warm_policy(self.cfg(1000, enabled=True), P)["selfWarm"])
-        self.assertTrue(fc.warm_policy(self.cfg(1001, enabled=True), P)["selfWarm"])
-        self.assertEqual(fc.warm_policy(self.cfg(3600, enabled=True, selfWarmWindowMinutes=99999), P)["selfWarmWindowMinutes"], 1440)
-        p = fc.warm_policy(self.cfg(3600, enabled=True, budgetShare=0.2, awayTicks=2, whileWaiting=False), P)
-        self.assertEqual((p["budgetShare"], p["awayTicks"], p["whileWaiting"]), (0.2, 2, False))
+    def test_the_configured_budget_share_is_used(self):
+        self.assertEqual(fc.warm_policy(self.cfg(3600, enabled=True, budgetShare=0.2), P)["budgetShare"], 0.2)
 
-    def test_constants_match_cachepolicy_ts(self):
+    def test_the_budget_share_default_matches_cachepolicy_ts(self):
         src = (ROOT / "extensions" / "core-adapter" / "cachepolicy.ts").read_text(encoding="utf-8")
-        self.assertIn("Math.floor((PI_IDLE_CAP_MINUTES * 60) / (2 * 0.9)) + 1", src)
-        self.assertEqual(1001, fc.SELF_WARM_MIN_TTL_SECONDS)
         self.assertIsNotNone(re.search(r"budgetShare: clamp\(ka\.budgetShare, 0, 1, 0\.5\)", src))
 
 

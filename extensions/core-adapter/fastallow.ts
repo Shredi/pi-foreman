@@ -58,8 +58,10 @@ const plain = (w: string): boolean => !w.startsWith("-") || w === "-";
 const TABLE: Record<string, (argv: string[]) => boolean> = {
   sleep: (a) => a.length === 1 && NUM.test(a[0]),
   uptime: (a) => a.length === 0,
-  // `foreman doctor` reports (its pressure sampler writes <agentDir>/pi-foreman/state/pressure.json); `doctor warm`, every other subcommand and every extra argument are not listed
-  foreman: (a) => a[0] === "doctor" && (a.length === 1 || (a.length === 2 && (a[1] === "--help" || a[1] === "-h"))),
+  // `foreman doctor` reports; `test-run --stop-own` is the named exception under the skip-only list in AGENTS.md.
+  foreman: (a) =>
+    (a[0] === "doctor" && (a.length === 1 || (a.length === 2 && (a[1] === "--help" || a[1] === "-h")))) ||
+    (a.length === 2 && a[0] === "test-run" && a[1] === "--stop-own"),
   // `herdr-app` reports in one word (ls, status, commands, --help, --version, --skill) or `check --help`/`--version`; `check <dir>` (runs the mod's init and writes into it), `do`, `shot` (writes a file) and `feedback` are not listed
   "herdr-app": (a) =>
     (a.length === 1 && ["ls", "status", "commands", "--help", "--version", "--skill"].includes(a[0])) ||

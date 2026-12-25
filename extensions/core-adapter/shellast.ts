@@ -22,6 +22,7 @@ import type { Assignment, Command, CommandNode, CompoundList, ParsedScript as Sc
 import { READ_PROGS, RUNNERS, effectsNames } from "./effects.ts";
 import { cdTarget, childAssignValues, grammarStatements, headerOf, resolveVars } from "./shellvars.ts";
 import type { ChildAssign } from "./shellvars.ts";
+import { shellRedirect } from "./shellredirect.ts";
 
 export type OpaqueReason =
   | "unresolved_var" // a variable outside the closed grammar, `$(...)` in a word, `~`, arithmetic
@@ -595,12 +596,9 @@ function redirectsOf(list: readonly Redirection[], c: Cmd, vars?: Map<string, st
     }
     const t = r.target ? wordOf(r.target, vars) : { text: "", value: null, reason: "unsupported" as OpaqueReason };
     if (t.value === null) c.reason = pick(c.reason, t.reason);
-    const target = t.value ?? t.text;
-    let op: ShellRedirect["op"];
-    if (r.operator === ">&" || r.operator === "<&") op = /^(\d+|-)$/.test(target) ? "dup" : r.operator === ">&" ? "&>" : "<";
-    else op = r.operator as ShellRedirect["op"];
-    if ((op === "<" || op === "<>") && stdin) c.feeds = true;
-    c.redirs.push(op === "dup" && r.operator === "<&" ? { op, fd, target, input: true } : { op, fd, target });
+    const redirect = shellRedirect(r.operator, fd, t.value ?? t.text, t.value !== null, c.sc.cwd);
+    if ((redirect.op === "<" || redirect.op === "<>") && stdin) c.feeds = true;
+    c.redirs.push(redirect);
   }
 }
 

@@ -52,7 +52,7 @@ test("the idle warm replays the request pi-subagents' wrap produced, for a branc
     },
   };
   const config = {
-    providers: { pa: { roles: { foreman: { model: "pa/big" } }, cache: { ttlSeconds: 3600, billing: "token", keepalive: { enabled: true, compactMinTokens: 0 }, warmCompact: false } } },
+    providers: { pa: { roles: { foreman: { model: "pa/big" } }, cache: { ttlSeconds: 3600, keepalive: { enabled: true, compactMinTokens: 0 }, warmCompact: false } } },
     roles: { foreman: { codemode: false } },
   };
   const sections = { preamble: "Preamble.", rules: "Rules.", cwd: "cwd: /project" };

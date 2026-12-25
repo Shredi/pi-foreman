@@ -17,7 +17,7 @@ test("unconfigured interactive top-level session gets the notice with presets an
 test("a role model or a review model counts as configured", () => {
   assert.equal(firstRunNotice({ ...base, config: { providers: { p: { roles: { builder: { model: "p/m" } } } } } }), null);
   assert.equal(firstRunNotice({ ...base, config: { providers: { p: { review: { model: "p/m" } } } } }), null);
-  assert.ok(firstRunNotice({ ...base, config: { providers: { p: { costTier: 1, roles: { builder: { thinking: "low" } } } } } }));
+  assert.ok(firstRunNotice({ ...base, config: { providers: { p: { fallback: { provider: "q" }, roles: { builder: { thinking: "low" } } } } } }));
 });
 
 for (const model of ["fake/reviewer", ["fake/reviewer"], ["fake/reviewer", "fake/other"]]) {

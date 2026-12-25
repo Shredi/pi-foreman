@@ -31,7 +31,7 @@
 // Orphan check: a caller that is aborted (a tool timeout, a SIGKILL) can die without signalling the wrapper. The wrapper records process.ppid at start and checks it on the
 // wait poll (250 ms) and the stop poll (200 ms, also while the git facts are awaited): POSIX, the ppid changed (reparented to 1 or a subreaper); Windows, the start parent pid is no longer alive. Then it stops
 // like `--stop` (waiting: ticket dropped; running: tree stopped, lock released), prints `foreman_test_run: run <id> caller gone ...` and exits 125. The detached worker
-// (FOREMAN_TEST_DETACHED, orphaned by design) is exempt. The dead caller's stdout/stderr pipes are closed: stream errors (EPIPE) are ignored so the stop path always ends. Known limit: a wrapper whose parent is already gone at start (ppid 1 from the start) is not seen as orphaned, since ppid 1 is also a legitimate parent (init, a container). `--stop-cwd` stops this worktree's runs only; `--stop-owner <tag> [--since <epoch ms>] [--json]` stops the live runs whose record `owner` is <tag>
+// (FOREMAN_TEST_DETACHED, orphaned by design) is exempt. The dead caller's stdout/stderr pipes are closed: stream errors (EPIPE) are ignored so the stop path always ends. Known limit: a wrapper whose parent is already gone at start (ppid 1 from the start) is not seen as orphaned, since ppid 1 is also a legitimate parent (init, a container). `--stop-cwd` stops this worktree's runs only; `--stop-owner <tag> [--since <epoch ms>] [--json]` stops the live runs whose record `owner` is <tag>; `--stop-own` takes no argument and uses the tag in `FOREMAN_TEST_OWNER`
 // (env FOREMAN_TEST_OWNER, set by the harness per session or child run; cut at 200 characters, not passed to the started command): --json prints one line {stopped, still, before}
 // (before: runs of that owner whose done file has stopped:true and ended >= --since); exit 0 when none is still alive, 1 otherwise, 2 on a usage error. The done file also carries owner and stopped:true
 // (the run ended on a stop request; a stop file that came too late does not count, and `--stop-owner` then lists the run nowhere). A detached start writes the run record right after the spawn (worker pid, flag wx, no key). `--list` prints the holder and the runs. No signals, no pattern kill.
@@ -854,7 +854,7 @@ const logFileOf = (env, id) => {
 };
 /** The session variables a `--session-paths` run keeps in its command env. */
 const SESSION_PATH_KEYS = ["FOREMAN_OUT", "FOREMAN_SCRATCH"];
-const CONTROL_FLAGS = new Set(["--wait", "--stop", "--stop-cwd", "--stop-owner", "--list", "--history"]);
+const CONTROL_FLAGS = new Set(["--wait", "--stop", "--stop-cwd", "--stop-owner", "--stop-own", "--list", "--history"]);
 
 /** The internal argv for the arguments after `--generic`: `[--detach] [--timeout <s>] [--targeted|--light] [--session-paths] [--node-test] -- <cmd...>` becomes `[--detach] [--timeout <s>] [--targeted|--light] --exec -- <cmd...>` (`--light` needs a command and excludes `--targeted`); `--targeted <node args and files...>` (no `--`) stays the node-mode targeted run; control flags pass through; undefined on a usage error. `--session-paths` is not part of the result: it sets `out.sessionPaths` (the run keeps FOREMAN_OUT and FOREMAN_SCRATCH in the command env; the main function checks the lane). `--node-test` (only with `--targeted` or `--light` and a command after `--`) sets `out.nodeTest`: the command is a node test run and gets the spawn guard; it is not part of the result either. */
 export function genericArgs(a, out = {}) {
@@ -1638,8 +1638,13 @@ function stoppedBefore(env, owner, since) {
 
 /** `--stop-owner <tag> [--since <epoch ms>] [--json]`: stops the live runs whose record owner is exactly <tag>. With --json one line {stopped, still, before} replaces the text lines (before: runs of that owner that ended on a stop request since --since). Exit 0 when nothing is still running, 1 otherwise, 2 on a usage error. */
 async function stopOwner(argv, env) {
-  const usage = "usage: foreman_test_run.mjs --stop-owner <tag> [--since <epoch ms>] [--json]\n";
-  const tag = argv[1];
+  const own = argv[0] === "--stop-own";
+  const usage = `usage: foreman_test_run.mjs ${own ? "--stop-own (requires FOREMAN_TEST_OWNER)" : "--stop-owner <tag> [--since <epoch ms>] [--json]"}\n`;
+  const tag = own ? ownerOf(env) : argv[1];
+  if (own && argv.length !== 1) {
+    process.stderr.write(usage);
+    return 2;
+  }
   let since;
   let json = false;
   for (let i = 2; i < argv.length; i++) {
@@ -1650,7 +1655,7 @@ async function stopOwner(argv, env) {
       return 2;
     }
   }
-  if (!tag || tag.startsWith("--") || (since !== undefined && !Number.isFinite(since))) {
+  if (!tag || (!own && tag.startsWith("--")) || (since !== undefined && !Number.isFinite(since))) {
     process.stderr.write(usage);
     return 2;
   }
@@ -1663,7 +1668,7 @@ async function stopOwner(argv, env) {
   return still.length ? 1 : 0;
 }
 
-/** `--stop <id>`, `--stop-cwd`, `--stop-owner`, `--list`, `--history` and `--wait`; undefined when argv[0] is none of them. */
+/** `--stop <id>`, `--stop-cwd`, `--stop-owner`, `--stop-own`, `--list`, `--history` and `--wait`; undefined when argv[0] is none of them. */
 async function control(argv, env) {
   const dir = runsDirOf(env);
   if (argv[0] === "--list") {
@@ -1697,7 +1702,7 @@ async function control(argv, env) {
     }
     return (await stopRuns(env, [rec])).still.length ? 1 : 0;
   }
-  if (argv[0] === "--stop-owner") return stopOwner(argv, env);
+  if (argv[0] === "--stop-owner" || argv[0] === "--stop-own") return stopOwner(argv, env);
   if (argv[0] === "--stop-cwd") {
     const cwd = repoKeyPath(process.cwd());
     const recs = liveRuns(env).filter((r) => typeof r.cwd === "string" && repoKeyPath(r.cwd) === cwd);
@@ -1825,7 +1830,8 @@ function detachRun(argv, env, started, generic = false) {
     process.stderr.write(`foreman_test_run: could not start the detached run: ${e.message}\n`);
     return 1;
   }
-  process.stdout.write(`foreman_test_run: run ${id} detached; log ${logFile}; collect with: ${generic ? "foreman test-run" : "node scripts/foreman_test_run.mjs"} --wait ${id}\n`);
+  const runner = generic ? "foreman test-run" : "node scripts/foreman_test_run.mjs";
+  process.stdout.write(`foreman_test_run: run ${id} detached; log ${logFile}; collect with: ${runner} --wait ${id}; stop with: ${runner} --stop ${id}, or stop all own runs with: ${runner} --stop-own\n`);
   return 0;
 }
 
@@ -1953,7 +1959,7 @@ function parseRunArgs(argv, env, detachedRun = false) {
   return { cmd, args, kind: argv[0] === "--exec" ? "exec" : "node", targeted, light, targetedCfg, limitS, sessionPaths, nodeTestGuard };
 }
 
-const GENERIC_USAGE = "usage: foreman test-run [--detach] [--targeted|--light [--session-paths] [--node-test]] [--timeout <s>] -- <cmd> [args...] | --wait <id> [--max <s>] | --stop <id>\n";
+const GENERIC_USAGE = "usage: foreman test-run [--detach] [--targeted|--light [--session-paths] [--node-test]] [--timeout <s>] -- <cmd> [args...] | --wait <id> [--max <s>] | --stop <id> | --stop-own\n";
 
 function wantsHelp(argv) {
   const options = ["--generic", "--detach", "--targeted", "--light", "--session-paths", "--node-test", "--exec"];
@@ -2202,7 +2208,7 @@ async function main(rawArgv, env = process.env) {
   const orphanLine = callerGoneLine(`run ${id}`, parentPid);
   const stopRequested = () => fs.existsSync(stopFile);
   const stoppedLine = `foreman_test_run: run ${id} stopped on request\n`;
-  process.stderr.write(`foreman_test_run: run ${id} (pid ${process.pid}, cwd ${process.cwd()}); stop it with: ${generic ? "foreman test-run" : "node scripts/foreman_test_run.mjs"} --stop ${id} (agents: the test_run tool, action stop)\n`);
+  process.stderr.write(`foreman_test_run: run ${id} (pid ${process.pid}, cwd ${process.cwd()}); stop it with: ${generic ? "foreman test-run" : "node scripts/foreman_test_run.mjs"} --stop ${id} (agents: the test_run tool, action stop)${generic ? "; stop all own runs with: foreman test-run --stop-own" : ""}\n`);
   // generic foreground run: the output is tee'd to one log per run
   let teeLog;
   if (logFile && !detachedRun) {

@@ -6,8 +6,10 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { MAX_DEPTH, parseErrorCuts, carryFacts, blankComments, blankHeredocBodies, parseShell, shellReadsStdin, type ShellSegment } from "./shellast.ts";
-import { comparableFs, lexUnder, memoLookup, normPath, sameOrUnder, shortNameSpellings, tildeWord, type Resolver } from "./pathnorm.ts";
+import { comparableFs, sameOrUnder, shortNameSpellings, tildeWord, type Resolver } from "./pathnorm.ts";
 import { globMatch, globSegMatch, wildcardRegExp } from "./glob.ts";
+import { foldFor, formsOf, inOwnTemp, insideRoot, insideWriteRoots, physicalTarget, realDeep, slash } from "./pathrules.ts";
+import type { PhysicalPsWord } from "./pswords.ts";
 import { FIND_BAD, GIT_READ, READ_CLASS, READ_PROGS, RUNNERS, WRITE_FLAGS, gitReadWrites } from "./effects.ts";
 import { nonPathArgs } from "./patternargs.ts";
 import { SSH_ARG } from "./protected.ts";
@@ -320,15 +322,6 @@ function configTargets(call: GitCall): string[] {
   return dirs ? [path.join(dirs.common, "config"), path.join(dirs.gitDir, "config.worktree")] : [];
 }
 
-/** Every path is below the child's scratch root (`env.scratch`) or the scratch base `<OS temp dir>/pi-foreman-scratch` (or the session's `env.scratchBase`), in any spelling; at least one path. */
-function inOwnTemp(paths: string[], env: FloorEnv): boolean {
-  if (!paths.length) return false;
-  const plat = env.platform ?? process.platform;
-  const roots = [...(env.scratch ?? []), path.join(os.tmpdir(), "pi-foreman-scratch"), ...(env.scratchBase ? [env.scratchBase] : [])].filter(Boolean);
-  const rootForms = roots.flatMap((r) => formsOf(r, env));
-  return paths.every((p) => formsOf(p, env).every((f) => rootForms.some((r) => lexUnder(plat, r, f))));
-}
-
 /**
  * The spellings of the option `long` among `words`, up to `--`: any prefix of it of at least `min` characters (default `--` and one letter), with or
  * without `=value` (git rejects an ambiguous one, so matching it costs nothing); with `short`, also a single-dash cluster where no value-taking letter of
@@ -451,13 +444,6 @@ function downloadFeedsShell(seg: ShellSegment, line: readonly ShellSegment[]): b
 
 const SYSTEM_DIRS = ["bin", "boot", "dev", "etc", "lib", "lib32", "lib64", "opt", "proc", "root", "sbin", "srv", "sys", "usr", "var", "system", "library", "applications", "users", "home", "volumes", "private"];
 
-const slash = (p: string): string => p.replace(/\\/g, "/").replace(/\/+/g, "/");
-
-/** `p` is `root` or below it (lexical; the slash and case rules are pathnorm.ts's: case-folded on win32 only, r79 item 16). */
-export function insideRoot(p: string, root: string, platform: string = process.platform): boolean {
-  return lexUnder(platform, root, p);
-}
-
 function resolveWord(word: string, cwd: string | null, env: FloorEnv, keepGlob = false): string | null {
   const win = (env.platform ?? process.platform) === "win32";
   const v = expandWord(word, env, win, keepGlob);
@@ -469,17 +455,18 @@ function resolveWord(word: string, cwd: string | null, env: FloorEnv, keepGlob =
 const px_ = (win: boolean): typeof path.posix => (win ? path.win32 : path.posix);
 
 /** `word` with `~` and `$HOME` expanded and a glob or variable tail cut to its literal directory prefix; not yet made absolute. */
-function expandWord(word: string, env: FloorEnv, win: boolean = (env.platform ?? process.platform) === "win32", keepGlob = false): string | null {
+function expandWord(word: string, env: FloorEnv, win: boolean = (env.platform ?? process.platform) === "win32", keepGlob = false, preserveParents = false): string | null {
   const px = win ? path.win32 : path.posix;
   const w = word.replace(/^(["'])(.*)\1$/, "$2");
   const home = env.home ?? "";
   let v = w;
   if (v === "~" || v.startsWith("~/") || v.startsWith("~\\")) {
     if (!home) return null;
-    v = px.join(home, v.slice(1));
+    v = preserveParents ? home + v.slice(1) : px.join(home, v.slice(1));
   } else if (v === "$HOME" || v.startsWith("$HOME/") || v === "${HOME}" || v.startsWith("${HOME}/")) {
     if (!home) return null;
-    v = px.join(home, v.replace(/^\$\{?HOME\}?/, ""));
+    const tail = v.replace(/^\$\{?HOME\}?/, "");
+    v = preserveParents ? home + tail : px.join(home, tail);
   }
   // a glob or variable tail: judge the literal directory prefix
   const cut = v.search(keepGlob ? /[$`{]/ : /[$`*?[{]/);
@@ -489,6 +476,13 @@ function expandWord(word: string, env: FloorEnv, win: boolean = (env.platform ??
     if (pre === "") return null;
   }
   return v;
+}
+
+/** The second spelling of a shell floor operand, after the usual home and literal-prefix handling. */
+function physicalFloorWord(word: string, cwd: string | null, env: FloorEnv): string | null {
+  if (!word.includes("..")) return null;
+  const w = expandWord(word, env, undefined, false, true);
+  return w === null ? null : physicalTarget(env.platform ?? process.platform, cwd, w, env.resolver);
 }
 
 function systemRemoval(word: string, env: FloorEnv): boolean {
@@ -557,15 +551,11 @@ function overwriteDests(seg: ShellSegment, prog: string): string[] {
 }
 
 function outside(word: string, cwd: string | null, env: FloorEnv): boolean {
-  const abs = resolveWord(word, cwd, env);
+  const abs = resolveWord(word, cwd ?? env.cwd, env);
   if (abs === null) return false; // unknown: the walker cannot say, the gate's other steps decide
-  // r79 item 4: the session's own scratch root (`<tmp>/pi-foreman-scratch/<session>/<run>`, FOREMAN_SCRATCH) is inside, also under another spelling of
-  // the temp dir (macOS /var vs /private/var)
-  const own = env.scratch ?? [];
-  const roots = [...(env.writeRoots ?? []), ...own];
-  if (roots.some((r) => insideRoot(abs, r, env.platform))) return false;
-  const mine = formsOf(abs, env);
-  return !roots.some((r) => formsOf(r, env).some((rf) => mine.some((f) => lexUnder(env.platform ?? process.platform, rf, f))));
+  if (!insideWriteRoots(abs, env)) return true;
+  const other = physicalFloorWord(word, cwd, env);
+  return other !== null && !insideWriteRoots(other, env);
 }
 
 /**
@@ -589,7 +579,7 @@ function deleteFloor(seg: ShellSegment, prog: string, env: FloorEnv): FloorHit |
   const ops = deleteOperands(seg, prog);
   const sys = ops.find((w) => systemRemoval(w, env));
   if (sys !== undefined) return hit("rm-system", `Removing '${sys}' (the file system root, the home directory or a system directory) is never allowed. Remove specific files inside the worktree, scratch or /tmp.`);
-  const out = ops.find((w) => outside(w, seg.cwd ?? env.cwd, env));
+  const out = ops.find((w) => outside(w, seg.cwd, env));
   if (out !== undefined) return hit("delete-outside", `Deleting '${out}' outside the worktree, your scratch dir and /tmp is not allowed. Delete only inside those, or report the path to the user.`);
   return null;
 }
@@ -650,11 +640,11 @@ function segmentDenyOf(seg: ShellSegment, env: FloorEnv, line: ShellSegment[], s
   const del = deleteFloor(seg, prog, env) ?? chmodFloor(seg, prog, env);
   if (del) return del;
   const dests = overwriteDests(seg, prog);
-  const dout = dests.find((w) => w !== "" && outside(w, seg.cwd ?? env.cwd, env));
+  const dout = dests.find((w) => w !== "" && outside(w, seg.cwd, env));
   if (dout !== undefined) return hit("overwrite-outside", `A recursive copy or extract into '${dout}' overwrites files outside the worktree, your scratch dir and /tmp. Extract into your scratch dir or /tmp first.`);
   if (prog === "rsync" && seg.argv.some((w) => w.startsWith('--delete'))) {
     const d = seg.argv.filter((w) => !w.startsWith("-")).slice(-1)[0];
-    if (d !== undefined && outside(d, seg.cwd ?? env.cwd, env)) return hit("delete-outside", `\`rsync --delete\` into '${d}' deletes files outside the worktree, your scratch dir and /tmp.`);
+    if (d !== undefined && outside(d, seg.cwd, env)) return hit("delete-outside", `\`rsync --delete\` into '${d}' deletes files outside the worktree, your scratch dir and /tmp.`);
   }
   keep(fsScanFloor(seg, env));
   const pub = publishFloor(prog, seg.argv);
@@ -1132,9 +1122,9 @@ const PS_ENCODED = /^-e(?:c|nc(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?
  * The PowerShell units of a line (the lexer of psunits.ts: one text per unit, the scripts of `pwsh -c` and `cmd /c` units and `$( )` substitutions included).
  * A text that still holds a separator is a whole-line or pipeline text, not a unit.
  */
-function psUnits(line: string): string[][] {
+function psUnits(line: string, intact?: string[][]): string[][] {
   // `${env:X}` is read as `$env:X` before lexing (the lexer cuts a braced name into a block); a text substitution, the lexer is unchanged
-  return psUnitTexts(line.replace(/\$\{env:(\w+)\}/gi, "$$env:$1")).filter((t) => !/[;|&\n]/.test(t.replace(/'[^']*'|"[^"]*"/g, ""))).map((t) => t.trim().split(/\s+/).filter(Boolean)).filter((w) => w.length > 0);
+  return psUnitTexts(line.replace(/\$\{env:(\w+)\}/gi, "$$env:$1"), intact).filter((t) => !/[;|&\n]/.test(t.replace(/'[^']*'|"[^"]*"/g, ""))).map((t) => t.trim().split(/\s+/).filter(Boolean)).filter((w) => w.length > 0);
 }
 
 /** The line is read through the PowerShell units: the powershell tool (one segment, program `powershell`) or a bash line with a `pwsh`, `powershell` or `cmd` segment. */
@@ -1225,11 +1215,20 @@ function psUnitFloors(line: string, env: FloorEnv, depth = 0): FloorHit | null {
  * variable operands are `unknownTargetDelete`, home, root and system targets `psUnitFloors`.
  */
 function psOutsideDelete(line: string, env: FloorEnv): FloorHit | null {
-  for (const words of psUnits(line)) {
+  const intact: string[][] | undefined = line.includes("..") ? [] : undefined;
+  const outsideHit = (out: string, words: string[]) => judgeHit("delete-unknown-target", `A recursive PowerShell or cmd delete of '${cutFragment(out)}' outside the worktree, your scratch dir and /tmp.`, words.join(" "));
+  for (const words of psUnits(line, intact)) {
     const ops = psRecursiveDelete(words);
     if (!ops) continue;
     const out = ops.map((o) => psOperand(o, env)).find((o) => !/[$%@]/.test(o) && (outside(o, env.cwd, env) || ((env.platform ?? process.platform) !== "win32" && /^[a-z]:[\\/]/i.test(o))));
-    if (out !== undefined) return judgeHit("delete-unknown-target", `A recursive PowerShell or cmd delete of '${cutFragment(out)}' outside the worktree, your scratch dir and /tmp.`, words.join(" "));
+    if (out !== undefined) return outsideHit(out, words);
+  }
+  // The text pass splits spaces even within quotes. Reuse the lexer's intact operands for additional physical hits only.
+  for (const words of intact ?? []) for (const op of psRecursiveDelete(words) ?? []) {
+    const raw = psOperand(op, env);
+    if (/[$%@]/.test(raw)) continue;
+    const other = physicalFloorWord(raw.replaceAll("\\", "/"), env.cwd, env);
+    if (other !== null && !insideWriteRoots(other, env)) return outsideHit(other, words);
   }
   return null;
 }
@@ -2093,7 +2092,7 @@ const WRITE_TOOLS = new Set(["write", "edit", "foreman_move", "foreman_copy"]);
 const CONFIG_FILE = /(?:^|[\\/])foreman(?:[.-][\w.-]*)?\.json$/;
 /** The config keys no agent write may touch: safety.permissions*, safety.policy*, gate.* (read from the written text, fail closed). */
 const FLOOR_KEYS = /\b(?:permissions|policy[A-Za-z]*|gate)\b/;
-/** The key forms of an unread line: dotted (`safety.permissions`, `gate.mode`) or quoted (`"permissions"`); a bare word in a path (`cleanup-permissions-2`) is no key. */
+/** The key forms of an unread line: dotted (`safety.permissions`, `gate.childAsk`) or quoted (`"permissions"`); a bare word in a path (`cleanup-permissions-2`) is no key. */
 const UNREAD_KEYS = /\bsafety\.(?:permissions|policy[A-Za-z]*)|\bgate\.(?![cm]?[jt]s\b)|["'](?:permissions|policy[A-Za-z]*|gate)["']/;
 
 /**
@@ -2111,51 +2110,7 @@ function editableSchema(abs: string, env: FloorEnv): boolean {
   return [abs, ...(real ? [real] : [])].every((c) => roots.some((r) => insideRoot(c, r, plat)) && !pkgs.some((k) => insideRoot(c, k, plat)));
 }
 
-const foldFor = (env: FloorEnv): boolean => (env.platform ?? process.platform) === "win32" || (env.platform ?? process.platform) === "darwin";
-
-/** realpath of the deepest existing ancestor with the missing tail re-appended. */
-export function realDeep(abs: string): string | null {
-  const tail: string[] = [];
-  let cur = abs;
-  for (let n = 0; n < 64; n++) {
-    // win32: the native realpath expands 8.3 short names (RUNNER~1), so a floored path in short form still meets its long-form floor
-    const real = memoLookup<string | null>(`d:${cur}`, () => {
-      try {
-        return process.platform === "win32" ? fs.realpathSync.native(cur) : fs.realpathSync(cur);
-      } catch {
-        return null;
-      }
-    });
-    if (real !== null) return tail.length ? path.join(real, ...tail.reverse()) : real;
-    const parent = path.dirname(cur);
-    if (parent === cur) return null;
-    tail.push(path.basename(cur));
-    cur = parent;
-  }
-  return null;
-}
-
-const envIds = new WeakMap<object, number>();
-let envSerial = 0;
-
-/** The comparable spellings of an absolute path: lexical and symlink-resolved, slashes unified, case-folded where the file system is. Remembered per path and environment while a gate call's look-up scope is open (a line that repeats its words asks again and again). */
-function formsOf(abs: string, env: FloorEnv): string[] {
-  let id = envIds.get(env);
-  if (id === undefined) envIds.set(env, (id = ++envSerial));
-  return memoLookup(`f:${id}:${abs}`, () => formsUncached(abs, env));
-}
-
-function formsUncached(abs: string, env: FloorEnv): string[] {
-  const fold = foldFor(env);
-  const real = realDeep(abs);
-  const plat = env.platform ?? process.platform;
-  // the shared normaliser: lexical and long-name form (8.3, case, separators, drive, symlinks) from the injected resolver
-  const norm = [normPath(plat, abs, env.cwd, () => null), normPath(plat, abs, env.cwd, env.resolver)];
-  return [...new Set([abs, ...(real ? [real] : []), ...norm].map((p) => {
-    const s = slash(p).replace(/(.)\/$/, "$1");
-    return fold ? s.toLowerCase() : s;
-  }))];
-}
+export { insideRoot, realDeep };
 
 /** The agent dirs: the session's and the default `<home>/.pi/agent`. */
 const agentDirs = (env: FloorEnv): string[] => [env.agentDir, env.home ? path.join(env.home, ".pi", "agent") : undefined].filter((x): x is string => !!x);
@@ -2195,9 +2150,11 @@ function protectedEntries(env: FloorEnv): Protected[] {
 const PERMS_BASENAME = /(?:^|\/)\.(?:workflow|pi)\/permissions\.json$/i;
 
 /** The protected entry a word names (a glob word is matched against the entries), or null. */
-function protectedWord(word: string, cwd: string, env: FloorEnv, entries: Protected[]): string | null {
-  for (const v of braceVariants(word)) {
-    const found = protectedOne(v, cwd, env, entries);
+function protectedWord(word: string, cwd: string, env: FloorEnv, entries: Protected[], shellCwd?: string | null): string | null {
+  const variants = braceVariants(word);
+  const passes = shellCwd !== undefined && word.includes("..") ? [undefined, shellCwd] : [undefined];
+  for (const at of passes) for (const v of variants) {
+    const found = protectedOne(v, cwd, env, entries, at);
     if (found !== null) return found;
   }
   return null;
@@ -2245,41 +2202,68 @@ export function braceVariants(word: string): string[] {
   return out.length ? out : [word];
 }
 
-const protectedOne = (word: string, cwd: string, env: FloorEnv, entries: Protected[]): string | null => protectedAt(word, cwd, env, entries)?.p ?? null;
+const protectedOne = (word: string, cwd: string, env: FloorEnv, entries: Protected[], physicalCwd?: string | null): string | null => protectedAt(word, cwd, env, entries, physicalCwd)?.p ?? null;
 
-/** The entry a word names and the absolute spelling the word resolved to, or null. */
-function protectedAt(word: string, cwd: string, env: FloorEnv, entries: Protected[]): { p: string; abs: string } | null {
-  const w = slash(word.replace(/^(['"])(.*)\1$/, "$2"));
+/** The entry a word names and the absolute spelling that matched: text normally, physical on the shell-only second pass. */
+function protectedAt(word: string, cwd: string, env: FloorEnv, entries: Protected[], physicalCwd?: string | null): { p: string; abs: string } | null {
+  const physical = physicalCwd !== undefined;
+  const platform = env.platform ?? process.platform;
+  const raw = word.replace(/^(['"])(.*)\1$/, "$2");
+  const w = physical ? (platform === "win32" ? raw.replaceAll("\\", "/") : raw) : slash(raw);
   const m = /^-{1,2}[\w-]+=(.+)$/.exec(w) ?? /^[A-Za-z_]\w*=(.+)$/.exec(w);
   for (const x of m ? [w, m[1]] : [w]) {
     if (!x || /\s/.test(x) || /[|()]/.test(x)) continue;
     let v = x;
     if (/^(~|\$HOME|\$\{HOME\})(\/|$)/.test(v)) {
       if (!env.home) continue;
-      v = path.posix.join(slash(env.home), v.replace(/^(~|\$HOME|\$\{HOME\})/, ""));
+      const tail = v.replace(/^(~|\$HOME|\$\{HOME\})/, "");
+      v = physical ? env.home + tail : path.posix.join(slash(env.home), tail);
     }
     const cut = v.search(/[$`]/);
     if (cut >= 0) v = v.slice(0, cut);
     if (!v) continue;
-    const abs = path.posix.isAbsolute(v) || path.win32.isAbsolute(v) ? v : slash(path.resolve(cwd, v));
-    if (/[*?[]/.test(abs)) {
+    const abs = physical ? physicalTarget(platform, physicalCwd, v, env.resolver) : path.posix.isAbsolute(v) || path.win32.isAbsolute(v) ? v : slash(path.resolve(cwd, v));
+    if (abs === null) continue;
+    const pattern = physical ? slash(abs) : abs;
+    if (/[*?[]/.test(pattern)) {
       const fold = foldFor(env);
-      const lit = abs.slice(0, abs.search(/[*?[]/));
+      const lit = pattern.slice(0, pattern.search(/[*?[]/));
       const dir = formsOf(lit.endsWith("/") ? lit.slice(0, -1) : path.posix.dirname(lit), env);
-      const found = entries.find((e) => formsOf(e.p, env).some((g) => (e.ext !== undefined ? (abs.endsWith(e.ext) || /[*?\]]$/.test(abs)) && dir.some((f) => (e.flat ? f === g : f === g || f.startsWith(`${g}/`))) : globMatch(abs, g, fold) || (e.tree && dir.some((f) => f === g || f.startsWith(`${g}/`))))));
+      const found = entries.find((e) => formsOf(e.p, env).some((g) => (e.ext !== undefined ? (pattern.endsWith(e.ext) || /[*?\]]$/.test(pattern)) && dir.some((f) => (e.flat ? f === g : f === g || f.startsWith(`${g}/`))) : globMatch(pattern, g, fold) || (e.tree && dir.some((f) => f === g || f.startsWith(`${g}/`))))));
       if (found) return { p: found.p, abs };
       continue;
     }
-    const mine = formsOf(abs, env);
-    const found = entries.find((e) => formsOf(e.p, env).some((g) => mine.some((f) => covers(e, g, f))));
-    if (found) return { p: found.p, abs };
-    if (mine.some((f) => PERMS_BASENAME.test(f))) return { p: abs, abs };
+    const p = protectedPlace(abs, env, entries);
+    if (p !== null) return { p, abs };
   }
   return null;
 }
 
+function protectedPlace(abs: string, env: FloorEnv, entries: Protected[]): string | null {
+  const mine = formsOf(abs, env);
+  return entries.find((e) => formsOf(e.p, env).some((g) => mine.some((f) => covers(e, g, f))))?.p ?? (mine.some((f) => PERMS_BASENAME.test(f)) ? abs : null);
+}
+
 const protHit = (what: string, word: string): FloorHit => hit("policy-file", `${what} '${word.slice(0, 120)}', a permissions file (permissions.json of the user, the project's .workflow or the tracked .pi), a harness state file (managed.json, state/round-parents.json, state/bridge-trust.json, state/approvals, state/gate, state/child-asks, state/review-records) or a Pi session file (*.jsonl under the sessions dir). Ask the user to change it.`, word);
 const configHit = (what: string, word: string): FloorHit => hit("config-keys", `${what} the safety.permissions*, safety.policy* or gate.* keys of the foreman config file '${word.slice(0, 120)}'. The agent never changes these keys. Ask the user to change them.`, word);
+
+/** Only policy/config writes use these additional PowerShell spellings; the key test still reads the original words. */
+export function physicalPolicyFloors(words: readonly PhysicalPsWord[], line: ShellSegment[], env: FloorEnv): FloorHit | null {
+  const entries = protectedEntries(env);
+  for (const w of words) {
+    if (protectedPlace(w.path, env, entries) !== null) return protHit("This shell redirect writes", w.path);
+    if (hasKey(line) && protectedConfig(w.text, w.text, w.path, env, true)) return configHit("This shell redirect writes", w.path);
+  }
+  return null;
+}
+
+/** A name match in either spelling is enough; each exemption must cover every known spelling. */
+function protectedConfig(text: string, abs: string | null, other: string | null, env: FloorEnv, schema: boolean): boolean {
+  if (!CONFIG_FILE.test(text) && (other === null || !CONFIG_FILE.test(other))) return false;
+  if (abs === null) return true;
+  const paths = other === null || other === abs ? [abs] : [abs, other];
+  return !inOwnTemp(paths, env) && !(schema && paths.every((p) => editableSchema(p, env)));
+}
 
 export { READ_PROGS };
 const GIT_NONWRITE = new Set(["diff", "log", "show", "status", "blame", "ls-files", "grep", "cat-file", "rev-parse", "check-ignore", "add", "commit", "rev-list", "describe", "shortlog"]);
@@ -2397,19 +2381,20 @@ function protectedWrite(seg: ShellSegment, prog: string, env: FloorEnv, line: Sh
   const keys = hasKey(line);
   const configWord = (w: string): boolean => {
     if (!keys || dataWord(w)) return false;
-    const abs = resolveWord(w.replace(/^[^=/]*=/, ""), cwd, env);
-    return CONFIG_FILE.test(slash(abs ?? w)) && !(abs !== null && (inOwnTemp([abs], env) || editableSchema(abs, env)));
+    const word = w.replace(/^[^=/]*=/, "");
+    const abs = resolveWord(word, cwd, env);
+    return protectedConfig(slash(abs ?? w), abs, physicalFloorWord(word, seg.cwd, env), env, true);
   };
   for (const r of seg.redirects) {
     if (r.op === "<" || r.op === "dup") continue;
-    if (protectedWord(r.target, cwd, env, entries)) return protHit("This shell redirect writes", r.target);
+    if (protectedWord(r.target, cwd, env, entries, seg.cwd)) return protHit("This shell redirect writes", r.target);
     if (configWord(r.target)) return configHit("This shell redirect writes", r.target);
   }
   if (readOnlySegment(seg, prog)) return null;
   const src = copySourceWords(seg, prog);
   for (const w of seg.argv) {
     if (src.has(w)) continue;
-    const entry = protectedWord(w, cwd, env, entries);
+    const entry = protectedWord(w, cwd, env, entries, seg.cwd);
     if (entry !== null) {
       if (hold && !knownWriter(prog) && entries.find((e) => e.p === entry)?.ext !== undefined) {
         hold(judgeHit("policy-file", `\`${prog}\` is given the Pi session file '${w.slice(0, 120)}'; the gate cannot tell whether it reads or writes it. Session files are written only by Pi itself.`, w));
@@ -2498,22 +2483,27 @@ function opaqueProtected(text: string, env: FloorEnv, deny = false, line: ShellS
   const cfgWords = data ? wordsOf(blankHeredocBodies(text)) : words;
   // a Pi session file (`*.jsonl`) is no hit here: a line that only reads one (a transcript read through a path variable) is not refused; parsed write targets and path fields keep the entry
   const unread = entries.filter((e) => e.ext === undefined);
-  const prot = words.filter((x) => protectedWord(x, env.cwd, env, unread));
-  if (prot.length > 0) {
-    const w = reading ? prot.find((x) => !placed(x)) : prot[0];
+  const keys = UNREAD_KEYS.test(text);
+  const scanWords = (physical: boolean): FloorHit | null => {
+    const w = words.find((x) => (!reading || !placed(x)) && protectedWord(x, env.cwd, env, unread, physical ? env.cwd : undefined));
     if (w !== undefined) {
       const why = `The unparsed line names '${w.slice(0, 120)}', a permissions file or a harness state file.`;
       return reading && !embedded(w) ? judgeHit("policy-file", why, w) : flag("policy-file", why, w);
     }
-  }
-  if (UNREAD_KEYS.test(text)) {
-    const c = cfgWords.find((x) => CONFIG_FILE.test(x) && !inOwnTemp([path.resolve(env.cwd, x)], env) && !(!/[$`*?[{~]/.test(x) && editableSchema(path.resolve(env.cwd, x), env)) && !((!reading || silent) && reads.has(x) && !others.has(x)));
-    if (c !== undefined) {
-      const why = `The unparsed line names the foreman config file '${c.slice(0, 120)}' next to a safety.permissions*, safety.policy* or gate.* key.`;
-      return readingCfg(line, env, text) && !embedded(c) ? judgeHit("config-keys", why, c) : flag("config-keys", why, c);
+    if (keys) {
+      const c = cfgWords.find((x) => !placed(x) && protectedConfig(x, path.resolve(env.cwd, x), physical ? physicalFloorWord(x, env.cwd, env) : null, env, !/[$`*?[{~]/.test(x)));
+      if (c !== undefined) {
+        const why = `The unparsed line names the foreman config file '${c.slice(0, 120)}' next to a safety.permissions*, safety.policy* or gate.* key.`;
+        return readingCfg(line, env, text) && !embedded(c) ? judgeHit("config-keys", why, c) : flag("config-keys", why, c);
+      }
     }
-  }
-  return null;
+    return null;
+  };
+  // An extra judge-only hit must not replace an existing ask or deny.
+  const old = scanWords(false);
+  if (!text.includes("..") || (old && old.kind !== "judge")) return old;
+  const added = scanWords(true);
+  return added?.kind === "deny" ? added : strongerHit(old, added);
 }
 
 /** Floor: a write, edit, move or copy tool call whose written path is a policy or state file, or a foreman config file written with a floored key. */

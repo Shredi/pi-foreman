@@ -1,5 +1,5 @@
 // github-copilot is token-billed by default (since 2026-06-01): the built-in per-model TTL rows switch the keep-alive on for
-// Claude and GPT ids; `billing` (provider or byModel row) is accepted and ignored; `keepalive.children: false` stops a child's warms.
+// Claude and GPT ids; `keepalive.children: false` stops a child's warms.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { resolveCachePolicy, resolveWarmPolicy } from "../cachepolicy.ts";
@@ -31,18 +31,6 @@ test("copilot model without a TTL row: ttl_unknown", () => {
   const p = resolveCachePolicy({}, "github-copilot", "gemini-3.8-flash");
   assert.equal(p.active, false);
   assert.equal(p.skip, "ttl_unknown");
-});
-
-test("copilot billing: request at provider level is ignored", () => {
-  const p = resolveCachePolicy(cfg({ billing: "request" }), "github-copilot", "claude-opus-5.5");
-  assert.equal(p.active, true);
-  assert.equal(p.skip, undefined);
-});
-
-test("copilot byModel row with billing: request is ignored", () => {
-  const c = cfg({ byModel: [{ match: "gpt-*", billing: "request" }] });
-  assert.equal(resolveCachePolicy(c, "github-copilot", "gpt-6.1-sol").active, true);
-  assert.equal(resolveCachePolicy(c, "github-copilot", "claude-opus-5.5").active, true);
 });
 
 let seq = 0;

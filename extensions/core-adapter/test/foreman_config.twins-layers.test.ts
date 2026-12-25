@@ -37,11 +37,11 @@ describe("test_config_layers.LayerRulesTest", () => {
   });
   test("test_roles_narrow_only_and_no_new_ids", () => {
     const { load } = lr();
-    const { res, cfg } = load({ proj: { roles: { explorer: { tools: ["read", "edit", "write"], launch: "detached" }, intruder: { tools: ["bash", "edit"] } } }, session: { roles: { reviewer: { tools: ["read", "foreman_move"] } } } });
+    const { res, cfg } = load({ proj: { roles: { explorer: { tools: ["read", "edit", "write"], mcp: ["x"] }, intruder: { tools: ["bash", "edit"] } } }, session: { roles: { reviewer: { tools: ["read", "foreman_move"] } } } });
     assert.deepEqual(cfg.roles.explorer.tools, ["read"]);
     assert.deepEqual(cfg.roles.reviewer.tools, ["read"]);
     assert.ok(!("intruder" in cfg.roles));
-    for (const key of ["roles.explorer.tools: entries not extended: edit, write", "roles.intruder ignored", "roles.explorer.launch ignored", "roles.reviewer.tools: entries not extended: foreman_move"]) assert.ok(joined(res.warnings).includes(key), key);
+    for (const key of ["roles.explorer.tools: entries not extended: edit, write", "roles.intruder ignored", "roles.explorer.mcp ignored", "roles.reviewer.tools: entries not extended: foreman_move"]) assert.ok(joined(res.warnings).includes(key), key);
   });
   test("test_role_file_ignored_prompt_append_kept", () => {
     const { load } = lr();
@@ -79,10 +79,10 @@ describe("test_config_layers.LayerRulesTest", () => {
   });
   test("test_invalid_project_value_keeps_lower_tightening", () => {
     const { load } = lr();
-    const { res, cfg } = load({ l3: { safety: { git: { protectedBranches: ["hotfix"] } } }, l2: { safety: { git: { protectedBranches: ["release"] } } }, proj: { safety: { review: { required: "no" }, git: { protectedBranches: ["stable", 7] } } } });
+    const { res, cfg } = load({ l3: { safety: { git: { protectedBranches: ["hotfix"] } } }, l2: { safety: { git: { protectedBranches: ["release"] } } }, proj: { safety: { ops: { copyMaxBytes: "no" }, git: { protectedBranches: ["stable", 7] } } } });
     assert.equal(res.safetyFallback, false);
     assert.deepEqual(cfg.safety.git.protectedBranches, ["release", "stable"]);
-    assert.ok(joined(res.warnings).includes("project invalid safety value dropped: safety.review.required"));
+    assert.ok(joined(res.warnings).includes("project invalid safety value dropped: safety.ops.copyMaxBytes"));
     assert.ok(joined(res.warnings).includes("project invalid safety value dropped: safety.git.protectedBranches[1]"));
   });
   test("test_trace_dir_must_stay_in_workspace", () => {
@@ -377,17 +377,6 @@ describe("test_config_layers.LayerRulesTest", () => {
     for (const key of ["ladder.reviewPanel", "ceremony.reviewByOccasion", "ceremony.planReview.heavy"]) assert.ok(warnings.includes(`project ${key} ignored`), key);
     const r2 = load({ l2: { ceremony: { planReview: { heavy: false } } }, proj: {}, session: {} });
     assert.deepEqual(r2.cfg.ceremony.planReview.heavy, false);
-  });
-  test("test_high_stakes_user_only", () => {
-    const { load } = lr();
-    const hs = { modules: 9, lines: 50 };
-    let { res, cfg } = load({ proj: { ceremony: { highStakes: hs } }, session: {} });
-    const merged = cfg.ceremony.highStakes;
-    assert.ok(merged === undefined || merged === null || ((merged.model ?? null) === null && merged.modules !== hs.modules), JSON.stringify(merged));
-    assert.ok(joined(res.warnings).includes("project ceremony.highStakes ignored"));
-    ({ res, cfg } = load({ l2: { ceremony: { highStakes: hs } }, proj: {}, session: {} }));
-    assert.deepEqual(cfg.ceremony.highStakes, hs);
-    assert.deepEqual(res.warnings.filter((w) => w.includes("highStakes ignored")), []);
   });
   test("test_fact_critical_rung_user_only", () => {
     const { load } = lr();

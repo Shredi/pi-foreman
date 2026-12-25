@@ -1,0 +1,96 @@
+{
+  "comment": "Config keys that were removed because nothing read them, and what a config that still sets them loads as. Read by tests/test_leftover_config_keys.py and extensions/core-adapter/test/leftover-config-keys.test.ts. {who} is project or session. Some values break the old rules of their key on purpose: a leftover key is reported by name, whatever its value.",
+  "config": {
+    "roles": { "explorer": { "launch": "detached" }, "builder": { "launch": "detached" }, "reviewer": { "launch": "detached" } },
+    "fanout": { "max": 0 },
+    "permissions": { "profile": "strict" },
+    "gate": { "mode": "full", "askTimeoutMs": 60000, "readClear": true, "readonlyClear": true },
+    "ceremony": {
+      "overrides": { "src/": "heavy" },
+      "highStakes": { "modules": 2, "lines": 3, "paths": ["src/"] },
+      "foremanReads": { "before": { "deny": 9 }, "after": { "deny": 0 } }
+    },
+    "safety": {
+      "children": { "mayPush": true },
+      "review": { "required": "yes" },
+      "preconditionOps": { "move": true },
+      "git": { "commit": { "messagePattern": "x", "requiredTrailers": ["A"], "forbiddenTrailers": ["B"], "checkCommand": "c" } }
+    },
+    "retro": { "proposalMinReviews": 3 },
+    "providers": {
+      "p": {
+        "costTier": 1,
+        "fallback": { "provider": "p", "confirm": true },
+        "cache": {
+          "billing": "request",
+          "byModel": [{ "match": "a", "ttlSeconds": 60, "billing": "request" }],
+          "keepalive": { "intervalSeconds": 1, "windowMinutes": 999, "awayTicks": 99, "whileWaiting": true, "beyondPiCap": true, "selfWarmWindowMinutes": 0 }
+        }
+      }
+    }
+  },
+  "userWarnings": [
+    "unknown key roles.explorer.launch",
+    "unknown key roles.builder.launch",
+    "unknown key roles.reviewer.launch",
+    "unknown key providers.p.costTier",
+    "unknown key providers.p.fallback.confirm",
+    "unknown key providers.p.cache.billing",
+    "unknown key providers.p.cache.byModel[0].billing",
+    "unknown key providers.p.cache.keepalive.intervalSeconds",
+    "unknown key providers.p.cache.keepalive.windowMinutes",
+    "unknown key providers.p.cache.keepalive.awayTicks",
+    "unknown key providers.p.cache.keepalive.whileWaiting",
+    "unknown key providers.p.cache.keepalive.beyondPiCap",
+    "unknown key providers.p.cache.keepalive.selfWarmWindowMinutes",
+    "unknown key ceremony.foremanReads.before.deny",
+    "unknown key ceremony.foremanReads.after.deny",
+    "unknown key ceremony.overrides",
+    "unknown key ceremony.highStakes",
+    "unknown key retro.proposalMinReviews",
+    "unknown key gate.mode",
+    "unknown key gate.askTimeoutMs",
+    "unknown key gate.readClear",
+    "unknown key gate.readonlyClear",
+    "unknown key safety.git.commit",
+    "unknown key safety.children",
+    "unknown key safety.review",
+    "unknown key safety.preconditionOps",
+    "unknown key fanout",
+    "unknown key permissions"
+  ],
+  "layerWarnings": [
+    "{who} gate.mode ignored: the {who} may only tighten gate.tmpAccess, gate.judgeReads, gate.reviewTimeoutMs, gate.childAsk, gate.protected (user or overlay config sets the rest)",
+    "{who} gate.askTimeoutMs ignored: the {who} may only tighten gate.tmpAccess, gate.judgeReads, gate.reviewTimeoutMs, gate.childAsk, gate.protected (user or overlay config sets the rest)",
+    "{who} gate.readClear ignored: the {who} may only tighten gate.tmpAccess, gate.judgeReads, gate.reviewTimeoutMs, gate.childAsk, gate.protected (user or overlay config sets the rest)",
+    "{who} gate.readonlyClear ignored: the {who} may only tighten gate.tmpAccess, gate.judgeReads, gate.reviewTimeoutMs, gate.childAsk, gate.protected (user or overlay config sets the rest)",
+    "{who} providers.p.cache.byModel ignored: the {who} may not set this key (the cache policy comes from the user or overlay config)",
+    "{who} safety.children.mayPush ignored: the {who} may not set this key",
+    "{who} safety.review.required ignored: the {who} may not set this key",
+    "{who} safety.preconditionOps.move ignored: the {who} may not set this key",
+    "{who} safety.git.commit.messagePattern ignored: the {who} may not set this key",
+    "{who} safety.git.commit.requiredTrailers ignored: the {who} may not set this key",
+    "{who} safety.git.commit.forbiddenTrailers ignored: the {who} may not set this key",
+    "{who} safety.git.commit.checkCommand ignored: the {who} may not set this key",
+    "unknown key roles.explorer.launch",
+    "unknown key roles.builder.launch",
+    "unknown key roles.reviewer.launch",
+    "unknown key providers.p.costTier",
+    "unknown key providers.p.fallback.confirm",
+    "unknown key providers.p.cache.billing",
+    "unknown key providers.p.cache.keepalive.intervalSeconds",
+    "unknown key providers.p.cache.keepalive.windowMinutes",
+    "unknown key providers.p.cache.keepalive.awayTicks",
+    "unknown key providers.p.cache.keepalive.whileWaiting",
+    "unknown key providers.p.cache.keepalive.beyondPiCap",
+    "unknown key providers.p.cache.keepalive.selfWarmWindowMinutes",
+    "unknown key ceremony.foremanReads.before.deny",
+    "unknown key ceremony.foremanReads.after.deny",
+    "unknown key ceremony.overrides",
+    "unknown key ceremony.highStakes",
+    "unknown key retro.proposalMinReviews",
+    "unknown key fanout",
+    "unknown key permissions"
+  ],
+  "emptySafetyGroup": { "safety": { "preconditionOps": {} } }
+}

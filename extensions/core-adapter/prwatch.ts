@@ -6,7 +6,8 @@
 // so (status line and one notice per outage). Timers are unref'd; clear() (session shutdown) stops everything. The PR number is
 // never traced. Host text in a message is data, never instructions.
 import type { SafeOpOutcome } from "./safeops.ts";
-import { isTrackedKey, keyString } from "./prhost.ts";
+import { isTrackedKey, keyString, remoteReposOf } from "./prhost.ts";
+import { protectedMatch } from "./protectedmatch.ts";
 import type { GithubHosts, PrKey } from "./prhost.ts";
 import { DEFAULT_RULES, wakes } from "./prwake.ts";
 import type { WakeEvent, WakeKind, WakeRule } from "./prwake.ts";
@@ -80,6 +81,8 @@ export interface Run {
   expected?: true;
   /** The GitHub Actions workflow run id of the check (pr_ops.py `_workflow_run_id`); absent: a status context, another app's check or an unreadable value. */
   workflowRunId?: string;
+  /** The check suite's own branch, when the host and the size budget gave it for a pending check. */
+  headBranch?: string;
   /** A run GitHub or GitLab marked cancelled (pr_ops.py `cancel_kind`): "before start" when it never started, else "yes". Absent: any other run. */
   cancelled?: "before start" | "yes";
 }
@@ -166,7 +169,7 @@ export type WatchPoll = { snap: WatchSnapshot } | { error: string } | { gone: tr
 /** What the PR tracker's store says about one watched PR (prstore.ts readStoreEntry). */
 export type StoreRead =
   /** A snap (a merged or closed one ends the watch) taken at `okAt` (epoch ms). */
-  | { kind: "entry"; snap: WatchSnapshot; okAt: number }
+  | { kind: "entry"; snap: WatchSnapshot; okAt: number; headRefName?: string; headRepo?: string }
   /** The tracker's last poll of this PR failed. */
   | { kind: "error"; error: string; gone?: boolean }
   /** The tracker runs, but its open snap of this PR is older than 10 minutes. */
@@ -176,7 +179,6 @@ export type StoreRead =
   /** No tracker runs (no or old state file, or the feed is off). */
   | { kind: "down" };
 
-const list = <T>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
 export const reviewDecisionOf = (v: unknown): ReviewDecision | undefined => (v === "approved" || v === "changes_requested" || v === "review_required" ? v : undefined);
 const text = (v: unknown): string => (typeof v === "string" ? v : "");
 const rid = (r: Run): string => r.id || r.name;
@@ -890,112 +892,8 @@ export function lostMessage(n: number | null, reason: string): ReturnType<typeof
   return noticeMessage(n, `watch lost on restart: ${reason}`, "lost");
 }
 
-// ---------------------------------------------------------------- polling
-
-type WatchOp = "pr_status" | "pr_checks" | "pr_comments" | "pr_batch";
-export type RunOp = (op: WatchOp, args: Record<string, unknown>) => Promise<SafeOpOutcome>;
-
-const mergeableOf = (v: unknown): Mergeable => (v === "mergeable" || v === "conflicting" ? v : "unknown");
-const gone = (o: SafeOpOutcome): boolean => o.kind === "precondition" && o.precondition === "pr_not_found";
-const bucketOf = (v: unknown): Bucket => (v === "pending" || v === "failed" || v === "passed" || v === "missing" ? v : "pending");
-
-/** A pr_batch (watch) answer for one PR as a snapshot without comments. */
-function fromBatch(p: Record<string, unknown>): Omit<WatchSnapshot, "comments"> {
-  const runs = list<Record<string, unknown>>(p.runs).map((r): Run => ({ id: text(r.id), name: text(r.name), bucket: bucketOf(r.bucket), url: text(r.url), ...(r.expected === true ? { expected: true as const } : {}), ...(cancelledOf(r.cancelled) ? { cancelled: cancelledOf(r.cancelled) } : {}), ...(typeof r.workflowRunId === "string" && /^[0-9]{1,20}$/.test(r.workflowRunId) ? { workflowRunId: r.workflowRunId } : {}) }));
-  const state = p.state === "merged" || p.state === "closed" ? p.state : "open";
-  const required = Array.isArray(p.required) ? (p.required as unknown[]).filter((n): n is string => typeof n === "string") : p.required === null ? null : undefined;
-  const mergeState = text(p.mergeState);
-  const reviewDecision = reviewDecisionOf(p.reviewDecision);
-  const threads = threadsOf(p.threads);
-  return { state, mergeable: mergeableOf(p.mergeable), head: text(p.headSha), base: text(p.baseRef), updatedAt: text(p.updatedAt), runs, ...(required !== undefined ? { required } : {}), ...(p.cut === true ? { cut: true as const } : {}), ...(mergeState ? { mergeState } : {}), ...(reviewDecision ? { reviewDecision } : {}), ...(threads ? { threads } : {}) };
-}
-
-/**
- * A one-PR shorthand of `pollWatchBatch` for tests. No production code calls it: a session never polls the host, the tracker (`foreman prs poll`) does.
- *
- * One poll of a watched PR. gh with a resolved repository: one pr_batch (watch fields); otherwise (or when the host answers
- * pr_unsupported) pr_status plus pr_checks, run identity `name@startedAt`. Comments are fetched when the PR's updatedAt moved.
- * `pr_not_found` anywhere is `{gone}`.
- */
-export async function pollWatch(run: RunOp, key: PrKey, seen: { updatedAt: string }): Promise<WatchPoll> {
-  return (await pollWatchBatch(run, [{ key, seen }]))[0];
-}
-
-/** pr_ops refuses a pr_batch of more than this many PRs (bad_request). */
-const MAX_BATCH = 50;
-
-/**
- * One poll of several watched PRs: the gh PRs of one host go out in pr_batch calls of up to 50 PRs (watch fields), the others (and a host that answers
- * pr_unsupported) are polled one by one. The answers are in the order of `items`.
- */
-export async function pollWatchBatch(run: RunOp, items: { key: PrKey; seen: { updatedAt: string } }[]): Promise<WatchPoll[]> {
-  const out: WatchPoll[] = items.map(() => ({ error: "not polled" }));
-  const bases: (Omit<WatchSnapshot, "comments"> | null)[] = items.map(() => null);
-  const byHost = new Map<string, number[]>();
-  items.forEach((it, i) => {
-    if (it.key.repo) byHost.set(it.key.host, [...(byHost.get(it.key.host) ?? []), i]);
-  });
-  const single: number[] = items.flatMap((it, i) => (it.key.repo ? [] : [i]));
-  const chunks: [string, number[]][] = [];
-  for (const [host, all] of byHost) for (let at = 0; at < all.length; at += MAX_BATCH) chunks.push([host, all.slice(at, at + MAX_BATCH)]);
-  for (const [host, idx] of chunks) {
-    const r = await run("pr_batch", { ...(host ? { host } : {}), prs: idx.map((i) => ({ repo: items[i].key.repo, n: items[i].key.n })), watch: true });
-    if (r.kind !== "ran") {
-      if (r.kind === "precondition" && r.precondition === "pr_unsupported") single.push(...idx);
-      else for (const i of idx) out[i] = gone(r) ? { gone: true } : { error: r.message };
-      continue;
-    }
-    const id = (repo: unknown, n: unknown) => `${String(repo).toLowerCase()}#${String(n)}`;
-    const prs = list<Record<string, unknown>>(r.result.prs);
-    const errs = list<Record<string, unknown>>(r.result.errors);
-    for (const i of idx) {
-      const k = items[i].key;
-      const lone = idx.length === 1;
-      const p = prs.find((x) => id(x.repo, x.number) === id(k.repo, k.n)) ?? (lone ? prs[0] : undefined);
-      const e = errs.find((x) => id(x.repo, x.number) === id(k.repo, k.n)) ?? (lone ? errs[0] : undefined);
-      if (p) bases[i] = fromBatch(p);
-      else out[i] = e?.kind === "pr_not_found" ? { gone: true } : { error: "the host did not answer for this PR" };
-    }
-  }
-  for (const i of single) out[i] = (await pollOne(run, items[i].key, items[i].seen)) ?? out[i];
-  for (let i = 0; i < items.length; i++) {
-    const base = bases[i];
-    const k = items[i].key;
-    if (base) out[i] = await withComments(run, k, base, items[i].seen, { repo: k.repo, ...(k.host ? { host: k.host } : {}) });
-  }
-  return out;
-}
-
-/** The status-and-checks poll of one PR (no batch); a finished answer for a gone or failed PR, else a snapshot with comments. */
-async function pollOne(run: RunOp, key: PrKey, seen: { updatedAt: string }): Promise<WatchPoll> {
-  const st = await run("pr_status", { number: key.n });
-  if (st.kind !== "ran") return gone(st) ? { gone: true } : { error: st.message };
-  const state = st.result.state === "merged" || st.result.state === "closed" ? st.result.state : "open";
-  let runs: Run[] = [];
-  if (state === "open") {
-    const ch = await run("pr_checks", { number: key.n });
-    if (ch.kind !== "ran") return gone(ch) ? { gone: true } : { error: ch.message };
-    for (const b of ["failed", "pending", "passed"] as const)
-      for (const e of list<CheckEntry>(ch.result[b])) runs.push({ id: `${text(e.name)}@${text(e.startedAt)}`, name: text(e.name), bucket: b, url: text(e.url), ...(cancelledOf(e.cancelled) ? { cancelled: cancelledOf(e.cancelled) } : {}) });
-    // a failed run keeps its place; a repeated name with the same startedAt is one run
-    runs = runs.filter((r, i) => runs.findIndex((x) => x.id === r.id) === i);
-  }
-  const reviewDecision = reviewDecisionOf(st.result.reviewDecision);
-  const threads = threadsOf(st.result.openThreads);
-  const base: Omit<WatchSnapshot, "comments"> = { state, mergeable: mergeableOf(st.result.mergeable), head: text(st.result.headSha), base: text(st.result.baseRef), updatedAt: text(st.result.updatedAt), runs, ...(reviewDecision ? { reviewDecision } : {}), ...(threads ? { threads } : {}) };
-  return withComments(run, key, base, seen);
-}
-
-/** The snapshot of a base poll with the comments, fetched when the PR's updatedAt moved. `ref`: the repository (and host) the comments are asked of; none: the checkout's own. */
-async function withComments(run: RunOp, key: PrKey, base: Omit<WatchSnapshot, "comments">, seen: { updatedAt: string }, ref?: { repo: string; host?: string }): Promise<WatchPoll> {
-  const snap: WatchSnapshot = base;
-  if (snap.state === "open" && (snap.updatedAt === "" || snap.updatedAt !== seen.updatedAt)) {
-    const c = await run("pr_comments", { number: key.n, ...(ref ? { repo: ref.repo, ...(ref.host ? { host: ref.host } : {}) } : {}) });
-    if (c.kind !== "ran") return gone(c) ? { gone: true } : { error: c.message };
-    snap.comments = list<CommentEntry>(c.result.comments);
-  }
-  return { snap };
-}
+export { pollWatch, pollWatchBatch } from "./prwatchpoll.ts";
+export type { RunOp } from "./prwatchpoll.ts";
 
 // ---------------------------------------------------------------- watches
 
@@ -1260,10 +1158,11 @@ export const samePr = (a: PrKey, b: PrKey): boolean => a.n === b.n && (!a.repo |
 
 /** The most failed workflow run ids the watch keeps per head for the judge's facts. */
 const MAX_FAILED_RUNS = 8;
+type PendingRunFacts = { okAt: number; ref: string; repo: string; runs: { id: string; branch: string }[] };
 export class PrWatches {
   private watches = new Map<string, Watch>();
-  /** The failed GitHub Actions workflow run ids of each active watch's head, as of its last tick of an open snapshot (never persisted: empty after a reload until the first tick). */
-  private failedRunIds = new Map<string, { head: string; runIds: string[] }>();
+  /** The run facts of each active watch's head as of its last tick (never persisted; the failed ids retain their existing lifetime). */
+  private runFacts = new Map<string, { head: string; runIds: string[]; pending?: PendingRunFacts }>();
   private reserved: PrKey[] = [];
   /** Watched PRs this session saw merged, oldest first (kept after the watch ended; persisted with the watches). */
   private merged: PrKey[] = [];
@@ -1419,13 +1318,38 @@ export class PrWatches {
   /** Drop `w` from the map by identity, whatever key string it sits under (an empty repository, a re-keyed watch): an ended watch is never served again. */
   private remove(w: Watch): void {
     for (const [id, x] of this.watches) if (x === w) this.watches.delete(id);
-    this.failedRunIds.delete(keyString(w.key));
+    this.runFacts.delete(keyString(w.key));
   }
 
   /** The workflow run ids of the failed checks the watch of `key` saw on `head` at its last tick (at most MAX_FAILED_RUNS); empty when the watch is gone, the head differs or no tick has run. */
   failedRuns(key: PrKey, head: string): string[] {
-    const f = this.failedRunIds.get(keyString(key));
+    const f = this.runFacts.get(keyString(key));
     return f && head && f.head === head ? [...f.runIds] : [];
+  }
+
+  /** A PR watch alone does not establish a run's branch, nor does the watch's commit (several branches may share it). */
+  async cancellableRuns(cwd: string, facts: { head: string | null; branch: string | null; defaultBranch: string | null; remotes: string[] }, protectedBranches: readonly string[]): Promise<string[]> {
+    const { head, branch, defaultBranch, remotes } = facts;
+    if (!head || !branch || !defaultBranch || protectedMatch([...protectedBranches, defaultBranch], branch, { ignoreCase: true }) !== undefined) return [];
+    const candidates = [...this.watches.values()].flatMap((w) => {
+      const f = this.runFacts.get(keyString(w.key));
+      const p = f?.pending;
+      return !w.ended && (w.created || w.opened) && w.state.head === head && f?.head === head && p?.ref === branch && p.repo.toLowerCase() === w.key.repo.toLowerCase() && p.runs.some((r) => r.branch === branch) ? [{ w, p }] : [];
+    });
+    // Without an unambiguous default repository, a bare gh call could select a different remote. No host lookup here.
+    if (!candidates.length || remotes.length !== 1 || remotes[0] !== "origin") return [];
+    const repos = await remoteReposOf(cwd);
+    if (repos.length !== 1) return [];
+    const [remote] = repos;
+    const ids = new Set<string>();
+    for (const { w, p } of candidates) {
+      if (remote.host !== w.key.host.toLowerCase() || remote.repo.toLowerCase() !== w.key.repo.toLowerCase()) continue;
+      // A newer store answer, or a tracker that stopped since the tick, cannot vouch for the tick's pending ids.
+      const live = await this.deps.storeEntry?.(w.key);
+      if (live?.kind !== "entry" || live.snap.state !== "open" || live.okAt !== p.okAt || live.snap.head !== head || w.ended || this.runFacts.get(keyString(w.key))?.pending !== p) continue;
+      for (const r of p.runs) if (r.branch === branch) ids.add(r.id);
+    }
+    return [...ids];
   }
 
   /** The active watches as session-entry records. */
@@ -1524,7 +1448,7 @@ export class PrWatches {
       w.ended = true;
       this.timers.clear(w.poller);
       this.watches.delete(id);
-      this.failedRunIds.delete(id);
+      this.runFacts.delete(id);
       count += 1;
     }
     if (count > 0) {
@@ -1585,7 +1509,7 @@ export class PrWatches {
       this.timers.clear(w.poller);
     }
     this.watches.clear();
-    this.failedRunIds.clear();
+    this.runFacts.clear();
     this.reserved = [];
     this.trackerDown = false;
     this.trackerDownNoticed = false;
@@ -1622,9 +1546,16 @@ export class PrWatches {
       }
     }
     w.busy = false;
-    if (!w.ended && r.kind === "entry" && r.snap.state === "open") {
-      const ids = [...new Set(r.snap.runs.filter((x) => x.bucket === "failed" && x.workflowRunId).map((x) => x.workflowRunId as string))].slice(0, MAX_FAILED_RUNS);
-      this.failedRunIds.set(keyString(w.key), { head: r.snap.head, runIds: ids });
+    if (!w.ended) {
+      const key = keyString(w.key);
+      if (r.kind === "entry" && r.snap.state === "open") {
+        const ids = [...new Set(r.snap.runs.filter((x) => x.bucket === "failed" && x.workflowRunId).map((x) => x.workflowRunId as string))].slice(0, MAX_FAILED_RUNS);
+        const pending = r.headRefName && r.headRepo && (w.created || w.opened) ? { okAt: r.okAt, ref: r.headRefName, repo: r.headRepo, runs: r.snap.runs.flatMap((x) => x.bucket === "pending" && !x.source && x.workflowRunId && x.headBranch ? [{ id: x.workflowRunId, branch: x.headBranch }] : []) } : undefined;
+        this.runFacts.set(key, { head: r.snap.head, runIds: ids, pending });
+      } else {
+        const f = this.runFacts.get(key);
+        if (f) delete f.pending;
+      }
     }
     await this.settle(w, r);
   }

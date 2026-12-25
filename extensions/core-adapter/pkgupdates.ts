@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { packageSlug } from "../../scripts/foreman_release_steps.mjs";
 import { get, type MergedConfig } from "./config.ts";
+import { readSource, type SourceResult } from "./forksource.ts";
 import { pidAlive } from "./paneresume-core.ts";
 import { isCommit, isFeedUrl, isPackageName, isPlainSource, isRefName, isTagName, quietEnv } from "./pkgfeed.ts";
 import { compareSemver, parseSemver } from "./pkgversion.ts";
@@ -80,6 +81,8 @@ export interface UpdateRow {
 export interface SkippedPackage {
   name: string;
   reason: SkipReason;
+  /** `pinned-commit` in a clone of a GitHub fork: what the fork's source has that `source.commit` lacks. */
+  source?: SourceResult;
 }
 export interface UpdateState {
   /** When the last check started (epoch milliseconds); the daily gate. */
@@ -128,7 +131,10 @@ export function readUpdateState(agentDir: string): UpdateState | null {
     runId: typeof doc.runId === "string" ? doc.runId : "",
     piRoot: typeof doc.piRoot === "string" && path.isAbsolute(doc.piRoot) ? doc.piRoot : "",
     packages: list(doc.packages).map(rowOf).filter((r) => r !== null),
-    skipped: list(doc.skipped).filter((s): s is SkippedPackage => isObject(s) && isPackageName(s.name) && SKIP_REASONS.includes(s.reason as SkipReason)).map(({ name, reason }) => ({ name, reason })),
+    skipped: list(doc.skipped).filter((s): s is Json & SkippedPackage => isObject(s) && isPackageName(s.name) && SKIP_REASONS.includes(s.reason as SkipReason)).map((s) => {
+      const source = s.reason === "pinned-commit" ? readSource(s.source) : null;
+      return { name: s.name, reason: s.reason, ...(source && { source }) };
+    }),
   };
 }
 

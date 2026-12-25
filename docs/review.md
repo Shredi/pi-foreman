@@ -176,7 +176,7 @@ Owner config can set `low`, `medium` or `high` in `ceremony.reviewByOccasion.ite
 
 ### High stakes
 
-The high-stakes review is an extra pass on a risky change, available on every installation with a reviewer model. It uses the same [live reviewer selection](#different-model-rule) as normal reviews. A provider refusal leaves a run without a verdict, not a counted pass; a fresh launch uses the current pick. A recorded FAIL still holds PR and finish gates even without a resolvable reviewer. The retired `ceremony.highStakes.lines`, `ceremony.highStakes.modules` and `ceremony.highStakes.paths` settings are ignored; `/foreman doctor` reports the retired size bounds when present.
+The high-stakes review is an extra pass on a risky change, available on every installation with a reviewer model. It uses the same [live reviewer selection](#different-model-rule) as normal reviews. A provider refusal leaves a run without a verdict, not a counted pass; a fresh launch uses the current pick. A recorded FAIL still holds PR and finish gates even without a resolvable reviewer.
 
 **The pass.** Launch one reviewer with `occasion: "high-stakes"` or `[high-stakes]` first in its task. The adapter prepends the
 ledger items like a `[pre-pr]` review and adds the line `occasion: high-stakes (the whole change against <base>: ...)`.

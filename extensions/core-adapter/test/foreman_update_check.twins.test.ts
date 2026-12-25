@@ -6,14 +6,16 @@ import { createServer, type Socket } from "node:net";
 import * as path from "node:path";
 import { test, type TestContext } from "node:test";
 import { agentDirFlag, check, entries, fetchRegistry, FOOTER, harnessId, isStable, main, olderLines, olderSessions, pidAlive, REGISTRY, render, TIMEOUT, vkey } from "../foreman-update-check.ts";
+import { GITHUB_API, sourceBudget } from "../forksource.ts";
 import { guardedIo } from "../paritykit.ts";
 import { type PyDict, pyJsonParse } from "../pyjson.ts";
+import { github, PIN, type Fake } from "./_forkrig.ts";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 
 const now = Date.parse("2026-11-20T09:00:00Z");
 const current = { version: "2.0.0", commit: "abc1234" };
 const model = (value: object): PyDict => pyJsonParse(JSON.stringify(value)) as PyDict;
-const spec = "github:<owner>/pi-intercom#0123456789abcdef0123456789abcdef01234567";
+const spec = `github:me/fork#${PIN}`;
 const pkg = { name: "pi-subagents", version: "0.75.0", mode: "install", notes: "https://example.test/v{version}" };
 const doc = { "dist-tags": { latest: "0.77.0" }, versions: Object.fromEntries(["0.75.0", "0.76.0", "0.77.0", "0.78.0-beta.1"].map((v) => [v, {}])), time: { "0.76.0": "2026-10-04T10:00:00Z", "0.77.0": "2026-10-06T10:00:00Z" } };
 const eol = process.platform === "win32" ? "\r\n" : "\n";
@@ -115,22 +117,60 @@ test("published lock has release notes for every pinned registry entry", () => {
   }
 });
 
-test("all git specs skip lookup; main still checks other packages", async (t) => {
+test("all git specs skip the registry and ask GitHub; main still checks other packages", async (t) => {
   const { io } = fixture(t);
   const seen: string[] = [];
   for (const version of [spec, spec.replace("github:", "git+https://github.com/"), spec.replace("github:", "git+ssh://git@github.com/")]) {
-    const row = await check(model({ name: "pi-intercom", version }), (name) => { seen.push(name); return null; });
+    const row = await check(model({ name: "pi-intercom", version }), (name) => { seen.push(name); return null; }, github().get);
     assert.equal(row.get("fork"), true);
     assert.equal(row.get("error"), null);
-    assert.equal(render([row]).split("\n")[0], "pi-intercom: fork pin, see docs/install.md");
+    assert.equal(render([row]).split("\n")[0], "pi-intercom: fork pin 01234567 of me/fork, source them/source");
   }
   assert.equal(seen.length, 0);
   io.fs.writeFile("packages.lock.json", JSON.stringify({ packages: [{ name: "pi-intercom", version: spec }, { name: "other", version: "1.0.0" }] }));
-  io.fetch = async (url) => { assert.ok(typeof url === "string"); seen.push(url); return Response.json(doc); };
+  const hub = github();
+  io.fetch = async (url) => {
+    assert.ok(typeof url === "string");
+    if (url.startsWith(GITHUB_API)) return new Response((await hub.get(url.slice(GITHUB_API.length), 0)).body);
+    seen.push(url);
+    return Response.json(doc);
+  };
   const result = await main([], io);
   assert.equal(result.exit, 0);
-  assert.ok(result.stdout.includes(`pi-intercom: fork pin, see docs/install.md${eol}`));
+  assert.ok(result.stdout.includes(["pi-intercom: fork pin 01234567 of me/fork, source them/source", "  no new commits on main", "  the source has no GitHub releases", "other: "].join(eol)));
   assert.deepEqual(seen, [`${REGISTRY}other`, `${REGISTRY}pi-claude-bridge`]);
+  assert.equal(hub.paths.length, 3);
+});
+
+test("the lines of a git pin: new commits and releases, each failed call, no address or commit", async () => {
+  const lines = async (fake: Fake, version = spec) => render([await check(model({ name: "x", version }), () => null, github(fake).get, sourceBudget(() => 0))]).split("\n").slice(0, -1);
+  const first = "x: fork pin 01234567 of me/fork, source them/source";
+  assert.deepEqual(await lines({ ahead: { main: 18, v2: 4 }, releases: [{ tag_name: "v2", published_at: "2026-10-04T10:00:00Z" }, { tag_name: "v1" }] }), [
+    first, `  18 new commits on main: https://github.com/me/fork/compare/${PIN}...them:source:main`, "  1 new release: v2 (2026-10-04)", "  to take them, see docs/install.md",
+  ]);
+  assert.deepEqual(await lines({ ahead: { v2: 1 }, releases: [{ tag_name: "v2" }] }), [first, "  no new commits on main", "  1 new release: v2 (?)", "  to take them, see docs/install.md"]);
+  assert.deepEqual(await lines({ fail: { releases: "throw" } }), [first, "  no new commits on main", "  releases not checked (no answer)"]);
+  assert.deepEqual(await lines({ fail: { "compare:main": { status: 500 } } }), [first, "  source not checked (HTTP 500)"]);
+  assert.deepEqual(await lines({ fail: { repo: { status: 404 } } }), ["x: git pin 01234567 of me/fork", "  source not checked (HTTP 404)"]);
+  assert.deepEqual(await lines({}, "github:me/fork"), ["x: git pin", "  source not checked (the pin names no commit)"]);
+  assert.deepEqual(await lines({}, `git+ssh://git@example.test/fork#${PIN}`), ["x: git pin", "  source not checked (not a GitHub address)"]);
+});
+
+test("the GitHub calls of one run share 20 s; the registry rows still print", async (t) => {
+  const { io } = fixture(t);
+  io.fs.writeFile("packages.lock.json", JSON.stringify({ packages: [{ name: "one", version: spec }, { name: "two", version: spec }, { name: "other", version: "0.77.0" }] }));
+  let clock = now;
+  io.now = () => clock;
+  const hub = github({ ahead: { main: 1 } });
+  io.fetch = async (url) => {
+    assert.ok(typeof url === "string");
+    if (!url.startsWith(GITHUB_API)) return Response.json(doc);
+    clock += 8000;
+    return new Response((await hub.get(url.slice(GITHUB_API.length), 0)).body);
+  };
+  const { stdout } = await main([], io);
+  assert.equal(hub.paths.length, 3);
+  assert.ok(stdout.includes(["two: git pin 01234567 of me/fork", "  source not checked (no answer)", "other: pinned 0.77.0, latest 0.77.0", ""].join(eol)), stdout);
 });
 
 test("same older sessions and restart lines as Python, with current/dead/stale/done/self filtering", async (t) => {

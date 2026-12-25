@@ -15,10 +15,10 @@ const config = {
   providers: {
     pa: {
       roles: { ...ROLES("pa"), foreman: { model: "pa/big", idle: { model: "pb/small", thinking: "low" } } },
-      cache: { ttlSeconds: 300, billing: "token" },
+      cache: { ttlSeconds: 300 },
       ranks: [{ match: "big", tier: 2 }, { match: "top", tier: 1 }, { match: "*-m", tier: 3 }],
     },
-    pb: { roles: ROLES("pb"), cache: { ttlSeconds: 1800, billing: "token" }, ranks: [{ match: "small", tier: 3 }, { match: "picked", tier: 2 }, { match: "*-m", tier: 3 }] },
+    pb: { roles: ROLES("pb"), cache: { ttlSeconds: 1800 }, ranks: [{ match: "small", tier: 3 }, { match: "picked", tier: 2 }, { match: "*-m", tier: 3 }] },
   },
 };
 
@@ -118,7 +118,7 @@ test("downshifted: the doctor judges the base model's cache and lists the idle r
 });
 
 test("cache_warming_decision: always answers stop, whatever the policy, the turn or Pi's own settings", async (t) => {
-  const sw = { providers: { pa: { roles: ROLES("pa"), cache: { ttlSeconds: 1800, billing: "token", keepalive: { enabled: true } } } } };
+  const sw = { providers: { pa: { roles: ROLES("pa"), cache: { ttlSeconds: 1800, keepalive: { enabled: true } } } } };
   let idle = true;
   const r = await r11Rig(t, {}, {
     config: sw,

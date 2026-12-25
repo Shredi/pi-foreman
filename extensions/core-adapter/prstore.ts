@@ -243,6 +243,7 @@ export function parseSnap(v: unknown): StoredSnap | null {
     if (r.noAnswer === true) run.noAnswer = true;
     if (r.expected === true) run.expected = true;
     if (typeof r.workflowRunId === "string" && /^[0-9]{1,20}$/.test(r.workflowRunId)) run.workflowRunId = r.workflowRunId;
+    if (r.bucket === "pending" && typeof r.headBranch === "string" && r.headBranch) run.headBranch = r.headBranch;
     const cancelled = cancelledOf(r.cancelled);
     if (cancelled) run.cancelled = cancelled;
     runs.push(run);
@@ -304,7 +305,11 @@ export function readStoreEntry(agentDir: string, key: PrKey, now: number, feedOn
   if (isObj(c) && isObj(c.sources))
     for (const sc of Object.values(c.sources)) if (isObj(sc) && sc.head === snap.head && Array.isArray(sc.comments)) fromSources.push(...(sc.comments.filter(isObj) as unknown as CommentEntry[]));
   const full: WatchSnapshot = github || fromSources.length > 0 ? { ...snap, comments: [...(github ?? []), ...fromSources] } : snap;
-  return { kind: "entry", snap: full, okAt };
+  // A bounded display value at its cap may have lost a suffix; it cannot prove the identity of the PR's head.
+  const meta = isObj(e.meta) ? e.meta : {};
+  const headRefName = typeof meta.headRefName === "string" && meta.headRefName.length < 200 ? meta.headRefName : "";
+  const headRepo = validRepo(meta.headRepo) && meta.headRepo.length < 140 ? meta.headRepo : "";
+  return { kind: "entry", snap: full, okAt, ...(headRefName ? { headRefName } : {}), ...(headRepo ? { headRepo } : {}) };
 }
 
 /** Milliseconds since the poll CLI's last run (`trackedAt`), or null when the state file is missing, unreadable or marked `off`. No host call. */

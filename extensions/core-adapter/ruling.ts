@@ -2,11 +2,13 @@
 // Pure file-state helpers: a ruling older than its ask is ignored. A parent ruling never satisfies the finish gate (the chair runs
 // /ceremony); after a FAIL the refusal only names it.
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { forEachChild, parse } from "unbash";
 import type { Command, Redirected, SyntaxNode } from "unbash";
 import { inlineCode, segWriteWords, shellWriteTargets, unresolvedShellWriteWords, unresolvedWriteWords } from "./defaults.ts";
 import { MAX_DEPTH, parseShell as parsePs, psDashes, psProfile } from "./psunits.ts";
+import { psWords as psPathWords, type PhysicalPsWord } from "./pswords.ts";
 import { READ_PROGS, braceVariants } from "./floors.ts";
 import { realDefault, realSpelling } from "./pathrules.ts";
 import { isRulingName, RULING_RE } from "./rulingname.ts";
@@ -309,7 +311,10 @@ function shellNamesRuling(toolName: string, cmd: string, cwd: string, dirs: Set<
     const words = psWords(cmd).flatMap((w) => [w, w.replace(/^-{0,2}[A-Za-z][\w-]*[:=]/, ""), ...(codeWords(w) ?? w.match(/[A-Za-z0-9._-]+/g) ?? [])]);
     if (words.some((w) => inChild(w) || inChild(fold(w)))) return SELF_RULING_REASON;
     const isDir = (w: string): boolean => dirs.has(realKey(path.resolve(cwd, fold(w))));
-    return words.some((w) => isTrackedRulingName(w)) && words.some(isDir) ? SELF_RULING_REASON : null;
+    if (words.some((w) => isTrackedRulingName(w)) && words.some(isDir)) return SELF_RULING_REASON;
+    const physical: PhysicalPsWord[] = [];
+    psPathWords(cmd, cwd, os.homedir(), platform, undefined, physical);
+    return physical.some((w) => inChild(w.path)) ? SELF_RULING_REASON : null;
   }
   const budget: { left: number; word?: string } = { left: VARIANT_CAP };
   if (posixNames(cmd, cwd, cwd, childDirs, forms, inChild, 0, budget)) return budget.word ? unresolvedReason(budget.word) : SELF_RULING_REASON;

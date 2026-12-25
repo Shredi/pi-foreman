@@ -266,14 +266,14 @@ test("child ask: DENY blocks with the parent's reason (parent-deny); a foreign f
   assert.match(String((await p2)?.reason), /not ALLOW or DENY/);
 });
 
-test("child ask: gate.askTimeoutMs has no effect; the wait goes on past it and a later ruling applies", async (t) => {
+test("child ask: the wait goes on without a ruling and a later ruling applies", async (t) => {
   const dir = tmpAskDir(t);
-  const r = await childRig(t, dir, ASK, { askTimeoutMs: 80 });
+  const r = await childRig(t, dir, ASK);
   let settled = false;
   const p = r.call("bash", CMD).finally(() => (settled = true));
   await until(() => fs.existsSync(path.join(dir, "ask.md")));
   await sleep(400);
-  assert.equal(settled, false, "no denial after the old timeout");
+  assert.equal(settled, false, "no denial while it waits");
   fs.writeFileSync(path.join(dir, "ruling-1.md"), "ALLOW\n");
   assert.equal(await p, undefined);
   assert.equal(r.events("dialog").at(-1)!.decision, "parent-allow");

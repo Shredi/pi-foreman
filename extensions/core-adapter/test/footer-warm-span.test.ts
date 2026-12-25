@@ -14,7 +14,7 @@ const T0 = 1_700_000_000_000;
 const HOUR = { ttl: 3600, tick: 3_240_000, life: 3_420_000 }; // 1 h cache: warm every 54 min, cold 57 min after a touch
 const FIVE = { ttl: 300, tick: 270_000, life: 285_000 };
 type Clock = typeof HOUR;
-const policy = (ttl: number, over: Partial<CachePolicy> = {}): CachePolicy => ({ active: true, ttlSeconds: ttl, intervalSeconds: ttl * 0.9, windowMinutes: 45, effectiveWindowMinutes: 30, warmCompact: true, budgetShare: 0.5, awayTicks: 0, ...over });
+const policy = (ttl: number, over: Partial<CachePolicy> = {}): CachePolicy => ({ active: true, ttlSeconds: ttl, warmCompact: true, budgetShare: 0.5, ...over });
 /** An idle source `touchAfter` ms after the stretch start with `left` warms; `now` defaults to the touch. */
 function idle(c: Clock, left: number, over: Partial<CacheSource> & { touchAfter?: number; at?: number } = {}): CacheSource {
   const { touchAfter = 0, at = 0, ...rest } = over;

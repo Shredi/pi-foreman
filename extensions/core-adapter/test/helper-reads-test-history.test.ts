@@ -76,6 +76,24 @@ test("test 4: win32 case spellings: test-history is readable; its prefix sibling
   for (const p of ["C:\\agent\\pi-foreman\\state\\test-historyX\\a", "C:\\AGENT\\pi-foreman\\state\\GATE\\log.jsonl", "C:\\agent\\pi-foreman\\state\\test-history\\..\\gate\\log.jsonl", "C:\\agent\\pi-foreman\\state\\test-history.\\r1.log", "C:\\agent\\pi-foreman\\state"]) assert.equal(w(p), "selfmod-state-read", p);
 });
 
+test("W1.5: test-map is readable but not writable; its prefix sibling and a link out stay closed", () => {
+  const map = path.join(state, "test-map");
+  const file = path.join(map, "sub", "map.json");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, "{}\n");
+  const link = path.join(map, "gatelink");
+  fs.symlinkSync(path.join(state, "gate"), link, process.platform === "win32" ? "junction" : "dir");
+  for (const p of [map, file]) {
+    for (const tool of ["read", "ls", "grep"]) assert.notEqual(ruleOf(g(tool, { path: p, pattern: "x" })), READ_REFUSED, p);
+    assert.notEqual(ruleOf(g("bash", { command: `cat '${p.replaceAll("\\", "/")}'` })), READ_REFUSED, p);
+  }
+  assert.equal(ruleOf(g("write", { path: file, content: "x" })), "block:selfmod-state");
+  for (const p of [path.join(state, "test-mapX", "a"), path.join(link, "log.jsonl")]) {
+    assert.equal(ruleOf(g("read", { path: p })), READ_REFUSED, p);
+    assert.equal(ruleOf(g("bash", { command: `cat '${p.replaceAll("\\", "/")}'` })), READ_REFUSED, p);
+  }
+});
+
 test("test 6: the read refusal text names what a child may read and no longer says other sessions or output dirs", () => {
   const t = pathSelfmod("read", { path: path.join(state, "strip.json") }, wt, roots(), process.platform)?.reason ?? "";
   assert.doesNotMatch(t, /other sessions|output dirs/);

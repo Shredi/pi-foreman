@@ -12,7 +12,7 @@ const theme = { fg: (_c: string, t: string) => t };
 const T0 = 1_700_000_000_000;
 const TTL = 300;
 const TICK = 270_000;
-const POLICY: CachePolicy = { active: true, ttlSeconds: TTL, intervalSeconds: 270, windowMinutes: 45, effectiveWindowMinutes: 30, warmCompact: true, budgetShare: 0.5, awayTicks: 0 };
+const POLICY: CachePolicy = { active: true, ttlSeconds: TTL, warmCompact: true, budgetShare: 0.5 };
 const src = (over: Partial<CacheSource> = {}): CacheSource => ({
   policy: POLICY, now: T0, lastTouch: T0, stretchStartAt: T0, nextWarmAt: T0 + TICK, spanEndAt: T0 + 3 * TICK + TTL * 1000, warmsLeft: 3, warmsFresh: 4, tier: "half",
   running: false, downshifted: false, idleRung: null, enabled: true, symbols: "unicode", ...over,

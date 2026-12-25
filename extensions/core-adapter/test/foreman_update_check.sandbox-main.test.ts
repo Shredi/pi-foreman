@@ -14,7 +14,7 @@ const module = "foreman_update_check";
 test("update-check registration uses argparse and declares unrecorded .pi inputs", async () => {
   const entry = PORTS[module]!;
   assert.equal(await entry.load(), main);
-  assert.deepEqual(entry.files, ["foreman-update-check.ts", "paritykit.ts", "spawn.ts", "ledgerargs.ts", "pyjson.ts", "pytext.ts", "hookio.ts", "pypath.ts"].map((name) => `extensions/core-adapter/${name}`));
+  assert.deepEqual(entry.files, ["foreman-update-check.ts", "forksource.ts", "pkgfeed.ts", "paritykit.ts", "spawn.ts", "ledgerargs.ts", "pyjson.ts", "pytext.ts", "hookio.ts", "pypath.ts"].map((name) => `extensions/core-adapter/${name}`));
   assert.deepEqual(entry.ops, ["text", "json"]);
   assert.equal(entry.unrecorded, true);
   const rec = emptyRecord();
@@ -39,5 +39,22 @@ test("lock, package root and agent directory cannot escape the update-check sand
   await assert.rejects(main([], { ...io, env: { PI_CODING_AGENT_DIR: dir } }), isSandboxRefusal);
   assert.equal((await main([], io)).exit, 0);
   assert.deepEqual(fs.readdirSync(inside), ["packages.lock.json"]);
-  assert.deepEqual(checkPortFile(path.join(import.meta.dirname, "../foreman-update-check.ts")), []);
+  for (const file of ["foreman-update-check.ts", "forksource.ts", "pkgfeed.ts"]) assert.deepEqual(checkPortFile(path.join(import.meta.dirname, "..", file)), [], file);
+});
+
+test("a sandbox refusal inside the source question of a fork pin fails main, and is no missing answer", async (t) => {
+  const dir = fs.realpathSync.native(mkTestTmp("pf-update-source-"));
+  t.after(() => rmTestTmp(dir));
+  const asked: string[] = [];
+  const io = guardedIo(dir, {
+    packageRoot: dir, env: { PI_CODING_AGENT_DIR: "agent" }, spawn: async () => ({ code: 1, stdout: "", stderr: "", timedOut: false }),
+    fetch: async (url) => {
+      assert.ok(typeof url === "string");
+      asked.push(url);
+      throw new Error("file access outside the sandbox: x");
+    },
+  });
+  io.fs.writeFile("packages.lock.json", '{"packages":[{"name":"pi-claude-bridge","version":"github:me/fork#0123456"}]}');
+  await assert.rejects(main([], io), isSandboxRefusal);
+  assert.deepEqual(asked, ["https://api.github.com/repos/me/fork"]);
 });

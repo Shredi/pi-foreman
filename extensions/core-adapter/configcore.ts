@@ -6,7 +6,7 @@
 // Exports (step 10 imports them): sanitizeKey, deriveKey, workspaceKey, validateSchema, semanticIssues, deepMerge, projectApply (the layer-merge entry),
 // restrictLayer, dropLoosening, dropInvalidSafety, workspaceRoot, scratchDirParts, scratchDirEscape, fixMalformedCeremony, warnRemovedCompaction,
 // fixBridgeTtl, dropRemovedReviewerKeys, withReviewTools, withWorkTools, withGitPack, withPrPack, roleAllowlist, withToolSearch, capThinking; the constants
-// CHILD_ROLES, SESSION_FOREMAN, CHILD_DENIED_TOOLS, THINKING, TIGHTEN, PASS_THROUGH, LOOSEN_ONLY, IGNORED_KEYS, LAYER_TIGHTEN, LAYER_MINIMUM, LAYER_CAP,
+// CHILD_ROLES, SESSION_FOREMAN, CHILD_DENIED_TOOLS, THINKING, TIGHTEN, LOOSEN_ONLY, IGNORED_KEYS, LAYER_TIGHTEN, LAYER_MINIMUM, LAYER_CAP,
 // LAYER_FLOOR, FOREMAN_EDITS, TIERS, REQUIRED_STEPS, GATE_LAYER_KEYS, ROLE_RULES, REVIEW_TOOL, WORK_TOOL, GIT_PACK_TOOLS, PR_READ_TOOLS, PR_ROLE_TOOLS,
 // BRIDGE_TTL_VALUES, BRIDGE_TTL_DEFAULTS, PR_HOST_KEYS, PR_PLACEHOLDERS; types ConfigCtx, Issue; class ConfigError.
 // Not ported here (reached only by other subcommands or by the adapter): generate_subagents, apply_preset and their helpers, cache_policy, warm_policy,
@@ -45,13 +45,11 @@ export const THINKING = ["off", "minimal", "low", "medium", "high", "xhigh", "ma
 
 /** Rule names of the safety table. */
 export const TIGHTEN: Record<string, string> = {
-  [JSON.stringify(["review", "required"])]: "true_only",
   [JSON.stringify(["requiredChildExtensions"])]: "union",
   [JSON.stringify(["git", "protectedBranches"])]: "union",
   [JSON.stringify(["ops", "copyMaxBytes"])]: "lower_only",
   [JSON.stringify(["scripts", "silentFixLines"])]: "lower_only",
 };
-export const PASS_THROUGH = [["git", "commit"], ["children", "mayPush"]];
 export const LOOSEN_ONLY = [["subagents", "allowWorkflow"]];
 
 export const FOREMAN_EDITS = ["readonly", "scratchpad", "bounded"];
@@ -61,13 +59,8 @@ const t = (keys: string, rule: Rule): [string[], Rule] => [keys.split("."), rule
 export const LAYER_TIGHTEN: [string[], Rule][] = [
   t("providers.*.strongOnRevision", "false_only"),
   t("providers.*.cache.keepalive.enabled", "false_only"),
-  t("providers.*.cache.keepalive.windowMinutes", "lower_only"),
   t("providers.*.cache.keepalive.budgetShare", "lower_only_number"),
-  t("providers.*.cache.keepalive.awayTicks", "lower_only"),
-  t("providers.*.cache.keepalive.selfWarmWindowMinutes", "lower_only"),
   t("providers.*.cache.keepalive.compactMinTokens", "higher_only"),
-  t("providers.*.cache.keepalive.whileWaiting", "false_only"),
-  t("providers.*.cache.keepalive.beyondPiCap", "false_only"),
   t("providers.*.cache.keepalive.children", "false_only"),
   t("presence.enabled", "true_only"),
   t("presence.awayAfterMinutes", "lower_only"),
@@ -79,7 +72,8 @@ export const LAYER_TIGHTEN: [string[], Rule][] = [
   t("ceremony.requireTriage", "true_only"),
   t("ceremony.reviewBeforePr", "true_only"),
   t("ceremony.foremanEdits", ["ordered", FOREMAN_EDITS]),
-  t("ceremony.foremanReads.*.*", "lower_only"),
+  t("ceremony.foremanReads.*.warn", "lower_only"),
+  t("ceremony.foremanReads.*.every", "lower_only"),
   t("ceremony.childReads.*.*", "lower_only"),
   t("ceremony.childTimeoutSeconds", "lower_only"),
   t("ceremony.launchTimeoutCapMinutes", "lower_only"),
@@ -116,12 +110,12 @@ export const LAYER_TIGHTEN: [string[], Rule][] = [
   t("gate.childAsk", ["ordered", ["deny", "parent"]]),
   t("gate.protected.check", ["ordered", ["ask", "read-only", "model"]]),
 ];
-export const GATE_LAYER_KEYS = ["tmpAccess", "judgeReads", "askTimeoutMs", "reviewTimeoutMs", "childAsk", "readClear", "readonlyClear", "protected"];
+export const GATE_LAYER_KEYS = ["tmpAccess", "judgeReads", "reviewTimeoutMs", "childAsk", "protected"];
 export const LAYER_MINIMUM: Record<string, number> = {
   reviewTimeoutMs: 100, timeoutMinutes: 1, maxTokens: 50000, maxSeconds: 1, maxActive: 1, maxTimers: 1, foremanReads: 1,
-  windowMinutes: 1, childTimeoutSeconds: 1, launchTimeoutCapMinutes: 1, budgetUsd: 0.01, maxLoadPerCore: 0.01, selfWarmWindowMinutes: 1, awayAfterMinutes: 1,
+  childTimeoutSeconds: 1, launchTimeoutCapMinutes: 1, budgetUsd: 0.01, maxLoadPerCore: 0.01, awayAfterMinutes: 1,
 };
-export const LAYER_CAP: Record<string, number> = { windowMinutes: 45, launchTimeoutCapMinutes: 120, budgetShare: 0.5, awayTicks: 0, selfWarmWindowMinutes: 180, awayAfterMinutes: 11 };
+export const LAYER_CAP: Record<string, number> = { launchTimeoutCapMinutes: 120, budgetShare: 0.5, awayAfterMinutes: 11 };
 export const LAYER_FLOOR: Record<string, number> = { compactMinTokens: 100000 };
 export const BRIDGE_TTL_VALUES = ["1h", "5m", "inherit"];
 export const BRIDGE_TTL_DEFAULTS: Record<string, string> = { main: "1h", subagent: "5m" };
@@ -824,23 +818,13 @@ export function projectApply(ctx: ConfigCtx, base: D, projIn: D, warnings: strin
   const leaves = (node: D, prefix: string[], out: [string[], V][]): void => {
     for (const [k, v] of node) {
       const key = JSON.stringify([...prefix, k]);
-      if (isDict(v) && !own2(TIGHTEN, key) && !PASS_THROUGH.some((p) => JSON.stringify(p) === key)) leaves(v, [...prefix, k], out);
+      if (isDict(v) && !own2(TIGHTEN, key)) leaves(v, [...prefix, k], out);
       else out.push([[...prefix, k], v]);
     }
   };
   const all: [string[], V][] = [];
   leaves(safety, [], all);
   for (const [keys, val] of all) {
-    if (PASS_THROUGH.some((p) => JSON.stringify(p) === JSON.stringify(keys))) {
-      let git = result.get(keys[0]!);
-      if (git === undefined) {
-        git = new Map();
-        result.set(keys[0]!, git);
-      }
-      if (!isDict(git)) throw new PyUncaught("TypeError", `'${typeName(git)}' object does not support item assignment`);
-      git.set(keys[1]!, git.has(keys[1]!) ? deepMerge(git.get(keys[1]!)!, val) : clone(val));
-      continue;
-    }
     const name = `safety.${keys.join(".")}`;
     const label = `${who} ${name}`;
     const rule = own2(TIGHTEN, JSON.stringify(keys)) ? TIGHTEN[JSON.stringify(keys)]! : undefined;

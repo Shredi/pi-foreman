@@ -7,7 +7,7 @@
                                       [--parent-id ID] [--profile NAME] [--agent-dir D]
     python scripts/foreman_session.py open <label> <brief-file> --worktree [--base REF] [--cwd DIR] [...]
     python scripts/foreman_session.py open <label> <brief-file> --machine NAME --cwd DIR [--trust] [--start-model ID] [...]
-    python scripts/foreman_session.py list [--json] [--agent-dir D]
+    python scripts/foreman_session.py list [--peek] [--json] [--agent-dir D]
     python scripts/foreman_session.py prune [--dry-run] [--all] [--parent-id ID] [--agent-dir D]
     python scripts/foreman_session.py restart <label|child id|label@machine> [--json] [--dry-run] [--agent-dir D]
     python scripts/foreman_session.py remote probe|open|deliver|close|restart --json   (the remote side; JSON on stdin)
@@ -3703,8 +3703,9 @@ def _prune_remote_terminals(adir, out=None, owner=None, skipped=None, dry_run=Fa
 
 def cmd_list(a):
     adir = agent_dir(a.agent_dir)
-    warn_unremoved(settle_close_attempts(adir, sys.stderr)[1])  # stdout stays the list (or one JSON document)
-    reap_local_closed(adir, sys.stderr)
+    if not a.peek:
+        warn_unremoved(settle_close_attempts(adir, sys.stderr)[1])  # stdout stays the list (or one JSON document)
+        reap_local_closed(adir, sys.stderr)
     reg = read_registry(adir)
     if a.json:
         print(json.dumps(reg, indent=1))
@@ -4548,6 +4549,7 @@ def main(argv=None):
     cr.add_argument("--force", action="store_true", help="also accept a `closing` entry: kill and remove its remote terminal, mark it closed; if the terminal cannot be removed, warn and mark it closed anyway (remove the leftover with hc rm <address>)")
     cr.add_argument("--agent-dir", dest="agent_dir_sub")
     ls = sub.add_parser("list")
+    ls.add_argument("--peek", action="store_true", help="print the registry without settling closes or reaping sessions")
     ls.add_argument("--json", action="store_true")
     ls.add_argument("--agent-dir", dest="agent_dir_sub")
     pr = sub.add_parser("prune")
