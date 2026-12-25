@@ -8,7 +8,7 @@ import { after, type TestContext } from "node:test";
 import type { PortIo, PortOutput } from "../paritykit.ts";
 import { pyJsonDumps, pyJsonParse, ValueError, type PyDict, type PyValue } from "../pyjson.ts";
 import { PyOSError, PyUncaught, PyUnicodeDecodeError } from "../pytext.ts";
-import { needPython, runLive, type LiveCase, type LiveResult } from "./_parity.ts";
+import { applyVolatile, needPython, runLive, type LiveCase, type LiveResult, type Observed, type VolatileField } from "./_parity.ts";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 
 export const SCRIPTS = path.resolve(import.meta.dirname, "..", "..", "..", "scripts");
@@ -23,6 +23,9 @@ const DRIVER = String.raw`import importlib, json, os, re, stat, sys, time
 sys.path.insert(0, sys.argv[1])
 module = importlib.import_module(sys.argv[2])
 
+# Windows has only the read-only mark; the other bits are made up, and Python (777 for a folder) and Node (666) make up different ones.
+MODE = 0o222 if os.name == "nt" else 0o777
+
 
 def tree(top):
     out = []
@@ -30,7 +33,7 @@ def tree(top):
         p = os.path.normpath(os.path.join(top, name))
         st = os.lstat(p)
         kind = "link" if stat.S_ISLNK(st.st_mode) else "dir" if stat.S_ISDIR(st.st_mode) else "file"
-        out.append("%s %s %o" % (p.replace(os.sep, "/"), kind, 0 if kind == "link" else st.st_mode & 0o777))
+        out.append("%s %s %o" % (p.replace(os.sep, "/"), kind, 0 if kind == "link" else st.st_mode & MODE))
         if kind == "dir":
             out.extend(tree(p))
     return out
@@ -90,12 +93,13 @@ for op, real in REAL.items():  # the cover mode writes its file with os.replace 
     setattr(os, op, real)
 `;
 
+const MODE = process.platform === "win32" ? 0o222 : 0o777; // as in the driver
 function tree(top: string): string[] {
   return fs.readdirSync(top).sort().flatMap((name) => {
     const p = path.join(top, name);
     const st = fs.lstatSync(p);
     const kind = st.isSymbolicLink() ? "link" : st.isDirectory() ? "dir" : "file";
-    return [`${p.split(path.sep).join("/")} ${kind} ${(kind === "link" ? 0 : st.mode & 0o777).toString(8)}`, ...(kind === "dir" ? tree(p) : [])];
+    return [`${p.split(path.sep).join("/")} ${kind} ${(kind === "link" ? 0 : st.mode & MODE).toString(8)}`, ...(kind === "dir" ? tree(p) : [])];
   });
 }
 
@@ -163,6 +167,27 @@ export function libMain(table: Table): (argv: string[], io: PortIo) => Promise<P
   };
 }
 
+/**
+ * The random name of each side's sandbox. runLive replaces the roots in plain and in JSON text; the message of a Python OSError holds the `repr` of a path, and in
+ * a JSON line its Windows backslashes are escaped twice.
+ */
+const SANDBOX: VolatileField = { name: "sandbox", pattern: /pf-live-[A-Za-z0-9]{6}/, reason: "mkdtemp name" };
+
+/** The first difference of each output and file with the text around it: the comparison cuts its texts at 300 characters. */
+function firstDifferences({ python, ts }: LiveResult): string {
+  const texts = (o: Observed): Map<string, string> =>
+    new Map([["stdout", o.stdout], ["stderr", o.stderr], ...[...o.writes].map(([p, b]) => [p, b.toString("latin1")] as const)].map(([k, v]) => [applyVolatile(k, [SANDBOX]), applyVolatile(v, [SANDBOX])]));
+  const [a, b] = [texts(python), texts(ts)];
+  return [...a].flatMap(([name, x]) => {
+    const y = b.get(name);
+    if (y === undefined || x === y) return [];
+    let at = 0;
+    while (x[at] === y[at]) at++;
+    const around = (s: string): string => JSON.stringify(s.slice(Math.max(0, at - 80), at + 120));
+    return [`${name} differs first at character ${at}\n python: ${around(x)}\n port:   ${around(y)}`];
+  }).join("\n");
+}
+
 let folder: string | undefined;
 after(() => {
   if (folder) rmTestTmp(folder);
@@ -177,7 +202,7 @@ export function driverScript(): string {
 export function libCase(module: string, table: Table, calls: readonly Call[], more: Partial<LiveCase> = {}): LiveCase {
   // Escaped to ASCII: without `-X utf8` Python reads stdin in the code page of the system.
   const stdin = JSON.stringify(calls).replace(/[\u007f-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
-  return { python: { script: driverScript() }, main: libMain(table), argv: [SCRIPTS, module], stdin, flagSets: FLAG_SETS, ...more };
+  return { python: { script: driverScript() }, main: libMain(table), argv: [SCRIPTS, module], stdin, flagSets: FLAG_SETS, volatile: [SANDBOX], ...more };
 }
 
 export interface LibRun {
@@ -194,7 +219,7 @@ export async function sameCalls(t: TestContext, module: string, table: Table, ca
   assert.deepEqual(results.map((r) => r.flags), FLAG_SETS);
   return results.map((result) => {
     assert.equal(result.python.exit, 0, result.python.stderr);
-    assert.equal(result.comparison.equal, true, `${result.flags.join(" ")}: ${JSON.stringify(result.comparison.diffs, null, 1)}`);
+    assert.equal(result.comparison.equal, true, `${result.flags.join(" ")}: ${JSON.stringify(result.comparison.diffs, null, 1)}\n${firstDifferences(result)}`);
     const answers = result.python.stdout.split(/\r?\n/).filter((l) => l !== "").map((l) => JSON.parse(l) as LibRun["answers"][number]);
     assert.equal(answers.length, calls.length);
     return { answers, result };

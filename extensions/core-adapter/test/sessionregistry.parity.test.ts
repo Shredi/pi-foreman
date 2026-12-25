@@ -8,7 +8,7 @@ import { createFileRoot, type FileRoot } from "../paritykit.ts";
 import { PyOSError, PyUncaught } from "../pytext.ts";
 import type { PyValue } from "../pyjson.ts";
 import { agentDir, readRegistry, registryPath, writeRegistry } from "../sessionregistry.ts";
-import { checkPortFile } from "./_parity.ts";
+import { checkPortFile, needPython } from "./_parity.ts";
 import { sameCalls, type Call, type Table } from "./_pylib.ts";
 import { inTemp } from "./_oskinds.ts";
 
@@ -92,6 +92,13 @@ test("write_registry: a folder that takes no new file", { skip: WIN || root }, a
   const dir = path.posix.dirname(REG);
   const runs = await same(t, [["@mkdir", dir], ["@chmod", dir, 0o500], ["write_registry", "a", EMPTY], ["@chmod", dir, 0o700], ["@tree", "."]]);
   for (const { answers } of runs ?? []) assert.match(answers[2]!.oserror!, /^\[Errno 13\] Permission denied: '.*\.sessions-<random>\.json'$/);
+});
+
+test("sameCalls: a difference behind the cut of the comparison is shown with its position and both texts", async (t) => {
+  if (!(await needPython(t))) return;
+  const wrong: Table = { read_registry: (io, adir) => readRegistry(io, adir as string).set("x", `${"a".repeat(1000)}2`) };
+  const files = { [REG]: `{"sessions": [], "x": "${"a".repeat(1000)}1"}` };
+  await assert.rejects(sameCalls(t, "foreman_session", wrong, [["read_registry", "a"]], { files }), /stdout differs first at character \d{4}\n python: "a{80}1.*\n port: {3}"a{80}2/);
 });
 
 // ---------------------------------------------------------------------------------------------------------------- what only the port has
