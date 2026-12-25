@@ -4,7 +4,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { mkTestTmp, rmTestTmp, waitQuiet } from "./_tmpbase.ts";
 import coreAdapter from "../index.ts";
-import { probeSpawner } from "./_probe-memo.ts";
+import { patientSpawner } from "./_light-spawner.ts";
+import type { Spawner } from "../spawn.ts";
 import { openDialogFile } from "../opendialog.ts";
 
 export type Handler = (event: unknown, ctx: unknown) => Promise<unknown>;
@@ -21,6 +22,8 @@ export interface AsyncRigOpts {
   script?: (mark: string) => string;
   hasUI?: boolean;
   mode?: string;
+  /** Makes the calls of the rig's spawner. */
+  baseSpawner?: Spawner;
 }
 
 export async function asyncRig(t: import("node:test").TestContext, o: AsyncRigOpts = {}) {
@@ -71,7 +74,7 @@ export async function asyncRig(t: import("node:test").TestContext, o: AsyncRigOp
       sent.push({ message: m as Record<string, unknown>, opts: opts as Record<string, unknown> });
     },
   };
-  coreAdapter(pi as never, { pressureRun: async () => ({ ok: true, text: "" }), spawner: probeSpawner() });
+  coreAdapter(pi as never, { pressureRun: async () => ({ ok: true, text: "" }), spawner: patientSpawner(undefined, o.baseSpawner) });
   const dialogs: { title: string; choices: string[]; signal?: AbortSignal; answer: (v: string | undefined) => void }[] = [];
   const notices: string[] = [];
   const ctx = {

@@ -9,7 +9,8 @@ import coreAdapter from "../index.ts";
 import { mkTestTmp, rmTestTmp, waitQuiet } from "./_tmpbase.ts";
 import { useGit } from "./_gitask.ts";
 import { rigTeardown } from "./_rig-teardown.ts";
-import { probeSpawner } from "./_probe-memo.ts";
+import { patientSpawner } from "./_light-spawner.ts";
+import type { Spawner } from "../spawn.ts";
 import { runClaimCheck } from "./_claimcheck-rig.ts";
 import { reportOf, writeFromReport, writeSpec, type RecSpec } from "./_verdict-rig.ts";
 import { strRaw } from "../strof.ts";
@@ -22,8 +23,8 @@ let rigs = 0;
 /** A symbol key on `opts.ctx` whose value the rig writes as the user's permissions.json (carried by the ctx object so the callers that only pass `.ctx` of reviewAllowOpts() get it). */
 export const RIG_PERMISSIONS = Symbol.for("r11rig.permissions");
 
-/** `opts.ctx` replaces fake ctx fields; `opts.config` merges top-level user config; `opts.git: "real"` enables Git for a repository inside the rig. */
-export async function r11Rig(t: { after(fn: () => void | Promise<void>): void }, ceremony: Record<string, unknown> = {}, opts: { ctx?: Record<string, unknown>; config?: Record<string, unknown>; child?: boolean; deps?: Record<string, unknown>; piExtra?: Record<string, unknown>; inTmp?: boolean; git?: "real" } = {}) {
+/** `opts.ctx` replaces fake ctx fields; `opts.config` merges top-level user config; `opts.git: "real"` enables Git for a repository inside the rig; `opts.baseSpawner` makes the calls of the default spawner (unused when `opts.deps.spawner` is given). */
+export async function r11Rig(t: { after(fn: () => void | Promise<void>): void }, ceremony: Record<string, unknown> = {}, opts: { ctx?: Record<string, unknown>; config?: Record<string, unknown>; child?: boolean; deps?: Record<string, unknown>; piExtra?: Record<string, unknown>; inTmp?: boolean; git?: "real"; baseSpawner?: Spawner } = {}) {
   const keys = ["PI_FOREMAN_PYTHON", "PI_FOREMAN_STATE_DIR", "PI_CODING_AGENT_DIR", "PI_SUBAGENT_CHILD", "PI_FOREMAN_PRESSURE_FIXTURE", "PI_INTERCOM_SESSION_ID", "PI_INTERCOM_STABLE_ID", "HERDR_PANE_ID", "HERDR_ENV"];
   const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   // inTmp: the rig lives in the OS temp dir (a gate tmp root even on Linux, where mkTestTmp stays out of /tmp), for a case that relies on the tmp class
@@ -96,7 +97,7 @@ export async function r11Rig(t: { after(fn: () => void | Promise<void>): void },
     sendMessage: () => undefined,
     ...opts.piExtra,
   };
-  coreAdapter(pi as never, { pressureNow: () => Date.now(), pressureRun: async () => ({ ok: true, text: "" }), worktreeSnapshot: async () => null, spawner: probeSpawner(), ...opts.deps });
+  coreAdapter(pi as never, { pressureNow: () => Date.now(), pressureRun: async () => ({ ok: true, text: "" }), worktreeSnapshot: async () => null, spawner: patientSpawner(undefined, opts.baseSpawner), ...opts.deps });
   const ctx = {
     sessionManager: { getSessionId: () => sessionId, getSessionFile: () => undefined, getEntries: () => [], getBranch: () => [] },
     cwd: project,
