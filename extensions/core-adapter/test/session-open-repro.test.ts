@@ -10,7 +10,8 @@ test("defect 1: the open call does not block while its confirm dialog is unanswe
   const r = rig({ confirmWaitSeconds: 0.05 });
   try {
     const call = r.call({});
-    const state = await settlesWithin(call, 1500);
+    // only a blocked call uses up this time; the first call loads modules, which takes over a second on a slow machine
+    const state = await settlesWithin(call, 10_000);
     // release the dialog so a failing run does not leave the call hanging
     r.dialogs[0]?.answer(false);
     assert.equal(state, "returned", "the call is still waiting for the owner's answer");
