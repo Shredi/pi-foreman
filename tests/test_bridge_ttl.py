@@ -33,7 +33,6 @@ class SharedCasesTest(unittest.TestCase):
                 want = c["expect"]
                 self.assertEqual(skip_of(pol), want["skip"])
                 self.assertEqual(pol["ttlSeconds"] if pol else None, want["ttlSeconds"])
-                self.assertEqual(bool(pol and pol["selfWarm"]), want["selfWarm"])
 
     def test_signature_without_bridge_ttl_is_unchanged(self):
         self.assertEqual(fc.cache_policy({}, "claude-bridge"), {"ttlSeconds": 300, "enabled": True})

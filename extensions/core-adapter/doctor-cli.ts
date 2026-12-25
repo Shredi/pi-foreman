@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { isMainModule } from "./mainmodule.ts";
 import { get, loadMergedConfig, pythonPathHint } from "./config.ts";
 import { requiredChildExtensions } from "./childext.ts";
-import { addonHeadLines, addonTailLines, bridgeLines, childExtensionFileLines, compactionLines, configLines, doctorVersionLine, installLines, permissionLines, pressureLines, profileLines, subagentsLines, trackerLine, unusedKeyLines } from "./doctorlines.ts";
+import { addonHeadLines, addonTailLines, bridgeLines, childExtensionFileLines, compactionLines, configLines, doctorVersionLine, installLines, permissionLines, pressureLines, profileLines, subagentsLines, trackerLine } from "./doctorlines.ts";
 import { homeFor, piAgentDir } from "./env.ts";
 import { intercomHcDoctor } from "./intercomhc.ts";
 import { dormantDoctorLine } from "./features.ts";
@@ -84,7 +84,6 @@ export async function doctorLines(d: DoctorDeps): Promise<string[]> {
   out.push(...sub.lines);
   out.push(...compactionLines(d.agentDir));
   out.push(...childExtensionFileLines(requiredChildExtensions(get(config.config, "safety.requiredChildExtensions"), d.agentDir, path.join(HERE, "index.ts")).list));
-  out.push(...unusedKeyLines(config.config));
   const py = pyOf();
   out.push(...(await pressureLines({
     agentDir: d.agentDir,

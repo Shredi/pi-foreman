@@ -46,23 +46,20 @@ class CacheLayerTest(unittest.TestCase):
         self.assertIn(text, "\n".join(res["warnings"]))
 
     def test_user_sets_all_keys(self):
-        full = cache(ttlSeconds=600, billing="token", warmCompact=False,
-                     keepalive={"enabled": True, "intervalSeconds": 100, "windowMinutes": 20})
+        full = cache(ttlSeconds=600, warmCompact=False,
+                     keepalive={"enabled": True, "budgetShare": 0.2, "compactMinTokens": 5000, "children": True})
         res = self.load(l2=full)
         self.assertEqual(res["errors"], [])
         self.assertEqual(res["config"]["providers"][P]["cache"], full["providers"][P]["cache"])
 
     def test_project_untightenable_keys_dropped(self):
         res = self.load(l2=cache(ttlSeconds=600),
-                        proj=cache(ttlSeconds=60, billing="request", warmCompact=False,
-                                   keepalive={"intervalSeconds": 40}))
+                        proj=cache(ttlSeconds=60, warmCompact=False))
         self.assertEqual(self.got(res, "ttlSeconds"), 600)
         for k in ("warmCompact",):
             self.assertNotIn(k, res["config"]["providers"][P]["cache"])
             self.warned(res, "project providers.%s.cache.%s ignored" % (P, k))
-        self.assertNotIn("intervalSeconds", res["config"]["providers"][P]["cache"].get("keepalive", {}))
         self.warned(res, "cache.ttlSeconds ignored")
-        self.warned(res, "cache.keepalive.intervalSeconds ignored")
 
     def test_enabled_only_false(self):
         res = self.load(l2=cache(keepalive={"enabled": True}), proj=cache(keepalive={"enabled": False}))
@@ -76,21 +73,21 @@ class CacheLayerTest(unittest.TestCase):
         self.assertIs(self.got(res, "keepalive", "enabled"), False)
         self.warned(res, "session providers.%s.cache.keepalive.enabled ignored" % P)
 
-    def test_window_lower_only(self):
-        res = self.load(l2=cache(keepalive={"windowMinutes": 45}), proj=cache(keepalive={"windowMinutes": 10}))
-        self.assertEqual(self.got(res, "keepalive", "windowMinutes"), 10)
-        res = self.load(l2=cache(keepalive={"windowMinutes": 45}), proj=cache(keepalive={"windowMinutes": 60}))
-        self.assertEqual(self.got(res, "keepalive", "windowMinutes"), 45)
-        self.warned(res, "windowMinutes ignored")
+    def test_budget_share_lower_only(self):
+        res = self.load(l2=cache(keepalive={"budgetShare": 0.4}), proj=cache(keepalive={"budgetShare": 0.1}))
+        self.assertEqual(self.got(res, "keepalive", "budgetShare"), 0.1)
+        res = self.load(l2=cache(keepalive={"budgetShare": 0.4}), proj=cache(keepalive={"budgetShare": 0.6}))
+        self.assertEqual(self.got(res, "keepalive", "budgetShare"), 0.4)
+        self.warned(res, "budgetShare ignored")
 
-    def test_window_cap_without_base(self):
-        res = self.load(proj=cache(keepalive={"windowMinutes": 60}))
-        self.assertNotIn("windowMinutes", res["config"]["providers"][P]["cache"]["keepalive"])
-        self.warned(res, "windowMinutes ignored: above the default 45")
-        res = self.load(proj=cache(keepalive={"windowMinutes": 30}))
-        self.assertEqual(self.got(res, "keepalive", "windowMinutes"), 30)
-        res = self.load(proj=cache(keepalive={"windowMinutes": 0}))
-        self.warned(res, "below the minimum 1")
+    def test_budget_share_cap_without_base(self):
+        res = self.load(proj=cache(keepalive={"budgetShare": 0.6}))
+        self.assertNotIn("budgetShare", res["config"]["providers"][P]["cache"]["keepalive"])
+        self.warned(res, "budgetShare ignored: above the default 0.5")
+        res = self.load(proj=cache(keepalive={"budgetShare": 0.3}))
+        self.assertEqual(self.got(res, "keepalive", "budgetShare"), 0.3)
+        res = self.load(proj=cache(keepalive={"budgetShare": -1}))
+        self.warned(res, "below the minimum 0")
 
     def test_non_object_nodes_dropped_without_schema_error(self):
         res = self.load(proj=cache(keepalive=False))
@@ -112,13 +109,12 @@ class CacheSchemaTest(unittest.TestCase):
         return [m for kind, _p, m in out if kind == "error"]
 
     def test_valid(self):
-        self.assertEqual(self.issues({"ttlSeconds": None, "billing": "request", "warmCompact": True,
-                                      "keepalive": {"enabled": True, "intervalSeconds": 30, "windowMinutes": 60}}), [])
+        self.assertEqual(self.issues({"ttlSeconds": None, "warmCompact": True,
+                                      "keepalive": {"enabled": True, "budgetShare": 1, "compactMinTokens": 0}}), [])
 
     def test_rejects(self):
-        self.assertTrue(self.issues({"keepalive": {"windowMinutes": 61}}))
-        self.assertTrue(self.issues({"keepalive": {"intervalSeconds": 29}}))
-        self.assertFalse(self.issues({"billing": "x"}))  # deprecated key: any string is accepted and ignored
+        self.assertTrue(self.issues({"keepalive": {"budgetShare": 1.1}}))
+        self.assertTrue(self.issues({"keepalive": {"compactMinTokens": -1}}))
         self.assertTrue(self.issues({"ttlSeconds": 0}))
         self.assertTrue(self.issues({"keepalive": False}))
 

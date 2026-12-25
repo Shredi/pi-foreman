@@ -30,7 +30,7 @@ SCRIPT = {"*": {
     "p2": [{"text": "fake: second reply " + "y" * 400, "usage": {"totalTokens": 130000}}],
 }}
 CONFIG = {
-    "providers": {BRIDGE: {"cache": {"ttlSeconds": 20, "billing": "token",
+    "providers": {BRIDGE: {"cache": {"ttlSeconds": 20,
                                      "keepalive": {"enabled": True, "compactMinTokens": 0},  # the fake contexts are tiny
                                      "warmCompact": True}}},
 }

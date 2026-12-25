@@ -71,7 +71,7 @@ class CacheLineTest(unittest.TestCase):
         self.assertNotIn("cache:", fr.render_text(rep))
 
     def test_no_ttl_reports_zero_cold_resumes(self):
-        cfg = {"providers": {"nopolicy": {"cache": {"billing": "token"}}}}
+        cfg = {"providers": {"nopolicy": {"cache": {"warmCompact": False}}}}
         usage = [line(0, provider="nopolicy", cache_read=9000), line(1000, provider="nopolicy"),
                  line(1100, kind="keepalive", provider="nopolicy")]
         c = self.metrics(usage, config=cfg)

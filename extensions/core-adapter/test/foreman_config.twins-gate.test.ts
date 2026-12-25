@@ -51,11 +51,6 @@ describe("test_config_gate_layers.GateLayerTest", () => {
     ({ cfg } = load({ l2: { gate: { reviewTimeoutMs: 5000 } }, proj: { gate: { reviewTimeoutMs: 2000 } } }));
     assert.equal(cfg.gate.reviewTimeoutMs, 2000);
   });
-  test("test_ask_timeout_no_longer_tightens", () => {
-    const { res, cfg } = gl().load({ l2: { gate: { askTimeoutMs: 60000 } }, proj: { gate: { askTimeoutMs: 120000 } } });
-    assert.equal(cfg.gate.askTimeoutMs, 120000);
-    assert.deepEqual(res.warnings, []);
-  });
   test("test_review_timeout_below_schema_minimum_is_dropped", () => {
     const { res, cfg } = gl().load({ proj: { gate: { reviewTimeoutMs: 10 } } });
     assert.equal(cfg.gate.reviewTimeoutMs, 60000);
@@ -98,26 +93,10 @@ describe("test_config_gate_layers.GateLayerTest", () => {
       warned(load({ l2 }).res, `unknown key ${section}.policy`);
     }
   });
-  test("test_permissions_profile_is_honoured_in_the_user_layer_only", () => {
-    const { load, warned } = gl();
-    let { res, cfg } = load({ l2: { permissions: { profile: "steward" } }, proj: { permissions: { profile: "mine" } } });
-    assert.equal(cfg.permissions.profile, "steward");
-    warned(res, "project permissions.profile ignored");
-    assert.deepEqual(res.errors, []);
-    assert.ok(!joined(res.warnings).includes("unknown key permissions"));
-    ({ res, cfg } = load({ l2: { permissions: { profile: "steward" } }, session: { permissions: { profile: "mine" } } }));
-    assert.equal(cfg.permissions.profile, "steward");
-    warned(res, "session permissions.profile ignored");
-  });
-  test("test_permissions_profile_alone_in_a_project_leaves_none", () => {
-    const { res, cfg } = gl().load({ proj: { permissions: { profile: "steward" } } });
-    assert.equal((cfg.permissions ?? {}).profile ?? null, null);
-    assert.ok(joined(res.warnings).includes("project permissions.profile ignored"));
-  });
   test("test_unknown_project_gate_key_ignored_with_a_warning", () => {
-    const { res, cfg } = gl().load({ proj: { gate: { mode: "off" } } });
-    assert.ok(!("mode" in cfg.gate));
-    assert.ok(joined(res.warnings).includes("project gate.mode ignored"));
+    const { res, cfg } = gl().load({ proj: { gate: { bogus: "off" } } });
+    assert.ok(!("bogus" in cfg.gate));
+    assert.ok(joined(res.warnings).includes("project gate.bogus ignored"));
     assert.deepEqual(res.errors, []);
   });
   test("test_session_layer_follows_the_same_rules", () => {

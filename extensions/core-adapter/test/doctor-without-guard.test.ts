@@ -1,5 +1,4 @@
-// /foreman doctor and the child extension list after the git guard's removal: the INFO line for set `safety.git.commit.*` keys (and none when unset),
-// no git-guard line or child extension, and an old `safety.requiredChildExtensions` entry with the removed guard's id is filtered out.
+// /foreman doctor and the child extension list after the git guard's removal: no git-guard line or child extension, and an old `safety.requiredChildExtensions` entry with the removed guard's id is filtered out.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -11,7 +10,6 @@ import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 type T = Parameters<typeof r11Rig>[0];
 type Cmd = { handler: (args: string, ctx: unknown) => Promise<void> };
 
-const INFO = /^INFO safety\.git\.commit\.\* is no longer used; commit messages are checked by the project's commit hooks$/m;
 const PKG_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 
 /** The text `/foreman doctor` prints in a rig whose user config carries `config`. */
@@ -41,27 +39,6 @@ function extensionFile(t: T, id: string): string {
   return file;
 }
 
-test("doctor: with safety.git.commit.messagePattern set the config loads and the doctor prints the no-longer-used INFO line once", async (t: T) => {
-  const text = await doctor(t, { safety: { git: { commit: { messagePattern: "^feat: " } } } });
-  assert.match(text, INFO);
-  assert.equal(text.split("\n").filter((l) => l.includes("no longer used")).length, 1);
-  assert.match(text, /^OK +config loaded \(0 warning\(s\)\)$/m);
-});
-
-for (const commit of [{ requiredTrailers: ["Signed-off-by"] }, { forbiddenTrailers: ["Co-authored-by"] }, { checkCommand: ["true"] }]) {
-  test(`doctor: ${Object.keys(commit)[0]} alone prints the INFO line`, async (t: T) => {
-    assert.match(await doctor(t, { safety: { git: { commit } } }), INFO);
-  });
-}
-
-test("doctor: with no commit key set there is no such line", async (t: T) => {
-  assert.doesNotMatch(await doctor(t), /no longer used/);
-});
-
-test("doctor: other safety.git keys and blank commit values print no such line", async (t: T) => {
-  assert.doesNotMatch(await doctor(t, { safety: { git: { protectedBranches: ["release/*"], commit: { messagePattern: "  ", requiredTrailers: [] } } } }), /no longer used/);
-});
-
 test("doctor: no git-guard line, and the required child extensions are the adapter alone", async (t: T) => {
   const text = guardText(await doctor(t));
   assert.doesNotMatch(text, GUARD);
@@ -81,12 +58,4 @@ test("a configured entry with another id is kept next to the adapter (the filter
   const text = await doctor(t, { safety: { requiredChildExtensions: [extensionFile(t, "pi-foreman-other")] } });
   assert.match(text, /required child extension pi-foreman-other:/);
   assert.equal(extensionLines(text).length, 2);
-});
-
-test("doctor: a leftover permissions.profile loads and prints the no-longer-used INFO line once; unset prints none", async (t: T) => {
-  const text = await doctor(t, { permissions: { profile: "danger" } });
-  assert.match(text, /^INFO permissions: permissions\.profile is no longer used and is ignored/m);
-  assert.equal(text.split("\n").filter((l) => l.includes("permissions.profile")).length, 1);
-  assert.match(text, /^OK +config loaded \(0 warning\(s\)\)$/m);
-  assert.doesNotMatch(await doctor(t), /permissions\.profile/);
 });

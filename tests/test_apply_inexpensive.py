@@ -18,7 +18,7 @@ def ranks(*rows):
 BRIDGE = {"claude-bridge": {"ranks": ranks(("claude-fable-5-1", 0), ("claude-opus-5-5", 1), ("claude-sonnet-5-5", 2), ("claude-haiku-5-5", 3))}}
 OPENAI = {"openai": {"ranks": ranks(("gpt-6-astra", 0), ("gpt-6.1-sol", 2), ("gpt-6-luna", 3))}}
 COPILOT = {"github-copilot": {
-    "cache": {"billing": "request"},
+    "cache": {"warmCompact": False},
     "ranks": ranks(("claude-opus-5-5", 0), ("gpt-6-astra", 0), ("claude-sonnet-5-5", 1), ("gpt-6.1-sol", 1),
                    ("claude-haiku-5-5", 2), ("gpt-6-luna", 2))}}
 

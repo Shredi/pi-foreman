@@ -65,7 +65,7 @@ add("display-name unknown preset", ["display-name", ...DIRS, "--role", "zzz"], U
 add("display-name null preset", ["validate", ...DIRS], USER({ displayNames: "nope" }));
 
 // layers
-add("L2 file", ["merged", ...DIRS, "--json"], USER({ quiet: true, fanout: { max: 3 } }));
+add("L2 file", ["merged", ...DIRS, "--json"], USER({ quiet: true, steward: { minNew: 3 } }));
 add("L2 unreadable json", ["validate", ...DIRS], { "../agent/foreman.json": "{ nope" });
 add("L2 not an object", ["validate", ...DIRS], { "../agent/foreman.json": "[1]" });
 add("L2 empty file", ["validate", ...DIRS], { "../agent/foreman.json": "" });
@@ -79,7 +79,7 @@ add("trusted project --project-dir", ["merged", ...DIRS, ...TP, "--project-dir",
 add("trusted project unreadable", ["validate", ...DIRS, ...TP], { ".pi/foreman.json": "{" });
 add("trusted project not object", ["validate", ...DIRS, ...TP], { ".pi/foreman.json": "3" });
 add("--l3 file", ["merged", ...DIRS, "--l3", "pkg-a/foreman.json", "--json"], { "pkg-a/foreman.json": J({ quiet: true }) });
-add("--l3 twice", ["merged", ...DIRS, "--l3", "a.json", "--l3", "b.json", "--json"], { "a.json": J({ quiet: true }), "b.json": J({ fanout: { max: 2 } }) });
+add("--l3 twice", ["merged", ...DIRS, "--l3", "a.json", "--l3", "b.json", "--json"], { "a.json": J({ quiet: true }), "b.json": J({ steward: { minNew: 2 } }) });
 add("--l3 missing", ["validate", ...DIRS, "--l3", "nope.json"]);
 add("--l3 relative role file", ["merged", ...DIRS, "--l3", "d/c.json", "--json"], { "d/c.json": J({ roles: { builder: { file: "p.md" } } }) });
 add("L2 relative role file", ["merged", ...DIRS, "--json"], USER({ roles: { builder: { file: "../x/p.md" }, scout: { file: "/abs/p.md" }, t: { file: "~/p.md" }, e: { file: "" }, n: { file: 3 } } }));
@@ -87,8 +87,8 @@ add("discovered L3 unscoped", ["merged", ...DIRS, "--json"], { "../agent/npm/nod
 add("discovered L3 scoped", ["merged", ...DIRS, "--json"], { "../agent/npm/node_modules/@s/pkg-b/package.json": J({ name: "@s/pkg-b", pi: { foreman: { config: "c.json" } } }), "../agent/npm/node_modules/@s/pkg-b/c.json": J({ quiet: true }), "../agent/npm/node_modules/@s/file.txt": "x" });
 add("discovered L3 no name", ["merged", ...DIRS, "--json"], { "../agent/npm/node_modules/zed/package.json": J({ pi: { foreman: { config: "c.json" } } }), "../agent/npm/node_modules/zed/c.json": J({ quiet: true }) });
 add("discovered L3 order", ["merged", ...DIRS, "--json"], {
-  "../agent/npm/node_modules/b/package.json": J({ pi: { foreman: { config: "c.json" } } }), "../agent/npm/node_modules/b/c.json": J({ fanout: { max: 2 } }),
-  "../agent/npm/node_modules/a/package.json": J({ pi: { foreman: { config: "c.json" } } }), "../agent/npm/node_modules/a/c.json": J({ fanout: { max: 5 } }),
+  "../agent/npm/node_modules/b/package.json": J({ pi: { foreman: { config: "c.json" } } }), "../agent/npm/node_modules/b/c.json": J({ steward: { minNew: 2 } }),
+  "../agent/npm/node_modules/a/package.json": J({ pi: { foreman: { config: "c.json" } } }), "../agent/npm/node_modules/a/c.json": J({ steward: { minNew: 5 } }),
 });
 add("discovered L3 broken package.json", ["merged", ...DIRS, "--json"], { "../agent/npm/node_modules/a/package.json": "{", "../agent/npm/node_modules/b/package.json": "[]", "../agent/npm/node_modules/c/package.json": J({ pi: 5 }), "../agent/npm/node_modules/d/package.json": J({ pi: { foreman: { config: 3 } } }), "../agent/npm/node_modules/e/x": "" });
 add("discovered L3 config missing", ["validate", ...DIRS], { "../agent/npm/node_modules/a/package.json": J({ pi: { foreman: { config: "c.json" } } }) });
@@ -105,7 +105,7 @@ add("--session-json nan", ["validate", ...DIRS, "--session-json", '{"quiet": NaN
 // Windows caps a command line at 32767 characters (ENAMETOOLONG), so 100000 brackets cannot be passed as one argument there; 20000 is passed instead (that is the
 // only reason for the win32 special case: 20000 is deeper than every 3.13 limit, so the answer is the same RecursionError). A host Python >= 3.14 skips the case (see HOST_DIFFERS).
 add("--session-json deep", ["validate", ...DIRS, "--session-json", "[".repeat(process.platform === "win32" ? 20000 : 100000)]);
-add("--session-json safety loosen", ["validate", ...DIRS, "--session-json", J({ safety: { subagents: { allowWorkflow: true }, review: { required: false } } })]);
+add("--session-json safety loosen", ["validate", ...DIRS, "--session-json", J({ safety: { subagents: { allowWorkflow: true }, scripts: { silentFixLines: 50 } } })]);
 add("--session-json trailing", ["validate", ...DIRS, "--session-json", '{"a": 1} x']);
 add("--session-json dup keys", ["merged", ...DIRS, "--json", "--session-json", '{"quiet": true, "quiet": false}']);
 add("--session-json bom", ["validate", ...DIRS, "--session-json", "﻿{}"]);
@@ -118,15 +118,14 @@ add("--session-json lone surrogate json", ["display-name", ...DIRS, "--role", "x
 // the project and session layers: restrictions, tightening, loosening
 const RESTRICT: [string, unknown][] = [
   ["profile", { profile: "x" }],
-  ["permissions.profile", { permissions: { profile: "x" } }],
   ["paths.hubWorkflow", { paths: { hubWorkflow: "x" } }],
   ["providers.*.review", { providers: { p: { review: {} } } }],
-  ["providers cache", { providers: { p: { cache: { ttlSeconds: 5, keepalive: { intervalSeconds: 3 }, warmCompact: true, byModel: {} } } } }],
+  ["providers cache", { providers: { p: { cache: { ttlSeconds: 5, warmCompact: true, byModel: {} } } } }],
   ["providers cache non-object", { providers: { p: { cache: 3 } } }],
   ["providers roles idle/strong", { providers: { p: { roles: { builder: { idle: {}, strong: {}, model: "m" } } } } }],
   ["presence.command", { presence: { command: "x" } }],
   ["python", { python: { path: "x", other: 1 } }],
-  ["roles launch/file/mcp/skills", { roles: { builder: { launch: "x", file: "x", mcp: ["a"], skills: ["s"], strongAbove: 1, childMaxTurns: 3 } } }],
+  ["roles file/mcp/skills", { roles: { builder: { file: "x", mcp: ["a"], skills: ["s"], strongAbove: 1, childMaxTurns: 3 } } }],
   ["roles.review", { roles: { review: {} } }],
   ["mcp", { mcp: { directProviders: [], directMaxTools: 3 } }],
   ["tools.pr*", { tools: { prHost: "gh", prGithubHosts: ["a.b"], prReadyLabel: "x", prSources: {}, prWake: [], prPhases: [] } }],
@@ -134,12 +133,12 @@ const RESTRICT: [string, unknown][] = [
   ["pages", { pages: { server: { port: 1, bind: "x", baseUrl: "y" }, share: { masterName: "m", port: 2, host: "h" } } }],
   ["sidebar radar sync retro close", { sidebar: { strip: {}, watch: {} }, radar: { openPrs: {} }, sync: { repos: [] }, retro: { workspaceKey: "x" }, close: { worktreeDir: "x", childWaitMs: 5 } }],
   ["sessions", { sessions: { machines: {}, backend: "x", hc: {}, remote: {}, blockedNoticeSeconds: 1, worktree: {} } }],
-  ["ceremony ignored", { ceremony: { checkpoint: "x", reviewModel: {}, reviewByOccasion: {}, highStakes: {} } }],
+  ["ceremony ignored", { ceremony: { checkpoint: "x", reviewModel: {}, reviewByOccasion: {} } }],
   ["resources sampleSeconds", { resources: { sampleSeconds: 3 } }],
   ["ladder", { ladder: { strongAbove: 1, childMaxTurns: 1, childPolicy: 1, rolePolicy: 1, maxTurns: 1, contextCap: 1, reviewerClimb: 1, research: 1, reviewPanel: 1, sizing: 1 } }],
   ["providers ranks etc", { providers: { p: { ranks: {}, modelDataFrom: "x", strongAbove: 1, childMaxTurns: 1 } } }],
   ["bridge", { bridge: { isolateClaudeConfig: true, promptCacheTtl: { main: "5m" } } }],
-  ["gate locks", { gate: { tmpAccess: false, judgeReads: false, askTimeoutMs: 5, reviewTimeoutMs: 500, childAsk: "deny", readClear: {}, readonlyClear: {}, protected: { check: "ask" }, log: {}, unclassified: "x", trustedSkillFolders: [] } }],
+  ["gate locks", { gate: { tmpAccess: false, judgeReads: false, reviewTimeoutMs: 500, childAsk: "deny", protected: { check: "ask" }, log: {}, unclassified: "x", trustedSkillFolders: [] } }],
   ["gate not object", { gate: 5 }],
   ["gate null", { gate: null }],
   ["gate loosen", { gate: { tmpAccess: true, childAsk: "parent", protected: { check: "model" }, reviewTimeoutMs: 999999 } }],
@@ -152,9 +151,9 @@ const RESTRICT: [string, unknown][] = [
   ["roles non-dict", { roles: 3 }],
   ["tighten false_only", { ladder: { strongOnRevision: true, equalOnStrongRisk: true, idleDownshift: { enabled: true, causes: ["x"] } } }],
   ["tighten false_only ok", { ladder: { strongOnRevision: false } }],
-  ["tighten providers keepalive", { providers: { p: { strongOnRevision: true, cache: { keepalive: { enabled: true, windowMinutes: 90, budgetShare: 0.9, awayTicks: 3, selfWarmWindowMinutes: 500, compactMinTokens: 5, whileWaiting: true, beyondPiCap: true, children: true } } } } }],
-  ["tighten providers keepalive types", { providers: { p: { cache: { keepalive: { enabled: "x", windowMinutes: 1.5, budgetShare: "x", awayTicks: -1, compactMinTokens: 1.5 } } } } }],
-  ["tighten providers keepalive ok", { providers: { p: { cache: { keepalive: { windowMinutes: 10, budgetShare: 0.1, awayTicks: 0, compactMinTokens: 200000, enabled: false } } } } }],
+  ["tighten providers keepalive", { providers: { p: { strongOnRevision: true, cache: { keepalive: { enabled: true, budgetShare: 0.9, compactMinTokens: 5, children: true } } } } }],
+  ["tighten providers keepalive types", { providers: { p: { cache: { keepalive: { enabled: "x", budgetShare: "x", compactMinTokens: 1.5 } } } } }],
+  ["tighten providers keepalive ok", { providers: { p: { cache: { keepalive: { budgetShare: 0.1, compactMinTokens: 200000, enabled: false } } } } }],
   ["tighten presence", { presence: { enabled: false, awayAfterMinutes: 20 } }],
   ["tighten presence low", { presence: { enabled: true, awayAfterMinutes: 3 } }],
   ["ceremony tighten", { ceremony: { requireTriage: false, reviewBeforePr: false, foremanEdits: "bounded", launchWait: "block", dedupeNotify: false, reviewGate: "verdict", ledgerHelper: "off", reviewPerRevision: false } }],
@@ -212,14 +211,13 @@ const RESTRICT: [string, unknown][] = [
   ["trace dir .pi", { trace: { dir: "a/.PI/x" } }],
   ["trace dir root", { trace: { dir: "." } }],
   ["trace dir int", { trace: { dir: 5 } }],
-  ["safety tighten", { safety: { review: { required: true }, requiredChildExtensions: ["x"], git: { protectedBranches: ["dev"], commit: { a: 1 } }, ops: { copyMaxBytes: 5 }, scripts: { silentFixLines: 2 }, children: { mayPush: true } } }],
-  ["safety loosen", { safety: { review: { required: false }, ops: { copyMaxBytes: 999999999999 }, scripts: { silentFixLines: 50 } } }],
-  ["safety bad types", { safety: { review: { required: "x" }, ops: { copyMaxBytes: -1 }, requiredChildExtensions: "x", git: { protectedBranches: 3 }, scripts: { silentFixLines: 1.5 } } }],
+  ["safety tighten", { safety: { requiredChildExtensions: ["x"], git: { protectedBranches: ["dev"] }, ops: { copyMaxBytes: 5 }, scripts: { silentFixLines: 2 } } }],
+  ["safety loosen", { safety: { ops: { copyMaxBytes: 999999999999 }, scripts: { silentFixLines: 50 } } }],
+  ["safety bad types", { safety: { ops: { copyMaxBytes: -1 }, requiredChildExtensions: "x", git: { protectedBranches: 3 }, scripts: { silentFixLines: 1.5 } } }],
   ["safety unknown", { safety: { preBash: { hooks: ["x"] }, ops: { baseBranch: "x", worktreeDisposable: [] }, subagents: { allowWorkflow: true }, other: 1 } }],
   ["safety not object", { safety: 3 }],
   ["safety null", { safety: null }],
-  ["safety parent not object", { safety: { review: 5 } }],
-  ["safety git commit", { safety: { git: { commit: { x: [1] } }, children: { mayPush: false } } }],
+  ["safety parent not object", { safety: { ops: 5 } }],
   ["safety permissions", { safety: { permissions: { profile: "x" } } }],
 ];
 for (const [name, layer] of RESTRICT) {
@@ -227,9 +225,9 @@ for (const [name, layer] of RESTRICT) {
   add(`session: ${name}`, ["validate", ...DIRS, "--json", "--session-json", J(layer)]);
   add(`L2: ${name}`, ["validate", ...DIRS, "--json"], USER(layer));
 }
-add("project human output", ["validate", ...DIRS, ...TP], PROJ({ safety: { review: { required: false } }, gate: { x: 1 }, profile: "z" }));
+add("project human output", ["validate", ...DIRS, ...TP], PROJ({ safety: { scripts: { silentFixLines: 50 } }, gate: { x: 1 }, profile: "z" }));
 add("project over L2 tightened", ["validate", ...DIRS, ...TP, "--json"], { ...USER({ wait: { maxSeconds: 100 }, ceremony: { default: "heavy" }, ladder: { strongOnRevision: false } }), ...PROJ({ wait: { maxSeconds: 500 }, ceremony: { default: "trivial" }, ladder: { strongOnRevision: true } }) });
-add("project over L2 safety", ["validate", ...DIRS, ...TP, "--json"], { ...USER({ safety: { ops: { copyMaxBytes: 1000 }, review: { required: true } } }), ...PROJ({ safety: { ops: { copyMaxBytes: 2000 }, review: { required: false } } }) });
+add("project over L2 safety", ["validate", ...DIRS, ...TP, "--json"], { ...USER({ safety: { ops: { copyMaxBytes: 1000 }, scripts: { silentFixLines: 2 } } }), ...PROJ({ safety: { ops: { copyMaxBytes: 2000 }, scripts: { silentFixLines: 3 } } }) });
 add("session over project", ["validate", ...DIRS, ...TP, "--json", "--session-json", J({ wait: { maxSeconds: 10 } })], PROJ({ wait: { maxSeconds: 50 } }));
 add("project denyTools grows", ["merged", ...DIRS, ...TP, "--json"], { ...USER({ roles: { builder: { denyTools: ["a"] } } }), ...PROJ({ roles: { builder: { denyTools: ["b", "a"] } } }) });
 add("L2 L3 deep merge lists replaced", ["merged", ...DIRS, "--json", "--l3", "a.json"], { ...USER({ tools: { deferred: ["z"] } }), "a.json": J({ tools: { deferred: ["y"] }, roles: { builder: { denyTools: ["q"] } } }) });
@@ -247,18 +245,18 @@ add("L2 scratchDir workspace git", ["validate", ...DIRS, "--json"], { ...USER({ 
 add("session scratchDir narrow", ["validate", ...DIRS, "--json", "--session-json", J({ ceremony: { scratchDir: ".workflow/scratch/n" } })]);
 
 // safety drops: invalid values inside safety are removed with a warning
-add("L2 invalid safety drops", ["validate", ...DIRS, "--json"], USER({ safety: { review: { required: "x" }, ops: { copyMaxBytes: "big" }, git: { protectedBranches: [1, "x", 2] }, requiredChildExtensions: [3] } }));
+add("L2 invalid safety drops", ["validate", ...DIRS, "--json"], USER({ safety: { scripts: { silentFixLines: "x" }, ops: { copyMaxBytes: "big" }, git: { protectedBranches: [1, "x", 2] }, requiredChildExtensions: [3] } }));
 add("L2 invalid safety all", ["validate", ...DIRS, "--json"], USER({ safety: 5 }));
 add("L2 invalid safety list entries", ["validate", ...DIRS, "--json"], USER({ safety: { git: { protectedBranches: ["a", 1, "b", 2, 3] } } }));
-add("L2 invalid safety fallback", ["merged", ...DIRS, "--json"], USER({ safety: { children: { mayPush: "yes" } } }));
-add("L2 safety unknown key", ["validate", ...DIRS, "--json"], USER({ safety: { zzz: 1, review: { required: true, extra: 2 } } }));
+add("L2 invalid safety fallback", ["merged", ...DIRS, "--json"], USER({ safety: { subagents: { allowWorkflow: "yes" } } }));
+add("L2 safety unknown key", ["validate", ...DIRS, "--json"], USER({ safety: { zzz: 1, ops: { copyMaxBytes: 5, extra: 2 } } }));
 add("L2 safety null", ["validate", ...DIRS, "--json"], USER({ safety: null }));
 add("L2 safety permissions", ["merged", ...DIRS, "--json"], USER({ safety: { permissions: { profile: "x" } } }));
 add("L2 safety.subagents drop", ["validate", ...DIRS, "--json"], USER({ safety: { subagents: { allowWorkflow: 3 } } }));
 add("L2 safety index drop", ["validate", ...DIRS, "--json"], USER({ safety: { ops: { worktreeDisposable: ["a", 3, "b", 4] } } }));
 add("L2 safety path key with dots", ["validate", ...DIRS, "--json"], USER({ safety: { "a.b": 1, "x[0]": 2, preBash: { hooks: 3 } } }));
-add("session safety invalid", ["validate", ...DIRS, "--json", "--session-json", J({ safety: { review: { required: "x" } } })]);
-add("session safety fallback", ["merged", ...DIRS, "--json", "--session-json", J({ safety: { review: { required: "x" } } })]);
+add("session safety invalid", ["validate", ...DIRS, "--json", "--session-json", J({ safety: { ops: { copyMaxBytes: "x" } } })]);
+add("session safety fallback", ["merged", ...DIRS, "--json", "--session-json", J({ safety: { ops: { copyMaxBytes: "x" } } })]);
 
 // schema error kinds
 const SCHEMA_CASES: [string, unknown][] = [

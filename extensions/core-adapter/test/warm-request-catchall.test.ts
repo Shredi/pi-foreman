@@ -66,7 +66,7 @@ const TTL_S = 3600;
 const WARM_AFTER_MS = 55 * 60_000; // past the first warm tick (0.9 of the TTL) and the settle check
 const ROLES = Object.fromEntries(["explorer", "planner", "builder", "reviewer", "senior-reviewer", "finalizer"].map((r) => [r, { model: `pa/${r}-m` }]));
 const config = {
-  providers: { pa: { roles: { ...ROLES, foreman: { model: "pa/big" } }, cache: { ttlSeconds: TTL_S, billing: "token", keepalive: { enabled: true, compactMinTokens: 0 }, warmCompact: false } } },
+  providers: { pa: { roles: { ...ROLES, foreman: { model: "pa/big" } }, cache: { ttlSeconds: TTL_S, keepalive: { enabled: true, compactMinTokens: 0 }, warmCompact: false } } },
   roles: { foreman: { codemode: false } },
   gate: { unclassified: "allow" }, // the scripted session runs unnamed lines (bg_run npm test); the request bytes are the question, not the judge
   tools: { deferred: ["secret_*"] },

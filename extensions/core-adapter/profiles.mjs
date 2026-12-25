@@ -14,7 +14,7 @@ const DOC = "docs/features.md";
 
 /** Leaf patterns no toggle may write (`*` is one path segment; a trailing `.*` is the subtree). */
 export const SAFETY_FLOOR = [
-  "safety.permissions.*", "safety.git.*", "safety.ops.*", "safety.requiredChildExtensions", "safety.preconditionOps",
+  "safety.permissions.*", "safety.git.*", "safety.ops.*", "safety.requiredChildExtensions",
   "ceremony.foremanEdits", "ceremony.required", "ceremony.reviewBeforePr", "ceremony.reviewGate", "ceremony.requireTriage",
   "bridge.*", "python.*", "presence.command", "sidebar.strip.*", "tools.prHost", "roles.*.mcp", "roles.*.file", "paths.hubWorkflow",
 ];

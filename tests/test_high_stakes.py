@@ -1,8 +1,7 @@
-"""The high-stakes review (docs/review.md "High stakes"): the `high-stakes` gate of foreman_findings, the ceremony.highStakes keys."""
+"""The high-stakes review (docs/review.md "High stakes"): the `high-stakes` gate of foreman_findings, the removed ceremony.highStakes.model."""
 from __future__ import annotations
 
 import contextlib
-import copy
 import io
 import json
 import os
@@ -21,8 +20,6 @@ import foreman_findings as ff  # noqa: E402
 
 # stdin of a `record` call: the item numbers and defect findings of the reviewer's verdict record
 REPORT = json.dumps({"items": [1], "findings": [{"file": "app/client.py", "line": 38, "class": "secret-log", "note": "logs the bearer token"}]})
-SCHEMA = json.loads((ROOT / "config" / "foreman.schema.json").read_text(encoding="utf-8"))
-DEFAULTS = json.loads((ROOT / "config" / "foreman.defaults.json").read_text(encoding="utf-8"))
 
 
 def run(fn, argv, stdin=""):
@@ -79,29 +76,6 @@ class ConfigKeys(unittest.TestCase):
         (self.agent / "foreman.json").write_text(json.dumps({"ceremony": {"highStakes": hs}}))
         return fc.load_config(project_dir=str(self.project))
 
-    def test_schema_keys(self):
-        props = SCHEMA["properties"]["ceremony"]["properties"]["highStakes"]
-        self.assertIs(props["additionalProperties"], False)
-        self.assertEqual(set(props["properties"]), {"modules", "lines", "paths"})
-        for key in ("modules", "lines", "paths"):
-            self.assertIn("Retired", props["properties"][key]["description"])
-        for key in ("modules", "lines"):
-            self.assertEqual(set(props["properties"][key]), {"description"})
-
-    def test_no_separate_high_stakes_defaults(self):
-        self.assertNotIn("highStakes", DEFAULTS["ceremony"])
-
-    def test_keys_load_and_paths_is_accepted_and_ignored(self):
-        res = self.load({"modules": 0, "lines": 10, "paths": ["src/**"]})
-        self.assertEqual(res["errors"], [])
-        self.assertEqual([w for w in res["warnings"] if "highStakes" in w], [])
-
-    def test_the_retired_size_keys_load_with_any_value(self):
-        for retired in ({"lines": 2000}, {"modules": -1}, {"lines": "many"}, {"modules": 1.5, "lines": -1}):
-            res = self.load(copy.deepcopy(retired))
-            self.assertEqual(res["errors"], [], retired)
-            self.assertEqual([w for w in res["warnings"] if "highStakes" in w], [], retired)
-
     def test_the_removed_model_warns_even_when_its_value_was_invalid(self):
         for value in ("p/x", 5):
             with self.subTest(value=value):
@@ -109,10 +83,6 @@ class ConfigKeys(unittest.TestCase):
                 self.assertEqual(res["errors"], [])
                 self.assertEqual(sum("ceremony.highStakes.model" in w for w in res["warnings"]), 1)
                 self.assertNotIn("model", res["config"]["ceremony"].get("highStakes", {}))
-
-    def test_unknown_high_stakes_key_is_reported(self):
-        res = self.load({"bogus": 1})
-        self.assertTrue(res["errors"] or any("bogus" in w for w in res["warnings"]))
 
 
 if __name__ == "__main__":

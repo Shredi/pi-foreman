@@ -8,14 +8,6 @@
   "properties": {
     "version": { "type": "integer", "minimum": 1, "maximum": 1, "description": "Config format version." },
     "profile": { "type": ["string", "null"], "description": "The setup profile recorded by `foreman setup` (orchestration, standard or full); null = none chosen yet. User or overlay config only." },
-    "permissions": {
-      "type": "object",
-      "additionalProperties": false,
-      "description": "The rules-first permission system.",
-      "properties": {
-        "profile": { "type": ["string", "null"], "description": "Removed: permission profiles are gone. Accepted and ignored; the doctor prints an INFO line while it is set." }
-      }
-    },
     "rankTiers": { "type": "object", "description": "Preset template only (config/presets/inexpensive.json): roles named by rank tier, resolved to models by `foreman config apply-preset` and removed from the written file. The runtime never reads it." },
     "displayNames": {
       "type": ["string", "object"],
@@ -42,7 +34,6 @@
           "mcp": { "type": "array", "items": { "type": "string" }, "description": "Ceiling of MCP servers a child of this role may load on demand through tool_search, by configured name: `server` for all its tools, `server/tool` for one. Declared up front only on a `mcp.directProviders` provider (its allowed deferred tools are preloaded); a child gets only what its launch `mcp` field names inside it, and no MCP without that field. User or overlay config only. A launch that names a server inside it lifts the role's denyTools for that server's tools." },
           "skills": { "type": "array", "items": { "type": "string", "pattern": "^(?!\\.\\.?$)[^/\\\\:*?\\[\\]{}]+$" }, "description": "Skills this role gets as catalog entries, by name: one plain path segment (no / or \\, not . or .., no glob characters, no colon). A role gets only the skills it names; inheritSkills stays off. Default none. User or overlay config only." },
           "codemode": { "type": "boolean", "description": "Add the codemode tool to this role. Overridden per provider by providers.<p>.roles.<id>.codemode." },
-          "launch": { "type": "string", "enum": ["detached"], "description": "How the role is launched. Only detached is supported: detached children forward permission asks to the parent. A project or session cannot set it." },
           "timeoutMinutes": { "type": "integer", "minimum": 1, "description": "Run-time default of one launch of this role: the adapter writes it as the launch's timeoutMs when the launch sets none. A launch timeoutMs wins in either direction, capped at ceremony.launchTimeoutCapMinutes. A project or session can only lower it." },
           "strongAbove": { "type": "integer", "minimum": 1, "description": "Ladder: context growth (input + cacheRead + cacheWrite of a call, minus the first call's context, the fixed prompt/tool baseline) above which a child of this role on its bottom rung is steered to stop and hand off for a strong relaunch. Wins over providers.<p>.strongAbove and ladder.strongAbove. User or overlay config only." },
           "childMaxTurns": { "type": "integer", "minimum": 1, "description": "Ladder: assistant turns after which a child of this role is steered once to stop: on its bottom rung with a RUNG_UP: turns handoff (climb-eligible), on its top rung to report. Wins over providers.<p>.childMaxTurns and ladder.childMaxTurns. User or overlay config only." },
@@ -57,7 +48,6 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "costTier": { "type": "integer", "minimum": 0, "description": "Relative cost tier. A fallback to a higher tier needs one confirmation per session." },
           "roles": {
             "type": "object",
             "description": "Role to model map for this provider.",
@@ -153,10 +143,9 @@
           "cache": {
             "type": "object",
             "additionalProperties": false,
-            "description": "Prompt-cache policy of this provider (idle-cache): TTL and the keep-alive that stops an idle session resuming cold. Built-in values exist for known providers; a key set here wins. User or overlay config sets everything; a project or session can only switch keepalive.enabled off or shorten keepalive.windowMinutes.",
+            "description": "Prompt-cache policy of this provider (idle-cache): TTL and the keep-alive that stops an idle session resuming cold. Built-in values exist for known providers; a key set here wins. User or overlay config sets everything; a project or session can only switch keepalive.enabled or keepalive.children off, lower keepalive.budgetShare or raise keepalive.compactMinTokens.",
             "properties": {
               "ttlSeconds": { "type": ["integer", "null"], "minimum": 1, "description": "Prompt-cache time to live in seconds; null = unknown (the policy stays off). Built-in: 300 for claude-bridge. User or overlay config only." },
-              "billing": { "type": "string", "deprecated": true, "description": "Deprecated and ignored; use keepalive.enabled: false" },
               "byModel": {
                 "type": "array",
                 "description": "Per-model rows layered over ttlSeconds: the first row whose match (glob with * or ?, else a substring of the model id) fits the active model wins. User or overlay config only.",
@@ -167,7 +156,6 @@
                   "properties": {
                     "match": { "type": "string", "minLength": 1 },
                     "ttlSeconds": { "type": "integer", "minimum": 1 },
-                    "billing": { "type": "string", "deprecated": true, "description": "Deprecated and ignored; use keepalive.enabled: false" },
                     "note": { "type": "string" }
                   }
                 }
@@ -178,13 +166,7 @@
                 "description": "Keep-alive pings that renew the cache while the session is idle.",
                 "properties": {
                   "enabled": { "type": "boolean", "description": "The only switch of the keep-alive: pi-foreman sends every idle warm itself, for every TTL above 10 s. Default for a built-in provider (claude-bridge, github-copilot): true iff the TTL is known and below 3600 s, or derived from the bridge; any other provider defaults to false. A project or session can only set false." },
-                  "intervalSeconds": { "type": "integer", "minimum": 30, "maximum": 3600, "description": "Deprecated and ignored: a warm goes out at min(0.9 x TTL, TTL - 10 s). Seconds between pings. Default 90% of ttlSeconds, at least 30. User or overlay config only." },
-                  "windowMinutes": { "type": "integer", "minimum": 1, "maximum": 60, "description": "Deprecated and ignored: the warming has no fixed window, the activity and cost rules end it. Minutes of idleness after which the pings stop (default 45; Pi's own idle cap is 30). A project or session can only shorten it." },
                   "budgetShare": { "type": "number", "minimum": 0, "maximum": 1, "description": "Warm budget per idle: the warms may cost at most this share of one cold re-cache of the prompt (default 0.5). A project or session can only lower it (at most 0.5)." },
-                  "awayTicks": { "type": "integer", "minimum": 0, "maximum": 20, "description": "Deprecated and ignored: an owner who is away warms under the quarter tier of the budget. Warms allowed per idle while the owner is away (presence.awayAfterMinutes); default 0. A project or session can only lower it (at most 0)." },
-                  "whileWaiting": { "type": "boolean", "description": "Deprecated and ignored: running subagents, background tasks and waits raise the budget tier instead. Child runs, waits and launch waits do not stop the warms (default true). A project or session can only set false." },
-                  "beyondPiCap": { "type": "boolean", "description": "Deprecated and ignored: pi-foreman sends every idle warm itself. pi-foreman sends the warms itself for every cache Pi could not warm twice before its 30-minute idle cap, TTL of 1001 s or more (default true; needs keepalive.enabled). A project or session can only set false." },
-                  "selfWarmWindowMinutes": { "type": "integer", "minimum": 1, "maximum": 1440, "description": "Deprecated and ignored: the warming has no fixed window, the activity and cost rules end it. Minutes of idleness after which the self-sent warms stop (default max(45, 3 x TTL minutes)). A project or session can only shorten it (at most 180)." },
                   "compactMinTokens": { "type": "integer", "minimum": 0, "description": "Smallest context (tokens) at which the final warm compaction runs; below it the session goes cold instead. Default 100000; 0 = no minimum. A project or session can only raise it (at least 100000)." },
                   "children": { "type": "boolean", "description": "Child sessions on claude-bridge send no keep-alive warms unless this is true (a bridge warm often misses the real request's cache key and pays a cold write). On any other provider children warm by default and false stops them (trace child_off). User or overlay config may set either; a project or session can only set false." }
                 }
@@ -207,17 +189,11 @@
             "required": ["provider"],
             "description": "One explicit fallback provider that resolves roles this provider does not map. Used only on auth failure or unavailability.",
             "properties": {
-              "provider": { "type": "string", "description": "Provider id whose map is used for roles missing here." },
-              "confirm": { "type": "boolean", "description": "Ask once per session before using the fallback." }
+              "provider": { "type": "string", "description": "Provider id whose map is used for roles missing here." }
             }
           }
         }
       }
-    },
-    "fanout": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": { "max": { "type": "integer", "minimum": 1, "maximum": 16, "description": "Maximum concurrent children." } }
     },
     "ladder": {
       "type": "object",
@@ -272,11 +248,6 @@
       "properties": {
         "default": { "type": "string", "enum": ["trivial", "standard", "heavy"], "description": "Tier assumed when no signal applies." },
         "heavySignals": { "type": "array", "items": { "type": "string" }, "description": "Keywords or areas that make a task heavy." },
-        "overrides": {
-          "type": "object",
-          "description": "Per-repository-path tier, {path: tier}.",
-          "additionalProperties": { "type": "string", "enum": ["trivial", "standard", "heavy"] }
-        },
         "requireTriage": { "type": "boolean", "description": "The foreman records a tier before it edits workspace files itself. A project or session can only set true." },
         "required": {
           "type": "object",
@@ -294,10 +265,10 @@
         "foremanReads": {
           "type": "object",
           "additionalProperties": false,
-          "description": "Read budget of the foreman's own read-class calls (bash, read, grep, find, ls, codemode; a codemode script counts once) per phase: before = until the first child launch, after = since the latest launch. The foreman's reads are never refused: at warn the result carries a reminder to delegate, and again after every `every` further reads. A project or session can only lower each value. `deny` is deprecated and ignored (accepted so existing configs still validate).",
+          "description": "Read budget of the foreman's own read-class calls (bash, read, grep, find, ls, codemode; a codemode script counts once) per phase: before = until the first child launch, after = since the latest launch. The foreman's reads are never refused: at warn the result carries a reminder to delegate, and again after every `every` further reads. A project or session can only lower each value.",
           "properties": {
-            "before": { "type": "object", "additionalProperties": false, "properties": { "warn": { "type": "integer", "minimum": 1, "description": "Reads before the first reminder." }, "every": { "type": "integer", "minimum": 1, "description": "Reads between reminders after warn." }, "deny": { "type": "integer", "minimum": 1, "deprecated": true, "description": "Deprecated and ignored: the read budget never refuses a read." } } },
-            "after": { "type": "object", "additionalProperties": false, "properties": { "warn": { "type": "integer", "minimum": 1, "description": "Reads before the first reminder." }, "every": { "type": "integer", "minimum": 1, "description": "Reads between reminders after warn." }, "deny": { "type": "integer", "minimum": 1, "deprecated": true, "description": "Deprecated and ignored: the read budget never refuses a read." } } }
+            "before": { "type": "object", "additionalProperties": false, "properties": { "warn": { "type": "integer", "minimum": 1, "description": "Reads before the first reminder." }, "every": { "type": "integer", "minimum": 1, "description": "Reads between reminders after warn." } } },
+            "after": { "type": "object", "additionalProperties": false, "properties": { "warn": { "type": "integer", "minimum": 1, "description": "Reads before the first reminder." }, "every": { "type": "integer", "minimum": 1, "description": "Reads between reminders after warn." } } }
           }
         },
         "childReads": {
@@ -323,11 +294,6 @@
           "plan-review": { "type": "object", "additionalProperties": false, "properties": { "thinking": { "type": "string", "enum": ["low", "medium", "high"] } } },
           "pre-pr": { "type": "object", "additionalProperties": false, "properties": { "thinking": { "type": "string", "enum": ["low", "medium", "high"] } } },
           "second-opinion": { "type": "object", "additionalProperties": false, "properties": { "thinking": { "type": "string", "enum": ["low", "medium", "high"] } } }
-        } },
-        "highStakes": { "type": "object", "additionalProperties": false, "description": "Retired high-stakes settings; the extra review uses the same reviewer list as other reviews.", "properties": {
-          "modules": { "description": "Retired: accepted and ignored (the review no longer depends on the size of the change)." },
-          "lines": { "description": "Retired: accepted and ignored (the review no longer depends on the size of the change)." },
-          "paths": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Retired: accepted and ignored (the sensitive-path rule no longer selects a model)." }
         } },
         "planReview": {
           "type": "object",
@@ -409,7 +375,6 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "proposalMinReviews": { "type": "integer", "minimum": 1, "description": "No effect: the retro permission proposals it limited are gone. The key is kept so existing configs load; /foreman doctor prints one INFO line when a config sets it." },
         "enabled": { "type": ["boolean", "null"], "description": "Run the retro extras: the compaction Retro section, child traces for the retro and the model retro of /retro. null means auto: on in interactive (tui, rpc) sessions, off in json and print mode." },
         "report": { "type": "boolean", "description": "Offer the foreman_report tool to every role (default true). false: the tool is not offered and the report store is not written." },
         "workspaceKey": { "type": ["string", "null"], "description": "Workspace key of this repository ('/' makes subdirectories). null means <basename>-<hash of the workspace root>. User or overlay config only." },
@@ -635,12 +600,8 @@
       "additionalProperties": false,
       "description": "The tool gate (gate.ts) that decides every tool call.",
       "properties": {
-        "mode": { "type": "string", "enum": ["full", "floors-only"], "description": "No effect: there are no permission modes. The key (and the retired value floors-only) is kept so existing configs load; /foreman doctor prints one INFO line when a config sets it." },
         "reviewTimeoutMs": { "type": "integer", "minimum": 100, "description": "Timeout of the review model call in ms (default 60000); a timeout is retried once, a second timeout refuses the call with the reason." },
-        "askTimeoutMs": { "type": "integer", "minimum": 0, "description": "No effect: a child's ask ends after a fixed 15 minutes. The key is kept so existing configs load; /foreman doctor prints one INFO line when a config sets it." },
         "childAsk": { "type": "string", "enum": ["parent", "deny"], "description": "Where a subagent child's policy ask goes: the parent's pane (via an ask file the parent answers) or a deny; headless sessions always deny. Default parent." },
-        "readClear": { "type": "boolean", "description": "No effect: the read question was removed (docs/permissions.md#the-read-question). The key is kept so existing configs load; /foreman doctor prints one INFO line when a config sets it." },
-        "readonlyClear": { "type": "boolean", "description": "No effect: the judge step for a read-only role's shell lines (docs/permissions.md#the-role-question) was removed. The key is kept so existing configs load; /foreman doctor prints one INFO line when a config sets it." },
         "judgeReads": { "type": "boolean", "description": "The judge may read files (inside the session's folders and named parts of the Pi agent dir) before it decides (default true; docs/permissions.md#the-judge). A project or session layer may only set false." },
         "tmpAccess": { "type": "boolean", "description": "Writes (and for the owner reads) under the OS temp dirs are allowed (default true)." },
         "readTools": { "type": "object", "additionalProperties": { "type": ["string", "null"] }, "description": "Extension tools that read files: tool name to the name of its path field (null when the tool has no path field and reads the cwd). A mapped tool is judged like read/grep. User or overlay config only; a project value is dropped (default {})." },
@@ -657,32 +618,11 @@
       "additionalProperties": false,
       "properties": {
         "requiredChildExtensions": { "type": "array", "items": { "type": "string" }, "description": "Extension paths every child must load. A project can add entries, not remove them." },
-        "children": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": { "mayPush": { "type": "boolean", "description": "No effect: builders push by default; the setting is accepted and ignored." } }
-        },
-        "review": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": { "required": { "type": "boolean", "description": "Require a review before close-out. A project can only set true." } }
-        },
         "git": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "protectedBranches": { "type": "array", "items": { "type": "string" }, "description": "Branches (case-insensitive fnmatch patterns) next to main and master that the judge's fixed push rule protects (a force push, delete or overwrite is refused, a plain push asks the owner) and that pr_create refuses a pull request from. A project can add entries, not remove them." },
-            "commit": {
-              "type": "object",
-              "additionalProperties": false,
-              "description": "No longer used; commit messages are checked by the project's commit hooks. The keys stay so old configs validate.",
-              "properties": {
-                "messagePattern": { "type": ["string", "null"], "description": "No longer used; commit messages are checked by the project's commit hooks." },
-                "requiredTrailers": { "type": "array", "items": { "type": "string" }, "description": "No longer used; commit messages are checked by the project's commit hooks." },
-                "forbiddenTrailers": { "type": "array", "items": { "type": "string" }, "description": "No longer used; commit messages are checked by the project's commit hooks." },
-                "checkCommand": { "type": ["array", "null"], "items": { "type": "string" }, "description": "No longer used; commit messages are checked by the project's commit hooks." }
-              }
-            }
+            "protectedBranches": { "type": "array", "items": { "type": "string" }, "description": "Branches (case-insensitive fnmatch patterns) next to main and master that the judge's fixed push rule protects (a force push, delete or overwrite is refused, a plain push asks the owner) and that pr_create refuses a pull request from. A project can add entries, not remove them." }
           }
         },
         "ops": {
@@ -716,8 +656,7 @@
             "hooks": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Ordered hooks run before every bash tool call. An entry ending .mjs, .cjs or .js is a module (absolute path, or relative to the agent dir) whose default export or preBash(input) returns { block: true, reason } to block; any other entry is a command (split on whitespace, no shell) that gets the input JSON {command, cwd, tool, session, role} on stdin and blocks with exit 2 (stderr = reason). A hook can only block, never allow." },
             "strict": { "type": "boolean", "description": "false (default) = fail-open: a hook error (throw, other exit code, start failure, 5 s timeout) is traced as prebash_hook_error and ignored. true = a hook error blocks the bash call." }
           }
-        },
-        "preconditionOps": { "type": "object", "description": "Settings for the precondition-checked operations. A project cannot set it." }
+        }
       }
     },
     "bridge": {

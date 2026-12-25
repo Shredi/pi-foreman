@@ -105,11 +105,11 @@ test("(f) a fresh install without the flag writes github.com, with or without ot
 
 test("(p) --github-hosts alone on an existing file writes the list through the normal path, with a backup", () => {
   const env = fresh();
-  writeUser(env, { fanout: { max: 2 } });
+  writeUser(env, { steward: { minNew: 2 } });
   const r = run(env, ["--github-hosts", `github.com,${GHE}`]);
   assert.equal(r.code, 0, r.out);
   assert.deepEqual(hostsOf(env), ["github.com", GHE]);
-  assert.equal(userJson(env).fanout.max, 2);
+  assert.equal(userJson(env).steward.minNew, 2);
   assert.equal(backups(env).length, 1);
   // the same list again changes nothing
   const again = run(env, ["--github-hosts", `github.com,${GHE}`]);
@@ -119,7 +119,7 @@ test("(p) --github-hosts alone on an existing file writes the list through the n
 
 test("(i) a no-flag re-run on an existing file without the key leaves it byte-identical and prints the hint", () => {
   const env = fresh();
-  writeUser(env, { fanout: { max: 2 } });
+  writeUser(env, { steward: { minNew: 2 } });
   const before = fs.readFileSync(foremanFile(env), "utf8");
   const r = run(env, []);
   assert.equal(r.code, 0, r.out);

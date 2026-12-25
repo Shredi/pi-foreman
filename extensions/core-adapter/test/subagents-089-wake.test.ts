@@ -44,8 +44,8 @@ test("0.89 wake: the idle model treats a steering or control wake as a child wak
   const mk = (p: string) => Object.fromEntries(roles.map((x) => [x, { model: `${p}/${x}-m` }]));
   const config = {
     providers: {
-      pa: { roles: { ...mk("pa"), foreman: { model: "pa/big", idle: { model: "pb/small", thinking: "low" } } }, cache: { ttlSeconds: 300, billing: "token" }, ranks: [{ match: "big", tier: 2 }, { match: "*-m", tier: 3 }] },
-      pb: { roles: mk("pb"), cache: { ttlSeconds: 1800, billing: "token" }, ranks: [{ match: "small", tier: 3 }, { match: "*-m", tier: 3 }] },
+      pa: { roles: { ...mk("pa"), foreman: { model: "pa/big", idle: { model: "pb/small", thinking: "low" } } }, cache: { ttlSeconds: 300 }, ranks: [{ match: "big", tier: 2 }, { match: "*-m", tier: 3 }] },
+      pb: { roles: mk("pb"), cache: { ttlSeconds: 1800 }, ranks: [{ match: "small", tier: 3 }, { match: "*-m", tier: 3 }] },
     },
   };
   const reg = { find: (p: string, id: string) => ({ provider: p, id }), getProviderAuthStatus: () => ({ configured: true }) };
