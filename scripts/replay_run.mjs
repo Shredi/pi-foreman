@@ -115,15 +115,28 @@ async function runModule(py, dir, scenario, env, start) {
 function failedTests(lines, kind) {
   const found = [];
   if (kind === "typescript") {
-    lines.forEach((line, start) => {
-      const m = /^( *)not ok \d+/.exec(line);
-      if (!m || / # (?:TODO|SKIP)\b/i.test(line)) return;
-      const end = lines[start + 1] === `${m[1]}  ---` ? lines.indexOf(`${m[1]}  ...`, start) : start;
-      found.push([start, end === -1 ? lines.length : end + 1]);
-    });
+    for (let i = 0; i < lines.length; i += 1) {
+      const m = /^( *)not ok \d+/.exec(lines[i]);
+      if (!m) continue;
+      const start = i;
+      const indent = `${m[1]}  `;
+      // The block can quote TAP lines, so the scan goes on after it. Node indents every line of it; one without its end stops at the first line outside.
+      if (lines[i + 1] === `${indent}---`) {
+        while (lines[i] !== `${indent}...` && lines[i + 1]?.startsWith(indent)) i += 1;
+      }
+      if (!/ # (?:TODO|SKIP)\b/i.test(lines[start])) found.push([start, i + 1]);
+    }
     return found;
   }
-  const opens = (i) => lines[i] === "=".repeat(70) && /^(?:ERROR|FAIL|UNEXPECTED SUCCESS): /.test(lines[i + 1] ?? "");
+  const rule = (char, i) => lines[i] === char.repeat(70);
+  // A dashed line ends the header of a real section; a message can quote the lines before it.
+  const opens = (i) => {
+    if (!rule("=", i) || !/^(?:ERROR|FAIL|UNEXPECTED SUCCESS): /.test(lines[i + 1] ?? "")) return false;
+    if (lines[i + 1].startsWith("UNEXPECTED")) return true;
+    let end = i + 2;
+    while (lines[end] && !rule("=", end) && !rule("-", end)) end += 1;
+    return rule("-", end);
+  };
   for (let i = 0; i < lines.length; i += 1) {
     if (!opens(i)) continue;
     let end = i + 1;
@@ -143,7 +156,7 @@ function failedTestReport(lines, kind, tailStart) {
       const half = BLOCK_LINES / 2;
       block = [...block.slice(0, half), `... ${block.length - BLOCK_LINES} lines cut ...`, ...block.slice(-half)];
     }
-    if (report.length + block.length > BLOCKS_LINES) block = [`${lines[start]} (${end - start - 1} lines cut)`];
+    if (block.length > 1 && report.length + block.length > BLOCKS_LINES) block = [`${lines[start]} (${end - start - 1} lines cut)`];
     report.push(...block);
   }
   return report;

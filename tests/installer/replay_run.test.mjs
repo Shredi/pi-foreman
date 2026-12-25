@@ -506,6 +506,74 @@ for (let i = 0; i < 30; i += 1) {
   assert.ok(blocks.split("\n").length < 500, `${blocks.split("\n").length} lines`);
 });
 
+test("TAP lines quoted inside an error are not taken for failed tests", () => {
+  const r = runIn(makeDir("ts-quoted", { "test_quoted.test.ts": `import { test } from "node:test";
+
+test("many quoted", () => {
+  throw new Error(Array.from({ length: 500 }, (_, i) => "not ok " + (i + 1) + " - quoted").join("\\n"));
+});
+test("quoted block", () => {
+  throw new Error("first line\\nnot ok 1 - fake\\n  ---\\n  foo: bar");
+});
+test("known gap", { todo: true }, () => {
+  throw new Error("first line\\nnot ok 2 - quoted in a todo");
+});
+for (let i = 0; i < 40; i += 1) test("passing " + i, () => {});
+` }), []);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  const blocks = blocksOf(r.stdout, "test_quoted");
+  assert.deepEqual(blocks.match(/^not ok .*$/gm), ["not ok 1 - many quoted", "not ok 2 - quoted block"]);
+  assert.match(blocks, /^ {4}not ok 1 - fake\n {6}---\n {6}foo: bar$/m, "the quoted text stays in the block of its test");
+  assert.doesNotMatch(blocks, /passing|quoted in a todo|\(0 lines cut\)/);
+  assert.ok(blocks.split("\n").length < 120, `${blocks.split("\n").length} lines`);
+});
+
+/** The runner's report for a module that failed with this output. */
+async function reportFor(t, name, kind, lines) {
+  const { main } = await import(runnerUrl());
+  const log = t.mock.method(console, "log", () => {});
+  const file = kind === "typescript" ? `${name}.test.ts` : `${name}.py`;
+  const code = await main(["--dir", makeDir(name, { [file]: "" })], {
+    startScenario: async (_py, _dir, scenario) => ({ ...fakeResult(scenario, false), kind, out: lines.join("\n") }),
+  });
+  log.mock.restore();
+  assert.equal(code, 1);
+  return blocksOf(log.mock.calls.map((c) => c.arguments.join(" ")).join("\n"), name);
+}
+
+const passingTap = Array.from({ length: 100 }, (_, i) => [`# Subtest: passing ${i}`, `ok ${i + 3} - passing ${i}`]).flat();
+
+test("a TAP block without its end stops at the next line outside it", async (t) => {
+  const blocks = await reportFor(t, "test_cut", "typescript", [
+    "    not ok 1 - nested", "      ---", "      error: 'nested-boom'", "    ok 2 - nested sibling",
+    "not ok 1 - outer", "  ---", "  error: |-", "    outer-boom", ...passingTap,
+  ]);
+  assert.match(blocks, /nested-boom'\nnot ok 1 - outer\n {2}---\n {2}error: \|-\n {4}outer-boom\n/);
+  assert.doesNotMatch(blocks, /passing|sibling/);
+});
+
+test("failed tests without a block are never reported as cut", async (t) => {
+  const failures = Array.from({ length: 450 }, (_, i) => `not ok ${i + 1} - bare ${i}`);
+  const blocks = await reportFor(t, "test_bare", "typescript", [...failures, ...passingTap]);
+  assert.deepEqual(blocks.trim().split("\n"), failures);
+});
+
+test("a unittest header quoted inside a message is not taken for a failed test", async (t) => {
+  const double = "=".repeat(70);
+  const single = "-".repeat(70);
+  const quoted = Array.from({ length: 500 }, (_, i) => [double, `FAIL: quoted ${i}`]).flat();
+  const blocks = await reportFor(t, "test_quoted_py", "python", [
+    double, "ERROR: test_doc (m.T.test_doc)", "Its description", single, "Traceback", "RuntimeError: doc-boom", "",
+    double, "FAIL: test_sub (m.T.test_sub) [first", "second]", single, "Traceback", "AssertionError: sub-boom", "",
+    double, "FAIL: test_a (m.T.test_a)", single, "Traceback", "AssertionError: first line", ...quoted, "", single,
+    "Ran 3 tests in 0.1s", "", ...passingTap,
+  ]);
+  assert.match(blocks, /doc-boom[^]*sub-boom[^]*first line/);
+  assert.deepEqual(blocks.match(/^\.\.\. \d+ lines cut \.\.\.$/gm)?.length, 1, "one block, cut in its middle");
+  assert.doesNotMatch(blocks, /^FAIL: quoted \d+ \(\d+ lines cut\)$/m);
+  assert.ok(blocks.split("\n").length < 120, `${blocks.split("\n").length} lines`);
+});
+
 test("shards 1..n over Python and TypeScript stems are disjoint and their union is every module", () => {
   const all = [...MIXED_STEMS].sort();
   for (const n of [1, 2, 3, 4, 20]) {
