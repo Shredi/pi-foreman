@@ -457,6 +457,15 @@ always pass 3, the `bin/foreman*` wrappers set 3 only when the variable is unset
 terminal stays readable (`hc read <address>`) until you close it with `hc rm`. A Herdr pane, the printed command and an open
 on another machine (`--machine`) have no state to read and get no check.
 
+**Where the new terminal shows.** The same `hc get` reads the label `where`, which herdr-app sets on a terminal it shows. The
+receipt `opened under herdr-core: <t> (…)` then ends with `; shown in <where>`, or with
+`; no window found at the open; attach with: hc attach <t>`. The agent's later texts (the wake after a confirmed open,
+"already open", "worktree belongs to") say `herdr-core terminal <t> (shown in <where> at the open)` or
+`herdr-core terminal <t> (no window found at the open; attach with: hc attach <t>)`, with `it has no parent terminal;` before
+`attach` when it has none. Both describe the moment of the open only: a window opened or closed later changes neither.
+"No window found" means the label was not there, not that no window can exist. When the check is off, `hc get` fails or
+does not say the terminal is live, on another machine and after a restart, the texts carry neither.
+
 ### Providers in opened sessions
 
 The opened command is a plain `pi [--model ID] '<prompt>'`: it loads the same packages as any start, so

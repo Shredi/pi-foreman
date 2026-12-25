@@ -22,6 +22,10 @@ Environment:
   FAKE_HC_RUN_EXIT            an integer: `run` makes a terminal that already finished (state finished, reason exited,
                               exit_code this value), the shape the real `hc get` shows for a child that died at once
   FAKE_HC_RUN_TEXT            the screen text such a terminal keeps (what `read` prints; default empty)
+  FAKE_HC_PARENT              the parent `run` records when no --parent is given (the real hc takes the caller's terminal)
+  FAKE_HC_WHERE               the label `where` of a terminal `run` makes, as herdr-app sets it on a terminal it shows
+  FAKE_HC_GET_FAIL            any non-empty value: `get` exits 3
+  FAKE_HC_GET_RAW             text `get` prints instead of the record
 
 Subcommands:
   machine ls --json            prints {"machines": [{host, id, name, session, state, target, temporary, version, via}]}
@@ -235,7 +239,9 @@ def cmd_run(args):
         if a == "--label" and i + 1 < len(head) and "=" in head[i + 1]:
             k, v = head[i + 1].split("=", 1)
             labels[k] = v
-    parent = opt(head, "--parent")
+    parent = opt(head, "--parent") or os.environ.get("FAKE_HC_PARENT") or None
+    if os.environ.get("FAKE_HC_WHERE"):
+        labels["where"] = os.environ["FAKE_HC_WHERE"]
     terminals[address] = {"address": address, "name": name, "machine": machine, "argv": argv, "parent": parent, "head": head,
                           "labels": labels, "state": "live", "status": {"app": "pi", "state": "working"}}
     if os.environ.get("FAKE_HC_RUN_EXIT"):
@@ -253,6 +259,11 @@ def find(terminals, address):
 
 
 def cmd_get(args):
+    if os.environ.get("FAKE_HC_GET_FAIL"):
+        die("boom", 3)
+    if os.environ.get("FAKE_HC_GET_RAW"):
+        print(os.environ["FAKE_HC_GET_RAW"])
+        return
     terminals = load_terminals(state_dir())
     emit(find(terminals, args[0]))
 

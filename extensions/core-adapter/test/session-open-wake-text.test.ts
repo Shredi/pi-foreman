@@ -65,3 +65,40 @@ test("the already-open refusal keeps its text, adopt hint included", async () =>
     fs.rmSync(handoff, { recursive: true, force: true });
   }
 });
+
+/** The wake after a confirmed open of a herdr-core session whose registry entry carries `extra`. */
+async function hcWakeOf(extra: Partial<SessionEntry>): Promise<{ text: string; handoff: string }> {
+  const handoff = tmpDir();
+  const r = rig({ confirmWaitSeconds: 0.05 });
+  try {
+    await r.call({});
+    r.registry({ label: "demo", child: "fm-demo-77", handoff, cwd: r.root, status: "open", backend: "hc", ...extra });
+    r.dialogs[0].answer(true);
+    await sleep(50);
+    assert.equal(r.woke.length, 1);
+    return { text: r.woke[0].message.content, handoff };
+  } finally {
+    r.cleanup();
+    fs.rmSync(handoff, { recursive: true, force: true });
+  }
+}
+
+const hcCases: Array<[string, Partial<SessionEntry>, string]> = [
+  ["a place", { hc: { address: "t5", parent: "t1", where: "proj / 1" } }, "herdr-core terminal t5 (shown in proj / 1 at the open)"],
+  ["a place without a parent", { hc: { address: "t5", parent: null, where: "proj / 1" } }, "herdr-core terminal t5 (shown in proj / 1 at the open)"],
+  ["no window, with a parent", { hc: { address: "t5", parent: "t1", where: "" } }, "herdr-core terminal t5 (no window found at the open; attach with: hc attach t5)"],
+  ["no window, no parent", { hc: { address: "t5", parent: null, where: "" } }, "herdr-core terminal t5 (no window found at the open; it has no parent terminal; attach with: hc attach t5)"],
+  ["no `where`", { hc: { address: "t5", parent: null } }, "herdr-core terminal t5"],
+  ["a `where` that is not a text", { hc: { address: "t5", parent: null, where: 7 } }, "herdr-core terminal t5"],
+  ["a machine", { machine: "alpha", hc: { address: "alpha/t5", parent: null, where: "" } }, "machine alpha (alpha/t5)"],
+];
+
+for (const [name, extra, terminal] of hcCases) {
+  test(`herdr-core terminal text: ${name}`, async () => {
+    const { text, handoff } = await hcWakeOf(extra);
+    assert.equal(
+      text,
+      `foreman_session_open demo: opened in ${terminal}, handoff dir ${handoff}; intercom id fm-demo-77; status open; starting (live.json appears once the session has started). Wait for its plan or result with foreman_wait kind child on demo.`,
+    );
+  });
+}
