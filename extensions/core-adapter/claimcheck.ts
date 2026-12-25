@@ -3,6 +3,7 @@
 // is checked only for the harness's stuck markers. "claim-check" is no review kind, so it is
 // not in LAUNCH_OCCASIONS (occasion.ts); `takeClaimCheck` takes it out of the call before `takeLaunchFlags` sees it.
 import { filler, fromJsonText } from "./jsontext.ts";
+import { earlierFindingsBlock } from "./ledgerblock.ts";
 import { launchEntries, onBottomRung, RUNG_UP_MARKER, type Handoff } from "./ladder.ts";
 import { runEndOf } from "./launchwait.ts";
 import { get, type Json } from "./config.ts";
@@ -18,12 +19,14 @@ export const CLAIM_CHECKS_MAX = 32;
 /** What the claim check is told to do; the adapter prepends it to the explorer's task (the refusal and advice lines quote claimCheckCall instead). */
 export function claimCheckInstructions(planPath: string): string {
   return `Read ${planPath}. A claim check ends when you cover its scope. Check the claims in this session's checkout (the current working directory), not in other checkouts or the installed package.
-- If the task names questions, those are the whole scope. Answer each named question for every plan the task names, with file:line evidence. "not decidable from the code" with the reason is an answer; skipping a question is not.
-- If the task names no questions, do the general inventory. Start with the claims the plan's parts depend on. Check its claims about files, symbols, callers, consumers and tests. Report wrong or unverifiable claims with file:line evidence, or say if there are no code claims. Check three areas:
+- If the task names questions, those are the whole scope apart from (e). Answer each named question for every plan the task names, with file:line evidence. "not decidable from the code" with the reason is an answer; skipping a question is not.
+- If the task names no questions, do the general inventory. Start with the claims the plan's parts depend on. Check its claims about files, symbols, callers, consumers and tests. Report wrong or unverifiable claims with file:line evidence, or say if there are no code claims. Check four areas:
   (a) Summary against parts: flag each point where the Summary section says something its later parts, or the ledger, do not say or say otherwise. For this comparison, the ledger is the LEDGER-*.md file the task names, else the only LEDGER-*.md in the plan's .workflow folder; with none or several, say so and compare with the parts only.
   (b) Changed names: for changed exports, visible text and defaults, list callers, consumers and pinning tests found by a search (file:line), marking each one the plan does not name.
   (c) Platform premises: for each statement about Windows, macOS, Linux, paths, shells, file locks, processes or file-system behaviour without probe output or a source you could read, quote it.
-  In the general inventory, list claims, names or premises you did not reach under \`unread\`. A report with that list is complete.
+  (d) Failure cases: for each step the plan changes, does it say what happens on resume, reload, feature off, child session, remote session, timeout and two at once, where that case can occur? List each gap in one line.
+- (e) Leftovers: when the task carries earlier findings, quote for each one every passage in the Summary, parts, tests and ledger that still says the old thing.
+- In the general inventory and in (e), list claims, names, premises, failure cases or leftovers you did not reach under \`unread\`. A report with that list is complete.
 Keep the run short: one search per changed name, no test runs. Start with \`STATUS: stuck\` only if you could not read the plan or the code, or left a named question of any plan unanswered. Otherwise return your report and stop.`;
 }
 
@@ -84,6 +87,22 @@ export interface ClaimLaunch {
   entry: Json;
   plans: CheckedPlan[];
   handoffs: Handoff[];
+}
+
+/**
+ * Put the findings of each plan's last FAIL in front of the check's task, for its leftover list; none after a PASS or without a review. The adapter calls it
+ * as the last change to the task text, so no parser of the launch path reads the findings; `before` runs first (it takes the cited items of the task without them).
+ */
+export function prependPlanFindings(launch: ClaimLaunch, latestOf: (planPath: string) => { verdict: string; earlier?: string[] } | null | undefined, before: () => void): void {
+  if (typeof launch.entry.task !== "string") return;
+  const blocks = launch.plans.flatMap((p) => {
+    const latest = latestOf(p.path);
+    const block = latest?.verdict === "fail" ? earlierFindingsBlock((latest.earlier ?? []).join("\n")) : "";
+    return block ? [`${launch.plans.length > 1 ? `Findings of the plan ${p.path}:\n` : ""}${block}`] : [];
+  });
+  if (blocks.length === 0) return;
+  before();
+  launch.entry.task = blocks.join("") + launch.entry.task;
 }
 
 type StuckCounts = "it ran on the strong rung" | "no strong rung was available" | null;
@@ -179,7 +198,7 @@ export class ClaimChecks {
     return { entry, plans, handoffs };
   }
 
-  /** A valid claim-check launch (`launchKey`: its tool call id): the plan versions and whether a stuck result can count. */
+  /** A valid claim-check launch (`launchKey`: its tool call id): the plan versions its explorer reads and whether a stuck result can count. The launch result binds the run, the run end records them. */
   noteLaunch(launchKey: string, plans: readonly CheckedPlan[], batch: number, stuckCounts: StuckCounts = null): void {
     for (const [k, l] of this.launches) if (!l.bound && l.batch < batch) this.launches.delete(k); // a launch of an earlier batch that never got its result
     this.launches.delete(launchKey);
