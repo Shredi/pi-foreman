@@ -5,6 +5,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createEntryOps, type EntryOps } from "./fsroot-ops.ts";
 import type { SpawnOptions, SpawnResult, Spawner } from "./spawn.ts";
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -23,7 +24,7 @@ export type Effect =
   | { op: "move"; from: string; to: string };
 
 /** File access rooted in a directory: a path outside the root throws (symlinks out of it included). */
-export interface FileRoot {
+export interface FileRoot extends Partial<EntryOps> {
   readonly root: string;
   /** The absolute path of `p` (relative paths start at the cwd of the port); throws outside the root. */
   resolve(p: string): string;
@@ -353,6 +354,7 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
     return real;
   };
   return {
+    ...createEntryOps({ win, resolve, resolveEntry, normalized, note, recording: opts.onEffect !== undefined, fsArg, fsdecode, blobOfBytes }),
     root: base,
     resolve(p) {
       checked(p, true);
