@@ -1,6 +1,7 @@
 // Temporary TS twin of scripts/foreman_update_check.py (step 12).
 import * as os from "node:os";
 import * as path from "node:path";
+import { askSource, commitsText, githubGet, releasesText, sourceBudget, type Budget, type Get, type SourceResult } from "./forksource.ts";
 import { pyAbspath, pyJoin, pyPathFor, pyPurePath } from "./pypath.ts";
 import { envGet, isPyException, isSandboxRefusal, pyChildText, pyFsError, pyOutput } from "./hookio.ts";
 import { ArgExit, Parser, terminalColumns } from "./ledgerargs.ts";
@@ -145,7 +146,8 @@ function pyType(v: PyValue): string {
   return { boolean: "bool", bigint: "int", number: "float", string: "str" }[typeof v as "boolean" | "bigint" | "number" | "string"];
 }
 
-export async function check(entry: PyDict, fetcher: (name: string) => PyValue | Promise<PyValue>): Promise<PyDict> {
+const noGet: Get = async () => { throw new Error("no GitHub access given"); };
+export async function check(entry: PyDict, fetcher: (name: string) => PyValue | Promise<PyValue>, get: Get = noGet, budget: Budget = sourceBudget()): Promise<PyDict> {
   if (!entry.has("name")) throw new PyUncaught("KeyError", "'name'");
   const name = entry.get("name")!;
   const pinned = entry.get("version") ?? null;
@@ -153,6 +155,9 @@ export async function check(entry: PyDict, fetcher: (name: string) => PyValue | 
   const row = dict([["name", name], ["pinned", pinned], ["latest", null], ["newer", []], ["notes", null], ["error", null]]);
   if (typeof pinned === "string" && ["github:", "git+https://", "git+ssh://"].some((prefix) => pinned.startsWith(prefix))) {
     row.set("fork", true);
+    const at = pinned.indexOf("#");
+    const source = await askSource(at < 0 ? pinned : pinned.slice(0, at), at < 0 ? "" : pinned.slice(at + 1), get, budget);
+    row.set("source", pyJsonParse(JSON.stringify(source)));
     return row;
   }
   let doc: PyValue;
@@ -373,6 +378,14 @@ export function olderLines(sessions: PyDict[]): string[] {
   ];
 }
 
+function sourceLines(name: string, s: SourceResult): string[] {
+  const pin = s.commit?.slice(0, 8);
+  const first = s.repo ? `${name}: fork pin ${pin} of ${s.fork}, source ${s.repo}` : s.fork && pin ? `${name}: git pin ${pin} of ${s.fork}` : `${name}: git pin`;
+  if (s.error) return [first, `  source not checked (${s.error})`];
+  const lines = [first, `  ${commitsText(s)}${s.newCommits ? `: ${s.url}` : ""}`, `  ${releasesText(s)}`];
+  return s.newCommits || s.releases.length ? [...lines, "  to take them, see docs/install.md"] : lines;
+}
+
 export function render(rows: PyDict[]): string {
   const lines: string[] = [];
   for (const row of rows) {
@@ -381,7 +394,7 @@ export function render(rows: PyDict[]): string {
     const latest = row.get("latest") ?? null;
     const error = row.get("error") ?? null;
     const notes = row.get("notes");
-    if (row.get("fork")) lines.push(`${name}: fork pin, see docs/install.md`);
+    if (row.get("fork")) lines.push(...sourceLines(name, JSON.parse(pyJsonDumps(row.get("source")!)) as SourceResult));
     else if (pyTruthy(error)) lines.push(`${name}: could not check (${pyStr(error)})`);
     else {
       if (pyTruthy(pinned) && typeof pinned !== "string") throw new PyUncaught("TypeError", `can only concatenate str (not "${pyType(pinned)}") to str`);
@@ -436,8 +449,10 @@ async function run(argv: string[], io: PortIo): Promise<PortOutput> {
     if (isDict(name) || Array.isArray(name)) throw new PyUncaught("TypeError", `unhashable type: '${pyType(name)}'`);
     return name;
   }));
+  const get = githubGet((url, init) => io.fetch(url, init));
+  const budget = sourceBudget(() => io.now());
   const rows: PyDict[] = [];
-  for (const entry of [...pinned, ...UNPINNED.filter((e) => !names.has(e.get("name")!))]) rows.push(await check(entry, (name) => fetchRegistry(name, io)));
+  for (const entry of [...pinned, ...UNPINNED.filter((e) => !names.has(e.get("name")!))]) rows.push(await check(entry, (name) => fetchRegistry(name, io), get, budget));
   const agentDir = envGet(io.env, "PI_CODING_AGENT_DIR", platform) || pyPurePath(platform, homeOf(io, platform), ".pi", "agent");
   const older = olderSessions(agentDir, await harnessId(pkgRoot, io), io, { me: -1 });
   if (ns.get("json")) {
