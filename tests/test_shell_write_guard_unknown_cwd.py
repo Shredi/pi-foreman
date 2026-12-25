@@ -180,10 +180,10 @@ class UnknownCwd(unittest.TestCase):
             'find -L "$P" -okdir rm "$V" \\;',
             'find . -execdir grep x f \\; ; cd "$P"; touch f',
             'find -L WS/src "$Q" -execdir grep x f \\; ; cd "$P"; touch f',
-            'find . -execdir touch /tmp/other/f \\; ; cd "$P"; touch f',
+            'find . -execdir touch WS-other/f \\; ; cd "$P"; touch f',   # beside the workspace; `/tmp/...` is not absolute on Windows
             'cd "$P"; find . -execdir grep x f \\; -exec touch f \\;',
         ), True)
-        self.assertIsNone(self.decide("find . -execdir touch /tmp/other/f \\;"))
+        self.assertIsNone(self.decide("find . -execdir touch WS-other/f \\;"))
 
     def test_the_reason_names_the_unknown_directory_and_the_way_out(self):
         payload = {"tool_input": {"command": 'cd "$P"; mv x gone'}, "cwd": self.ws, "workspace": self.ws}
