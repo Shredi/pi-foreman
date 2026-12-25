@@ -315,12 +315,36 @@ for (const which of ["same volume", "other volume"] as const) {
     return found;
   };
   row(`lstat mounted ${which}`, () => withMount(volume(), (dir) => look(dir, true)));
-  row(`rmdir mounted ${which}`, () => {
-    // Only the entry itself is looked at afterwards.
-    const after = (dir: string): string => attempt(() => void fs.lstatSync(path.join(dir, "entry"))).code ?? "still there";
+  /**
+   * A delete of the mount point. On the same volume a file of our own, beside the mount point, is on the mounted volume too: it is read through the mount
+   * first, so its survival proves that the delete takes the mount point and not what the volume holds. The other volume is never read, written or listed.
+   */
+  const deletes = (name: string, node: (p: string) => void, code: string): void => row(`${name} mounted ${which}`, () => {
     const id = volume();
-    const node = withMount(id, (dir): Json => ({ ...attempt(() => fs.rmdirSync(path.join(dir, "entry"))), after: after(dir) }));
-    const theirs = withMount(id, (dir): Json => ({ ...py(dir, `out(attempt(lambda: os.rmdir("entry")))`), after: after(dir) }));
-    return { node, python: theirs, same: node.code === theirs.code && node.after === theirs.after };
+    const side = (act: (dir: string) => Json): Json => withMount(id, (dir) => {
+      const file = path.join(dir, "kept");
+      try {
+        const proof: Json = {};
+        if (which === "same volume") {
+          fs.writeFileSync(file, "kept");
+          const real = fs.realpathSync.native(dir);
+          proof.seenThroughMount = fs.readFileSync(path.join(dir, "entry", path.relative(path.parse(real).root, real), "kept"), "utf8") === "kept";
+        }
+        // Only the entry itself is looked at afterwards.
+        const result: Json = { ...act(dir), after: attempt(() => void fs.lstatSync(path.join(dir, "entry"))).code ?? "still there", ...proof };
+        if (which === "same volume") {
+          result.fileStays = fs.existsSync(file) && fs.readFileSync(file, "utf8") === "kept";
+          assert.deepEqual([result.seenThroughMount, result.fileStays], [true, true], "the file on the mounted volume must be there before and after");
+        }
+        return result;
+      } finally {
+        fs.rmSync(file, { force: true });
+      }
+    });
+    const mine = side((dir) => attempt(() => node(path.join(dir, "entry"))));
+    const theirs = side((dir) => py(dir, `out(attempt(lambda: ${code}))`));
+    return { node: mine, python: theirs, same: mine.code === theirs.code && mine.after === theirs.after };
   });
+  deletes("rmdir", fs.rmdirSync, `os.rmdir("entry")`);
+  deletes("unlink", fs.unlinkSync, `os.unlink("entry")`);
 }

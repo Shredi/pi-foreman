@@ -35,8 +35,10 @@
 {"row":"directory order","on":{"os":"darwin","node":"26.13.1","python":[3,13]},"node":{"readdir":[".dot","10","9","C","Z","_x","a","b","d","y.txt","~t","é"],"opendir":[".dot","9","Z","10","é","a","y.txt","_x","C","d","~t","b"]},"python":{"listdir":[".dot","9","Z","10","é","a","y.txt","_x","C","d","~t","b"],"scandir":[".dot","9","Z","10","é","a","y.txt","_x","C","d","~t","b"]},"same":false}
 {"row":"lstat mounted same volume","on":{"os":"darwin","node":"26.13.1","python":[3,13]},"notProven":"exists only on Windows"}
 {"row":"rmdir mounted same volume","on":{"os":"darwin","node":"26.13.1","python":[3,13]},"notProven":"exists only on Windows"}
+{"row":"unlink mounted same volume","on":{"os":"darwin","node":"26.13.1","python":[3,13]},"notProven":"exists only on Windows"}
 {"row":"lstat mounted other volume","on":{"os":"darwin","node":"26.13.1","python":[3,13]},"notProven":"exists only on Windows"}
 {"row":"rmdir mounted other volume","on":{"os":"darwin","node":"26.13.1","python":[3,13]},"notProven":"exists only on Windows"}
+{"row":"unlink mounted other volume","on":{"os":"darwin","node":"26.13.1","python":[3,13]},"notProven":"exists only on Windows"}
 {"row":"hard link onto file","on":{"os":"darwin","bun":"1.5.0","python":[3,13]},"node":{"code":"EEXIST","after":{"dst":"file with dst","src":"file with src"}},"python":{"code":"EEXIST","winerror":null,"text":"File exists","after":{"dst":"file with dst","src":"file with src"}},"same":true}
 {"row":"exclusive create onto file","on":{"os":"darwin","bun":"1.5.0","python":[3,13]},"node":{"code":"EEXIST","after":{"dst":"file with dst"}},"python":{"code":"EEXIST","winerror":null,"text":"File exists","after":{"dst":"file with dst"}},"same":true}
 {"row":"hard link onto dangling-link","on":{"os":"darwin","bun":"1.5.0","python":[3,13]},"node":{"code":"EEXIST","after":{"dst":"link","src":"file with src"}},"python":{"code":"EEXIST","winerror":null,"text":"File exists","after":{"dst":"link","src":"file with src"}},"same":true}
@@ -74,5 +76,7 @@
 {"row":"directory order","on":{"os":"darwin","bun":"1.5.0","python":[3,13]},"node":{"readdir":[".dot","9","Z","10","é","a","y.txt","_x","C","d","~t","b"],"opendir":[".dot","9","Z","10","é","a","y.txt","_x","C","d","~t","b"]},"python":{"listdir":[".dot","9","Z","10","é","a","y.txt","_x","C","d","~t","b"],"scandir":[".dot","9","Z","10","é","a","y.txt","_x","C","d","~t","b"]},"same":true}
 {"row":"lstat mounted same volume","on":{"os":"darwin","bun":"1.5.0","python":[3,13]},"notProven":"exists only on Windows"}
 {"row":"rmdir mounted same volume","on":{"os":"darwin","bun":"1.5.0","python":[3,13]},"notProven":"exists only on Windows"}
+{"row":"unlink mounted same volume","on":{"os":"darwin","bun":"1.5.0","python":[3,13]},"notProven":"exists only on Windows"}
 {"row":"lstat mounted other volume","on":{"os":"darwin","bun":"1.5.0","python":[3,13]},"notProven":"exists only on Windows"}
 {"row":"rmdir mounted other volume","on":{"os":"darwin","bun":"1.5.0","python":[3,13]},"notProven":"exists only on Windows"}
+{"row":"unlink mounted other volume","on":{"os":"darwin","bun":"1.5.0","python":[3,13]},"notProven":"exists only on Windows"}
