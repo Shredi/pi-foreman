@@ -28,7 +28,7 @@
 // the stopped run exits 130. A SIGINT, SIGTERM or SIGHUP to the wrapper itself ends it the same way: waiting, the ticket is dropped; running,
 // the whole child tree is stopped (SIGTERM, after 5 s SIGKILL), the lock is released and it exits 128+signal.
 // Orphan check: a caller that is aborted (a tool timeout, a SIGKILL) can die without signalling the wrapper. The wrapper records process.ppid at start and checks it on the
-// wait poll (250 ms) and the stop poll (200 ms): POSIX, the ppid changed (reparented to 1 or a subreaper); Windows, the start parent pid is no longer alive. Then it stops
+// wait poll (250 ms) and the stop poll (200 ms, also while the git facts are awaited): POSIX, the ppid changed (reparented to 1 or a subreaper); Windows, the start parent pid is no longer alive. Then it stops
 // like `--stop` (waiting: ticket dropped; running: tree stopped, lock released), prints `foreman_test_run: run <id> caller gone ...` and exits 125. The detached worker
 // (FOREMAN_TEST_DETACHED, orphaned by design) is exempt. The dead caller's stdout/stderr pipes are closed: stream errors (EPIPE) are ignored so the stop path always ends. Known limit: a wrapper whose parent is already gone at start (ppid 1 from the start) is not seen as orphaned, since ppid 1 is also a legitimate parent (init, a container). `--stop-cwd` stops this worktree's runs only; `--stop-owner <tag> [--since <epoch ms>] [--json]` stops the live runs whose record `owner` is <tag>
 // (env FOREMAN_TEST_OWNER, set by the harness per session or child run; cut at 200 characters, not passed to the started command): --json prints one line {stopped, still, before}
@@ -1327,9 +1327,9 @@ const CHANGES_ARCHIVES = 2;
 /**
  * The test-group facts of a full-suite run (foreman_test_groups.mjs): {fields, row}. `fields` go into the history line (head, dirty, base, mergeBase, changedTotal, wouldSelect, selectAllReason,
  * group, mapError, changedError); `row` (null outside a checkout) is the changes.jsonl row without id and ended. The changed paths come from git only, at the checkout top, within one shared
- * 10 s budget; the base branch is the handoff FOREMAN_TEST_BASE_BRANCH of test_run (safety.ops.baseBranch), else the remote default branch. Never throws; never changes the run.
+ * 10 s budget; the base branch is the handoff FOREMAN_TEST_BASE_BRANCH of test_run (safety.ops.baseBranch), else the remote default branch. `procs` holds the running git children with their budget timers, for the caller's abort. Never throws; never changes the run.
  */
-async function groupFacts(checkout, env, command, procs = new Set(), aborted = () => false) {
+async function groupFacts(checkout, env, command, procs = new Map(), aborted = () => false) {
   if (!checkout) return { fields: { changedError: "not a git checkout" }, row: null };
   const fields = {};
   try {
@@ -1369,7 +1369,7 @@ async function groupFacts(checkout, env, command, procs = new Set(), aborted = (
           resolve(null);
           return;
         }
-        procs.add(child);
+        procs.set(child, timer);
         child.stdout.setEncoding("utf8");
         child.stdout.on("data", (d) => {
           out += d;
@@ -1998,11 +1998,12 @@ async function main(rawArgv, env = process.env) {
   }
   // A full-suite run records what git says it changes (and, with a map, what a smaller run would pick); a reused run made no such call.
   // The git calls start here and overlap the queue wait; they are awaited once the lock is taken, so they never delay the enqueue or count against the time limit.
-  const factProcs = new Set();
+  const factProcs = new Map();
   let factsAborted = false;
   const abortFacts = () => {
     factsAborted = true;
-    for (const c of factProcs) {
+    for (const [c, timer] of factProcs) {
+      clearTimeout(timer);
       try {
         c.kill();
         c.stdout?.destroy(); // a descendant of the killed process may hold the pipe open and keep this process alive
@@ -2182,69 +2183,78 @@ async function main(rawArgv, env = process.env) {
       process.exit(128 + os.constants.signals[s]);
     },
   ]);
-  for (const [s, h] of waitSignals) process.on(s, h);
-  if (!lockDisabled(env)) {
-    const waitMin = Number(env.FOREMAN_TEST_LOCK_WAIT_MINUTES) > 0 ? Number(env.FOREMAN_TEST_LOCK_WAIT_MINUTES) : 20;
-    // A caller with a per-call limit (FOREMAN_CALL_LIMIT_SECONDS, set by the harness for a child) must get an answer before the limit
-    // ends the call: the wait stops with margin max(60 s, limit/6) and the ticket stays parked for the same command to take again.
-    // A detached run outlives the call and never parks. Without the variable the wait is as before.
-    const callLimitS = detachedRun ? undefined : positiveNumber(env.FOREMAN_CALL_LIMIT_SECONDS);
-    const marginS = Math.max(positiveNumber(env.FOREMAN_TEST_CALL_MARGIN_SECONDS) ?? CALL_MARGIN_MIN_S, (callLimitS ?? 0) / 6);
-    const queueKey = callLimitS === undefined ? undefined : queueKeyOf(record.mode, commandHash, env);
-    const graceMs = positiveNumber(env.FOREMAN_TEST_PARKED_GRACE_MS) ?? PARKED_STALE_MS;
-    try {
-      release = await acquireLock(light ? path.join(path.dirname(lockPath(env)), "test-light-slots") : targeted ? path.join(path.dirname(lockPath(env)), "test-slots") : lockPath(env), {
-        files: light ? lightSlotPaths(env) : targeted ? slotPaths(env, targetedCfg.slots) : undefined,
-        light,
-        maxWaitMs: waitMin * 60_000,
-        deadlineAt: limitMs === undefined ? undefined : started + limitMs,
-        onHolder: (h) => (holder = h),
-        shouldStop: () => stopRequested() || orphaned(),
-        legacyMaxMs: maxMinutes * 60_000,
-        key: queueKey,
-        parkAt: callLimitS === undefined ? undefined : started + Math.max(0, callLimitS - marginS) * 1000,
-        graceMs,
-        onDrop: (reason) => process.stderr.write(`foreman_test_run: dropped a test-queue ticket: ${reason}\n`),
-        id,
-        command: record.command,
-        historyDir: historyDirOf(env),
-      });
-    } catch (e) {
-      abortFacts();
-      if (e instanceof LockStopped) {
-        if (!stopRequested() && orphaned()) {
-          process.stderr.write(orphanLine);
-          return ORPHAN_EXIT;
-        }
-        process.stderr.write(stoppedLine);
-        return 130;
-      }
-      if (e instanceof LockParked) {
-        if (e.reason === "no-progress") process.stderr.write(`foreman_test_run: gave up waiting for the ${waitWhat} after ${minutes(e.waitedMs)} min${e.holder && !slotted ? `; held by ${holderText(e.holder, { usualMs: usualOfDir(historyDirOf(env))(e.holder) })}` : ""}\n`);
-        process.stderr.write(`foreman_test_run: still waiting for the ${waitWhat} (queue position ${e.position} of ${e.total}); your place is kept, run the same command again\n`);
-        return 75;
-      }
-      if (!(e instanceof LockWaitTimeout)) throw e;
-      if (limitMs !== undefined && Date.now() - started >= limitMs) {
-        process.stderr.write(limitLine());
-        return 124;
-      }
-      const heldBy = slotted ? e.holders && holdersText(e.holders, usualOfDir(historyDirOf(env))) : e.holder && holderText(e.holder, { usualMs: usualOfDir(historyDirOf(env))(e.holder) });
-      process.stderr.write(`foreman_test_run: gave up waiting for the ${waitWhat} after ${minutes(e.waitedMs)} min; held by ${heldBy || "an unknown run"}\n`);
-      return 75;
-    }
-  }
-  if (factsPromise) {
-    const t0 = Date.now();
-    facts = await factsPromise;
-    skewMs = Date.now() - t0;
-  }
-  for (const [s, h] of waitSignals) process.off(s, h);
-  // a stop requested while the facts were awaited ends the run before the child starts
-  if (stopRequested()) {
+  // a run that ends before its child starts: the facts are aborted and never assigned, so no history field or changes row comes from them
+  const endBeforeStart = () => {
+    abortFacts();
     release();
+    if (!stopRequested() && orphaned()) {
+      process.stderr.write(orphanLine);
+      return ORPHAN_EXIT;
+    }
     process.stderr.write(stoppedLine);
     return 130;
+  };
+  const mustEnd = () => stopRequested() || orphaned();
+  let factsPoll;
+  for (const [s, h] of waitSignals) process.on(s, h);
+  try {
+    if (!lockDisabled(env)) {
+      const waitMin = Number(env.FOREMAN_TEST_LOCK_WAIT_MINUTES) > 0 ? Number(env.FOREMAN_TEST_LOCK_WAIT_MINUTES) : 20;
+      // A caller with a per-call limit (FOREMAN_CALL_LIMIT_SECONDS, set by the harness for a child) must get an answer before the limit
+      // ends the call: the wait stops with margin max(60 s, limit/6) and the ticket stays parked for the same command to take again.
+      // A detached run outlives the call and never parks. Without the variable the wait is as before.
+      const callLimitS = detachedRun ? undefined : positiveNumber(env.FOREMAN_CALL_LIMIT_SECONDS);
+      const marginS = Math.max(positiveNumber(env.FOREMAN_TEST_CALL_MARGIN_SECONDS) ?? CALL_MARGIN_MIN_S, (callLimitS ?? 0) / 6);
+      const queueKey = callLimitS === undefined ? undefined : queueKeyOf(record.mode, commandHash, env);
+      const graceMs = positiveNumber(env.FOREMAN_TEST_PARKED_GRACE_MS) ?? PARKED_STALE_MS;
+      try {
+        release = await acquireLock(light ? path.join(path.dirname(lockPath(env)), "test-light-slots") : targeted ? path.join(path.dirname(lockPath(env)), "test-slots") : lockPath(env), {
+          files: light ? lightSlotPaths(env) : targeted ? slotPaths(env, targetedCfg.slots) : undefined,
+          light,
+          maxWaitMs: waitMin * 60_000,
+          deadlineAt: limitMs === undefined ? undefined : started + limitMs,
+          onHolder: (h) => (holder = h),
+          shouldStop: mustEnd,
+          legacyMaxMs: maxMinutes * 60_000,
+          key: queueKey,
+          parkAt: callLimitS === undefined ? undefined : started + Math.max(0, callLimitS - marginS) * 1000,
+          graceMs,
+          onDrop: (reason) => process.stderr.write(`foreman_test_run: dropped a test-queue ticket: ${reason}\n`),
+          id,
+          command: record.command,
+          historyDir: historyDirOf(env),
+        });
+      } catch (e) {
+        abortFacts();
+        if (e instanceof LockStopped) return endBeforeStart();
+        if (e instanceof LockParked) {
+          if (e.reason === "no-progress") process.stderr.write(`foreman_test_run: gave up waiting for the ${waitWhat} after ${minutes(e.waitedMs)} min${e.holder && !slotted ? `; held by ${holderText(e.holder, { usualMs: usualOfDir(historyDirOf(env))(e.holder) })}` : ""}\n`);
+          process.stderr.write(`foreman_test_run: still waiting for the ${waitWhat} (queue position ${e.position} of ${e.total}); your place is kept, run the same command again\n`);
+          return 75;
+        }
+        if (!(e instanceof LockWaitTimeout)) throw e;
+        if (limitMs !== undefined && Date.now() - started >= limitMs) {
+          process.stderr.write(limitLine());
+          return 124;
+        }
+        const heldBy = slotted ? e.holders && holdersText(e.holders, usualOfDir(historyDirOf(env))) : e.holder && holderText(e.holder, { usualMs: usualOfDir(historyDirOf(env))(e.holder) });
+        process.stderr.write(`foreman_test_run: gave up waiting for the ${waitWhat} after ${minutes(e.waitedMs)} min; held by ${heldBy || "an unknown run"}\n`);
+        return 75;
+      }
+    }
+    if (factsPromise) {
+      const t0 = Date.now();
+      const ended = new Promise((resolve) => {
+        factsPoll = setInterval(() => mustEnd() && resolve(), STOP_POLL_MS);
+      });
+      const awaited = mustEnd() ? undefined : await Promise.race([factsPromise, ended]);
+      if (mustEnd()) return endBeforeStart();
+      facts = awaited;
+      skewMs = Date.now() - t0;
+    } else if (mustEnd()) return endBeforeStart();
+  } finally {
+    clearInterval(factsPoll);
+    for (const [s, h] of waitSignals) process.off(s, h);
   }
   acquiredAt ??= Date.now() - skewMs;
   writeMarker(); // the touch interval keeps running through the run; the exit handler clears it

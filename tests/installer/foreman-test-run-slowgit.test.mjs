@@ -42,11 +42,13 @@ function setup(delayS) {
   return { work, bin, mark, lock: path.join(root, "lock") };
 }
 
-function launch(s, args, extra = {}, cwd = s.work) {
+/** `prefix`: a command line that starts the runner as its child. */
+function launch(s, args, extra = {}, cwd = s.work, prefix = []) {
   const env = { ...process.env, PATH: `${s.bin}${path.delimiter}${process.env.PATH}`, FOREMAN_TEST_LOCK_DIR: s.lock, FOREMAN_TEST_REUSE: "0", ...extra };
   delete env.CI;
   delete env.NODE_TEST_CONTEXT;
-  const child = spawn(process.execPath, [SCRIPT, ...args], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+  const [cmd, ...rest] = [...prefix, process.execPath, SCRIPT, ...args];
+  const child = spawn(cmd, rest, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
   const h = { child, out: "", err: "", t0: Date.now(), id: () => /foreman_test_run: run (\S+) \(pid/.exec(h.err)?.[1] };
   child.stdout.on("data", (d) => (h.out += d));
   child.stderr.on("data", (d) => {
@@ -110,6 +112,33 @@ test("--stop during the git calls leaves no git shim process behind", { skip }, 
 });
 
 const lockFile = (s) => path.join(s.lock, "test-lock");
+const recordFile = (s, id) => path.join(s.lock, "test-runs", `${id}.json`);
+const stopFile = (s, id) => path.join(s.lock, "test-runs", `${id}.stop`);
+const rows = (s, name) => {
+  const f = path.join(s.lock, "test-history", name);
+  return fs.existsSync(f) ? fs.readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
+};
+/** Resolves with the run id once `h` holds the lock and its first facts call sleeps in the shim. */
+async function inFactsWait(s, h) {
+  await waitFor(() => fs.existsSync(lockFile(s)));
+  await waitFor(() => fs.existsSync(s.mark) && fs.readFileSync(s.mark, "utf8").trim().length > 0);
+  return waitFor(() => h.id());
+}
+/** The run `id` ended during the facts wait at `t0`: before the 10 s budget of the facts, with this exit code, and left nothing behind. */
+async function endedInFactsWait(s, h, id, t0, exit) {
+  const row = await waitFor(() => rows(s, "history.jsonl").find((r) => r.id === id), 25_000);
+  const ms = Date.now() - t0;
+  await h.done;
+  assert.equal(row.exit, exit);
+  assert.ok(ms < 7000, `ended ${ms} ms after the request`);
+  assert.doesNotMatch(h.out, /ran/);
+  assert.equal(row.changedError, undefined, "facts of an aborted call in the history row");
+  assert.deepEqual(rows(s, "changes.jsonl"), []);
+  assert.ok(!fs.existsSync(lockFile(s)), "lock left behind");
+  await waitFor(() => !fs.existsSync(recordFile(s, id)) && !fs.existsSync(stopFile(s, id)), 5000);
+  const pids = fs.readFileSync(s.mark, "utf8").trim().split("\n").map(Number);
+  await waitFor(() => pids.every((p) => !alive(p)), 5000);
+}
 
 test("a signal while the facts are awaited after the lock is taken releases the lock and leaves no git process", { skip }, async () => {
   const s = setup(30);
@@ -119,8 +148,10 @@ test("a signal while the facts are awaited after the lock is taken releases the 
   await waitFor(() => fs.existsSync(lockFile(s)));
   await waitFor(() => fs.existsSync(s.mark) && fs.readFileSync(s.mark, "utf8").trim().length > 0);
   const id = await waitFor(() => h.id());
+  const t0 = Date.now();
   h.child.kill("SIGTERM");
   assert.equal(await h.done, 128 + os.constants.signals.SIGTERM);
+  await endedInFactsWait(s, h, id, t0, 128 + os.constants.signals.SIGTERM);
   assert.ok(!fs.existsSync(lockFile(s)), "lock left behind");
   assert.ok(!fs.existsSync(path.join(runs, `${id}.json`)), "run record left behind");
   assert.ok(fs.existsSync(path.join(hist, `${id}.done.json`)), "no done file");
@@ -129,15 +160,47 @@ test("a signal while the facts are awaited after the lock is taken releases the 
   await waitFor(() => pids.every((p) => !alive(p)), 5000);
 });
 
-test("a stop requested while the facts are awaited after the lock is taken starts no child", { skip }, async () => {
-  const s = setup(2);
+test("a stop requested while the facts are awaited after the lock is taken starts no child and does not wait for them", { skip }, async () => {
+  const s = setup(30);
   const h = launch(s, exec('console.log("ran")'));
-  await waitFor(() => fs.existsSync(lockFile(s)));
-  const id = await waitFor(() => h.id());
-  await waitFor(() => fs.existsSync(s.mark) && fs.readFileSync(s.mark, "utf8").trim().length > 0);
+  const id = await inFactsWait(s, h);
+  const t0 = Date.now();
   const stop = spawnSync(process.execPath, [SCRIPT, "--stop", id], { cwd: s.work, env: { ...process.env, FOREMAN_TEST_LOCK_DIR: s.lock }, encoding: "utf8" });
   assert.equal(stop.status, 0, stop.stderr);
   assert.equal(await h.done, 130);
-  assert.doesNotMatch(h.out, /ran/);
-  assert.ok(!fs.existsSync(lockFile(s)), "lock left behind");
+  await endedInFactsWait(s, h, id, t0, 130);
+  assert.match(h.err, /stopped on request/);
+});
+
+const behindSh = ["sh", "-c", '"$@" & wait', "sh"];
+
+test("a caller that dies while the facts are awaited ends the run without waiting for them", { skip }, async () => {
+  const s = setup(30);
+  const h = launch(s, exec('console.log("ran")'), {}, s.work, behindSh);
+  const id = await inFactsWait(s, h);
+  const t0 = Date.now();
+  h.child.kill("SIGKILL");
+  await endedInFactsWait(s, h, id, t0, 125);
+  assert.match(h.err, /caller gone/);
+});
+
+test("a stop request wins over a dead caller while the facts are awaited", { skip }, async () => {
+  const s = setup(30);
+  const h = launch(s, exec('console.log("ran")'), {}, s.work, behindSh);
+  const id = await inFactsWait(s, h);
+  const t0 = Date.now();
+  fs.writeFileSync(stopFile(s, id), "");
+  h.child.kill("SIGKILL");
+  await endedInFactsWait(s, h, id, t0, 130);
+  assert.doesNotMatch(h.err, /caller gone/);
+});
+
+test("a detached run whose starter has exited still awaits the facts and runs its command", { skip }, async () => {
+  const s = setup(1);
+  const h = launch(s, ["--detach", ...exec('console.log("ran")')]);
+  assert.equal(await h.done, 0, h.err);
+  const id = /run ([a-z0-9-]+) detached/.exec(h.out)[1];
+  const row = await waitFor(() => rows(s, "history.jsonl").find((r) => r.id === id), 25_000);
+  assert.equal(row.exit, 0);
+  assert.equal(rows(s, "changes.jsonl").length, 1);
 });
