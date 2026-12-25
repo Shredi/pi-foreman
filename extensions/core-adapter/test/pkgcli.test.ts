@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { DAY, pkgRig, plantProgram, refs, sha, T0 } from "./_pkgrig.ts";
+import type { Fake } from "./_forkrig.ts";
 import { main, realDeps, USAGE } from "../pkgcli.ts";
 import { readUpdateState, RUN_DIR, RUN_PHASE_FILE, updateDirName, updatesDir, updatesStateFile } from "../pkgupdates.ts";
 
@@ -17,7 +18,7 @@ function cli(t: TestContext) {
       const code = await main(argv, {
         env: { PI_CODING_AGENT_DIR: rig.agentDir, ...env }, out: (s) => void out.push(s), err: (s) => void err.push(s),
         loadConfig: async () => (c.configReads++, { config: { updates: { packages: c.names } }, errors: c.errors, safetyFallback: c.safetyFallback }),
-        check: { pkgRoot: rig.pkgRoot, spawner: rig.spawner, now: () => rig.now, platform: "linux", packages: rig.input([]).packages },
+        check: { pkgRoot: rig.pkgRoot, spawner: rig.spawner, fetch: rig.fetch, now: () => rig.now, platform: "linux", packages: rig.input([]).packages },
       });
       return { code, out: out.join("\n"), err: err.join("\n") };
     },
@@ -142,4 +143,27 @@ test("the config read does not run a Python planted in the folder the command wa
   const planted = plantProgram(t, rig.base, "python3");
   await realDeps({}).loadConfig(rig.agentDir);
   assert.equal(planted(), false);
+});
+
+test("a commit of a GitHub fork: the text and --json name what the source has, or that it was not checked; offline asks nothing", async (t) => {
+  const c = cli(t);
+  c.rig.install(`https://github.com/me/fork@${sha("a")}`, { name: "pkg-a", version: "1.0.0" }, { origin: "https://github.com/me/fork" });
+  const line = async (github: Fake | undefined) => {
+    c.rig.github = github;
+    return (await c.run(["--packages", "--now", ...ROOT])).out.split("\n")[0];
+  };
+  const today = "pkg-a: not checked: pinned to a commit, or to a ref that is no version and no branch";
+  const pin = "pkg-a: pinned to commit aaaaaaaa of the fork me/fork; source them/source";
+  assert.equal(await line(undefined), `${today}; source not checked (no answer)`);
+  assert.equal(await line({ fail: { repo: { status: 403, remaining: "0" } } }), `${today}; source not checked (rate limited)`);
+  assert.equal(await line({ fail: { "compare:main": { status: 500 } } }), `${pin} not checked (HTTP 500)`);
+  assert.equal(await line({ fail: { releases: { status: 500 } } }), `${pin}: no new commits on main, releases not checked (HTTP 500)`);
+  assert.equal(await line({ fail: { repo: { body: '{"fork":false}' } } }), today);
+  assert.equal(await line({ ahead: { main: 18, v2: 1 }, releases: [{ tag_name: "v2", published_at: "2026-10-04T10:00:00Z" }, { tag_name: "v1" }] }), `${pin}: 18 new commits on main, 1 new release: v2 (2026-10-04)`);
+  const asked = c.rig.asked.length;
+  const { packages } = JSON.parse((await c.run(["--packages", "--json"])).out);
+  assert.deepEqual([packages[0].status, packages[0].reason, packages[0].source.newCommits, packages[0].source.url], ["unchecked", "pinned-commit", 18, `https://github.com/me/fork/compare/${sha("a")}...them:source:main`]);
+  const offline = (await c.run(["--packages", "--now"], { PI_OFFLINE: "1" })).out;
+  assert.match(offline, /18 new commits on main.*\nNo check: offline mode is on \(PI_OFFLINE\)\.\nLast check: /);
+  assert.equal(c.rig.asked.length, asked);
 });

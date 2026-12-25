@@ -31,7 +31,7 @@ function rigOf(t: TestContext) {
       const code = await main(["--packages", ...argv], {
         env: { PI_CODING_AGENT_DIR: rig.agentDir, PATH: bin }, out: (s) => void out.push(s), err: (s) => void err.push(s),
         loadConfig: async () => ({ config: { updates: { packages: c.names }, ...c.config }, errors: c.errors, safetyFallback: false }),
-        check: { pkgRoot: rig.pkgRoot, spawner: rig.spawner, now: () => rig.now, platform: c.platform, packages: rig.input([]).packages },
+        check: { pkgRoot: rig.pkgRoot, spawner: rig.spawner, fetch: rig.fetch, now: () => rig.now, platform: c.platform, packages: rig.input([]).packages },
       });
       return { code, out: out.join("\n"), err: err.join("\n") };
     },

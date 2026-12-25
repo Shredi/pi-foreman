@@ -138,3 +138,18 @@ test("PI_OFFLINE counts as Pi reads it", () => {
   for (const on of ["1", "TRUE", "true", "yes", "Yes"]) assert.equal(isOffline({ PI_OFFLINE: on }), true, on);
   for (const off of ["0", "", "no", "on", undefined]) assert.equal(isOffline({ PI_OFFLINE: off }), false, String(off));
 });
+
+test("a stored source is read with its fields checked; an old entry has none and a broken source leaves the entry", async (t) => {
+  const rig = pkgRig(t);
+  rig.github = { ahead: { main: 2 } };
+  rig.install(`https://github.com/me/fork@${sha("a")}`, { name: "tool", version: "1.0.0" }, { origin: "https://github.com/me/fork" });
+  const { source } = (await rig.check(["tool"])).skipped[0]!;
+  assert.equal(source?.newCommits, 2);
+  const read = (entry: object) => {
+    fs.writeFileSync(updatesStateFile(rig.agentDir), JSON.stringify({ skipped: [{ name: "tool", reason: "pinned-commit", ...entry }] }));
+    return readUpdateState(rig.agentDir)!.skipped[0];
+  };
+  assert.deepEqual(read({ source }), { name: "tool", reason: "pinned-commit", source });
+  for (const bad of [undefined, null, "x", {}, { ...source, repo: "../x" }, { ...source, url: "https://example.test/" }]) assert.deepEqual(read({ source: bad }), { name: "tool", reason: "pinned-commit" });
+  assert.deepEqual(read({ source, reason: "failed" }), { name: "tool", reason: "failed" });
+});

@@ -3,6 +3,7 @@
 import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { askSource, githubGet, NOT_FORK, NOT_GITHUB, sourceBudget, type Budget, type SourceResult } from "./forksource.ts";
 import { programLaunch, whichProgram } from "./npmlaunch.ts";
 import { importPi } from "./piroot.ts";
 import { gitRefOf, isCommit, isFeedUrl, isGitSource, isPlainSource, isRefName, isTagName, npmSpecOf, quietEnv } from "./pkgfeed.ts";
@@ -55,6 +56,8 @@ export interface CheckInput {
   names: readonly string[];
   env: Record<string, string | undefined>;
   spawner?: Spawner;
+  /** Asks GitHub about the source of a fork. */
+  fetch?: typeof fetch;
   packages?: typeof piPackages;
   now?: () => number;
   platform?: string;
@@ -209,6 +212,18 @@ class Asker {
     return { pin, feed: url, branch, headCommit, localHead };
   }
 
+  /** For a clone on a commit of a GitHub fork: what the fork's source has that this commit lacks. Undefined for any other clone. */
+  async source(t: Target, budget: Budget): Promise<SourceResult | undefined> {
+    try {
+      const [url, head] = [await this.clone(t, "config", "--get", "remote.origin.url"), await this.clone(t, "rev-parse", "HEAD")];
+      if (!isCommit(head)) return undefined;
+      const source = await askSource(url, head, githubGet(this.input.fetch ?? fetch), budget);
+      return source.error === NOT_GITHUB || source.error === NOT_FORK ? undefined : source;
+    } catch {
+      return undefined;
+    }
+  }
+
   async ask(t: Target): Promise<UpdateRow | SkipReason> {
     try {
       const npm = t.source.startsWith("npm:");
@@ -251,6 +266,13 @@ export async function runCheck(input: CheckInput, daily: boolean): Promise<Check
   const { targets, skipped } = selectPackages(entries, input.names, bundledNames(input.pkgRoot));
   const asker = new Asker(input, npmCommand);
   const answers = await Promise.all(targets.map(async (t) => ({ t, answer: await asker.ask(t) })));
+  // one after the other: they share one time budget
+  const budget = sourceBudget();
+  const sources = new Map<string, SourceResult>();
+  for (const { t, answer } of answers) {
+    const source = answer === "pinned-commit" ? await asker.source(t, budget) : undefined;
+    if (source) sources.set(t.name, source);
+  }
   return locked(() => {
     const state = readUpdateState(agentDir);
     if (state?.runId !== runId) return "superseded";
@@ -258,7 +280,10 @@ export async function runCheck(input: CheckInput, daily: boolean): Promise<Check
       if (typeof answer !== "string") return [answer];
       return answer === "failed" ? state.packages.filter((r) => r.name === t.name && r.source === t.source) : [];
     });
-    const refused = answers.flatMap(({ t, answer }) => (typeof answer === "string" ? [{ name: t.name, reason: answer }] : []));
+    const refused = answers.flatMap(({ t, answer }): SkippedPackage[] => {
+      const source = sources.get(t.name);
+      return typeof answer === "string" ? [{ name: t.name, reason: answer, ...(source && { source }) }] : [];
+    });
     write({ ...state, packages, skipped: [...skipped, ...refused] });
     return "checked";
   });
