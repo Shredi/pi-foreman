@@ -2,6 +2,7 @@
 // branch and handled once by the adapter, session.ts and close.ts (heldintercom.ts). Numbers are the conditions of the plan.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { IDENTITY_ENTRY } from "../identity.ts";
 import { closeMsg, heldRig, intercomMessage, resultMsg, type Held, type Msg } from "./_heldrig.ts";
 
 const CUSTOM_ENTRY = { customType: "subagent-notify" };
@@ -171,6 +172,21 @@ test("5: session_tree marks an old trailing foreman:close", async (t) => {
   await h.turnStart();
   await none(h);
   await control(h);
+});
+
+test("5: a foreman:close that arrives while session_start still runs is handled; one from before it is not", async (t) => {
+  const h = await heldRig(t, { briefWake: true });
+  process.env.PI_INTERCOM_STABLE_ID = "held-child"; // the rig restores it; with it and the handoff dir the start appends the session's identity, after an await that follows the marking
+  h.arrive(closeMsg("old"));
+  let arrived = 0;
+  h.appended.push = (e) => {
+    if (e.type === IDENTITY_ENTRY && ++arrived === 1) h.arrive(closeMsg("new"));
+    return Array.prototype.push.call(h.appended, e);
+  };
+  await h.r.fire("session_start", { reason: "reload" });
+  assert.equal(arrived, 1, "the start reached the point of the arrival");
+  await h.turnStart();
+  assert.deepEqual(h.closes(), ["accepted", "turn"]);
 });
 
 // ---- 6, 8, 9: what the scan leaves alone

@@ -3029,7 +3029,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     let s: Session;
     try {
       s = await startSession(ctx);
-      s.handledIntercom.markAll(ctx.sessionManager.getBranch?.() ?? []); // an old foreman:close never runs again
       s.folderStartEntries = folderStartEntries;
       startErrors.delete(s.id);
     } catch (e) {
@@ -3039,6 +3038,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       ctx.ui.notify(text, "error");
       return;
     }
+    s.handledIntercom.markAll(ctx.sessionManager.getBranch?.() ?? []); // an old foreman:close never runs again; before any await, so a new one is never marked
     closingSessions.delete(s.id);
     const { store } = gateRuntimeOf(s);
     store.resolve();
