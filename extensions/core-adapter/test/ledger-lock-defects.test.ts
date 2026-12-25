@@ -57,7 +57,7 @@ test("the host field names the platform: a dead pid of another platform's host i
   const dir = mk();
   try {
     const file = path.join(dir, "L.md");
-    const dead = spawnSync(process.execPath, ["-e", ""]).pid;
+    const dead = 2147483647; // a pid no system hands out; the pid of an ended process can be in use again
     const host = os.hostname().replace(/\s+/g, "_");
     fs.writeFileSync(`${file}.lock`, `${dead} ${Date.now()} n ${host}/${process.platform === "win32" ? "linux" : "win32"}\n`);
     assert.throws(() => takeLedgerLock(file, 100), LedgerLockedError);
