@@ -23,7 +23,7 @@ import { READ_PROGS, RUNNERS, effectsNames } from "./effects.ts";
 import { cdTarget, childAssignValues, grammarStatements, headerOf, resolveVars } from "./shellvars.ts";
 import type { ChildAssign } from "./shellvars.ts";
 import { shellRedirect } from "./shellredirect.ts";
-import { ownBody, unconditionalDefinitions } from "./shellbodies.ts";
+import { lastComponentLiteral, ownBody, unconditionalDefinitions } from "./shellbodies.ts";
 
 export type OpaqueReason =
   | "unresolved_var" // a variable outside the closed grammar, `$(...)` in a word, `~`, arithmetic
@@ -101,7 +101,9 @@ export interface ShellSegment {
   inLoop?: boolean;
   /** Set (true only; not enumerable, handed on by `carryFacts`) on a segment whose command word carried an assignment prefix (`NAME=value cmd`). */
   assignPrefix?: true;
-  /** Set (true only; not enumerable, handed on by `carryFacts`) on a call whose name the line already defined unconditionally in its own shell. */
+  /** Set (not enumerable, handed on by `carryFacts`) when a command word was walked: true if it names the program without expansions. */
+  programLiteral?: boolean;
+  /** Set (true only; not enumerable, handed on by `carryFacts`) on an unwrapped plain name the line already defined unconditionally in its own shell. */
   definedBefore?: true;
 }
 
@@ -112,6 +114,7 @@ export function carryFacts<S extends object>(copy: S, from: ShellSegment): S {
   if (from.walked) Object.defineProperty(copy, "walked", { value: true, enumerable: false, configurable: true, writable: true });
   if (from.inLoop) Object.defineProperty(copy, "inLoop", { value: true, enumerable: false, configurable: true, writable: true });
   if (from.assignPrefix) Object.defineProperty(copy, "assignPrefix", { value: true, enumerable: false, configurable: true, writable: true });
+  if (from.programLiteral !== undefined) Object.defineProperty(copy, "programLiteral", { value: from.programLiteral, enumerable: false, configurable: true, writable: true });
   if (from.definedBefore) Object.defineProperty(copy, "definedBefore", { value: true, enumerable: false, configurable: true, writable: true });
   if (from.behind !== undefined) Object.defineProperty(copy, "behind", { value: from.behind, enumerable: false, configurable: true, writable: true });
   return copy;
@@ -305,6 +308,7 @@ interface Cmd {
   docs: string[];
   feeds: boolean;
   reason: OpaqueReason | null;
+  programWord?: W;
   /** The command text ends in its last redirect (nothing follows the redirect target); true for redirects inherited from a compound command. */
   redirectEnd?: boolean;
 }
@@ -321,6 +325,8 @@ interface W {
   value: string | null;
   reason: OpaqueReason | null;
   assign?: Assign;
+  /** True only for a parsed word with no expansion, even if the walk could resolve that expansion. */
+  literal?: boolean;
   /** A word with an expansion in it: the literal text after the last expansion, when it holds a path separator (`$V/bin/pip` is `/bin/pip`). */
   tail?: string;
   /** Whether the part of the word after its last `/` (the whole word without one) has no expansion, glob or brace in it: such a word names its program by that part (`~/bin/tool`). */
@@ -363,7 +369,9 @@ function wordOf(w: Word, vars?: Map<string, string | undefined>): W {
     tail = "";
     if (comp) computed = true;
   };
+  let expanded = false;
   const ref = (name: string): void => {
+    expanded = true;
     const v = vars?.get(name);
     if (v === undefined) brk("unresolved_var");
     else {
@@ -407,25 +415,7 @@ function wordOf(w: Word, vars?: Map<string, string | undefined>): W {
     out = w.value;
     tail = w.value;
   }
-  return { text: w.text, value: reason ? null : out, reason, ...(reason && !computed && /[\\/]/.test(tail) ? { tail } : {}), ...(reason ? { lit: lastComponentLiteral(w), decoded: out } : {}) };
-}
-
-/**
- * Whether the part of `w` after its last literal `/` (the whole word when it has none) is plain text: no expansion, quoted expansion, substitution, glob or brace in it. Read from the
- * parser's word parts. `$V/bin/pip` and `~/bin/tool` are plain, `$E`, `"$E"`, `${E}h`, `$V/bin/s$X` and `{rm,-rf}`, `$'sh'` and `$"sh"` (parts `wordOf` does not decode) are not.
- */
-function lastComponentLiteral(w: Word): boolean {
-  let lit = true;
-  const go = (parts: readonly any[]): void => {
-    for (const p of parts) {
-      if (p.type === "DoubleQuoted") go(p.parts);
-      else if (p.type === "Literal" || p.type === "SingleQuoted") {
-        if (String(p.value).includes("/")) lit = true;
-      } else lit = false;
-    }
-  };
-  if (w.parts) go(w.parts);
-  return lit;
+  return { text: w.text, value: reason ? null : out, reason, literal: !reason && !expanded, ...(reason && !computed && /[\\/]/.test(tail) ? { tail } : {}), ...(reason ? { lit: lastComponentLiteral(w), decoded: out } : {}) };
 }
 
 function asAssign(w: W): Assign | undefined {
@@ -505,7 +495,10 @@ function seg(sc: Scope, program: string, argv: string[], reason: OpaqueReason | 
   if (sc.run.flow?.dyn && (!sc.run.behind || sc.run.behindRuns) && runsRelative(program, argv)) Object.defineProperty(out, "programUnknown", { value: true, enumerable: false, configurable: true, writable: true });
   if (sc.inLoop) Object.defineProperty(out, "inLoop", { value: true, enumerable: false, configurable: true, writable: true });
   if (sc.fnStack?.length) Object.defineProperty(out, "walked", { value: true, enumerable: false, configurable: true, writable: true });
-  if (out.opaque !== "function_def" && sc.run.definedNames?.has(program)) Object.defineProperty(out, "definedBefore", { value: true, enumerable: false, configurable: true, writable: true });
+  const word = c?.programWord;
+  const literal = word?.literal === true && word.value === program;
+  if (word) Object.defineProperty(out, "programLiteral", { value: literal, enumerable: false, configurable: true, writable: true });
+  if (literal && word.text === program && !/[\\/]/.test(program) && sc.wrappers.length === 0 && sc.run.definedNames?.has(program)) Object.defineProperty(out, "definedBefore", { value: true, enumerable: false, configurable: true, writable: true });
   sc.run.out.push(out);
 }
 
@@ -1055,6 +1048,7 @@ function runWord(words: W[], c: Cmd, cwd: string | null): string | null {
   const sc = c.sc;
   const p = words[0];
   const rest = words.slice(1);
+  c = { ...c, programWord: p };
   if (p.value === null) {
     // `$V/bin/pip`: the program is named by the literal basename after the expansion; the name goes through the same lookup a literal program does, so the segment is not opaque for its program word
     const leaf = p.tail?.split(/[\\/]/).pop();

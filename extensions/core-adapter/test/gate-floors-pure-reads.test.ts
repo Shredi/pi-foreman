@@ -253,7 +253,48 @@ const CONFIG_CALL_REFUSALS = [
   ["2f: definition in the background", [`${def} & ${call}; ${key}`]],
   ["2g: definition in a substitution", [`x=$(${def}); ${call}; ${key}`]],
   ["2h: redirected or negated definition", [`${def} > x; ${call}; ${key}`, `! ${def}; ${call}; ${key}`]],
+  ["2h: definition reading from /dev/null", [`${def} < /dev/null; ${call}; ${key}`]],
+  ["2h: definition writing to /dev/null", [`${def} > /dev/null; ${call}; ${key}`]],
 ] as const;
+
+const emptyBody = 'case "$1" in esac';
+const PATH_CALL_REFUSALS = [
+  ...["~/bin/f", "~user/f", "~/a/b/f"].map((p) => [`empty body, ${p}`, `f(){ ${emptyBody}; }; ${p} ${CFG}; ${key}`]),
+  ["empty interpreter body", `python3(){ ${emptyBody}; }; ~/bin/python3 ${CFG}; ${key}`],
+  ["spent walk budget", `g(){ ls "$1"; }; f(){ tee "$1"; }; ${"g; ".repeat(65)}~/bin/f ${CFG}; ${key}`],
+  ["spent command budget", `g(){ ${'ls "$1"; '.repeat(502)}}; ${def}; g; ~/bin/f ${CFG}; ${key}`],
+  ...["~/bin/f", "$DIR/f", "${DIR}/f"].map((p) => [`reading body, ${p}`, `${def}; ${p} ${CFG}; ${key}`]),
+  ...["$F", "${F}"].map((word) => [`expanded definition, ${word}`, `${word}(){ ls "$1"; }; ${word} ${CFG}; ${key}`]),
+];
+
+for (const [name, line] of PATH_CALL_REFUSALS) {
+  test(`gateEvaluate: ${name} keeps floor-config-keys`, { skip: posixOnly }, () => {
+    for (const child of [false, true]) {
+      const r = gate(line, child).result as Res;
+      assert.deepEqual([r?.block, r?.rule], [true, "floor-config-keys"], child ? "builder" : "main");
+    }
+  });
+}
+
+for (const word of ["$DIR/npm", "${DIR}/npm", "~/bin/npm", "~user/npm"]) {
+  test(`gateEvaluate: expanded command ${word} keeps floor-publish with help`, { skip: posixOnly }, () => {
+    for (const child of [false, true]) {
+      const r = gate(`${word} publish --help`, child).result as Res;
+      assert.deepEqual([r?.block, r?.rule], [true, "floor-publish"], child ? "builder" : "main");
+    }
+  });
+}
+
+test("publish help fails closed if a segment copy loses its command word fact", () => {
+  const line = "npm publish --help";
+  const segs = parseShell(line, { cwd: env.cwd });
+  assert.equal(lineFloors(line, segs, env), null);
+  assert.equal(lineFloors(line, segs.map((s) => ({ ...s })), env)?.rule, "floor-publish");
+});
+
+test("gateEvaluate: a literal publish command path keeps the help lift", { skip: posixOnly }, () => {
+  for (const child of [false, true]) assert.notEqual((gate("/usr/local/bin/npm publish --help", child).result as Res)?.rule, "floor-publish");
+});
 
 for (const child of [false, true]) {
   const role = child ? "builder" : "main";

@@ -927,9 +927,9 @@ function publishVerbAt(prog: string, a: string[]): number {
   return 0;
 }
 
-/** Only a direct call with the fixed verb and a sole help flag qualifies. Other words or wrappers may change what the tool runs. */
+/** Only a direct call with a literal program, the fixed verb and a sole help flag qualifies. */
 function publishHelp(prog: string, seg: ShellSegment): boolean {
-  if (seg.wrappers.length !== 0 || seg.assignPrefix || seg.programUnknown === true) return false;
+  if (seg.wrappers.length !== 0 || seg.assignPrefix || seg.programUnknown === true || seg.programLiteral !== true) return false;
   const a = seg.argv;
   const v = publishVerbAt(prog, a);
   return v >= 0 && a.length === v + 2 && (a[v + 1] === "--help" || a[v + 1] === "-h");
