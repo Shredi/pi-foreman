@@ -9,8 +9,10 @@ import * as path from "node:path";
 import { HOOK_PATH, logHookError } from "./parityflag.mjs";
 import {
   blobBytes,
+  blobText,
   compareObserved,
   decodeBytes,
+  finalState,
   fromHookRecord,
   hostPathEnv,
   homeEnv,
@@ -22,8 +24,10 @@ import {
   UnsafeRootError,
   runPortOnRecord,
   sandboxEnv,
+  strictlyInside,
   tempMap,
   type Blob,
+  type Effect,
   type Observed,
   type ParityRecord,
   type Sandbox,
@@ -369,12 +373,13 @@ function readMaskKey(parityDir: string): Buffer | undefined {
 }
 
 /**
- * An in-memory copy of a masked record that can be replayed: a placeholder whose text the record itself shows in a path is that text again,
- * every other placeholder becomes a made-up value (40 hex characters: valid as a commit id and as a file name on every OS), equal ones the
- * same. The replay decides whether the made-up input still gives the recorded result. The copy goes into the sandbox only: never store or
- * print it. A binary blob (`b64`) holds no placeholder in readable form and stays as it is.
+ * An in-memory copy of a masked record that can be replayed: a placeholder whose text the record itself shows in a path, or that is a word of
+ * the harness script (`source`; public, `permissionDecisionReason` for one), is that text again, every other placeholder becomes a made-up
+ * value (40 hex characters: valid as a commit id and as a file name on every OS), equal ones the same. The replay decides whether the made-up
+ * input still gives the recorded result. The copy goes into the sandbox only: never store or print it. A binary blob (`b64`) holds no
+ * placeholder in readable form and stays as it is.
  */
-export function unmaskForReplay(record: ParityRecord, key: Buffer | undefined): ParityRecord {
+export function unmaskForReplay(record: ParityRecord, key: Buffer | undefined, source = ""): ParityRecord {
   const shown = new Map<string, string>();
   if (key) {
     const raw = [
@@ -382,6 +387,7 @@ export function unmaskForReplay(record: ParityRecord, key: Buffer | undefined): 
       ...record.reads.map((r) => r.path),
       ...record.lists.flatMap((l) => [l.dir, ...l.names]),
       ...record.effects.flatMap((e) => ("path" in e ? [e.path] : [e.from, e.to])),
+      source,
     ];
     // the two shapes of the recorder's last mask rules (`hexrun`, `b64run`), the only ones a plain file name meets
     const runs = new Set(raw.flatMap((p) => [...(p.match(/\b[0-9a-fA-F]{24,}\b/g) ?? []), ...(p.match(/[A-Za-z0-9+]{24,}={0,2}/g) ?? [])]));
@@ -391,6 +397,49 @@ export function unmaskForReplay(record: ParityRecord, key: Buffer | undefined): 
   const copy = mapStrings(record, (s) => s.replace(PLACEHOLDER, (ph) => shown.get(ph) ?? standIn(ph)));
   const { masked: _masked, ...flags2 } = copy.flags2;
   return { ...copy, flags2 };
+}
+
+/** A stored record without any input or output: over the total cap (records before the hook set `capped` for it), nothing to replay. */
+function isEnvelope(json: unknown): boolean {
+  const j = json as Record<string, unknown>;
+  const none = (k: string): boolean => Array.isArray(j[k]) && j[k].length === 0;
+  return j.stdin === null && j.stdout === null && j.stderr === null && ["reads", "lists", "children", "effects"].every(none);
+}
+
+/**
+ * The record with the parent of each folder it made as one more (empty) listing: a `mkdir` whose parent the run did not make itself shows that
+ * the parent was there, but no event names it, and a sandbox without it gives an extra `mkdir`. Left out: a parent outside the roots, one the
+ * record opened as a file, and a run that failed (the `mkdir` may have failed on a missing parent). In memory only.
+ */
+export function withParentFolders(record: ParityRecord): ParityRecord {
+  if (record.exit !== 0) return record;
+  const win = (p: string): boolean => /^[A-Za-z]:[\\/]/.test(p);
+  const keyOf = (p: string): string => (win(p) ? path.win32.normalize(p).toLowerCase() : path.posix.normalize(p));
+  const made = record.effects.flatMap((e) => (e.op === "mkdir" ? [e.path] : []));
+  const known = new Set([...made, ...record.reads.map((r) => r.path)].map(keyOf));
+  const parents = made.map((p) => (win(p) ? path.win32 : path.posix).dirname(p));
+  const roots = Object.values(record.roots).filter(Boolean);
+  const add = [...new Set(parents)].filter((p) => !known.has(keyOf(p)) && roots.some((r) => strictlyInside(r, p)));
+  return add.length === 0 ? record : { ...record, lists: [...record.lists, ...add.map((dir) => ({ dir, names: [] }))] };
+}
+
+/**
+ * A port's observation with its probes of the temp folder marked as the recorder marks Python's (`unknown`: no net effect). A probe is exactly
+ * what `probeDir` (ledgercore.ts) does: `blat` written to a new file `tmp<8 characters>` directly in the temp folder and removed again.
+ * Any other write or remove stays as it is.
+ */
+export function markTempProbes(o: Observed, sandbox: Sandbox, record: ParityRecord): Observed {
+  const effects = o.effects ?? [];
+  const there = new Set([...record.reads.map((r) => r.path), ...record.lists.flatMap((l) => l.names.map((n) => `${l.dir}/${n}`))].map(sandbox.mapPath));
+  const named = (e: Effect, p: string): boolean => ("path" in e ? e.path === p : e.from === p || e.to === p);
+  const marked = effects.map((e, i): Effect => {
+    if (e.op !== "write" || !/^tmp[a-z0-9_]{8}$/.test(path.relative(sandbox.roots.tmp, e.path)) || blobText(e.blob) !== "blat" || there.has(e.path)) return e;
+    const others = effects.filter((x, k) => k !== i && named(x, e.path));
+    return others.length === 1 && others[0]!.op === "remove" && effects.indexOf(others[0]!) > i ? { ...e, unknown: true } : e;
+  });
+  const { writes, ops, unknown } = finalState(marked);
+  const { unknownWrites: _was, ...rest } = o;
+  return { ...rest, writes, ops, effects: marked, ...(unknown.size > 0 ? { unknownWrites: unknown } : {}) };
 }
 
 /** One record, one outcome line. Never throws: a fault is a `skipped` line. */
@@ -415,18 +464,20 @@ export async function shadowRecord(i: ShadowInput): Promise<OutcomeLine> {
     let rec = hooked.record;
     const f = rec.flags2;
     const flagged = f.interactive ? "interactive" : f.detached ? "detached" : f.capped ? "capped" : f.network ? "network" : undefined;
+    const skip = hooked.skip ?? (isEnvelope(json) ? "envelope" : undefined); // the raw record: `fromHookRecord` turns a missing stream into an empty text
+    const script = scriptOf(i.ref.module);
     if (f.masked) {
-      if (i.ref.module !== "safe_ops" || flagged || hooked.skip) return done("masked", false);
+      if (flagged || skip) return done("masked", false);
       hidden = true;
-      rec = unmaskForReplay(rec, readMaskKey(i.parityDir));
+      rec = unmaskForReplay(rec, readMaskKey(i.parityDir), script ? fs.readFileSync(script, "utf8") : "");
     }
     if (flagged) return done("skipped", false, { reason: flagged });
-    if (hooked.skip) return done("skipped", false, { reason: hooked.skip });
+    if (skip) return done("skipped", false, { reason: skip });
+    rec = withParentFolders(rec);
     const python = i.python === undefined ? await resolveReplayPython() : i.python;
     if (!python) return fail("skipped", { reason: "no-python" });
     const want = /^(\d+)\.(\d+)/.exec(rec.python ?? "");
     if (!want || Number(want[1]) !== python.version[0] || Number(want[2]) !== python.version[1]) return fail("skipped", { reason: "python-version" });
-    const script = scriptOf(i.ref.module);
     if (!script) return fail("skipped", { reason: "no-script" });
     const data = moduleData(i.ref.module, i.dataDir);
     if (data.badVolatile.length > 0) {
@@ -451,7 +502,7 @@ export async function shadowRecord(i: ShadowInput): Promise<OutcomeLine> {
         const j = judge({
           record: rec,
           sandbox: pr.sandbox,
-          actual: pr.observed,
+          actual: markTempProbes(pr.observed, pr.sandbox, rec),
           expectedSide: { observed: rep.observed!, norm: rep.sandbox.sandboxNorm, tmpRoot: rep.sandbox.roots.tmp },
           faithful: true,
           volatile: data.volatile,
