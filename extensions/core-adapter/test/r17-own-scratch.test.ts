@@ -52,8 +52,10 @@ for (const c of FX.reviewable) {
 for (const c of FX.selfMod) {
   test(`r17 selfMod ${c.name}: the shell write refusal, no dialog, no model call`, async () => {
     const r = await bash(c.line, "ask");
-    // C: an unresolvable target is no longer danger-opaque, so the gate has no rule and lets the call through (`allowed:mode:no-rule`) and the shell write refusal stops it
-    assert.deepEqual([r.outcome, r.dialogs, r.calls], [c.name.endsWith("_dotdot") && c.name !== "scratch_dotdot_settings" ? "allowed:mode:no-rule" : "pass", 0, 0]);
+    // C: an unresolvable target is no longer danger-opaque, so the gate has no rule and lets the call through (`allowed:mode:no-rule`) and the shell write refusal stops it;
+    // a target only the shell write guard cannot read goes to the judge in between, and with no judge model here the gate refuses it
+    const unreadable = c.name === "scratch_braced_var_dotdot" || c.name === "scratch_subst_dotdot";
+    assert.deepEqual([r.outcome, r.dialogs, r.calls], [unreadable ? "blocked:judge:danger-write-outside" : c.name.endsWith("_dotdot") && c.name !== "scratch_dotdot_settings" ? "allowed:mode:no-rule" : "pass", 0, 0]);
     assert.ok(r.reason?.includes(SHELL_WRITE_REFUSAL), String(r.reason));
   });
 }
