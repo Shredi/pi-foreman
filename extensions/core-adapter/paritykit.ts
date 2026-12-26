@@ -5,6 +5,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { askPath, ClosedStep, createEntryOps, errnoCode, readPath, walkStat, winLook, winRealStep, type EntryOps } from "./fsroot-ops.ts";
 import { flagsArgv, isNullDeviceWrite, isObj, strOf } from "./parityhookjson.ts";
 import type { SpawnOptions, SpawnResult, Spawner } from "./spawn.ts";
 
@@ -23,8 +24,11 @@ export type Effect =
   | { op: "copyfile"; from: string; to: string }
   | { op: "move"; from: string; to: string };
 
-/** File access rooted in a directory: a path outside the root throws (symlinks out of it included). */
-export interface FileRoot {
+/**
+ * File access rooted in a directory: a path outside the root throws (symlinks out of it included). So does a path through an entry `lstat` fails on with any error but
+ * "does not exist"; only a question (`exists`, `isDir`, `lexists`, `readlink`, `statfs`, `isExecutable`, `isFile`, `mode`) answers false or null there, and content calls throw its errno.
+ */
+export interface FileRoot extends Partial<EntryOps> {
   readonly root: string;
   /** The absolute path of `p` (relative paths start at the cwd of the port); throws outside the root. */
   resolve(p: string): string;
@@ -210,57 +214,55 @@ function readCheckedLink(p: string, rawLinkTargets = false): string {
   }
 }
 
+/** A link met again while it is being resolved. A cycle has no target: each of its links was read and leads to the next, and the walk found every one of them in the root. */
 class WinLinkLoop extends Error {}
 
-/** Win32 folds dot components before following reparse points, including in relative link targets. */
-function walkWinRealpath(p: string, check: CheckPrefix, entry: boolean, hops: { n: number }): string {
+/** Win32 folds dot components before following reparse points, including in relative link targets. A step below `base` never leaves it, not even to a folder above it. */
+function walkWinRealpath(p: string, base: string, check: CheckPrefix, entry: boolean, hops: { n: number }, open: string[] = []): string {
   const volume = path.parse(p).root;
   const parts = p.slice(volume.length).split(path.sep).filter(Boolean);
   let at = volume;
   for (const [i, part] of parts.entries()) {
     const next = path.join(at, part);
-    check(next, false);
-    if (entry && i === parts.length - 1) return next;
-    let st: fs.Stats | undefined;
-    try { st = fs.lstatSync(next); } catch { /* Missing or unreadable: keep its spelling. */ }
-    if (st?.isSymbolicLink()) {
-      // Windows allows up to 63 reparse points, not the POSIX 40-hop budget.
-      if (++hops.n > 63) throw new WinLinkLoop();
-      at = walkWinRealpath(path.resolve(at, readCheckedLink(next)), check, false, hops);
+    const last = entry && i === parts.length - 1;
+    const inRoot = inside(base, next);
+    check(next, last);
+    if (last) return next;
+    const within = inRoot && next.toLowerCase() !== base.toLowerCase();
+    const [st, closed] = winLook(next, within);
+    // A mounted volume is no link for lstat, and a link by volume name (`\??\Volume{...}`) has no path to walk: for both the system tells the place.
+    const target = st?.isSymbolicLink() ? readCheckedLink(next) : "\\??\\";
+    if (!target.startsWith("\\??\\")) {
+      if (open.includes(next)) throw new WinLinkLoop();
+      // Windows allows up to 63 reparse points, not the POSIX 40-hop budget. The end of a longer chain is not known.
+      if (++hops.n > 63) throw new ClosedStep(next, "ELOOP");
+      at = walkWinRealpath(path.resolve(at, target), base, check, false, hops, [...open, next]);
     } else {
-      at = next;
-      if (st) {
-        // Restore disk casing and expand short names, without following an unchecked link.
-        try { at = fs.realpathSync.native(next); } catch { /* Keep the original spelling. */ }
-        check(at, false);
-      }
+      at = st === undefined ? next : winRealStep(next, st, within); // a missing step keeps its spelling
+      check(at, inRoot);
+      if (closed) throw closed; // only now: a known way out is refused to a question too
     }
   }
   check(at, true);
   return at;
 }
 
-function winRealpath(p: string, check: CheckPrefix, write: boolean, entry = false): string {
+function winRealpath(p: string, base: string, check: CheckPrefix, write: boolean, entry = false): string {
   try {
-    return walkWinRealpath(p, check, entry, { n: 0 });
+    return walkWinRealpath(p, base, check, entry, { n: 0 });
   } catch (e) {
     if (!(e instanceof WinLinkLoop)) throw e;
-    if (write) throw new Error(`file access outside the sandbox: too many links: ${p}`);
+    if (write || entry) throw new ClosedStep(p, "ELOOP");
     check(p, true);
     return p;
   }
 }
 
-const errnoCode = (e: unknown): boolean => {
-  const c = (e as NodeJS.ErrnoException | undefined)?.code;
-  return typeof c === "string" && /^E[A-Z0-9]+$/.test(c) && !c.startsWith("ERR_");
-};
-
 /**
  * Walk an absolute POSIX path as written (`..` after a symlink goes up from its target), checking each component. Missing components are kept, like Python's
- * non-strict realpath. A link we cannot read is refused rather than trusting its unresolved spelling.
+ * non-strict realpath. A link we cannot read, or a step `lstat` fails on (walkStat), is refused rather than trusting its unresolved spelling.
  */
-function posixRealpath(filename: string, check: CheckPrefix, entry: boolean, rawLinkTargets: boolean): string {
+function posixRealpath(filename: string, base: string, check: CheckPrefix, entry: boolean, rawLinkTargets: boolean): string {
   const rest: (string | null)[] = filename.split("/").reverse();
   let partCount = rest.length;
   let p = "/";
@@ -281,18 +283,14 @@ function posixRealpath(filename: string, check: CheckPrefix, entry: boolean, raw
     }
     const newpath = p === "/" ? `/${name}` : `${p}/${name}`;
     check(newpath, false);
-    let isLink = false;
-    try {
-      isLink = !newpath.includes("\0") && !(entry && partCount === 0) && fs.lstatSync(fsArg(newpath)).isSymbolicLink();
-    } catch (e) {
-      if (!errnoCode(e)) throw e;
-    }
-    if (!isLink) {
+    if (newpath.includes("\0") || (entry && partCount === 0) || !walkStat(newpath, fsArg(newpath), !inside(newpath, base))?.isSymbolicLink()) {
       p = newpath;
       continue;
     }
     if (seen.has(newpath)) {
-      p = seen.get(newpath) ?? newpath; // a link that is still being resolved is a loop: kept as it is
+      const real = seen.get(newpath);
+      if (!real && entry) throw new ClosedStep(newpath, "ELOOP"); // no entry lies behind a cycle
+      p = real ?? newpath; // a link that is still being resolved is a cycle (see WinLinkLoop): kept as it is
       continue;
     }
     const target = readCheckedLink(newpath, rawLinkTargets);
@@ -333,19 +331,30 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
     for (const part of parts) {
       if (!part || part === ".") continue;
       // Still check escapes in canceled components, but Windows never traverses a loop canceled by '..'.
-      if (win && part === "..") winRealpath(prefix, checkAccess, false);
+      if (win && part === "..") winRealpath(prefix, base, checkAccess, false);
       prefix = path.join(prefix, part);
       check(prefix, part === "..");
     }
-    if (!win) return { raw: p === "" ? p : absolute, real: posixRealpath(absolute, checkAccess, entry, rawLinkTargets) };
+    if (!win) return { raw: p === "" ? p : absolute, real: posixRealpath(absolute, base, checkAccess, entry, rawLinkTargets) };
     // Win32 folds dot components before following reparse points. Keep the trailing separator for native I/O.
-    const real = winRealpath(abs, checkAccess, write, entry && !/[\\/]$/.test(p));
+    const real = winRealpath(abs, base, checkAccess, write, entry && !/[\\/]$/.test(p));
     refuseLoneSurrogate(p);
     const raw = /[\\/]$/.test(p) && !abs.endsWith(path.sep) ? abs + path.sep : abs;
     return { raw, real };
   };
   const resolve = (p: string, write = true): string => checked(p, write).raw;
   const resolveEntry = (p: string, write = false): string => checked(p, write, true).raw;
+  // The questions below answer false or null on an error, like Python's: safe for the reasons askPath gives.
+  const asked = (p: string): string | null => askPath(() => resolve(p, false));
+  const readable = (p: string): string => readPath(() => resolve(p, false));
+  const isKind = (p: string, kind: "isFile" | "isDirectory"): boolean => {
+    const abs = asked(p);
+    try {
+      return abs !== null && fs.statSync(fsArg(abs))[kind]();
+    } catch {
+      return false;
+    }
+  };
   const note = (e: Effect): void => opts.onEffect?.(e);
   const normalized = (p: string): string => path.resolve(cwd, p);
   const realpath = (p: string, rawLinkTargets: boolean): string => {
@@ -354,6 +363,7 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
     return real;
   };
   return {
+    ...createEntryOps({ win, root: base, resolve, resolveEntry, normalized, note, recording: opts.onEffect !== undefined, fsArg, fsdecode, blobOfBytes }),
     root: base,
     resolve(p) {
       checked(p, true);
@@ -361,16 +371,9 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
     },
     realpath: (p) => realpath(p, false),
     realpathRaw: (p) => realpath(p, true),
-    isFile(p) {
-      const abs = resolve(p, false);
-      try {
-        return fs.statSync(fsArg(abs)).isFile();
-      } catch {
-        return false;
-      }
-    },
+    isFile: (p) => isKind(p, "isFile"),
     mtime(p) {
-      const abs = resolve(p, false);
+      const abs = readable(p);
       let st: fs.BigIntStats;
       try {
         st = fs.statSync(fsArg(abs), { bigint: true });
@@ -407,9 +410,9 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
       }
     },
     mode(p) {
-      const abs = resolve(p, false);
+      const abs = asked(p);
       try {
-        return fs.statSync(fsArg(abs)).mode & 0o7777;
+        return abs === null ? null : fs.statSync(fsArg(abs)).mode & 0o7777;
       } catch (e) {
         if (!errnoCode(e)) throw e;
         return null;
@@ -418,18 +421,15 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
     chmod(p, mode) {
       fs.chmodSync(fsArg(resolve(p, true)), mode);
     },
-    readFile: (p) => fs.readFileSync(fsArg(resolve(p, false))),
-    exists: (p) => fs.existsSync(fsArg(resolve(p, false))),
-    isDir(p) {
-      const abs = resolve(p, false);
-      try {
-        return fs.statSync(fsArg(abs)).isDirectory();
-      } catch {
-        return false;
-      }
+    readFile: (p) => fs.readFileSync(fsArg(readable(p))),
+    exists(p) {
+      const abs = asked(p);
+      return abs !== null && fs.existsSync(fsArg(abs));
     },
+    isDir: (p) => isKind(p, "isDirectory"),
     lexists(p) {
-      const abs = resolve(p, false);
+      const abs = asked(p);
+      if (abs === null) return false;
       try {
         fs.lstatSync(fsArg(abs));
         return true;
@@ -438,7 +438,8 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
       }
     },
     readlink(p) {
-      const abs = resolveEntry(p);
+      const abs = askPath(() => resolveEntry(p));
+      if (abs === null) return null;
       try {
         return win ? fs.readlinkSync(abs) : fsdecode(fs.readlinkSync(fsArg(abs), { encoding: "buffer" }));
       } catch {
@@ -455,7 +456,7 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
         try {
           if (fs.statSync(targetAbs).isDirectory()) type = "dir";
         } catch (e) {
-          if (!errnoCode(e)) throw e;
+          if (!errnoCode(e)) throw e; // else unknown: a file link. Where it leads was checked above, the type only decides how Windows opens it.
         }
         fs.symlinkSync(target, abs, type);
       } else {
@@ -464,7 +465,8 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
       // The Python recorder has no symlink effect in its comparison vocabulary.
     },
     statfs(p) {
-      const abs = resolve(p, false);
+      const abs = asked(p);
+      if (abs === null) return null;
       try {
         const st = fs.statfsSync(fsArg(abs));
         return { bavail: st.bavail, bsize: st.bsize };
@@ -474,10 +476,10 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
       }
     },
     isExecutable(p) {
-      const abs = fsArg(resolve(p, false));
+      const abs = asked(p);
       try {
-        if (!fs.statSync(abs).isFile()) return false;
-        if (!win) fs.accessSync(abs, fs.constants.X_OK);
+        if (abs === null || !fs.statSync(fsArg(abs)).isFile()) return false;
+        if (!win) fs.accessSync(fsArg(abs), fs.constants.X_OK);
         return true;
       } catch (e) {
         if (!errnoCode(e)) throw e;
@@ -487,7 +489,7 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
     readdir(p) {
       // libuv's scandir sorts names; opendir/readdir retains the OS order, like Python's os.scandir.
       // Node accepts the buffer encoding here too, though OpenDirOptions omits it.
-      const dir = fs.opendirSync(fsArg(resolve(p, false)), { encoding: (win ? "utf8" : "buffer") as BufferEncoding });
+      const dir = fs.opendirSync(fsArg(readable(p)), { encoding: (win ? "utf8" : "buffer") as BufferEncoding });
       try {
         const names: string[] = [];
         for (let e = dir.readSync(); e; e = dir.readSync()) names.push(Buffer.isBuffer(e.name) ? fsdecode(e.name) : e.name);
@@ -533,7 +535,7 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
         try {
           return fs.statSync(p, { throwIfNoEntry: false });
         } catch {
-          return undefined;
+          return undefined; // kind unknown: only the check for a pipe or socket falls away, and both paths were found inside the root above
         }
       });
       for (const [i, [, name]] of inputs.entries()) {
@@ -943,7 +945,7 @@ function buildSandboxIn(record: ParityRecord, base: TmpBase, dir: string, recRoo
       const child = `${fwd(l.dir).replace(/\/+$/, "")}/${n}`;
       const abs = mapPath(child);
       if (isDir(child)) fs.mkdirSync(abs, { recursive: true });
-      else if (!fs.existsSync(abs)) fs.writeFileSync(abs, "");
+      else if (!fs.existsSync(abs)) fs.writeFileSync(abs, ""); // our own new folder, strictly inside it, and it holds no links
     }
   }
   for (const r of record.reads) {
