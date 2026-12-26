@@ -29,6 +29,7 @@ const ALLOW: Exception[] = [
   { file: `${ADAPTER}/planreview.ts`, fn: "planDiffLines", count: 1, reason: "diff of two temporary files, not a repository question" },
   { file: `${ADAPTER}/readonlystate.ts`, fn: "spawnGit", count: 1, reason: "cancellation, SIGKILL and a large buffer" },
   { file: `${ADAPTER}/returntobase.ts`, fn: "realGit", count: 1, reason: "fetch, switch, merge and branch deletion" },
+  { file: `${ADAPTER}/safeops-core.ts`, fn: "run", count: 1, reason: "port of the git runner of safe_ops.py: same options and environment as the Python twin" },
   { file: `${ADAPTER}/sessionfolder.ts`, fn: "git", count: 1, reason: "fetch, worktree add and merge; needs stderr" },
   { file: `${ADAPTER}/settled.ts`, fn: "run", count: 1, reason: "dependent ancestor and tree checks" },
   { file: `${ADAPTER}/shellwriteguard.ts`, fn: "runGit", count: 1, reason: "dependent steps of the write guard" },
