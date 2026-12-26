@@ -173,7 +173,7 @@ export const join = (a: string, ...rest: string[]): string => pyJoin(PLATFORM, a
 
 // ------------------------------------------------------------------ git
 
-export type GitIo = Pick<PortIo, "spawn" | "fs" | "env" | "cwd" | "signal" | "isProgram">;
+export type GitIo = Pick<PortIo, "spawn" | "fs" | "env" | "cwd" | "signal">;
 
 export interface GitResult {
   code: number;
@@ -222,14 +222,14 @@ function makeHooksDir(io: GitIo, tempdir: () => string): string {
   }
 }
 
-/** What the lookup of git asks. A PATH entry the file root refuses (on Windows any other drive) stops no operation: `io.isProgram` answers for it, or nothing is there. */
+/** What the lookup of git asks. A PATH entry the file root refuses (on Windows any other drive) stops no operation: nothing is there. */
 function pathLookup(io: GitIo): Parameters<typeof whichProgram>[1] {
   const isExecutable = (p: string): boolean => {
     try {
       return io.fs.isExecutable?.(p) ?? false;
     } catch (e) {
       if (!isSandboxRefusal(e)) throw e;
-      return io.isProgram?.(p) ?? false;
+      return false;
     }
   };
   return { env: io.env, fs: { isExecutable } };

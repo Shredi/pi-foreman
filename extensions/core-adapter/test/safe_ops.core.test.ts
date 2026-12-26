@@ -207,35 +207,24 @@ function gitFolder(dir: string, name: string): string {
   return folder;
 }
 
-test("the lookup of git goes past a PATH entry outside the file root, and only `isProgram` may find git there", async (t) => {
+test("the lookup of git goes past a PATH entry outside the file root: another git is used, or git is missing", async (t) => {
   const dir = fs.realpathSync.native(mkTestTmp("pf-safeops-which-"));
   t.after(() => rmTestTmp(dir));
   const root = path.join(dir, "root");
   fs.mkdirSync(root);
   const [inside, outside, bare] = [gitFolder(root, "in"), gitFolder(dir, "out"), path.join(dir, "bare")];
   fs.mkdirSync(bare);
-  const started = async (dirs: string[], more: Partial<PortIo> = {}): Promise<string> => {
+  const started = async (dirs: string[]): Promise<string> => {
     let command = "";
     const spawn: Spawner = (c) => ((command = c), Promise.resolve(RESULT));
-    const io = guardedIo(root, { spawn, env: { PATH: dirs.join(path.delimiter), PATHEXT: ".COM;.EXE" }, ...more });
+    const io = guardedIo(root, { spawn, env: { PATH: dirs.join(path.delimiter), PATHEXT: ".COM;.EXE" } });
     await withGitContext(io, { preview: true }, (ctx) => ctx.git(["status"], root));
     return path.dirname(command);
   };
   const missing = (e: unknown): boolean => e instanceof Precondition && e.name === "git_missing";
   assert.equal(await started([bare, outside, inside]), inside);
   await assert.rejects(started([bare, outside]), missing);
-  const { isProgram } = boardIo({ cwd: root });
-  assert.equal(await started([bare, outside, inside], { isProgram }), outside, "the first one on the PATH, as in Python");
-  await assert.rejects(started([bare], { isProgram }), missing);
-});
-
-test("`isProgram` of a real run tells an executable file from anything else, on any drive", (t) => {
-  const dir = mkTestTmp("pf-safeops-program-");
-  t.after(() => rmTestTmp(dir));
-  const isProgram = boardIo({ cwd: dir }).isProgram!;
-  const file = path.join(gitFolder(dir, "g"), win ? "git.exe" : "git");
-  fs.writeFileSync(path.join(dir, "text"), "", { mode: 0o644 });
-  assert.deepEqual([file, path.relative(dir, file), path.dirname(file), path.join(dir, "missing"), path.join(dir, "text")].map(isProgram), [true, true, false, false, win]);
+  await assert.rejects(started([bare]), missing);
 });
 
 test("a file that cannot be opened: on Windows Python gives the errno of the C runtime, for other calls the WinError", () => {

@@ -86,7 +86,8 @@ test("a path outside the file root rejects: it is never missing, and a root ther
   const r = rig(t);
   const outside = path.join(r.top, "outside");
   write(r.top, "outside/a.txt", "x");
-  r.io = { ...r.io, env: { ...r.io.env, TMPDIR: r.cwd, TEMP: r.cwd, TMP: r.cwd }, fs: createFileRoot(r.cwd) };
+  const isExecutable = (p: string): boolean => createFileRoot(path.parse(p).root).isExecutable!(p); // git lies outside this root: only its lookup may go there
+  r.io = { ...r.io, env: { ...r.io.env, TMPDIR: r.cwd, TEMP: r.cwd, TMP: r.cwd }, fs: { ...createFileRoot(r.cwd), isExecutable } };
   const before = state(r);
   for (const op of ["move", "copy"] as const) {
     await assert.rejects(run(r, op, path.join(outside, "a.txt"), "b"), isSandboxRefusal);
