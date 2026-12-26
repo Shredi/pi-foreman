@@ -8,7 +8,7 @@ import { test, type TestContext } from "node:test";
 import { boardIo } from "../board.ts";
 import { main } from "../safe-ops.ts";
 import { defaultSpawner, type SpawnOptions, type Spawner } from "../spawn.ts";
-import { git, initRepo, write } from "./_safeops.ts";
+import { git, initRepo, noConfig, write } from "./_safeops.ts";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 
 const win = process.platform === "win32";
@@ -25,8 +25,6 @@ interface Rig {
   has: (...parts: string[]) => boolean;
   text: (...parts: string[]) => string;
 }
-/** No global git config, as in the Python cases: that of a CI machine can switch git's own checks off (`safe.directory = *`). */
-const noConfig = (tmp: string): Record<string, string> => ({ GIT_CONFIG_GLOBAL: path.join(tmp, ".no-such-config"), GIT_CONFIG_NOSYSTEM: "1" });
 function rig(t: TestContext): Rig {
   const tmp = fs.realpathSync.native(mkTestTmp("pf-safeops-files-"));
   t.after(() => rmTestTmp(tmp));

@@ -6,9 +6,13 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { TestContext } from "node:test";
+import { boardIo } from "../board.ts";
 import { cmpCodePoints } from "../configvalue.ts";
 import { createFileRoot, encodeSurrogateEscapes, type FileRoot, fsdecode, hostPathEnv, type PortIo, type PortMain, type RecordRoots } from "../paritykit.ts";
 import { main as safeOps } from "../safe-ops.ts";
+import { IGNORED_WALK_CAP, type WorktreeCheck } from "../safeops-archive.ts";
+import { opsConfig, type OpsConfig, Precondition, withGitContext } from "../safeops-core.ts";
+import { type CheckOptions, checkWorktree, removeWorktree } from "../safeops-worktree.ts";
 import { defaultSpawner, type Spawner } from "../spawn.ts";
 import { needPython, runLive, type LiveCase, type LiveResult, type VolatileField } from "./_parity.ts";
 import { SANDBOX, SCRIPTS } from "./_pylib.ts";
@@ -282,3 +286,105 @@ export async function sameOp(t: TestContext, c: OpCase): Promise<OpRun | null> {
     rmTestTmp(folder);
   }
 }
+
+// ------------------------------------------------------------------ the twins of the worktree and archive cases
+
+/** No global git config, as in the Python cases: that of a CI machine can switch git's own checks off (`safe.directory = *`). */
+export const noConfig = (tmp: string): Record<string, string> => ({ GIT_CONFIG_GLOBAL: path.join(tmp, ".no-such-config"), GIT_CONFIG_NOSYSTEM: "1" });
+
+export interface WorktreeRig {
+  tmp: string;
+  repo: string;
+  /** The linked worktree `<tmp>/wt` of `repo`, on the branch `feat`. */
+  wt: string;
+  /** The `io` of a real run; a case may put other file members in it. */
+  io: PortIo;
+  cfg: OpsConfig;
+  put: (rel: string, text?: string) => void;
+  /** Adds `rels` (with force) and commits them in the worktree. */
+  commit: (...rels: string[]) => void;
+  branches: () => string[];
+  /** `check_worktree`, from the worktree itself unless `cwd` and `raw` say otherwise. */
+  check: (opts?: CheckOptions, cwd?: string, raw?: string) => Promise<WorktreeCheck>;
+  /** `check` has to refuse with `name`; the worktree and the branches stay as they are. */
+  refused: (name: string, opts?: CheckOptions, cwd?: string, raw?: string) => Promise<Precondition>;
+  remove: (chk: WorktreeCheck) => Promise<Map<string, unknown>>;
+  /** The answer of `worktree_remove`, asked from `repo`; `more` goes to the top level of the request. */
+  op: (more?: object) => Promise<Record<string, any>>;
+  /** The same, which has to refuse with `name`; the worktree and the branches stay as they are. Returns the message. */
+  opRefused: (name: string, more?: object) => Promise<string>;
+  /** The operation has to succeed: the worktree is gone. */
+  opRemoved: (more?: object) => Promise<Record<string, any>>;
+}
+
+export async function precondition(p: Promise<unknown>, name: string): Promise<Precondition> {
+  const e: unknown = await p.then(() => assert.fail(`not refused, expected ${name}`), (x: unknown) => x);
+  assert.ok(e instanceof Precondition, String(e));
+  assert.equal(e.name, name, e.detail);
+  return e;
+}
+
+/** `ignore` replaces the `.gitignore` of `initRepo`; `detach`: a worktree without a branch. */
+export function worktreeRig(t: TestContext, { ignore, detach = false }: { ignore?: string; detach?: boolean } = {}): WorktreeRig {
+  const tmp = fs.realpathSync.native(mkTestTmp("pf-safeops-wt-"));
+  t.after(() => rmTestTmp(tmp));
+  const [repo, wt, agent] = ["repo", "wt", "agent"].map((n) => path.join(tmp, n)) as [string, string, string];
+  for (const dir of [repo, agent]) fs.mkdirSync(dir);
+  initRepo(repo);
+  if (ignore !== undefined) {
+    write(repo, ".gitignore", ignore);
+    git(repo, "commit", "-q", "-a", "-m", "ignore");
+  }
+  git(repo, "worktree", "add", "-q", ...(detach ? ["--detach"] : ["-b", "feat"]), wt);
+  const branches = (): string[] => git(repo, "branch", "--format=%(refname:short)").split("\n").filter(Boolean);
+  const kept = async <T>(run: () => Promise<T>): Promise<T> => {
+    const state = (): unknown => [treeOf(wt), git(repo, "for-each-ref")];
+    const before = state();
+    const out = await run();
+    assert.deepEqual(state(), before, "a refusal changes nothing");
+    return out;
+  };
+  const r: WorktreeRig = {
+    tmp, repo, wt, branches, cfg: opsConfig(undefined),
+    io: boardIo({ cwd: tmp, env: { ...process.env, ...noConfig(tmp), PI_CODING_AGENT_DIR: agent } }),
+    put: (rel, text = "x\n") => write(wt, rel, text),
+    commit: (...rels) => {
+      git(wt, "add", "-f", "--", ...rels);
+      git(wt, "commit", "-q", "-m", "work");
+    },
+    check: (opts = {}, cwd = wt, raw = wt) => withGitContext(r.io, {}, (ctx) => checkWorktree(ctx, cwd, raw, r.cfg, opts)),
+    refused: (name, ...args) => kept(() => precondition(r.check(...args), name)),
+    remove: (chk) => withGitContext(r.io, {}, (ctx) => removeWorktree(ctx, chk)),
+    op: async (more = {}) => {
+      const out = await safeOps([], { ...r.io, stdin: JSON.stringify({ op: "worktree_remove", cwd: repo, args: { path: wt }, config: {}, ...more }) });
+      assert.ok("stdout" in out);
+      return JSON.parse(out.stdout) as Record<string, any>;
+    },
+    opRefused: (name, more) => kept(async () => {
+      const res = await r.op(more);
+      assert.deepEqual([res.ok, res.precondition], [false, name], JSON.stringify(res));
+      assert.ok(res.message.startsWith(`precondition failed: ${name}`));
+      return res.message as string;
+    }),
+    opRemoved: async (more) => {
+      const res = await r.op(more);
+      assert.equal(res.ok, true, JSON.stringify(res));
+      assert.equal(fs.existsSync(wt), false);
+      return res;
+    },
+  };
+  return r;
+}
+
+export const withFs = (io: PortIo, over: Partial<FileRoot>): PortIo => ({ ...io, fs: { ...io.fs, ...over } });
+/** `dir` lists one file more than the walk allows, in place of the lowered IGNORED_WALK_CAP of the Python cases. */
+export const crowded = (io: PortIo, dir: string): PortIo => withFs(io, {
+  scandir: (p) => (path.resolve(p) !== dir ? io.fs.scandir!(p) : Array.from({ length: IGNORED_WALK_CAP + 1 }, (_, n) => ({ name: `f${n}.pyc`, kind: "file" as const, size: 0, mode: 0o644, mtimeNs: 0n }))),
+});
+/** `dir` cannot be listed. */
+export const unreadable = (io: PortIo, dir: string): PortIo => {
+  const deny = (p: string): void => {
+    if (path.resolve(p) === dir) throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES", path: p });
+  };
+  return withFs(io, { scandir: (p) => (deny(p), io.fs.scandir!(p)), scanNames: (p) => (deny(p), io.fs.scanNames!(p)) });
+};
