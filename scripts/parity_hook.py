@@ -1932,6 +1932,37 @@ class ReplayRec(Rec):
         with open(path, "rb") as f:
             return f.read()
 
+    def _replay_git_remove(self, argv, cwd):
+        """Project a successful Git child removal into the sandbox, not into the script's observed effects."""
+        if not argv or os.path.basename(argv[0]).lower() not in ("git", "git.exe"):
+            return
+        args = argv[1:]
+        # The leading options added by safe_ops.git. A plain Git invocation is also recorded by some scripts.
+        if (len(args) >= 6 and args[:5] == ["-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never", "-c"]
+                and args[5].startswith("core.hooksPath=")):
+            args = args[6:]
+        if len(args) != 3 or args[:2] != ["worktree", "remove"]:
+            return
+        sandbox = self.man.get("sandbox")
+        if not isinstance(sandbox, str) or not sandbox:
+            return
+        parent, name = os.path.split(os.path.join(cwd or os.getcwd(), args[2]))
+        if name in ("", ".", ".."):
+            return
+        import shutil
+        import stat
+        try:
+            root = os.path.normcase(os.path.realpath(sandbox, strict=True))
+            target = os.path.join(os.path.realpath(parent, strict=True), name)
+            key = os.path.normcase(target)
+            if key == root or not inside_dir(key, root):
+                return
+            st = os.lstat(target)
+            if stat.S_ISDIR(st.st_mode) and not (getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                shutil.rmtree(target)  # 3.13 does not descend into directory symlinks or junctions; the audit guard stays on
+        except (OSError, ValueError):
+            pass  # leave anything that could not be removed for replay comparison
+
     # -- one child call --
     def answer_run(self, popenargs, kwargs):
         import errno
@@ -1999,6 +2030,8 @@ class ReplayRec(Rec):
                     exc = subprocess.CalledProcessError(rc, args, output=out, stderr=err)
                 else:
                     result = subprocess.CompletedProcess(args, rc, out, err)
+                    if want.get("exit") == 0:
+                        self.guarded(self._replay_git_remove, argv, cwd)
             elif kind == "FileNotFoundError":
                 # CreateProcess reports WinError 2 (no filename, the system's message), not the C library's ENOENT text
                 exc = FileNotFoundError(errno.ENOENT, "The system cannot find the file specified", None, 2) if os.name == "nt" else FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), first)
