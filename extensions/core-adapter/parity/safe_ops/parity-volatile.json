@@ -1,0 +1,7 @@
+[
+  {
+    "field": "nohooks-folder",
+    "pattern": "pf-nohooks-[a-z0-9_]{8}",
+    "reason": "the empty hooks folder of a call, in the temp folder and in the `core.hooksPath` of its git calls: tempfile.mkdtemp(prefix='pf-nohooks-') names it with eight random characters of [a-z0-9_]; the port draws the same shape"
+  }
+]

@@ -30,9 +30,11 @@ import {
   type Effect,
   type Observed,
   type ParityRecord,
+  type RunOptions,
   type Sandbox,
   type TmpBase,
 } from "./paritykit.ts";
+import { isSandboxRefusal } from "./hookio.ts";
 import { blobsDir, dayText, idNoHashOf, loadRecordJson, type RecordRef } from "./paritycorpus.ts";
 import { moduleData, opOfRecord, testSeamsOn, PACKAGE_ROOT, portHash, portOf, pkgVersion, type ModuleData } from "./parity-ports.ts";
 import { resolvePython, type PythonInfo } from "./python.ts";
@@ -446,6 +448,28 @@ export function markTempProbes(o: Observed, sandbox: Sandbox, record: ParityReco
   return { ...rest, writes, ops, effects: marked, ...(unknown.size > 0 ? { unknownWrites: unknown } : {}) };
 }
 
+/**
+ * Runs a port whose lookup of a program sees the folders of the host's PATH, as the Python replay does: the sandbox's file root refuses them, so a port that starts git
+ * would answer that there is none. Only this question leaves the sandbox; a start is still answered by the record.
+ */
+const withHostPrograms: NonNullable<RunOptions["run"]> = (main, argv, io) => {
+  const isExecutable = (p: string): boolean => {
+    try {
+      return io.fs.isExecutable!(p);
+    } catch (e) {
+      if (!isSandboxRefusal(e)) throw e;
+      try {
+        if (!fs.statSync(p).isFile()) return false;
+        fs.accessSync(p, fs.constants.X_OK);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  };
+  return main(argv, { ...io, fs: { ...io.fs, isExecutable } });
+};
+
 /** One record, one outcome line. Never throws: a fault is a `skipped` line. */
 export async function shadowRecord(i: ShadowInput): Promise<OutcomeLine> {
   const started = Date.now();
@@ -501,7 +525,7 @@ export async function shadowRecord(i: ShadowInput): Promise<OutcomeLine> {
       const entry = portOf(i.ref.module);
       if (!entry) return done("skipped", true, { ...sn, reason: "no-port" });
       const main = await entry.load();
-      const pr = await runPortOnRecord(main, rec, { base: base2, hostPath: true, volatile: data.volatile });
+      const pr = await runPortOnRecord(main, rec, { base: base2, hostPath: true, volatile: data.volatile, run: withHostPrograms });
       try {
         const j = judge({
           record: rec,

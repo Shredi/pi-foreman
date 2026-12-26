@@ -1149,11 +1149,11 @@ function belowRoot(p: string, root: string): boolean {
 export function tempMap(effects: readonly Effect[], tmpRoot: string, withProbes = false): TempMap {
   const names: string[] = [];
   const seen = new Set<string>();
-  // a probe (a file that did not exist, written and removed again: tempfile's writability check) has no net effect and is not numbered
+  // a probe (a file that did not exist, written and removed again: tempfile's writability check, marked by the recorder; `probeDir` of a port in a running replay) has no net effect and is not numbered
   const probes = new Set<string>();
   if (!withProbes) {
     effects.forEach((e, i) => {
-      if (e.op === "remove" && effects.slice(0, i).some((w) => w.op === "write" && w.path === e.path && w.unknown === true)) probes.add(keyOf(e.path));
+      if (e.op === "remove" && effects.slice(0, i).some((w) => w.op === "write" && w.path === e.path && (w.unknown === true || (/[\\/]tmp[a-z0-9_]{8}$/.test(w.path) && blobText(w.blob) === "blat")))) probes.add(keyOf(e.path));
     });
   }
   if (tmpRoot) {

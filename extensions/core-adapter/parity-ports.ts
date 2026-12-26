@@ -187,6 +187,41 @@ export const PORTS: Record<string, PortEntry> = {
     ops: ["stop"],
     opOf: () => "stop",
   },
+  // step 09: the port decides on files and git, so the file root's own modules count too. Not listed: board.ts and pyshlex.ts (one constant, one error class) and
+  // parityhookjson.ts (the replay's children). worktree_add and commit_ci are not ported (the port returns NOT_PORTED before any effect): they count as `other`.
+  safe_ops: {
+    load: async () => (await import("./safe-ops.ts")).main,
+    files: [
+      "extensions/core-adapter/safe-ops.ts",
+      "extensions/core-adapter/safeops-archive.ts",
+      "extensions/core-adapter/safeops-core.ts",
+      "extensions/core-adapter/safeops-files.ts",
+      "extensions/core-adapter/safeops-nested.ts",
+      "extensions/core-adapter/safeops-read.ts",
+      "extensions/core-adapter/safeops-worktree.ts",
+      "extensions/core-adapter/configvalue.ts",
+      "extensions/core-adapter/fileid.ts",
+      "extensions/core-adapter/foreman-trust.ts",
+      "extensions/core-adapter/fsroot-compat.ts",
+      "extensions/core-adapter/fsroot-ops.ts",
+      "extensions/core-adapter/guardfs.ts",
+      "extensions/core-adapter/hookio.ts",
+      "extensions/core-adapter/ledgercore.ts",
+      "extensions/core-adapter/ledgerrules.ts",
+      "extensions/core-adapter/npmlaunch.ts",
+      "extensions/core-adapter/paritykit.ts",
+      "extensions/core-adapter/protectedmatch.ts",
+      "extensions/core-adapter/pyjson.ts",
+      "extensions/core-adapter/pynorm.ts",
+      "extensions/core-adapter/pypath.ts",
+      "extensions/core-adapter/pytext.ts",
+      "extensions/core-adapter/rawpath.ts",
+      "extensions/core-adapter/sessionregistry.ts",
+      "extensions/core-adapter/spawn.ts",
+    ],
+    ops: ["move", "copy", "worktree_remove", "status", "log", "diff_stat", "branch_state"],
+    opOf: (record) => (JSON.parse(blobText(record.stdin)) as { op: string }).op,
+  },
 };
 
 /**
@@ -237,13 +272,13 @@ export function pkgVersion(root: string = PACKAGE_ROOT): string {
   }
 }
 
-/** The operations of `scripts/safe_ops.py` (`OPS`), named although the module has no port yet: `status` counts its records per operation. */
+/** The operations of `scripts/safe_ops.py` (`OPS`): `status` also names the ones the port leaves out, in outcome lines from before it was registered. */
 export const SAFE_OPS_NAMES: readonly string[] = ["move", "copy", "worktree_remove", "worktree_add", "status", "log", "diff_stat", "branch_state", "commit_ci"];
 
-/** The op of a record: `entry.opOf`, else the first argv item when it is in `ops` (for `safe_ops` and `pr_ops` the `op` of the stdin JSON; without a port `safe_ops` knows `SAFE_OPS_NAMES`); else `other`. */
+/** The op of a record: `entry.opOf`, else the first argv item when it is in `ops` (for `pr_ops` the `op` of the stdin JSON); else `other`. */
 export function opOfRecord(module: string, record: ParityRecord): string {
   const e = portOf(module);
-  const ops = e?.ops ?? (module === "safe_ops" ? SAFE_OPS_NAMES : []);
+  const ops = e?.ops ?? [];
   if (ops.length === 0) return "other";
   const ok = (v: unknown): v is string => typeof v === "string" && ops.includes(v);
   if (e?.opOf) {
@@ -254,7 +289,7 @@ export function opOfRecord(module: string, record: ParityRecord): string {
       return "other";
     }
   }
-  if (module === "safe_ops" || module === "pr_ops") {
+  if (module === "pr_ops") {
     try {
       const op = (JSON.parse(blobText(record.stdin)) as { op?: unknown }).op;
       return ok(op) ? op : "other";
