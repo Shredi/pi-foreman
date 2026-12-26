@@ -295,6 +295,8 @@ def sweep(cwd, cfg, state, sid, dry_run=False):
                 safe_ops.remove_worktree(chk)
                 lines.append("removed: %s" % path)
                 continue
+            except safe_ops.WorktreeRemains as exc:
+                reason = str(exc)
             except (safe_ops.ActionError, subprocess.SubprocessError, OSError) as exc:
                 reason = "remove_failed (%s)" % str(exc)[:80]
         lines.append("skipped: %s%s%s" % (path, SEP, reason))

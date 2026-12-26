@@ -193,7 +193,7 @@ A child foreman session (`PI_FOREMAN_HANDOFF_DIR` set) never closes itself, and 
   Otherwise (self-clean only) an ignored `.workflow/` file that still matches its archive copy does not count, so
   `ignored_files` names what was left out (for example a note over the cap) and any other ignored file. A file that changed
   after the copy or cannot be compared still counts. The ignored-path check does not descend into disposable folders;
-  a removal error there is reported as `remove_failed`. An ignored socket or FIFO under `.workflow/` never counts.
+  a Git removal error there is reported as `remove_failed`. An ignored socket or FIFO under `.workflow/` never counts.
   For an exact top-level untracked `?? .workflow/` record, the archive must still contain all required files, and the
   nested-repository scan still checks inside disposable folders: a `.git` at any depth, a read error or a scan over the
   entry cap keeps the worktree.
@@ -261,6 +261,8 @@ Cleanup runs when `close.autoClean` is on and not `--dry-run`. Per manifest entr
   `refs/remotes/` or does not resolve; the adapter sends the refs only after a `not_merged` refusal. This is how a builder
   worktree whose commits are in the pushed round branch is removed. The sweep and `foreman close` cleanup use no such refs. Removal is `git worktree remove` without `--force`, then `git branch -d`
   (`-D` only with the verified-merged fact of a [self-finish](#self-finish-on-merge)). Cleanup of a manifest entry never uses `-D`.
+  After Git deregisters the worktree, cleanup unlinks any Windows junctions left inside it without following them and removes empty directories.
+  If the folder remains, `worktree_remains` names what needs manual cleanup and says if the local branch was not deleted.
 - Ignored settings: a top-level `.pi/settings.json` is allowed only if it is a regular file, not a link, no larger than
   64 KiB, and parses to the fresh `setup --develop` shape: only a `packages` key, with `".."` first and at most one override
   after it. The override must have exactly `source` (a string) and `extensions`, `skills`, `prompts`, `themes` (all empty

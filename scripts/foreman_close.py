@@ -615,6 +615,8 @@ def cleanup(entries, state, sid, ops_cfg, auto_clean, dry_run):
                     safe_ops.git(["worktree", "prune"], chk["main_dir"])
                     if nested_here:  # the outer checkout still lists the gitlink path: leave an empty dir, not ` D <path>`
                         os.makedirs(chk["target"], exist_ok=True)
+            except safe_ops.WorktreeRemains as exc:
+                reason = str(exc)
             except (safe_ops.ActionError, subprocess.SubprocessError, OSError) as exc:
                 reason = "remove_failed (%s)" % str(exc)[:80]
         if reason is None:
@@ -937,6 +939,9 @@ def selfclean_remove(ws, branch, sha, state, a, timed_out):
         out.update(status="removed", branchDeleted=res["branchDeleted"])
         if res.get("branchMessage"):
             out["branchMessage"] = res["branchMessage"][:200]
+    except safe_ops.WorktreeRemains as exc:
+        out["reason"] = str(exc)
+        print("foreman close selfclean: %s" % exc, file=sys.stderr)
     except (safe_ops.ActionError, subprocess.SubprocessError, OSError) as exc:
         out["reason"] = "remove_failed (%s)" % str(exc)[:120]
     return out

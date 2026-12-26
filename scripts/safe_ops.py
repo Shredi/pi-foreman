@@ -91,6 +91,16 @@ class ActionError(Exception):
         self.detail = detail
 
 
+class WorktreeRemains(ActionError):
+    """Git deregistered a worktree whose folder still needs manual cleanup."""
+
+    def __init__(self, detail):
+        super().__init__("worktree_remains", detail)
+
+    def __str__(self):
+        return "%s: %s" % (self.name, self.detail)
+
+
 # ------------------------------------------------------------------ helpers
 
 def _git_env():
@@ -1139,30 +1149,89 @@ def delete_untracked(target, rels):
             os.unlink(path)
 
 
+def _clear_worktree_leftovers(target):
+    """After Git succeeds, remove only leftover junctions and empty directories. Return up to three kept names, or None if gone."""
+    left, kept = [], 0
+
+    def keep(path):
+        nonlocal kept
+        kept += 1
+        if len(left) < 3 and path != target:
+            left.append(clean_path(os.path.relpath(path, target).replace(os.sep, "/")))
+
+    # An expanded directory can be removed only if none of its descendants were kept.
+    pending = [(target, None)]
+    while pending:
+        path, before = pending.pop()
+        try:
+            if before is not None:
+                if before == kept:
+                    os.rmdir(path)
+                continue
+            mode = os.lstat(path).st_mode
+            if is_link(path):
+                if path != target and os.path.isjunction(path):
+                    os.rmdir(path)
+                else:
+                    keep(path)
+            elif stat.S_ISDIR(mode):
+                with os.scandir(path) as entries:
+                    children = sorted((entry.path for entry in entries), reverse=True)
+                pending.append((path, kept))
+                pending.extend((child, None) for child in children)
+            else:
+                keep(path)
+        except FileNotFoundError:
+            pass  # the entry already went
+        except OSError:
+            keep(path)
+    try:
+        os.lstat(target)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        pass  # unable to confirm removal
+    return left
+
+
 def remove_worktree(chk, force_branch=False, verified_sha=None):
     """`git worktree remove` (never --force) and `branch -d` after check_worktree; `force_branch` (a verified-merged
     squash merge) uses `branch -D` for exactly that branch, or with `verified_sha` `update-ref -d` against that sha
-    (atomic: a branch whose tip moved is kept)."""
+    (atomic: a branch whose tip moved is kept). Raise WorktreeRemains if the deregistered folder could not be cleared."""
     target, main_dir, branch = chk["target"], chk["main_dir"], chk["branch"]
     delete_untracked(target, chk.get("disposable", chk).get("untracked", []))
     # Git still removes the `with_git` paths; pre-deleting them would change the existing removal checks.
     git(["worktree", "remove", target], main_dir, check=True)  # never --force
+    left = _clear_worktree_leftovers(target)  # Git for Windows can leave junctions and their parents behind.
     try:
         import foreman_trust
         foreman_trust.release(target)  # drop the Pi trust entry pi-foreman added for this worktree
     except Exception:  # noqa: BLE001 - best effort
         pass
     result = {"action": "worktree_remove", "path": target, "branch": branch, "branchDeleted": False}
+    branch_unknown = False
     if branch:
-        if verified_sha:
-            code, _, err = git(["update-ref", "-d", "refs/heads/" + branch, verified_sha], main_dir)
-            if code == 0:
+        try:
+            if verified_sha:
+                code, _, err = git(["update-ref", "-d", "refs/heads/" + branch, verified_sha], main_dir)
+            else:
+                code, _, err = git(["branch", "-D" if force_branch else "-d", branch], main_dir)
+            result["branchDeleted"] = code == 0
+            if code != 0:
+                result["branchMessage"] = err.strip()
+            elif verified_sha:
                 git(["config", "--remove-section", "branch." + branch], main_dir)  # best effort, as branch -D does
-        else:
-            code, _, err = git(["branch", "-D" if force_branch else "-d", branch], main_dir)
-        result["branchDeleted"] = code == 0
-        if code != 0:
-            result["branchMessage"] = err.strip()
+        except (subprocess.SubprocessError, OSError):
+            if left is None:
+                raise
+            branch_unknown = True
+    if left is not None:
+        detail = "Git removed the worktree entry, but the folder remains: %s" % UNSAFE_CHARS_RX.sub("?", target)
+        if left:
+            detail += " (remaining: %s)" % ", ".join(left)
+        if branch and not result["branchDeleted"]:
+            detail += "; branch %s %s" % (clean_path(branch), "deletion could not be confirmed" if branch_unknown else "was not deleted")
+        raise WorktreeRemains(detail + "; you can delete the folder by hand")
     return result
 
 
