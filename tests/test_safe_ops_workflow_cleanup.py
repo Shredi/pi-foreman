@@ -263,7 +263,7 @@ class DevelopSettingsCleanup(fixtures.ArchiveBase):
         put(self.wt, "sub/.pi/settings.json", self.plain)
         put(self.repo, ".git/info/exclude", ".pi/\nsub/\n")
         self.assertCountEqual(self.refused("ignored_files", archive=None).files, [self.rel, "sub/.pi/settings.json"])
-        self.assertEqual(target.read_text(), self.plain)
+        self.assertEqual(target.read_text(encoding="utf-8"), self.plain)
 
     def test_untracked_and_tracked_settings_keep_previous_rule(self):
         put(self.repo, ".git/info/exclude", "")
@@ -273,7 +273,7 @@ class DevelopSettingsCleanup(fixtures.ArchiveBase):
         g(self.wt, "commit", "-qm", "tracked settings")
         g(self.repo, "merge", "--ff-only", "feat")
         self.assertEqual(self.check()["disposable"]["with_git"], [])
-        file.write_text(self.plain + "\n")
+        file.write_text(self.plain + "\n", encoding="utf-8")
         self.refused("worktree_dirty", archive=None)
 
     def test_contract_real_setup_develop_outputs_both_admitted_forms(self):
@@ -303,3 +303,7 @@ class DevelopSettingsCleanup(fixtures.ArchiveBase):
                 self.assertEqual(len(json.loads(output.read_bytes())["packages"]), 1 + len(packages))
                 put(self.wt, self.rel).write_bytes(output.read_bytes())
                 self.assertEqual(self.check()["branch"], "feat")
+
+
+if __name__ == "__main__":
+    unittest.main()

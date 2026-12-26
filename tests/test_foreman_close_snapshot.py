@@ -48,13 +48,13 @@ class Snapshot(unittest.TestCase):
         self.repo = self.tmp / "repo"
         self.repo.mkdir()
         g(self.repo, "init", "-q", "-b", "main")
-        (self.repo / "README").write_text("x\n")
-        (self.repo / ".gitignore").write_text(".workflow/\n")
+        (self.repo / "README").write_text("x\n", encoding="utf-8")
+        (self.repo / ".gitignore").write_text(".workflow/\n", encoding="utf-8")
         g(self.repo, "add", ".")
         g(self.repo, "commit", "-q", "-m", "init")
         self.wt = self.tmp / "wt"
         g(self.repo, "worktree", "add", "-q", "-b", "feat", str(self.wt))
-        (self.wt / "f.txt").write_text("feature\n")
+        (self.wt / "f.txt").write_text("feature\n", encoding="utf-8")
         g(self.wt, "add", "f.txt")
         g(self.wt, "commit", "-q", "-m", "feature")
         self.tip = g(self.wt, "rev-parse", "HEAD")
@@ -62,7 +62,7 @@ class Snapshot(unittest.TestCase):
         g(self.repo, "commit", "-q", "-m", "feature (squash)")
         self.src = self.wt / ".workflow"
         self.src.mkdir()
-        (self.src / "LEDGER.md").write_text("# l\n")
+        (self.src / "LEDGER.md").write_text("# l\n", encoding="utf-8")
         self.handoff = self.tmp / "handoff"
         self.handoff.mkdir()
 
@@ -148,7 +148,7 @@ class Snapshot(unittest.TestCase):
     def test_no_symlink_is_followed_or_copied(self):
         outside = self.tmp / "outside"
         outside.mkdir()
-        (outside / "secret.txt").write_text("secret\n")
+        (outside / "secret.txt").write_text("secret\n", encoding="utf-8")
         try:
             os.symlink(str(outside / "secret.txt"), str(self.src / "link-file"))
             os.symlink(str(outside), str(self.src / "link-dir"), target_is_directory=True)
@@ -168,7 +168,7 @@ class Snapshot(unittest.TestCase):
         self.put("scratch/new.md", b"new\n", root=main_wf)
         for rel in ("LEDGER-x.md", "scratch/old.md"):
             os.utime(main_wf / rel, (old, old))
-        (self.state / "fable-orch-model-child-1.json").write_text(json.dumps({"ledger": str(ledger)}))
+        (self.state / "fable-orch-model-child-1.json").write_text(json.dumps({"ledger": str(ledger)}), encoding="utf-8")
         code, out = self.selfclean("--verified-merged", self.tip, "--archive", str(self.handoff / "workflow"),
                                    "--session-cwd", str(self.repo), "--since", str(time.time() - 60))
         self.assertEqual(tree_files(self.handoff / "workflow-cwd"), ["LEDGER-x.md", "scratch/new.md"])

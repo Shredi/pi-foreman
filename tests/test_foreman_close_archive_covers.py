@@ -56,8 +56,8 @@ class ArchiveCovers(unittest.TestCase):
         self.repo = self.tmp / "repo"
         self.repo.mkdir()
         g(self.repo, "init", "-q", "-b", "main")
-        (self.repo / "README").write_text("x\n")
-        (self.repo / ".gitignore").write_text(".workflow/\n*.env\n")
+        (self.repo / "README").write_text("x\n", encoding="utf-8")
+        (self.repo / ".gitignore").write_text(".workflow/\n*.env\n", encoding="utf-8")
         g(self.repo, "add", ".")
         g(self.repo, "commit", "-q", "-m", "init")
         self.wt = self.tmp / "wt"
