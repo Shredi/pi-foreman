@@ -5,11 +5,11 @@
 //
 // Exports (step 10 imports them with the core module): typeName, isDict, isList, isInt, isNum, orDict, get, orGet, items, pyList, pyJoin, clone, uncaughtOS,
 // P (pathlib join), pname, pparent, pparents, isFileP, isDirP, realpathP, cmpCodePoints.
-import * as path from "node:path";
 import { PyUncaught, PyOSError, PyUnicodeDecodeError, pyRepr } from "./pytext.ts";
 import { ValueError, type PyDict, type PyValue } from "./pyjson.ts";
 import { isDir, isFile, lexists, realpath, type CompatRoot } from "./fsroot-compat.ts";
 import { ntOpenName, ntpath, ntRealpathUnresolved } from "./pynorm.ts";
+import { rawPath as path } from "./rawpath.ts";
 
 export type V = PyValue;
 export type D = PyDict;

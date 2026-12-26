@@ -20,8 +20,8 @@
 // - Copied times go through Node's float seconds: up to 2 microseconds off (`copyTimes`).
 import { randomInt } from "node:crypto";
 import * as fs from "node:fs";
-import * as path from "node:path";
 import type { Effect, FileRoot } from "./paritykit.ts";
+import { rawPath as path } from "./rawpath.ts";
 
 export type EntryKind = "file" | "dir" | "link" | "fifo" | "socket" | "other";
 

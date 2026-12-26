@@ -16,10 +16,10 @@
 // after 40 links). A Windows-shaped root (drive letter or backslash) walks with `\\` and drive roots through the same `readlink` (symlinks and junctions the root reports; 8.3 names and case are not resolved).
 // A link target that is not valid UTF-8 throws, like a path outside the root (step 05's FileRoot.realpath does the same). The readlink member decodes the
 // bytes as UTF-8, so a bad byte arrives as U+FFFD: a target holding U+FFFD is refused, which also refuses a target that really holds that character.
-import * as path from "node:path";
 import type { EntryOps, EntryStat } from "./fsroot-ops.ts";
 import type { FileRoot } from "./paritykit.ts";
 import { ntpath } from "./pynorm.ts";
+import { rawPath as path } from "./rawpath.ts";
 
 /** A FileRoot whose step 05 members (`realpath`, `isFile`) may be missing (a test double). */
 export type CompatRoot = Omit<FileRoot, "realpath" | "isFile"> & { realpath?(p: string): string; isFile?(p: string): boolean };

@@ -3,10 +3,10 @@
 // and the temp-name map. The shadow worker uses it, so it imports nothing from test/; test/_parity.ts re-exports it and adds the live runner.
 import * as fs from "node:fs";
 import * as os from "node:os";
-import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { askPath, ClosedStep, createEntryOps, errnoCode, readPath, walkStat, winLook, winRealStep, type EntryOps } from "./fsroot-ops.ts";
 import { flagsArgv, isNullDeviceWrite, isObj, strOf } from "./parityhookjson.ts";
+import { rawPath as path } from "./rawpath.ts";
 import type { SpawnOptions, SpawnResult, Spawner } from "./spawn.ts";
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -492,7 +492,7 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
       const dir = fs.opendirSync(fsArg(readable(p)), { encoding: (win ? "utf8" : "buffer") as BufferEncoding });
       try {
         const names: string[] = [];
-        for (let e = dir.readSync(); e; e = dir.readSync()) names.push(Buffer.isBuffer(e.name) ? fsdecode(e.name) : e.name);
+        for (let e = dir.readSync(); e; e = dir.readSync()) names.push(Buffer.isBuffer(e) ? fsdecode(e) : Buffer.isBuffer(e.name) ? fsdecode(e.name) : e.name); // Bun: the bare name
         return names;
       } finally {
         dir.closeSync();
