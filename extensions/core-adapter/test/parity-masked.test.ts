@@ -251,14 +251,22 @@ describe("a masked record that does not replay stays masked", () => {
     const late = skippedLine(x.r.pdir, x.ref, "timeout", 1);
     assert.deepEqual([late.outcome, late.faithful, late.reason], ["masked", false, "timeout"]);
   });
-  test("a masked record of another module is not replayed", async (t) => {
+  test("a masked record of another module is replayed too and counts when it is faithful", async (t) => {
     const py = await needPython(t);
     if (!py) return;
     const w = world();
     writeScript(w, "toyecho", TOY_ECHO);
     const ref = record(py, w, "toyecho", ["a"], { HC_TERMINAL_ID: TERMINAL });
-    const line = await shadowRecord({ parityDir: w.pdir, ref, tmpDir: mk("pt-"), python: null });
-    assert.deepEqual([line.outcome, line.faithful, line.reason], ["masked", false, undefined]);
+    process.env.PI_FOREMAN_PARITY_SCRIPTS_DIR = w.scripts;
+    try {
+      const run = (python: PythonInfo | null): Promise<OutcomeLine> => shadowRecord({ parityDir: w.pdir, ref, tmpDir: mk("pt-"), python });
+      const none = await run(null);
+      assert.deepEqual([none.outcome, none.faithful, none.reason], ["masked", false, "no-python"]);
+      const line = await run(py);
+      assert.deepEqual([line.outcome, line.faithful, line.reason], ["skipped", true, "no-port"], JSON.stringify(line));
+    } finally {
+      delete process.env.PI_FOREMAN_PARITY_SCRIPTS_DIR;
+    }
   });
   test("without the mask key a restorable name stays hidden, nothing faults and no key is made", async (t) => {
     const x = await copied(t, LONG("k"));

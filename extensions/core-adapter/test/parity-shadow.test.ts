@@ -135,14 +135,15 @@ describe("end to end: toy script and toy port", () => {
     assert.ok(!text.includes(x.w.agent));
     assert.ok(!text.includes("toy-out"));
   });
-  test("a record the hook marked masked is not compared; a network record is skipped", async (t) => {
+  test("a record the hook marked masked counts when its replay is faithful; a network record is skipped", async (t) => {
     const x = await toyWorld(t);
     if (!x) return;
     const f = path.join(corpusDir(x.w.pdir), x.ref.module, x.ref.day, `${x.ref.id}.json`);
     const j = JSON.parse(fs.readFileSync(f, "utf8"));
     j.flags2.masked = true;
     fs.writeFileSync(f, JSON.stringify(j));
-    assert.equal((await shadow(x.w, x.ref, x.py)).outcome, "masked");
+    const m = await shadow(x.w, x.ref, x.py);
+    assert.deepEqual([m.outcome, m.faithful, m.reason], ["skipped", true, "no-port"]);
     j.flags2.masked = false;
     j.flags2.network = true;
     fs.writeFileSync(f, JSON.stringify(j));

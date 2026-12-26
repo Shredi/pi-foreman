@@ -8,7 +8,7 @@ import { moduleData, opOfRecord, PORTS, portHash } from "../parity-ports.ts";
 import { emptyRecord, guardedIo } from "../paritykit.ts";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 
-test("registered pressure ops use argparse and carry no global masks or roots", async () => {
+test("registered pressure ops use argparse, carry no roots and mask only the three live machine numbers", async () => {
   const entry = PORTS.foreman_pressure!;
   assert.deepEqual(entry.ops, ["sample", "read"]);
   assert.equal(await entry.load(), main);
@@ -18,7 +18,13 @@ test("registered pressure ops use argparse and carry no global masks or roots", 
     assert.equal(opOfRecord("foreman_pressure", record), op);
   }
   const { volatile, roots } = moduleData("foreman_pressure");
-  assert.deepEqual([volatile, roots], [[], []]);
+  assert.deepEqual(roots, []);
+  const live = ["loadPerCore", "load1PerCore", "freeDiskGB"];
+  assert.deepEqual(volatile.map((v) => v.name), live);
+  for (const [i, field] of live.entries()) {
+    assert.match(`{"${field}": 1.5}`, volatile[i]!.pattern);
+    assert.doesNotMatch(`{"${field}": null}`, volatile[i]!.pattern);
+  }
 });
 
 test("changing swaplines changes the pressure port hash", (t) => {

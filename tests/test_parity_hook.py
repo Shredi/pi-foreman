@@ -1,14 +1,18 @@
 """scripts/parity_hook.py record mode: a recorded run behaves like a direct run, and failures of the hook never reach the script."""
+import contextlib
 import json
 import os
 import re
+import shutil
 import statistics
 import time
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 HOOK = ROOT / "scripts" / "parity_hook.py"
@@ -448,6 +452,640 @@ class Caps(Base):
         self.assertEqual(len(self.records()), 1)
         self.assertIsNotNone(self.last()["stdout"])
         self.assertFalse(self.last()["stdout"].get("capped"))
+
+
+class Counted(Base):
+    """Recorded runs through a driver that notes each file the hook opens for its content and each text it masks as content."""
+
+    DRIVER = (
+        "import builtins, importlib.util, sys\n"
+        "log, hook = sys.argv[1], sys.argv[2]\n"
+        "spec = importlib.util.spec_from_file_location('parity_hook_driven', hook)\n"
+        "h = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(h)\n"
+        "def note(line):\n"
+        "    with builtins.open(log, 'a', encoding='utf-8') as f:\n"
+        "        f.write(line + '\\n')\n"
+        "def opened(path, *a, **k):\n"
+        "    note('open ' + str(path))\n"
+        "    return builtins.open(path, *a, **k)\n"
+        "h.open = opened\n"
+        "real = h.Masker.data\n"
+        "def data(self, b):\n"
+        "    note('mask %d' % len(b))\n"
+        "    return real(self, b)\n"
+        "h.Masker.data = data\n"
+        "sys.exit(h.record_main(sys.argv[3:]))\n"
+    )
+
+    def setUp(self):
+        super().setUp()
+        self.on()
+        self.log = Path(os.path.realpath(self.tmp.name)) / "notes.log"
+        self.driver = Path(os.path.realpath(self.tmp.name)) / "driver.py"
+        self.driver.write_text(self.DRIVER, encoding="utf-8")
+        self.hook = HOOK
+
+    def run_noted(self, script, *args, caps="", stdin="", **env):
+        """One recorded run; returns (result, texts masked as content, files under the work folder the hook opened)."""
+        self.log.write_text("", encoding="utf-8")
+        e = dict(self.env, PI_FOREMAN_PARITY_TEST_CAPS=caps, **env)
+        cmd = [sys.executable, *FLAGS, str(self.driver), str(self.log), str(self.hook), "--dir", str(self.parity), "--entry", "adapter", "--", str(script), *args]
+        r = subprocess.run(cmd, input=stdin, capture_output=True, text=True, env=e, cwd=self.work)
+        lines = self.log.read_text(encoding="utf-8").splitlines()
+        masked = [x for x in lines if x.startswith("mask ") and x != "mask 0"]
+        opened = [x[5:] for x in lines if x.startswith("open ") and x[5:].startswith(str(self.work)) and not x.endswith(".py")]
+        return r, masked, opened
+
+    def data_file(self, name, text):
+        p = self.work / name
+        p.write_text(text, encoding="utf-8", newline="")
+        return p
+
+    def reader(self, *files, then="print('ok')\n"):
+        return self.script("s.py", "for p in %r:\n    open(p).read()\n%s" % ([str(f) for f in files], then))
+
+    def last(self):
+        return json.loads(max(self.records(), key=lambda p: p.stat().st_mtime_ns).read_text(encoding="utf-8"))
+
+    def size(self):
+        return json.loads((self.parity / "size.json").read_text(encoding="utf-8"))
+
+    def day(self):
+        files = list((self.parity / "corpus").rglob("day-size"))
+        self.assertEqual(len(files), 1, files)
+        return json.loads(files[0].read_text(encoding="utf-8"))
+
+    def stored(self):
+        """Bytes of the blobs and records on disk."""
+        blobs = self.parity / "blobs"
+        return sum(p.stat().st_size for p in [*(blobs.iterdir() if blobs.exists() else []), *self.records()])
+
+
+class StopEarly(Counted):
+    """No work for a call whose content cannot be kept."""
+
+    def test_over_the_total_cap_no_content_is_read_or_masked_and_the_envelope_is_flagged(self):
+        f = self.data_file("a.txt", "plain text\n")
+        p = self.reader(f, then="import subprocess, sys\nsubprocess.run([sys.executable, '-c', 'print(1)'], capture_output=True)\nopen('out.txt', 'w').write('x')\nprint('ok')\n")
+        (self.parity / "size.json").write_text('{"bytes": 100, "records": 1}', encoding="utf-8")
+        r, masked, opened = self.run_noted(p, caps="total=100", stdin="in\n")
+        self.assertEqual((r.returncode, r.stdout), (0, "ok\n"), r.stderr)
+        self.assertEqual((masked, opened), ([], []))
+        rec = self.last()
+        self.assertTrue(rec["flags2"]["capped"])
+        self.assertIsNone(rec["stdout"])
+        self.assertEqual((rec["reads"], rec["lists"], rec["children"], rec["effects"]), ([], [], [], []))
+        self.assertFalse((self.parity / "maskcache").exists())
+
+    def test_over_the_record_cap_masking_stops(self):
+        files = [self.data_file("f%d.txt" % i, ("line %d\n" % i) * 200) for i in range(8)]  # 1400 bytes each
+        r, masked, opened = self.run_noted(self.reader(*files), caps="record=4000", stdin="in\n")
+        self.assertEqual(r.stdout, "ok\n", r.stderr)
+        self.assertEqual(len(masked), 2)
+        self.assertEqual(len(opened), 3)  # the third file crosses the cap; the hook opens none after it
+        self.assertTrue(self.last()["flags2"]["capped"])
+        self.assertIsNone(self.last()["stdout"])
+
+    def test_child_and_script_streams_count_for_the_record_cap(self):
+        p = self.script("s.py", "import subprocess, sys\nfor i in range(4):\n    subprocess.run([sys.executable, '-c', 'print(%d * \"ab \")' % (500 + i)], capture_output=True)\nprint('ok')\n")
+        r, masked, _ = self.run_noted(p, caps="record=4000")
+        self.assertEqual(r.stdout, "ok\n", r.stderr)
+        self.assertEqual(len(masked), 2)
+        self.assertTrue(self.last()["flags2"]["capped"])
+
+    def test_the_same_content_counts_once_for_the_record_cap(self):
+        files = [self.data_file("f%d.txt" % i, "same line\n" * 100) for i in range(8)]  # one blob
+        self.run_noted(self.reader(*files), caps="record=6000")
+        self.assertEqual(len(self.last()["reads"]), 8)
+        self.assertFalse(self.last()["flags2"]["capped"])
+
+    def test_after_a_network_connect_no_content_is_masked(self):
+        f = self.data_file("a.txt", "plain text\n")
+        p = self.reader(f, then="print('ok')\n")
+        p.write_text("import socket\ntry:\n    socket.create_connection(('127.0.0.1', 9), timeout=1)\nexcept OSError:\n    pass\n" + p.read_text(encoding="utf-8"), encoding="utf-8")
+        r, masked, opened = self.run_noted(p)
+        self.assertEqual((r.stdout, masked, opened), ("ok\n", [], []), r.stderr)
+        self.assertFalse((self.parity / "maskcache").exists())
+
+
+class MaskCache(Counted):
+    """The masked copy of an unchanged file is used again."""
+
+    SECRET = "ghp_" + "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z"
+
+    def entries(self):
+        d = self.parity / "maskcache"
+        return sorted(p.name for p in d.iterdir()) if d.exists() else []
+
+    def live_rec(self, h=None):
+        rec = (h or importlib_util_load()).Rec(str(self.parity), "adapter", False, str(self.work / "s.py"), [])
+        rec.pending_blobs, rec.live = {}, True
+        return rec
+
+    def test_an_unchanged_file_is_masked_once_and_the_record_is_the_same(self):
+        f = self.data_file("a.txt", "text with %s inside\n" % self.SECRET)
+        p = self.reader(f, then="import sys\nprint(sys.argv[1])\n")
+        _, cold, _ = self.run_noted(p, "one")
+        a = self.last()
+        _, warm, _ = self.run_noted(p, "two")
+        b = self.last()
+        self.assertEqual((len(cold), len(warm)), (2, 1))  # the file and stdout, then stdout alone
+        self.assertEqual(a["reads"], b["reads"])
+        self.assertEqual((a["flags2"], b["flags2"]), (b["flags2"], a["flags2"]))
+        self.assertTrue(b["flags2"]["masked"])  # a hit on a masked file marks the record too
+        self.assertEqual(len(self.records()), 2)
+        if os.name != "nt":
+            self.assertEqual((self.parity / "maskcache").stat().st_mode & 0o777, 0o700)
+
+    def test_a_plain_file_from_the_cache_does_not_mark_the_record_masked(self):
+        # a short base path: the random segment of a temp folder in the environment would mark the record on its own
+        p = self.reader(self.data_file("a.txt", "plain\n"))
+        h = importlib_util_load()
+        rec = h.Rec(str(self.parity), "adapter", False, str(p), [])
+        rec.pending_blobs, rec.live = {}, True
+        for _ in range(2):
+            rec.file_entry(str(self.work / "a.txt"))
+            self.assertEqual(rec.masker.hits, 0)
+        self.assertEqual(len(self.entries()), 1)
+
+    def test_a_secret_of_a_cached_file_is_nowhere_on_disk(self):
+        f = self.data_file("a.txt", "text with %s inside\n" % self.SECRET)
+        p = self.reader(f)
+        for _ in range(2):
+            self.run_noted(p)
+        self.run_noted(p, "x", caps="", PI_FOREMAN_PARITY_TEST_FAULT="write")
+        raw = f.read_bytes()
+        plain = importlib_util_load()._sha256(raw).hexdigest()
+        self.assertEqual(len(self.entries()), 1)
+        self.assertEqual(len(self.errors()), 1)
+        for q in self.parity.rglob("*"):
+            self.assertNotIn(plain, q.name)
+            if q.is_file():
+                data = q.read_bytes()
+                self.assertNotIn(self.SECRET.encode(), data, q)
+                self.assertNotIn(plain.encode(), data, q)
+
+    def test_changed_file_other_roots_and_changed_hook_each_miss(self):
+        f = self.data_file("a.txt", "plain text\n")
+        p = self.reader(f, then="")
+        self.assertEqual(len(self.run_noted(p)[1]), 1)
+        self.assertEqual(self.run_noted(p)[1], [])
+        self.data_file("a.txt", "other text\n")
+        self.assertEqual(len(self.run_noted(p)[1]), 1, "changed file")
+        self.assertEqual(self.run_noted(p)[1], [])
+        other = self.work / "tmp2"
+        other.mkdir()
+        self.assertEqual(len(self.run_noted(p, TMPDIR=str(other))[1]), 1, "changed roots")
+        copy = self.work / "scripts" / "parity_hook.py"
+        copy.parent.mkdir()
+        # same package root in the root list, other hook text
+        src = HOOK.read_text(encoding="utf-8").replace("PKG_ROOT = os.path.dirname(os.path.dirname(HOOK_FILE))", "PKG_ROOT = %r" % str(ROOT))
+        copy.write_text(src, encoding="utf-8")
+        self.hook = copy
+        self.assertEqual(len(self.run_noted(p)[1]), 1, "changed hook")
+        self.assertEqual(self.run_noted(p)[1], [])
+
+    def test_a_missing_blob_or_a_damaged_entry_falls_back_to_masking(self):
+        f = self.data_file("a.txt", "plain text\n")
+        p = self.reader(f, then="")
+        self.run_noted(p)
+        blob = self.last()["reads"][-1]["blob"]
+        (self.parity / "blobs" / blob).unlink()
+        self.assertEqual(len(self.run_noted(p, "a")[1]), 1)
+        self.assertTrue((self.parity / "blobs" / blob).exists())
+        entry = self.parity / "maskcache" / self.entries()[0]
+        for bad in ("", "../../mask.key 32 0", "x" * 64 + " 1 0"):
+            entry.write_text(bad, encoding="utf-8")
+            r, masked, _ = self.run_noted(p, "b" + str(len(bad)))
+            self.assertEqual(len(masked), 1, bad)
+            self.assertEqual(self.last()["reads"][-1]["blob"], blob)
+        self.assertEqual(self.errors(), [])
+
+    def test_only_an_entry_the_recorder_wrote_for_this_content_is_used_and_any_other_is_written_anew(self):
+        secret, plain = self.data_file("a.txt", "text with %s inside\n" % self.SECRET), self.data_file("b.txt", "plain text\n")
+        self.run_noted(self.reader(secret, then=""))
+        first = self.entries()
+        p = self.reader(secret, plain, then="")
+        self.run_noted(p, "cold")
+        entry = self.parity / "maskcache" / next(n for n in self.entries() if n not in first)
+        good = entry.read_bytes()
+        other = (self.parity / "maskcache" / first[0]).read_bytes()
+
+        def record():
+            return {k: v for k, v in self.last().items() if k not in ("argv", "clock", "ms")}
+
+        def field(i, value):
+            parts = good.split(b" ")
+            parts[i] = value
+            return b" ".join(parts)
+        cold = record()
+        cases = {
+            "negative hit": field(2, b"-1"),
+            "empty": b"",
+            "cut off": good[:-1],
+            "no MAC": good[:good.rindex(b" ")],
+            "of another content": other,
+            "upper-case hash": field(0, good.split(b" ")[0].upper()),
+            "wrong MAC": good[:-1] + (b"1" if good.endswith(b"0") else b"0"),
+        }
+        for name, bad in cases.items():
+            with self.subTest(case=name):
+                entry.write_bytes(bad)
+                self.assertEqual(len(self.run_noted(p, name)[1]), 1, "a miss")
+                self.assertEqual(record(), cold)
+                self.assertEqual(entry.read_bytes(), good)
+                self.assertEqual(self.run_noted(p, name + ", again")[1], [], "a hit")
+                self.assertEqual(record(), cold)
+        self.assertEqual(self.errors(), [])
+
+    def test_a_negative_hit_in_an_entry_does_not_clear_the_masked_mark(self):
+        # the hook alone: the environment of a whole call can mark the record as masked on its own
+        secret, plain = self.data_file("a.txt", "text with %s inside\n" % self.SECRET), self.data_file("b.txt", "plain text\n")
+        cold = self.live_rec().file_entry(str(plain))
+        entry = self.parity / "maskcache" / self.entries()[0]
+        parts = entry.read_bytes().split(b" ")
+        entry.write_bytes(b" ".join([*parts[:2], b"-1", *parts[3:]]))
+        rec = self.live_rec()
+        rec.file_entry(str(secret))
+        self.assertEqual(rec.file_entry(str(plain)), cold)
+        self.assertGreater(rec.masker.hits, 0)
+
+    def test_an_entry_that_cannot_be_written_costs_only_the_cache(self):
+        p = self.reader(self.data_file("a.txt", "plain text\n"))
+        self.run_noted(p, "cold")
+        entry = self.parity / "maskcache" / self.entries()[0]
+        entry.unlink()
+        entry.mkdir()
+        r, masked, _ = self.run_noted(p, "folder")
+        self.assertEqual((r.returncode, r.stdout, r.stderr, len(masked)), (0, "ok\n", "", 2))
+        self.assertEqual((len(self.records()), self.errors()), (2, []))
+        self.assertEqual(self.entries(), [entry.name])  # no temp file stays
+
+    def test_a_blob_of_the_wrong_size_is_replaced_and_the_counters_move_by_the_difference(self):
+        p = self.reader(self.data_file("a.txt", "a line of the file\n"), then="print('a line of the output')\n")
+        self.run_noted(p, "cold")
+        rec = self.last()
+        for way, ref in (("cached_blob", rec["reads"][-1]), ("write_record", rec["stdout"])):
+            blob = self.parity / "blobs" / ref["blob"]
+            good = blob.read_bytes()
+            for bad in (b"", b"short", good + b"more"):
+                for arg in ("cold", "%s %d" % (way, len(bad))):  # a call that is on record already, and a new one
+                    with self.subTest(way=way, bad=bad, arg=arg):
+                        blob.write_bytes(bad)
+                        stored, size, day = self.stored(), self.size()["bytes"], self.day()["bytes"]
+                        self.run_noted(p, arg)
+                        self.assertEqual(blob.read_bytes(), good)
+                        added = self.stored() - stored
+                        self.assertEqual((self.size()["bytes"] - size, self.day()["bytes"] - day), (added, added))
+        self.assertEqual(self.errors(), [])
+
+    def test_a_folder_in_the_place_of_a_blob_changes_nothing_for_the_script_and_is_never_recorded(self):
+        probe = self.work / "folder"
+        probe.mkdir()
+        size = max(os.path.getsize(probe), 2)  # contents as long as the folder's own size: the size alone must not pass
+        p = self.reader(self.data_file("a.txt", "x " * (size // 2)), then="import sys\nsys.stdout.write('y ' * %d)\n" % (size // 2))
+        self.run_noted(p, "cold")
+        rec = self.last()
+        for n, ref in enumerate((rec["reads"][-1], rec["stdout"])):
+            with self.subTest(blob=n):
+                blob = self.parity / "blobs" / ref["blob"]
+                good = blob.read_bytes()
+                blob.unlink()
+                blob.mkdir()
+                r, _, _ = self.run_noted(p, "folder %d" % n)
+                self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "y " * (size // 2), ""))
+                self.assertEqual((len(self.records()), len(self.errors())), (1, n + 1))
+                self.assertEqual([q.name for q in blob.parent.iterdir() if ".tmp" in q.name], [])
+                blob.rmdir()
+                blob.write_bytes(good)
+
+    def test_a_refused_write_adds_nothing_only_when_the_whole_file_is_there(self):
+        h = importlib_util_load()
+        path = self.work / "blob"
+
+        def refused(left):
+            def write(p, data):
+                Path(p).write_bytes(left)
+                raise PermissionError("in use")
+            return write
+        for old in (None, b"short"):  # a parallel hook writes the file, or replaces the short one, at the same moment
+            path.unlink(missing_ok=True)
+            if old is not None:
+                path.write_bytes(old)
+            h.write_atomic = refused(b"the content")
+            self.assertEqual(self.live_rec(h).store(str(path), b"the content"), 0)
+            self.assertEqual(path.read_bytes(), b"the content")
+        path.write_bytes(b"short")
+        h.write_atomic = refused(b"short")
+        with self.assertRaises(PermissionError):
+            self.live_rec(h).store(str(path), b"the content")
+
+    def test_a_call_over_the_time_limit_leaves_progress_and_a_later_call_records(self):
+        files = [self.data_file("f%d.txt" % i, "".join("line %d of file %d\n" % (n, i) for n in range(300))) for i in range(4)]
+        p = self.reader(*files)
+        # the sleep comes with the record write, after the files were masked
+        self.run_noted(p, PI_FOREMAN_PARITY_TEST_TIME_MS="3000", PI_FOREMAN_PARITY_TEST_SLEEP_MS="4000")
+        self.assertEqual((self.records(), len(self.errors())), ([], 1))
+        self.assertEqual(len(self.entries()), 4)
+        self.assertEqual(self.size()["bytes"], self.stored())
+        self.assertGreater(self.size()["bytes"], 0)
+        _, masked, _ = self.run_noted(p)
+        self.assertEqual(len(masked), 1)  # stdout
+        self.assertEqual(len(self.records()), 1)
+        self.assertEqual(self.size(), {"bytes": self.stored(), "records": 1})
+
+    def test_secret_path_and_capped_files_get_no_entry(self):
+        (self.work / ".ssh").mkdir()
+        key = self.data_file(".ssh/id_rsa", "PRIVATE-KEY-BODY")
+        big = self.data_file("big.txt", "abc " * 100)
+        self.run_noted(self.reader(key, big), caps="blob=200")
+        self.assertEqual(self.entries(), [])
+
+    def test_a_warm_call_over_the_record_cap_gives_the_capped_envelope(self):
+        files = [self.data_file("f%d.txt" % i, ("line %d\n" % i) * 200) for i in range(3)]
+        p = self.reader(*files)
+        self.run_noted(p, "cold")
+        self.assertFalse(self.last()["flags2"]["capped"])
+        for cap in ("4000", "4400"):  # over it by the files alone, and by files and record text together
+            _, masked, _ = self.run_noted(p, "warm" + cap, caps="record=" + cap)
+            self.assertLessEqual(len(masked), 1)
+            self.assertTrue(self.last()["flags2"]["capped"])
+            self.assertIsNone(self.last()["stdout"])
+
+    def test_early_writes_stop_at_the_day_and_total_limits(self):
+        files = [self.data_file("f%d.txt" % i, ("line %d\n" % i) * 200) for i in range(4)]
+        for caps in ("daybytes=3000", "total=3000"):
+            with self.subTest(caps=caps):
+                for d in ("corpus", "blobs", "maskcache"):
+                    shutil.rmtree(self.parity / d, ignore_errors=True)
+                (self.parity / "size.json").unlink(missing_ok=True)
+                self.run_noted(self.reader(*files), caps=caps, PI_FOREMAN_PARITY_TEST_FAULT="write")
+                self.assertEqual(len(self.entries()), 2)
+                self.assertEqual(len(list((self.parity / "blobs").iterdir())), 2)
+
+    def test_a_blocked_replace_is_ignored_when_the_target_is_there(self):
+        h = importlib_util_load()
+        rec = h.Rec(str(self.parity), "adapter", False, str(self.work / "s.py"), [])
+        rec.pending_blobs, rec.live = {}, True
+        f = self.data_file("a.txt", "plain\n")
+        real = h.write_atomic
+
+        def raced(path, data):
+            real(path, data)
+            raise PermissionError(13, "in use")
+        h.write_atomic = raced
+        e = rec.file_entry(str(f))
+        self.assertIn("blob", e)
+        self.assertEqual(rec.tally, 0)  # the other process stored the bytes and counts them
+
+        def refused(path, data):
+            raise PermissionError(13, "in use")
+        h.write_atomic = refused
+        with self.assertRaises(PermissionError):
+            rec.file_entry(str(self.data_file("b.txt", "other\n")))
+
+    def test_replay_over_the_record_cap_writes_no_cache_and_keeps_everything(self):
+        h = importlib_util_load()
+        h.RECORD_CAP = 3000
+        out = Path(os.path.realpath(self.tmp.name)) / "replay"
+        out.mkdir()
+        rec = h.ReplayRec(str(out), str(self.work / "s.py"), [], {})
+        rec.pending_blobs = {}
+        got = [rec.file_entry(str(self.data_file("f%d.txt" % i, ("line %d\n" % i) * 200))) for i in range(5)]
+        self.assertTrue(all("blob" in e for e in got), got)
+        self.assertEqual(len(rec.pending_blobs), 5)
+        self.assertFalse(rec.flags2["capped"])
+        self.assertEqual(list(out.iterdir()), [])
+
+
+class LimitInLoops(Counted):
+    """Each loop of the hook that works on one file per turn stops at the time limit. The driver lets the time run out with the n-th file it touches, so no
+    test depends on the speed of the machine."""
+
+    DRIVER = Counted.DRIVER.replace("sys.exit(", (
+        "import os\n"
+        "part, left = os.environ.get('TEST_LATE_AT', 'none 0').rsplit(' ', 1)\n"
+        "left, recs = int(left), []\n"
+        "def touch(kind, path):\n"
+        "    global left\n"
+        "    if part in kind + ':' + str(path).replace(os.sep, '/'):\n"
+        "        note('touch ' + os.path.basename(path))\n"
+        "        left -= 1\n"
+        "        if left == 0:\n"
+        "            recs[0].spent += 1e6\n"
+        "start, write = h.Rec.start, h.write_atomic\n"
+        "def started(self):\n"
+        "    recs.append(self)\n"
+        "    return start(self)\n"
+        "def opened_late(path, *a, **k):\n"
+        "    touch('open', path)\n"
+        "    return opened(path, *a, **k)\n"
+        "def written(path, data):\n"
+        "    write(path, data)\n"
+        "    touch('write', path)\n"
+        "h.Rec.start, h.open, h.write_atomic = started, opened_late, written\n"
+        "sys.exit("))
+    END = "import sys\nprint('out')\nprint('err', file=sys.stderr)\nsys.exit(3)\n"
+
+    def run_same(self, script, *args, late="none 0"):
+        """A recorded run that must look like a direct one; returns the names of the files that count for `late`."""
+        plain = self.direct(script, *args)
+        r, _, _ = self.run_noted(script, *args, TEST_LATE_AT=late)
+        self.assertEqual((plain.returncode, plain.stdout, plain.stderr), (3, "out\n", "err\n"))
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (plain.returncode, plain.stdout, plain.stderr))
+        return [x[6:] for x in self.log.read_text(encoding="utf-8").splitlines() if x.startswith("touch ")]
+
+    def assert_lost(self, records):
+        self.assertEqual((len(self.records()), self.day()["lostCalls"], len(self.errors())), (records, 1, 1))
+        self.assertIn("time limit", self.errors()[0])
+
+    def test_the_repair_of_blobs_stops_and_a_later_call_repairs_the_rest(self):
+        p = self.reader(*[self.data_file("f%d.txt" % i, "a line of file %d\n" % i) for i in range(6)], then=self.END)
+        self.run_same(p)
+        blobs = [self.parity / "blobs" / e["blob"] for e in self.last()["reads"]]
+        good = [b.read_bytes() for b in blobs]
+        for b in blobs:
+            b.write_bytes(b"cut")
+        day_size, nearly = next((self.parity / "corpus").rglob("day-size")), importlib_util_load().DAY_BYTES - 1
+        lost_size = self.size()["bytes"] - self.stored()  # what the cut took: the counter does not know of it
+        for late, repaired in (("write:%s/blobs/ 2" % self.parity.as_posix(), 2), ("none 0", 6)):
+            with self.subTest(repaired=repaired):
+                # one byte below the size of the day: no blob is written while the files are masked, all of them are left to the record write
+                day_size.write_text(json.dumps({"bytes": nearly, "lostBytes": 0, "lostCalls": 0}), encoding="utf-8")
+                before = self.stored()
+                self.run_same(p, late=late)
+                self.assertEqual([b.read_bytes() for b in blobs].count(b"cut"), 6 - repaired)
+                self.assertEqual(len([1 for b, g in zip(blobs, good, strict=True) if b.read_bytes() == g]), repaired)
+                self.assertEqual(self.day(), {"bytes": nearly + self.stored() - before, "lostBytes": 0, "lostCalls": 0})
+                self.assertEqual(self.size(), {"bytes": self.stored() + lost_size, "records": 1})
+                self.assertEqual((len(self.records()), len(self.errors())), (1, 1))
+        index = next((self.parity / "corpus").rglob("index.jsonl")).read_text(encoding="utf-8").splitlines()
+        self.assertEqual([json.loads(x)["count"] for x in index], [1, 1, 1])
+
+    def test_reading_the_written_files_stops_and_a_later_call_records(self):
+        names = ["w%d.txt" % i for i in range(6)]
+        p = self.script("s.py", "for n in %r:\n    with open(n, 'w') as f:\n        f.write('text of ' + n)\n%s" % (names, self.END))
+        self.run_same(p, "cold")  # from here on every file comes from the mask cache, where no masking step looks at the clock
+        self.assertEqual(self.run_same(p, "warm", late="open:%s/w 2" % self.work.as_posix()), names[:2])
+        self.assert_lost(1)
+        self.assertEqual(self.run_same(p, "warm", late="open:%s/w 0" % self.work.as_posix()), names)
+        self.assertEqual(len(self.records()), 2)
+
+    def test_hashing_the_loaded_modules_stops_and_a_later_call_records(self):
+        scripts = self.work / "pkg" / "scripts"
+        scripts.mkdir(parents=True)
+        self.hook = scripts / "parity_hook.py"
+        shutil.copyfile(HOOK, self.hook)
+        names = ["mod%d.py" % i for i in range(6)]
+        for n in names:
+            (scripts / n).write_text("x = 1\n", encoding="utf-8")
+        p = self.script("s.py", "import %s\n%s" % (", ".join(n[:-3] for n in names), self.END), "pkg/scripts")
+        self.assertEqual(self.run_same(p, late="open:%s/mod 2" % scripts.as_posix()), names[:2])
+        self.assert_lost(0)
+        self.assertEqual(self.run_same(p, late="open:%s/mod 0" % scripts.as_posix()), names)
+        self.assertEqual(len(self.records()), 1)
+
+    def late_rec(self):
+        """The hook module and a live Rec with a limit no real run reaches; `spent` alone decides."""
+        h = importlib_util_load()
+        h.TIME_LIMIT_S = 600
+        rec = h.Rec(str(self.parity), "adapter", False, str(self.script("s.py", "")), [])
+        rec.pending_blobs = {}
+        rec.start()
+        return h, rec
+
+    def test_finding_the_loaded_modules_stops(self):
+        h, rec = self.late_rec()
+        fakes = {"late_mod%d" % i: str(ROOT / "scripts" / ("late_mod%d.py" % i)) for i in range(5)}
+        real, seen = os.path.realpath, []
+
+        def realpath(path, **k):
+            if path in fakes.values():
+                seen.append(path)
+                if len(seen) == 2:
+                    rec.spent += 1e6
+            return real(path, **k)
+        mods = {n: types.SimpleNamespace(__file__=f) for n, f in fakes.items()}
+        with mock.patch.dict(sys.modules, mods), mock.patch("os.path.realpath", realpath):
+            self.assertIsNone(rec.guarded(h.build_record, rec, 0, 0, 0))
+        self.assertEqual(len(seen), 2)
+        self.assertTrue(rec.off)
+
+    def count_index(self, late):
+        """A record write over a long index of the day; returns (written, lines read, rec)."""
+        h, rec = self.late_rec()
+        record, read = h.build_record(rec, 0, 0, 0), []
+        index = self.parity / "corpus" / "s" / "20200101" / "index.jsonl"
+        index.parent.mkdir(parents=True, exist_ok=True)
+        index.write_text('{"id": "x", "count": 1}\n' * 5000, encoding="utf-8")
+
+        def lines():
+            for line in index.read_text(encoding="utf-8").splitlines(True):
+                read.append(line)
+                if late and len(read) == 10:
+                    rec.spent += 1e6
+                yield line
+        h.open = lambda path, mode="r", **k: contextlib.nullcontext(lines()) if mode == "r" else open(path, mode, encoding=k.pop("encoding", None), **k)
+        with mock.patch("time.strftime", lambda *a: "20200101"):
+            return rec.guarded(h.write_record, rec, record), len(read), rec
+
+    def test_counting_the_index_lines_stops_and_a_later_call_records(self):
+        written, read, rec = self.count_index(late=True)
+        self.assertLess(read, 2000)
+        self.assertEqual((written, rec.off, rec.kept, self.records()), (False, True, False, []))
+        written, read, rec = self.count_index(late=False)
+        self.assertEqual((written, read, rec.off, rec.kept, len(self.records())), (True, 5000, False, True, 1))
+
+
+class DayLimits(Counted):
+    """The size a module may store in a UTC day, and the stop after too many calls that gave no record."""
+
+    def silent(self, *a, **k):
+        """A run at the limit: the script works, the hook leaves everything as it is."""
+        before = {str(p): p.read_bytes() for p in self.parity.rglob("*") if p.is_file()}
+        r, masked, opened = self.run_noted(*a, **k)
+        self.assertEqual((r.returncode, r.stdout), (0, "ok\n"), r.stderr)
+        self.assertEqual((masked, opened), ([], []))
+        self.assertEqual({str(p): p.read_bytes() for p in self.parity.rglob("*") if p.is_file()}, before)
+
+    def test_two_calls_add_up_and_no_blob_counts_twice(self):
+        f = self.data_file("a.txt", "plain text\n" * 50)
+        p = self.reader(f)
+        self.run_noted(p, "a")
+        self.assertEqual(self.day()["bytes"], self.stored())
+        self.run_noted(p, "b")
+        self.assertEqual(self.day(), {"bytes": self.stored(), "lostBytes": 0, "lostCalls": 0})
+        self.assertEqual(self.size(), {"bytes": self.stored(), "records": 2})
+        before = self.day()
+        self.run_noted(p, "b")  # the same call: one index line, nothing stored
+        self.assertEqual(self.day(), before)
+
+    def test_at_the_day_size_nothing_is_kept(self):
+        f = self.data_file("a.txt", "plain text\n" * 50)
+        p = self.reader(f)
+        self.run_noted(p, "a", caps="daybytes=300")
+        self.assertEqual(len(self.records()), 1)
+        self.silent(p, "b", caps="daybytes=300")
+        self.silent(p, "a", caps="daybytes=300")
+
+    def test_the_limit_holds_per_module(self):
+        self.run_noted(self.reader(), "a", caps="daybytes=100")
+        other = self.script("t.py", "print('ok')\n")
+        self.run_noted(other, caps="daybytes=100")
+        self.assertEqual(len(self.records()), 2)
+
+    def test_a_detached_call_keeps_to_the_limit_and_is_counted(self):
+        p = self.script("s.py", "print('ok')\n")
+        env = dict(self.env, PI_FOREMAN_PARITY_TEST_CAPS="daybytes=100")
+        for n in "ab":
+            self.assertEqual(self.hooked(p, n, extra=["--detached"], env=env).stdout, "ok\n")
+        self.assertEqual(len(self.records()), 1)
+        self.assertEqual(self.day()["bytes"], self.stored())
+        self.assertEqual(self.size(), {"bytes": self.stored(), "records": 1})
+
+    def test_after_too_many_lost_calls_the_module_is_left_alone_until_the_next_day(self):
+        f = self.data_file("a.txt", "plain text\n" * 50)
+        p = self.reader(f)
+        slow = {"PI_FOREMAN_PARITY_TEST_SLEEP_MS": "300", "PI_FOREMAN_PARITY_TEST_TIME_MS": "200", "caps": "lostcalls=2"}
+        for _ in range(2):
+            self.run_noted(p, **slow)
+        self.assertEqual((len(self.errors()), self.records()), (2, []))
+        self.assertEqual(self.day()["lostCalls"], 2)
+        self.silent(p, **slow)
+        today = next((self.parity / "corpus" / "s").iterdir())
+        today.rename(today.with_name("20200101"))
+        self.run_noted(p, **slow)
+        self.assertEqual(len(self.errors()), 3)
+
+    def test_after_too_many_lost_bytes_the_module_is_left_alone(self):
+        f = self.data_file("a.txt", "plain text\n" * 50)
+        p = self.reader(f)
+        self.run_noted(p, caps="lostbytes=500", PI_FOREMAN_PARITY_TEST_FAULT="write")
+        d = self.day()
+        self.assertEqual((d["bytes"], d["lostBytes"], d["lostCalls"]), (550, 550, 1))
+        self.silent(p, caps="lostbytes=500")
+
+    def test_a_recorded_call_is_not_lost(self):
+        for n in range(3):
+            self.run_noted(self.reader(), str(n), caps="lostcalls=1,lostbytes=1")
+        self.assertEqual(len(self.records()), 3)
+
+    def test_a_damaged_counter_file_counts_as_empty(self):
+        p = self.reader()
+        self.run_noted(p, "a")
+        f = next((self.parity / "corpus").rglob("day-size"))
+        for i, bad in enumerate(("", "[]", '{"bytes": "x"}', "{")):
+            f.write_text(bad, encoding="utf-8")
+            (self.parity / "size.json").write_text(bad, encoding="utf-8")
+            self.run_noted(p, "b%d" % i)
+        self.assertEqual((len(self.records()), self.errors()), (5, []))
+
+    def test_a_failing_counter_write_does_not_reach_the_script(self):
+        (self.parity / "size.json").mkdir()
+        r, _, _ = self.run_noted(self.reader())
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "ok\n", ""))
+        self.assertEqual(len(self.records()), 1)
 
 
 class Failure(Base):

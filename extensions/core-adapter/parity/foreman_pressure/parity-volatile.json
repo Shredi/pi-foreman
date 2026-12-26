@@ -1,1 +1,17 @@
-[]
+[
+  {
+    "field": "loadPerCore",
+    "pattern": "(?<=\"loadPerCore\": )-?[0-9]+(?:\\.[0-9]+)?(?:[eE][-+]?[0-9]+)?",
+    "reason": "read live from the machine at every run (5-minute load); the recorder does not store it as an input. A number only: a missing value (null) stays a difference"
+  },
+  {
+    "field": "load1PerCore",
+    "pattern": "(?<=\"load1PerCore\": )-?[0-9]+(?:\\.[0-9]+)?(?:[eE][-+]?[0-9]+)?",
+    "reason": "read live from the machine at every run (1-minute load); the recorder does not store it as an input. A number only: a missing value (null) stays a difference"
+  },
+  {
+    "field": "freeDiskGB",
+    "pattern": "(?<=\"freeDiskGB\": )-?[0-9]+(?:\\.[0-9]+)?(?:[eE][-+]?[0-9]+)?",
+    "reason": "read live from the machine at every run (free disk space); the recorder does not store it as an input. A number only: a missing value (null) stays a difference"
+  }
+]
