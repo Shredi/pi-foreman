@@ -117,6 +117,7 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 
 LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,39}\Z")
@@ -3402,6 +3403,10 @@ def decide_prune_entries(adir, owner, skipped):
     return gone
 
 
+def same_prune_row(cur, s):
+    return isinstance(cur, dict) and all(cur.get(k) == s.get(k) for k in ("child", "status", "hc", "restartedEpoch"))
+
+
 def mark_pruned(adir, gone):
     if not gone:
         return []
@@ -3411,8 +3416,7 @@ def mark_pruned(adir, gone):
         reg = read_registry(adir)
         for cur in reg["sessions"]:
             for s in gone:
-                if isinstance(cur, dict) and cur.get("child") == s.get("child") and cur.get("status") == s.get("status") \
-                        and cur.get("hc") == s.get("hc") and cur.get("restartedEpoch") == s.get("restartedEpoch"):
+                if same_prune_row(cur, s):
                     cur.update(status="closed", note=PRUNE_NOTE, closedBy="prune")
                     marked.append(s)
         write_registry(adir, reg)
@@ -3488,13 +3492,12 @@ def leftover_proof(entry, notice):
 
 
 def settle_entry(adir, entry, **fields):
-    """Write `fields` to the entry only when its status and tried time are still what the caller read (the watcher's own
-    write in between wins). True when written."""
+    """Write only while the registry still describes the same terminal, restart and close attempt. True when written."""
     with registry_lock(adir):
         reg = read_registry(adir)
         for s in reg["sessions"]:
             if isinstance(s, dict) and s.get("child") == entry.get("child"):
-                if s.get("status") != entry.get("status") or s.get("closeTriedAt") != entry.get("closeTriedAt"):
+                if not same_prune_row(s, entry) or s.get("closeTriedAt") != entry.get("closeTriedAt"):
                     return False
                 s.update(fields)
                 write_registry(adir, reg)
@@ -3550,7 +3553,26 @@ def settle_close_attempts(adir, out, explicit=False, owner=None, skipped=None):
     return _settle_close_attempts(adir, out, explicit, owner, skipped)
 
 
-def _settle_close_attempts(adir, out, explicit=False, owner=None, skipped=None, preview_removed=None):
+@contextmanager
+def open_prune_slot(adir, entry, dry_run):
+    """An open-row prune must not race a restart, which also takes this lock before the registry lock."""
+    if dry_run:
+        yield True  # entering RestartLock would create a file even if no restart holds it
+        return
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(RestartLock(adir, entry["child"]))
+        except Refused as e:
+            if e.code != "restart_busy":
+                raise
+            yield False
+            return
+        # A restart may already have completed since we took the registry snapshot.
+        yield any(same_prune_row(cur, entry) and cur.get("closeTriedAt") == entry.get("closeTriedAt")
+                  for cur in read_registry(adir)["sessions"])
+
+
+def _settle_close_attempts(adir, out, explicit=False, owner=None, skipped=None, preview_removed=None, configured_machines=None):
     """The pass: every machine entry in `closing`, `open` or `pending` whose close attempt has expired, and (not for an
     `explicit` run, `prune`, which has its own loop for them) every `closed` entry whose terminal is not yet `reaped` or left
     alone, gets one read of its recorded remote terminal, within one total limit. Finished or gone: an expired attempt is
@@ -3590,25 +3612,32 @@ def _settle_close_attempts(adir, out, explicit=False, owner=None, skipped=None, 
         if not explicit and paused(s, now):
             failed.append(label)
             continue
-        if s["machine"] in down:
-            failed.append(label)
-            run_reap_actions([ReapAction("keep:", "remote machine unreadable; retry later", lambda s=s: pause_entry(adir, s, now))], s, preview)
+        prune_open = explicit and s.get("status") == "open"
+        if prune_open and configured_machines is not None and s["machine"] not in configured_machines:
+            report_unconfigured_remote(s, preview)
             continue
-        if deadline.left() < 1 or not binary or address is None:
-            failed.append(label)
-            run_reap_actions([ReapAction("keep:", "no usable remote terminal, hc or time left for its read")], s, preview)
-            continue
-        info = probe_remote_reap(binary, address, deadline.slice(PASS_READ_TIMEOUT), preview_removed)
-        if info["state"] == "unknown":
-            down.add(s["machine"])
-            failed.append(label)
-            run_reap_actions([ReapAction("keep:", "remote terminal unreadable; retry later", lambda s=s: pause_entry(adir, s, now))], s, preview)
-            continue
-        hc = binary, address, deadline
-        if preview_removed is None and info["state"] == "live":
-            settle_live(adir, s, info, now, hc, leftover, failed, out)
-        else:
-            _settle_close_attempt(adir, s, info, now, hc, leftover, failed, out, preview_removed)
+        with open_prune_slot(adir, s, preview is not None) if prune_open else nullcontext(True) as current:
+            if not current:
+                continue
+            if s["machine"] in down:
+                failed.append(label)
+                run_reap_actions([ReapAction("keep:", "remote machine unreadable; retry later", lambda s=s: pause_entry(adir, s, now))], s, preview)
+                continue
+            if deadline.left() < 1 or not binary or address is None:
+                failed.append(label)
+                run_reap_actions([ReapAction("keep:", "no usable remote terminal, hc or time left for its read")], s, preview)
+                continue
+            info = probe_remote_reap(binary, address, deadline.slice(PASS_READ_TIMEOUT), preview_removed)
+            if info["state"] == "unknown":
+                down.add(s["machine"])
+                failed.append(label)
+                run_reap_actions([ReapAction("keep:", "remote terminal unreadable; retry later", lambda s=s: pause_entry(adir, s, now))], s, preview)
+                continue
+            hc = binary, address, deadline
+            if preview_removed is None and info["state"] == "live":
+                settle_live(adir, s, info, now, hc, leftover, failed, out)
+            else:
+                _settle_close_attempt(adir, s, info, now, hc, leftover, failed, out, preview_removed, prune_open)
     return taken, failed
 
 
@@ -3617,8 +3646,8 @@ def settle_live(adir, s, info, now, hc, leftover, failed, out):
     _settle_close_attempt(adir, s, {"state": "live", "notice": info["notice"]}, now, hc, leftover, failed, out)
 
 
-def _settle_close_attempt(adir, s, info, now, hc, leftover, failed, out, preview_removed=None):
-    actions, terminal_steps = decide_close_attempt(adir, s, info, now, hc, leftover, out)
+def _settle_close_attempt(adir, s, info, now, hc, leftover, failed, out, preview_removed=None, prune_open=False):
+    actions, terminal_steps = decide_close_attempt(adir, s, info, now, hc, leftover, out, prune_open)
     if preview_removed is not None:
         run_reap_actions(actions, s, out)
         if terminal_steps:
@@ -3636,7 +3665,17 @@ def probe_remote_reap(binary, address, timeout, preview_removed):
     return {"state": "unknown", "notice": None}
 
 
-def decide_close_attempt(adir, s, info, now, hc, leftover, out):
+def remote_pruned_fields(entry, notice):
+    """The absence of a verified close label makes an ended open row restartable, not a confirmed close."""
+    if entry.get("status") != "open" or (notice_kind(notice) == "closed" and notice_seq(notice) is not None):
+        return {}, ""
+    cwd = entry.get("cwd")
+    location = " in %s" % strip_control(cwd) if cwd else ""
+    return {"closedBy": "prune"}, ("; no worktree was removed on %s: run foreman worktree sweep%s there to check"
+                                  % (strip_control(entry["machine"]), location))
+
+
+def decide_close_attempt(adir, s, info, now, hc, leftover, out, prune_open=False):
     """Decide the expiry/list cleanup. Failure of an hc step (not a superseded registry write) pauses the next list pass."""
     binary, address, deadline = hc
     state, notice = info["state"], info["notice"]
@@ -3651,6 +3690,7 @@ def decide_close_attempt(adir, s, info, now, hc, leftover, out):
         return [ReapAction("keep:", why, lambda: leave_alone(adir, s, now, out, why))], []
 
     fields = {"reaped": True}
+    worktree_note = ""
     if state == "live":
         seq = notice_seq(notice) if notice_kind(notice) == "closed" else None
         if seq is None:  # alive with no usable closed label: leave the terminal alone and clear the expired attempt
@@ -3682,6 +3722,9 @@ def decide_close_attempt(adir, s, info, now, hc, leftover, out):
             terminal_steps = [ReapAction("remove terminal", "%s finished" % address, remove)]
         if not leftover:
             fields.update(status="closed", note="pruned: remote terminal finished")
+            if prune_open:
+                pruned, worktree_note = remote_pruned_fields(s, notice)
+                fields.update(pruned)
 
     def settle():
         if not settle_entry(adir, s, **fields):
@@ -3689,10 +3732,10 @@ def decide_close_attempt(adir, s, info, now, hc, leftover, out):
         if state == "live" and not leftover:
             print("closed %s  %s  notice read from the terminal" % (s.get("label"), s.get("child")), file=out)
         else:
-            print("reaped %s  %s  %s" % (s.get("label"), s.get("child"), result), file=out)
+            print("reaped %s  %s  %s%s" % (s.get("label"), s.get("child"), result, worktree_note), file=out)
         return True
 
-    reason = "closed label and grace elapsed" if state == "live" else "remote terminal %s" % state
+    reason = "closed label and grace elapsed" if state == "live" else "remote terminal %s%s" % (state, worktree_note)
     finish = ReapAction("mark terminal reaped" if leftover else "close", reason, settle,
                         after=terminal_steps[-1] if terminal_steps else None)
     actions += terminal_steps + [finish]
@@ -3719,6 +3762,15 @@ def decide_expiration(adir, s, now, out):
     return ReapAction("reopen" if status == "closing" else "clear expired close attempt", "its remote terminal is still live", expire)
 
 
+def report_unconfigured_remote(entry, preview):
+    if preview is not None:
+        run_reap_actions([ReapAction("keep:", "remote machine no longer configured")], entry, preview)
+    else:
+        sys.stderr.write("pi-foreman session: %s@%s: machine is not in sessions.machines; "
+                         "its state was not read and the entry stays open\n"
+                         % (strip_control(entry.get("label")), strip_control(entry["machine"])))
+
+
 def warn_unremoved(failed):
     if failed:
         sys.stderr.write("pi-foreman session: remote terminal could not be removed (hc get/rm failed) for %s; "
@@ -3728,7 +3780,8 @@ def warn_unremoved(failed):
 def decide_remote_leftover(adir, s, out, preview_removed):
     """Explicit prune of a machine entry not taken by the expiry pass; leave live terminals alone."""
     binary, address = hc_bin(), entry_terminal_address(s)
-    state = probe_remote_reap(binary, address, HC_TIMEOUT, preview_removed)["state"]
+    info = probe_remote_reap(binary, address, HC_TIMEOUT, preview_removed)
+    state = info["state"]
     if state == "live":
         return [ReapAction("keep:", "remote terminal %s is still live" % address)], False
     if state == "unknown":
@@ -3742,22 +3795,28 @@ def decide_remote_leftover(adir, s, out, preview_removed):
         actions.append(ReapAction("remove terminal", "%s finished" % address, remove))
         if preview_removed is not None:
             preview_removed.add(address)
-    closing = s.get("status") == "closing"
+    closing = s.get("status") in ("open", "closing")
+    pruned, worktree_note = remote_pruned_fields(s, info["notice"])
 
     def finish():
-        fields = {"reaped": True}
+        fields = {"reaped": True, **pruned}
         if closing:
             fields.update(status="closed", note="pruned: remote terminal finished")
-        mark_entry(adir, s, **fields)
-        print("reaped %s  %s  %s" % (s.get("label"), s.get("child"), result), file=out)
+        if not settle_entry(adir, s, **fields):
+            return False
+        print("reaped %s  %s  %s%s" % (s.get("label"), s.get("child"), result, worktree_note), file=out)
+        return True
 
-    actions.append(ReapAction("close" if closing else "mark terminal reaped", "remote terminal %s" % state, finish,
-                              after=actions[-1] if actions else None))
+    finish_step = ReapAction("close" if closing else "mark terminal reaped", "remote terminal %s%s" % (state, worktree_note), finish,
+                             after=actions[-1] if actions else None)
+    actions.append(finish_step)
+    if s.get("status") == "open" and (attach := attach_address(s)) is not None:
+        actions.append(ReapAction("kill attach terminal", attach, lambda: kill_attach(s), after=finish_step))
     return actions, False
 
 
 def prune_remote_terminals(adir, out=None, owner=None, skipped=None):
-    """Settle expired attempts first, then handle the remaining `closing` or unreaped `closed` machine entries."""
+    """Settle expired attempts first, then handle the remaining open/closing or unreaped closed machine entries."""
     _prune_remote_terminals(adir, out, owner, skipped)
 
 
@@ -3766,23 +3825,33 @@ def _prune_remote_terminals(adir, out=None, owner=None, skipped=None, dry_run=Fa
     # The expiry and leftover passes can see different entries with the same address. In preview, treat an earlier
     # planned removal as successful when deciding the next entry, just as when projecting stale closes.
     preview_removed = set() if dry_run else None
-    if dry_run:
-        taken, failed = _settle_close_attempts(adir, out, explicit=True, owner=owner, skipped=skipped, preview_removed=preview_removed)
-    else:
-        taken, failed = settle_close_attempts(adir, out, explicit=True, owner=owner, skipped=skipped)
+    machines = session_config(adir).get("machines")
+    configured = {name for name, cfg in machines.items() if isinstance(cfg, dict)} if isinstance(machines, dict) else set()
+    taken, failed = _settle_close_attempts(adir, out, explicit=True, owner=owner, skipped=skipped,
+                                          preview_removed=preview_removed, configured_machines=configured)
+    preview = out if dry_run else None
     for s in read_registry(adir)["sessions"]:
         if not isinstance(s, dict) or not s.get("machine") or s.get("reaped") or s.get("child") in taken:
             continue
-        if s.get("status") not in ("closing", "closed") or not isinstance(s.get("hc"), dict):
+        if s.get("status") not in ("open", "closing", "closed") or not isinstance(s.get("hc"), dict):
             continue
         if foreign_entry(s, owner):
             if skipped is not None:
                 skipped[s.get("child")] = s
             continue
-        actions, unreadable = decide_remote_leftover(adir, s, out, preview_removed)
-        blocked = run_reap_actions(actions, s, out if dry_run else None)
-        if unreadable or blocked:
-            failed.append(str(s.get("label")))
+        prune_open = s.get("status") == "open"
+        if prune_open and (not isinstance(s.get("child"), str) or not isinstance(s.get("machine"), str)):
+            continue
+        if prune_open and s["machine"] not in configured:
+            report_unconfigured_remote(s, preview)
+            continue
+        with open_prune_slot(adir, s, dry_run) if prune_open else nullcontext(True) as current:
+            if not current:
+                continue
+            actions, unreadable = decide_remote_leftover(adir, s, out, preview_removed)
+            blocked = run_reap_actions(actions, s, preview)
+            if unreadable or any(step.verb == "remove terminal" for step in blocked):
+                failed.append(str(s.get("label")))
     if not dry_run:
         warn_unremoved(failed)
 
@@ -3827,12 +3896,13 @@ def pruned_closed(entry):
 
 
 def restart_refusal(entry, remote_side=False):
-    """None when the registry entry may be restarted, else the reason. Local children: `open`, or `closed` by `prune`;
-    a child on another machine: `open` (the remote verb decides whether it still runs). An entry whose parent is
+    """None when the registry entry may be restarted, else the reason. Local and remote children: `open`, or `closed`
+    by `prune` (the remote verb checks its own registry and whether the child still runs). An entry whose parent is
     `<id>@<machine>` belongs to that machine's parent: it is restarted there, never here (`remote_side` is the remote verb)."""
     status = entry.get("status")
     on_machine = isinstance(entry.get("machine"), str) and bool(entry["machine"])
-    if status != "open" and not (not on_machine and pruned_closed(entry)):
+    can_restart_pruned = pruned_closed(entry) and (not on_machine or entry.get("closedBy") == "prune")
+    if status != "open" and not can_restart_pruned:
         if status in ("closing", "closed"):
             return "it is %s, closed by a close flow: it is not restarted" % status
         return "it is %s, not open" % status

@@ -20,8 +20,10 @@ export interface OwnFacts {
   prs: { pr: string; cwd: string; head: string; failedRuns: string[] }[];
   /** Pending workflow run ids proven to belong to the checked-out branch in its own repository. */
   cancellableRuns?: string[];
-  /** Open child sessions by label, with the hc terminal address when the live terminal list shows that exact address live. */
+  /** Open child sessions by label (`label@machine` for remote children), newest first, with the hc address when it is live. */
   children: { label: string; terminal?: string }[];
+  /** Open children left out by the child list cap, before the rendered block is cut. */
+  childrenOmitted?: number;
   /** The session's own terminal and the hc terminals whose parent is exactly the own terminal. */
   terminals: string[];
   /** Worktrees the session made (unremoved manifest entries) with their branch. */
@@ -33,6 +35,7 @@ export interface OwnFacts {
 }
 
 export const MAX_OWN_PER_LIST = 8;
+export const MAX_OWN_CHILDREN = 24;
 export const HC_LS_TIMEOUT_MS = 1500;
 export const HC_LS_MAX_BYTES = 256 * 1024;
 export const HC_LS_CACHE_MS = 15_000;
@@ -270,7 +273,12 @@ export async function sessionOwns(i: OwnInput): Promise<OwnFacts> {
   }
   facts.worktrees = attempt(() => roundWorktreeEntries(path.join(i.agentDir, "pi-foreman", "state"), i.foremanSession).slice(0, MAX_OWN_PER_LIST), []);
   // children: registry entries this session opened and that are still open; the strings are checked at runtime (SessionEntry has an index signature only)
-  const kids = attempt(() => openChildren(i.agentDir, i.intercomId).flatMap((e) => (typeof e.label === "string" && e.label ? [{ label: e.label.slice(0, 120), backend: e.backend, address: (e.hc as { address?: unknown } | undefined)?.address, cwd: typeof e.cwd === "string" && typeof e.machine !== "string" ? e.cwd : "" }] : [])), []);
+  const kids = attempt(() => openChildren(i.agentDir, i.intercomId).flatMap((e) => {
+    if (typeof e.label !== "string" || !e.label) return [];
+    const machine = typeof e.machine === "string" ? e.machine : undefined;
+    const label = e.label.slice(0, 120);
+    return [{ label: machine ? `${label}@${machine}` : label, backend: e.backend, address: (e.hc as { address?: unknown } | undefined)?.address, cwd: typeof e.cwd === "string" && machine === undefined ? e.cwd : "" }];
+  }), []);
   const own = ownTerminal(i.env);
   const hcOwn = (i.env.HC_TERMINAL_ID ?? "").trim();
   const wantHc = !!hcOwn || kids.some((k) => k.backend === "hc" && typeof k.address === "string");
@@ -287,7 +295,8 @@ export async function sessionOwns(i: OwnInput): Promise<OwnFacts> {
     hc = hcTerminals(await c.value);
   }
   const liveAddresses = new Set((hc ?? []).filter((t) => t.state === "live").map((t) => t.address));
-  facts.children = kids.slice(0, MAX_OWN_PER_LIST).map((k) => ({ label: k.label, ...(k.backend === "hc" && typeof k.address === "string" && k.address && liveAddresses.has(k.address) ? { terminal: k.address.slice(0, 80) } : {}) }));
+  facts.children = kids.slice(-MAX_OWN_CHILDREN).reverse().map((k) => ({ label: k.label, ...(k.backend === "hc" && typeof k.address === "string" && k.address && liveAddresses.has(k.address) ? { terminal: k.address.slice(0, 80) } : {}) }));
+  if (kids.length > MAX_OWN_CHILDREN) facts.childrenOmitted = kids.length - MAX_OWN_CHILDREN;
   const terms: string[] = [];
   if (own) terms.push(own.slice(0, 80));
   if (hcOwn && hc) for (const t of hc) if (t.parent === hcOwn && t.state === "live" && t.address !== own) terms.push(t.address.slice(0, 80));

@@ -319,7 +319,7 @@ import { asyncRunDirs, bashOutputLogs, recordBashOutputLog, childSurface, hubWor
 import { CustomSeen, isSubagentWake } from "./idlecustom.ts";
 import { HandledIntercom, SettleTurn, continuesForIntercom, registerHeldIntercom } from "./heldintercom.ts";
 import { intercomHcDoctor } from "./intercomhc.ts";
-import { INTERCOM_MESSAGE_TYPE, INTERCOM_TOOL, intercomBlock, intercomDeliveryHint, intercomInbound, intercomSender, remoteChildAddress } from "./intercomguard.ts";
+import { INTERCOM_MESSAGE_TYPE, INTERCOM_TOOL, intercomBlock, intercomDeliveryHint, intercomInbound, intercomSender, remoteChildAddress, remoteChildCloseTarget } from "./intercomguard.ts";
 import { strOf, strRaw } from "./strof.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -5471,7 +5471,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (event.toolName === INTERCOM_TOOL) {
       try {
         const s = await ensureSession(ctx);
-        const reason = intercomBlock(event.toolName, event.input, { isChild: s.isChild, allowRemote: get(s.config.config, "intercom.allowRemote") === true, allowOpenPane: get(s.config.config, "intercom.allowOpenPane") === true, remoteAddressOf: (to) => remoteChildAddress(s.agentDir, to) });
+        const reason = intercomBlock(event.toolName, event.input, { isChild: s.isChild, allowRemote: get(s.config.config, "intercom.allowRemote") === true, allowOpenPane: get(s.config.config, "intercom.allowOpenPane") === true, remoteAddressOf: (to) => remoteChildAddress(s.agentDir, to), remoteCloseTargetOf: (to) => remoteChildCloseTarget(s.agentDir, to) });
         s.trace?.emit({ event: "guard", guard: "intercom", toolFamily: "intercom", decision: reason ? "blocked" : "allowed" });
         if (reason) return { block: true, reason };
       } catch (err) {
