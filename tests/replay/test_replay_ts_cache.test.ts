@@ -149,7 +149,7 @@ describe("TypeScript rig caches", { skip: reason }, () => {
   });
 
   test("the synchronous child ends when its gate directory is gone", async () => {
-    // A failed test writes the release file and removes the directory before the child looks again.
+    // A failed test writes the release file and removes the directory before the child looks again: the child then sees only that the directory is gone.
     const gate = path.join(cache, "gate");
     const project = path.join(cache, "project");
     fs.mkdirSync(gate);
@@ -158,7 +158,6 @@ describe("TypeScript rig caches", { skip: reason }, () => {
     const exited = once(child, "exit");
     try {
       await waitUntil(() => fs.existsSync(path.join(gate, "sync-child-pid")), { interval: 0.02 });
-      fs.writeFileSync(path.join(gate, "sync-child-release"), "");
       fs.rmSync(gate, { recursive: true });
       await waitUntil(() => child.exitCode !== null, { timeout: 15, interval: 0.02, describe: () => "the child still runs" });
       assert.equal(child.exitCode, 0);

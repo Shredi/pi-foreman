@@ -56,7 +56,7 @@ function env(dir, extra = {}) {
 }
 
 const wrapper = (dir, args, extra = {}) => spawnSync(process.execPath, [SCRIPT, ...args], { env: env(dir, extra), encoding: "utf8" });
-const exec = (dir, code, extra = {}, pre = []) => wrapper(dir, [...pre, "--exec", "--", process.execPath, "-e", code], extra);
+const exec = (dir, code, extra = {}, pre = [], args = []) => wrapper(dir, [...pre, "--exec", "--", process.execPath, "-e", code, ...args], extra);
 const runsDir = (dir) => path.join(dir, "test-runs");
 const histDir = (dir) => path.join(dir, "test-history");
 const history = (dir) => fs.readFileSync(path.join(histDir(dir), "history.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
@@ -214,11 +214,17 @@ test("history: an unwritable history leaves the exit code unchanged", () => {
 
 test("detach: returns at once, runs in the background with one id, a log and a done file; the run id stays out of the command's env", async () => {
   const dir = tmp();
+  // The command ends only after this test made the gate (exit 9 after 40 s without it), so a detach call that waits for it comes back with a finished run.
+  const gate = path.join(dir, "gate");
+  const started = path.join(dir, "started");
   try {
-    const t0 = Date.now();
-    const r = exec(dir, `setTimeout(() => { console.log("RUNID=" + process.env.FOREMAN_TEST_RUN_ID + " DETACHED=" + process.env.FOREMAN_TEST_DETACHED + " DETACH=" + process.env.FOREMAN_TEST_DETACH); process.exit(7); }, 1500)`, { FOREMAN_TEST_DETACH: "1", FOREMAN_TEST_TIMEOUT: "0.2" });
-    assert.ok(Date.now() - t0 < 1400, "returned before the run ended");
+    const r = exec(dir, `const fs = require("node:fs"); fs.writeFileSync(process.argv[2], ""); const end = Date.now() + 40_000; setInterval(() => { if (fs.existsSync(process.argv[1])) { console.log("RUNID=" + process.env.FOREMAN_TEST_RUN_ID + " DETACHED=" + process.env.FOREMAN_TEST_DETACHED + " DETACH=" + process.env.FOREMAN_TEST_DETACH); process.exit(7); } if (Date.now() > end) process.exit(9); }, 20)`, { FOREMAN_TEST_DETACH: "1", FOREMAN_TEST_TIMEOUT: "0.2" }, [], [gate, started]);
     assert.equal(r.status, 0, r.stderr);
+    assert.ok(!fs.existsSync(path.join(histDir(dir), `${idOf(r.stdout)}.done.json`)), "returned only after the run ended");
+    // The run outlives the 0.2 s limit, which a detached worker ignores.
+    for (const end = Date.now() + 30_000; !fs.existsSync(started); await new Promise((res) => setTimeout(res, 20))) assert.ok(Date.now() < end, "the command never started");
+    await new Promise((res) => setTimeout(res, 400));
+    fs.writeFileSync(gate, "");
     const id = /run ([a-z0-9-]+) detached; log (.+?); collect with: node scripts\/foreman_test_run\.mjs --wait \1/.exec(r.stdout);
     assert.ok(id, r.stdout);
     assert.equal(id[2], path.join(histDir(dir), `${id[1]}.log`));
@@ -235,6 +241,7 @@ test("detach: returns at once, runs in the background with one id, a log and a d
     while (fs.existsSync(recordFile) && Date.now() < deadline) await new Promise((res) => setTimeout(res, 50));
     assert.ok(!fs.existsSync(recordFile), "record removed");
   } finally {
+    fs.writeFileSync(gate, "");
     cleanup(dir);
   }
 });

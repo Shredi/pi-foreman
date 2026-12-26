@@ -33,7 +33,8 @@
 // Orphan check: a caller that is aborted (a tool timeout, a SIGKILL) can die without signalling the wrapper. The wrapper records process.ppid at start and checks it on the
 // wait poll (250 ms) and the stop poll (200 ms, also while the git facts are awaited): POSIX, the ppid changed (reparented to 1 or a subreaper); Windows, the start parent pid is no longer alive. Then it stops
 // like `--stop` (waiting: ticket dropped; running: tree stopped, lock released), prints `foreman_test_run: run <id> caller gone ...` and exits 125. The detached worker
-// (FOREMAN_TEST_DETACHED, orphaned by design) is exempt. The dead caller's stdout/stderr pipes are closed: stream errors (EPIPE) are ignored so the stop path always ends. Known limit: a wrapper whose parent is already gone at start (ppid 1 from the start) is not seen as orphaned, since ppid 1 is also a legitimate parent (init, a container). `--stop-cwd` stops this worktree's runs only; `--stop-owner <tag> [--since <epoch ms>] [--json]` stops the live runs whose record `owner` is <tag>; `--stop-own` takes no argument and uses the tag in `FOREMAN_TEST_OWNER`
+// (FOREMAN_TEST_DETACHED, orphaned by design) is exempt. An inner run also ends this way when the process that held the lock or slot at its start is dead (`outer run <id> ended`): a process between
+// the two (npm in its own process group) can outlive the outer run. Only that pid counts, not the lock file: a late heartbeat or a takeover does not end an inner run whose outer run lives. The dead caller's stdout/stderr pipes are closed: stream errors (EPIPE) are ignored so the stop path always ends. Known limit: a wrapper whose parent is already gone at start (ppid 1 from the start) is not seen as orphaned, since ppid 1 is also a legitimate parent (init, a container). `--stop-cwd` stops this worktree's runs only; `--stop-owner <tag> [--since <epoch ms>] [--json]` stops the live runs whose record `owner` is <tag>; `--stop-own` takes no argument and uses the tag in `FOREMAN_TEST_OWNER`
 // (env FOREMAN_TEST_OWNER, set by the harness per session or child run; cut at 200 characters, not passed to the started command): --json prints one line {stopped, still, before}
 // (before: runs of that owner whose done file has stopped:true and ended >= --since); exit 0 when none is still alive, 1 otherwise, 2 on a usage error. The done file also carries owner and stopped:true
 // (the run ended on a stop request; a stop file that came too late does not count, and `--stop-owner` then lists the run nowhere). A detached start writes the run record right after the spawn (worker pid, flag wx, no key). `--list` prints the holder and the runs. No signals, no pattern kill.
@@ -119,7 +120,7 @@ const PROC_WATCH = path.join(path.dirname(fileURLToPath(import.meta.url)), "..",
 
 const OPTIONS_WITH_VALUE = new Set(["--import", "--require", "-r", "--loader", "--env-file"]);
 const POLL_MS = 250;
-const ORPHAN_EXIT = 125;
+export const ORPHAN_EXIT = 125;
 const TICKET_STALE_MS = 30_000;
 /** A parked ticket (a waiter that returned before its call limit) keeps its place this long; a re-run of the same command claims it. */
 const PARKED_STALE_MS = 120_000;
@@ -680,9 +681,13 @@ export async function acquireLock(
           } catch {}
         }, heartbeatMs);
         beat.unref();
+        let released = false;
         return () => {
+          if (released) return; // the file may be a later lock of this process by now
+          released = true;
           clearInterval(beat);
-          if (readLock(f)?.pid === process.pid) fs.rmSync(f, { force: true });
+          const now = readLock(f);
+          if (now?.pid === process.pid && now.id === id) fs.rmSync(f, { force: true });
         };
       }
       const stale = files.filter((f) => staleReason(f, heartbeatStaleMs, legacyMaxMs));
@@ -884,10 +889,19 @@ export function genericArgs(a, out = {}) {
   return targeted && i < a.length ? [...lead, ...a.slice(i)] : undefined;
 }
 
-/** Whether a live run with id `outer` holds the lock or a slot (targeted or light): not when acquireLock would take the file over as stale. */
+/** The record ({id, pid, ...}) of the live run with id `outer` that holds the lock or a slot (targeted or light); undefined when there is none, also when acquireLock would take the file over as stale. */
+export function outerHolder(outer, env) {
+  if (!RUN_ID.test(outer ?? "")) return undefined;
+  for (const f of [lockPath(env), ...slotPaths(env), ...lightSlotPaths(env)]) {
+    const info = readLock(f);
+    if (info?.id === outer && !staleReason(f, HEARTBEAT_STALE_MS, Infinity)) return info;
+  }
+  return undefined;
+}
+
+/** Whether a live run with id `outer` holds the lock or a slot (see outerHolder). */
 export function outerHolds(outer, env) {
-  if (!RUN_ID.test(outer ?? "")) return false;
-  return [lockPath(env), ...slotPaths(env), ...lightSlotPaths(env)].some((f) => readLock(f)?.id === outer && !staleReason(f, HEARTBEAT_STALE_MS, Infinity));
+  return outerHolder(outer, env) !== undefined;
 }
 const trunc = (t, n = 120) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
 const commandHashOf = (cmd, args) => createHash("sha256").update(JSON.stringify([cmd, ...args])).digest("hex");
@@ -1889,20 +1903,20 @@ function onStopSignals(handler) {
   return signals;
 }
 
-/** A run under a live lock or slot holder: no own queue, record or history. Keep its marker for deeper runs. */
-async function runInner(argv, env, started) {
+/** A run under the live lock or slot holder `outerRun` (its record): no own queue, record or history. Keep its marker for deeper runs. */
+async function runInner(argv, env, started, outerRun) {
   const parentPid = process.ppid;
   const parsed = parseRunArgs(argv, env);
   if (!parsed) return 2;
   const signals = onStopSignals((s) => process.exit(signalExitCode(s)));
   try {
-    return await runInnerCommand(parsed, env, started, parentPid, signals);
+    return await runInnerCommand(parsed, env, started, parentPid, outerRun, signals);
   } finally {
     signals.off();
   }
 }
 
-async function runInnerCommand({ cmd, args, kind, limitS, nodeTestGuard, sessionPaths }, env, started, parentPid, signals) {
+async function runInnerCommand({ cmd, args, kind, limitS, nodeTestGuard, sessionPaths }, env, started, parentPid, outerRun, signals) {
   let countDir;
   try {
     if (kind === "node" || nodeTestGuard) countDir = fs.mkdtempSync(path.join(env.FOREMAN_TEST_TMP_ROOT ?? os.tmpdir(), "pf-spawn-count-"));
@@ -1910,12 +1924,14 @@ async function runInnerCommand({ cmd, args, kind, limitS, nodeTestGuard, session
     process.stderr.write(`foreman_test_run: no spawn count dir (${e.message})\n`);
     return 1;
   }
-  process.stderr.write(`foreman_test_run: inside run ${env.FOREMAN_TEST_OUTER_RUN}, which holds the lock; running without the lock\n`);
+  process.stderr.write(`foreman_test_run: inside run ${outerRun.id}, which holds the lock; running without the lock\n`);
   return superviseCommand({
     cmd, args, runEnv: commandEnv(env), countDir, keepKeys: sessionPaths ? SESSION_PATH_KEYS : [], name: "inner run",
     started, limitMs: limitS === undefined ? undefined : limitS * 1000,
     limitLine: () => `foreman_test_run: time limit of ${limitS} s reached after ${((Date.now() - started) / 1000).toFixed(1)} s; stopped the run\n`,
-    orphaned: () => callerGone(parentPid), orphanLine: callerGoneLine("inner run", parentPid), signals,
+    orphaned: () => callerGone(parentPid) || !pidAlive(outerRun.pid),
+    orphanLine: () => (callerGone(parentPid) ? callerGoneLine("inner run", parentPid) : `foreman_test_run: outer run ${outerRun.id} ended (pid ${outerRun.pid} is gone); stopped the inner run\n`),
+    signals,
   });
 }
 
@@ -2011,19 +2027,18 @@ async function main(rawArgv, env = process.env) {
   }
   const controlled = await control(argv, env);
   if (controlled !== undefined) return controlled;
-  const outer = env.FOREMAN_TEST_OUTER_RUN;
-  const inside = outer && outerHolds(outer, env);
+  const outerRun = outerHolder(env.FOREMAN_TEST_OUTER_RUN, env);
   const detach = argv[0] === "--detach" || env.FOREMAN_TEST_DETACH === "1";
   if (argv[0] === "--detach") argv = argv.slice(1);
-  if (!inside && detach) return detachRun(argv, env, started, generic);
+  if (!outerRun && detach) return detachRun(argv, env, started, generic);
   // A caller that is gone can close our stdout/stderr pipes. An asynchronous EPIPE must not interrupt the stop path.
   for (const stream of [process.stdout, process.stderr]) stream.on("error", () => {});
-  if (inside) {
+  if (outerRun) {
     if (detach) {
       process.stderr.write("foreman_test_run: a run inside another run cannot be detached; drop --detach or detach the outer run\n");
       return 2;
     }
-    return runInner(argv, env, started);
+    return runInner(argv, env, started, outerRun);
   }
   // A detached worker ignores the time limit; its caller returned long ago.
   const detachedRun = env.FOREMAN_TEST_DETACHED === "1";
@@ -2233,16 +2248,17 @@ async function main(rawArgv, env = process.env) {
   }
   const parentPid = process.ppid;
   const orphaned = () => !detachedRun && callerGone(parentPid);
-  const orphanLine = callerGoneLine(`run ${id}`, parentPid);
+  const orphanLine = () => callerGoneLine(`run ${id}`, parentPid);
   const stopRequested = () => fs.existsSync(stopFile);
   const stoppedLine = `foreman_test_run: run ${id} stopped on request\n`;
   process.stderr.write(`foreman_test_run: run ${id} (pid ${process.pid}, cwd ${process.cwd()}); stop it with: ${generic ? "foreman test-run" : "node scripts/foreman_test_run.mjs"} --stop ${id} (agents: the test_run tool, action stop)${generic ? "; stop all own runs with: foreman test-run --stop-own" : ""}\n`);
-  // generic foreground run: the output is tee'd to one log per run
-  let teeLog;
+  // generic foreground run: the output is tee'd to one log per run. The file is made here, so a path that cannot be written shows before the wait; superviseCommand opens the stream.
+  let teeFile;
   if (logFile && !detachedRun) {
     try {
       fs.mkdirSync(path.dirname(logFile), { recursive: true });
-      teeLog = fs.createWriteStream(logFile, { flags: "a" });
+      fs.closeSync(fs.openSync(logFile, "a"));
+      teeFile = logFile;
       process.stderr.write(`foreman_test_run: log ${logFile}\n`);
     } catch (e) {
       process.stderr.write(`foreman_test_run: no log file (${e.message})\n`);
@@ -2259,7 +2275,7 @@ async function main(rawArgv, env = process.env) {
     abortFacts();
     release();
     if (!stopRequested() && orphaned()) {
-      process.stderr.write(orphanLine);
+      process.stderr.write(orphanLine());
       return ORPHAN_EXIT;
     }
     outcome.stopped = true;
@@ -2341,7 +2357,7 @@ async function main(rawArgv, env = process.env) {
   }
   return superviseCommand({
     cmd, args, runEnv, countDir, keepKeys: sessionPaths ? SESSION_PATH_KEYS : [], name: `run ${id}`,
-    started, skewMs, limitMs, limitLine, orphaned, orphanLine, stopRequested, stoppedLine, release, teeLog, signals, outcome,
+    started, skewMs, limitMs, limitLine, orphaned, orphanLine, stopRequested, stoppedLine, release, teeFile, signals, outcome,
     // On Windows Git Bash cannot write to an inherited append-only log handle (exit 1, empty log); a write handle works.
     // Pipe to the detached worker, whose stdout and stderr already write synchronously to the log.
     pipeOutput: detachedRun && process.platform === "win32",
@@ -2356,9 +2372,9 @@ async function main(rawArgv, env = process.env) {
  */
 async function superviseCommand({
   cmd, args, runEnv, countDir, keepKeys, name, started, skewMs = 0, limitMs, limitLine, orphaned, orphanLine,
-  stopRequested, stoppedLine, release, teeLog, pipeOutput, capMs, capLine, signals, outcome = {},
+  stopRequested, stoppedLine, release, teeFile, pipeOutput, capMs, capLine, signals, outcome = {},
 }) {
-  const pipedOutput = Boolean(teeLog) || pipeOutput;
+  const pipedOutput = Boolean(teeFile) || pipeOutput;
   const endUnstarted = (line, exit) => {
     release?.();
     process.stderr.write(line);
@@ -2369,7 +2385,7 @@ async function superviseCommand({
     outcome.stopped = true;
     return endUnstarted(stoppedLine, 130);
   }
-  if (orphaned()) return endUnstarted(orphanLine, ORPHAN_EXIT);
+  if (orphaned()) return endUnstarted(orphanLine(), ORPHAN_EXIT);
   let child;
   try {
     child = spawn(cmd, args, { stdio: pipedOutput ? ["inherit", "pipe", "pipe"] : "inherit", env: countDir ? nodeRunEnv(runEnv, countDir, process.pid, keepKeys) : withoutSessionEnv(runEnv, keepKeys), shell: false, windowsHide: true });
@@ -2381,6 +2397,16 @@ async function superviseCommand({
   const idleHandler = signals.handler;
   let signalExit; // 128+signo of the signal that stopped the run, or ORPHAN_EXIT
   const code = await new Promise((resolve) => {
+    let teeLog;
+    if (teeFile && child.pid !== undefined) {
+      teeLog = fs.createWriteStream(teeFile, { flags: "a" });
+      // A log that fails costs the log, never the run or its exit code.
+      teeLog.on("error", (e) => {
+        process.stderr.write(`foreman_test_run: the log file cannot be written (${e.message})\n`);
+        teeLog = undefined;
+        if (finished) void done(finalExit);
+      });
+    }
     if (pipedOutput) {
       for (const [src, dst] of [[child.stdout, process.stdout], [child.stderr, process.stderr]]) {
         src.on("data", (d) => {
@@ -2404,6 +2430,7 @@ async function superviseCommand({
       outcome.stopped = why === "stop";
       process.stderr.write(line);
       if (ended) return; // a signal after the end: nothing is left to kill, and the pid may belong to another process
+      if (child.pid === undefined) return; // the command never started: its error event ends the run
       killing = killTree(child.pid);
       // A detached descendant may hold the pipes open: end the run after the kill step.
       if (pipedOutput) void killing.then(() => drainThenFinish(1), () => drainThenFinish(1));
@@ -2416,10 +2443,12 @@ async function superviseCommand({
       clearInterval(stopPoll);
     };
     let finished = false;
+    let finalExit; // the exit code finish() got
     let drainTimer;
     const finish = (exit) => {
       if (finished) return;
       finished = true;
+      finalExit = exit;
       commandEnded();
       clearTimeout(drainTimer);
       for (const s of [child.stdout, child.stderr]) s?.destroy();
@@ -2435,10 +2464,13 @@ async function superviseCommand({
       if (stopRequested?.()) stopRun("stop", stoppedLine);
       else if (orphaned()) {
         if (!reason) signalExit = ORPHAN_EXIT;
-        stopRun("orphan", orphanLine);
+        stopRun("orphan", orphanLine());
       }
     }, STOP_POLL_MS);
+    let doneCalled = false; // the end of the log and an error at that end both call done
     const done = async (code) => {
+      if (doneCalled) return;
+      doneCalled = true;
       if (killing) await killing;
       release?.();
       signals.handler = idleHandler;
