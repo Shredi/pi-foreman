@@ -1067,7 +1067,7 @@ def archive_workflow(ws, dest, since=None, ledger=None, budget=None, *, patterns
         for cand in (ledger, base + ".done.md", base + ".log"):
             if not is_link(cand) and os.path.isfile(cand) and is_inside(src_real, os.path.realpath(cand)):
                 keep.add(os.path.relpath(os.path.realpath(cand), src_real).replace(os.sep, "/"))
-    disposable_files = {rel for rel, _, _ in files if disposable(".workflow/" + rel, patterns)}
+    disposable_files = {rel for rel, _, _ in files if rel not in keep and disposable(".workflow/" + rel, patterns)}
     files.sort(key=lambda f: (f[0] not in keep, f[0] in disposable_files, f[0]))
     old, over = 0, []
     dest_links = 0

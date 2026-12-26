@@ -12,10 +12,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import test_safe_ops_workflow_archive as fixtures
-from test_safe_ops_ignored_files import g, put, safe_ops
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_safe_ops_workflow_archive as fixtures  # noqa: E402
+from test_safe_ops_ignored_files import g, put, safe_ops  # noqa: E402
 
-import foreman_close as fcl
+import foreman_close as fcl  # noqa: E402
 
 
 class WorkflowCleanupLinks(fixtures.ArchiveBase):

@@ -126,6 +126,25 @@ class Snapshot(unittest.TestCase):
         self.assertEqual((first["files"], second["files"]), (2, 0))
         self.assertEqual(second["leftOut"], ["1 files over the 64 MiB cap: b.bin"])
 
+    def test_bound_ledger_group_survives_disposable_budget_spent_by_first_snapshot(self):
+        self.put("node_modules/pkg/data", b"x" * 16)
+        other = self.tmp / "other"
+        ledger = self.put("bound/round.md", b"ledger", root=other / ".workflow")
+        self.put("bound/round.done.md", b"done", root=other / ".workflow")
+        self.put("bound/round.log", b"log", root=other / ".workflow")
+        self.put("unbound.log", b"omit", root=other / ".workflow")
+        patterns = ["node_modules/", "bound/", "*.log"]
+        budget = [64]
+        dest = self.handoff / "workflow-cwd"
+        with mock.patch.object(fcl.safe_ops, "SNAPSHOT_CAP", 64), mock.patch.object(fcl.safe_ops, "SNAPSHOT_DISPOSABLE_CAP", 16):
+            (self.src / "LEDGER.md").unlink()
+            first = fcl.archive_workflow(str(self.wt), str(self.handoff / "workflow"), budget=budget, patterns=patterns)
+            second = fcl.archive_workflow(str(other), str(dest), ledger=str(ledger), budget=budget, patterns=patterns)
+        self.assertEqual(first["bytes"], 16)
+        self.assertEqual(second["leftOut"], [])
+        self.assertEqual(second["leftOutDisposable"], [".workflow/unbound.log"])
+        self.assertEqual(tree_files(dest), ["bound/round.done.md", "bound/round.log", "bound/round.md"])
+
     def test_no_symlink_is_followed_or_copied(self):
         outside = self.tmp / "outside"
         outside.mkdir()
