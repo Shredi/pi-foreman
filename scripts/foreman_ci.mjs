@@ -11,7 +11,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { pickTrialResult } from "./foreman_ci_bench.mjs";
 import { testStateDir } from "./foreman_test_groups.mjs";
-import { killTree, lockDisabled, outerHolds, testConcurrency } from "./foreman_test_run.mjs";
+import { ORPHAN_EXIT, killTree, lockDisabled, outerHolder, pidAlive, testConcurrency } from "./foreman_test_run.mjs";
 
 const script = fileURLToPath(import.meta.url);
 const root = path.resolve(path.dirname(script), "..");
@@ -36,10 +36,10 @@ export function withoutCheckoutGitEnv(env) {
 }
 
 const win = process.platform === "win32";
-/** The running step children, one per lane; a signal to this process reaches them before it exits. */
+/** The running step children, one per lane; a stop of this process reaches them before it exits. */
 const active = new Set();
-/** The first SIGINT, SIGTERM or SIGHUP: after it no step and no child starts. */
-let stopSignal;
+/** Why this run stops, {line, exit}: the first of a SIGINT, SIGTERM or SIGHUP and the end of the outer run. After it no step and no child starts. */
+let stopReason;
 
 /** POSIX: the signal goes to the child's process group, its whole step. Windows: taskkill /T /F of the child's tree. */
 function stopChild(child, sig) {
@@ -68,8 +68,8 @@ async function groupGone(pgid) {
 export function launch(cmd, args, extraEnv = {}) {
   const { FOREMAN_TEST_DETACH: _detach, ...env } = withoutCheckoutGitEnv({ ...process.env, ...extraEnv });
   return new Promise((resolve) => {
-    if (stopSignal) {
-      resolve({ ok: false, status: null, out: `not started: test:ci got ${stopSignal}\n` });
+    if (stopReason) {
+      resolve({ ok: false, status: null, out: `not started: ${stopReason.line}\n` });
       return;
     }
     let child;
@@ -87,8 +87,8 @@ export function launch(cmd, args, extraEnv = {}) {
     let error;
     child.on("error", (e) => { error = e; });
     child.on("close", async (status) => {
-      // Stopped by a signal: wait for the rest of the step's process group too (a runner may exit before its own children).
-      if (stopSignal && !win && child.pid !== undefined) await groupGone(child.pid);
+      // Stopped: wait for the rest of the step's process group too (a runner may exit before its own children).
+      if (stopReason && !win && child.pid !== undefined) await groupGone(child.pid);
       active.delete(child);
       resolve({ ok: status === 0 && !error, status, error, out: stdout.join("") + stderr.join("") + (error ? `${error.message}\n` : "") });
     });
@@ -98,22 +98,37 @@ export function launch(cmd, args, extraEnv = {}) {
 // Below the 5 s after which foreman_test_run.mjs kills this process: by then every step group, orphans included, must be gone.
 const STOP_GRACE_MS = 3000;
 
+const OUTER_POLL_MS = 200;
+
 /**
- * Until the returned function is called, SIGINT, SIGTERM and SIGHUP stop new steps and reach the running children; the steps still
- * running STOP_GRACE_MS after the first signal get SIGKILL.
+ * Until the returned function is called, SIGINT, SIGTERM and SIGHUP stop new steps and reach the running children, and so does the end of
+ * `outerRun` (the record of the run that holds the queue; undefined with the lock off): the step groups outlive a SIGKILL of that run and
+ * would go on outside the lock. The steps still running STOP_GRACE_MS after the first stop get SIGKILL; a later signal still reaches the
+ * children but changes neither the reason nor that time.
  */
-function stopOnSignals() {
-  const handlers = ["SIGINT", "SIGTERM", "SIGHUP"].map((sig) => [sig, () => {
-    if (!stopSignal) {
-      stopSignal = sig;
+function watchStops(outerRun) {
+  let poll;
+  const stop = (sig, reason) => {
+    if (!stopReason) {
+      stopReason = reason;
+      clearInterval(poll);
       setTimeout(() => {
         for (const child of active) stopChild(child, "SIGKILL");
       }, STOP_GRACE_MS).unref();
     }
     for (const child of active) stopChild(child, sig);
-  }]);
+  };
+  const handlers = ["SIGINT", "SIGTERM", "SIGHUP"].map((sig) => [sig, () => stop(sig, { line: `test:ci stopped by ${sig}`, exit: 128 + (os.constants.signals[sig] ?? 0) })]);
   for (const [sig, h] of handlers) process.on(sig, h);
+  // The pid alone decides, not the lock file: a late heartbeat or a takeover does not end a run whose outer run lives.
+  if (outerRun) {
+    poll = setInterval(() => {
+      if (!pidAlive(outerRun.pid)) stop("SIGTERM", { line: `test:ci stopped: the outer run ${outerRun.id} ended`, exit: ORPHAN_EXIT });
+    }, OUTER_POLL_MS);
+    poll.unref();
+  }
   return () => {
+    clearInterval(poll);
     for (const [sig, h] of handlers) process.off(sig, h);
   };
 }
@@ -215,7 +230,7 @@ export async function runSteps(only, steps = STEPS) {
   const byName = new Map(steps.map((s) => [s.name, s.run]));
   await Promise.all((only === null ? LANES : [[only]]).map(async (lane) => {
     for (const name of lane) {
-      if (stopSignal) break;
+      if (stopReason) break;
       const stepStarted = performance.now();
       let r;
       try {
@@ -238,6 +253,8 @@ export async function runSteps(only, steps = STEPS) {
     }
   }
   console.log(`test:ci total wall time: ${wall}s`);
+  // A stopped run has no verdict: a step that never started counts neither as passed nor as failed.
+  if (stopReason) return stopReason.exit;
   if (failed > 0) {
     console.log(`test:ci failed: ${failed} step(s)`);
     return 1;
@@ -270,7 +287,8 @@ async function main(args) {
     console.error(error);
     return 2;
   }
-  if (!lockDisabled() && !outerHolds(process.env.FOREMAN_TEST_OUTER_RUN, process.env)) {
+  const outerRun = lockDisabled() ? undefined : outerHolder(process.env.FOREMAN_TEST_OUTER_RUN, process.env);
+  if (!lockDisabled() && !outerRun) {
     const { FOREMAN_TEST_DETACH: _detach, ...env } = withoutCheckoutGitEnv(process.env);
     // Key the run to the tested checkout without moving the caller's queue, logs or temp files.
     env.FOREMAN_TEST_LOCK_DIR = path.resolve(testStateDir(env));
@@ -281,12 +299,11 @@ async function main(args) {
     if (r.error) console.error(r.error.message);
     return r.status ?? 1;
   }
-  const off = stopOnSignals();
+  const off = watchStops(outerRun);
   try {
     const code = await runSteps(only);
-    if (!stopSignal) return code;
-    console.log(`test:ci stopped by ${stopSignal}`);
-    return 128 + (os.constants.signals[stopSignal] ?? 0);
+    if (stopReason) console.log(stopReason.line);
+    return code;
   } finally {
     off();
   }

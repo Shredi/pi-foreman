@@ -606,15 +606,18 @@ const posixOnly = process.platform === "win32" && "POSIX process groups and sign
 const slowSteps = ["node", "unit"];
 /**
  * A checkout whose first steps of two lanes (node and unit, through a stub npm) write their pid and their parent's (the inner foreman_ci.mjs), and run on
- * for `ms` after a SIGINT or SIGTERM. The installer step, next in node's lane, would write `installer-started`.
+ * for `ms` after a SIGINT or SIGTERM, which each notes in `<step>.signalled`; then they exit 0. The installer step, next in node's lane, would write `installer-started`.
  */
 function slowTeardownFixture(t, ms) {
   const f = fixture(t);
   const slow = path.join(f.cwd, "slow.mjs");
   fs.writeFileSync(slow, `
 import * as fs from "node:fs";
-for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => setTimeout(() => process.exit(0), ${ms}));
 const name = process.argv[2];
+for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => {
+  fs.writeFileSync(name + ".signalled", sig);
+  setTimeout(() => process.exit(0), ${ms});
+});
 fs.writeFileSync(name + ".tmp", JSON.stringify({ step: process.pid, ci: process.ppid }));
 fs.renameSync(name + ".tmp", name + ".json");
 setTimeout(() => {}, 60_000); // never outlives a broken test by long
@@ -627,8 +630,12 @@ setTimeout(() => {}, 60_000); // never outlives a broken test by long
   return f;
 }
 
+/** `f.log` gets the output of the whole run: a file, because a pipe would tie the run to this process. */
 async function startSlowCi(f) {
-  const proc = childProcess.spawn(process.execPath, ["scripts/foreman_ci.mjs"], { cwd: f.cwd, env: f.env, detached: true, stdio: "ignore" });
+  f.log = path.join(f.cwd, "ci.log");
+  const log = fs.openSync(f.log, "w");
+  const proc = childProcess.spawn(process.execPath, ["scripts/foreman_ci.mjs"], { cwd: f.cwd, env: f.env, detached: true, stdio: ["ignore", log, log] });
+  fs.closeSync(log);
   const lockFile = path.join(f.env.FOREMAN_TEST_LOCK_DIR, "test-lock");
   const stepFiles = slowSteps.map((name) => path.join(f.cwd, `${name}.json`));
   const stepsStarted = () => stepFiles.every((file) => fs.existsSync(file));
@@ -666,7 +673,7 @@ async function startSlowCi(f) {
   assert.ok(stepsStarted(), "the slow steps of the two lanes never ran at the same time");
   assert.ok(Number.isInteger(wrapperPid) && wrapperPid > 0, "test-lock has no wrapper pid");
   started = true;
-  return { proc, lockFile, steps: pids.map((p) => p.step), ci: pids[0].ci, waitForExit };
+  return { proc, lockFile, steps: pids.map((p) => p.step), ci: pids[0].ci, wrapperPid, waitForExit };
 }
 
 const alive = (pid) => {
@@ -704,6 +711,79 @@ test("SIGTERM to the inner foreman_ci.mjs stops the steps of two lanes and keeps
   assert.deepEqual(await stepsAliveAtRelease(lockFile, steps, 8000), [], "lock released while a step still ran");
   assert.notEqual(await waitForExit(), 0);
   assert.ok(!fs.existsSync(path.join(f.cwd, "installer-started")), "a step started after the signal");
+  // Both steps exit 0 on the signal, so no step failed; the run is still not a pass.
+  const out = fs.readFileSync(f.log, "utf8");
+  assert.match(out, /^test:ci stopped by SIGTERM$/m);
+  assert.doesNotMatch(out, /test:ci (passed|failed)/);
+});
+
+/** Whether a process of the process group `pgid` is left. */
+const groupAlive = (pgid) => alive(-pgid);
+
+test("SIGKILL of the queue wrapper alone ends the inner foreman_ci.mjs and its steps, and no step starts after it", { skip: posixOnly }, async (t) => {
+  const f = slowTeardownFixture(t, 1000);
+  // The killed wrapper could not remove a temp root it made: give it one inside the fixture.
+  f.env.FOREMAN_TEST_TMP_ROOT = path.join(f.cwd, "tmp");
+  fs.mkdirSync(f.env.FOREMAN_TEST_TMP_ROOT);
+  const { proc, steps, ci: inner, wrapperPid } = await startSlowCi(f);
+  assert.ok(alive(inner) && ![proc.pid, wrapperPid].includes(inner), `inner foreman_ci pid ${inner}`);
+  process.kill(wrapperPid, "SIGKILL");
+  const left = () => [...steps.filter(groupAlive), ...[inner].filter(alive)];
+  // The lock file stays after a SIGKILL, so the processes are the sign of the end.
+  for (const end = Date.now() + 15_000; left().length > 0 && Date.now() < end; await sleep(25));
+  assert.deepEqual(left(), [], `still running (steps ${steps}, foreman_ci ${inner})`);
+  assert.ok(!fs.existsSync(path.join(f.cwd, "installer-started")), "a step started after the outer run was gone");
+});
+
+/** foreman_ci.mjs started directly under a stand-in process that holds the lock, so its own output and exit code can be read; resolves once the slow steps run. */
+async function startUnderHolder(t, ms) {
+  const f = slowTeardownFixture(t, ms);
+  const holder = childProcess.spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  fs.mkdirSync(f.env.FOREMAN_TEST_LOCK_DIR);
+  fs.writeFileSync(path.join(f.env.FOREMAN_TEST_LOCK_DIR, "test-lock"), JSON.stringify({ id: "stand-in", pid: holder.pid, started: new Date().toISOString() }));
+  const proc = childProcess.spawn(process.execPath, ["scripts/foreman_ci.mjs"], { cwd: f.cwd, env: { ...f.env, FOREMAN_TEST_OUTER_RUN: "stand-in" }, stdio: ["ignore", "pipe", "pipe"] });
+  const run = { f, holder, proc, out: "", steps: [] };
+  for (const stream of [proc.stdout, proc.stderr]) stream.setEncoding("utf8").on("data", (d) => { run.out += d; });
+  let exit;
+  proc.once("close", (code) => { exit = { code }; });
+  run.exit = async () => {
+    for (const end = Date.now() + 15_000; !exit; await sleep(25)) assert.ok(Date.now() < end, `foreman_ci.mjs did not end\n${run.out}`);
+    return exit.code;
+  };
+  f.beforeRemove = () => {
+    for (const pid of [holder.pid, proc.pid, ...run.steps.map((p) => -p)]) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {}
+    }
+  };
+  const files = slowSteps.map((name) => path.join(f.cwd, `${name}.json`));
+  for (const end = Date.now() + 10_000; !files.every((file) => fs.existsSync(file)); await sleep(25)) assert.ok(Date.now() < end, `the slow steps never started\n${run.out}`);
+  run.steps = files.map((file) => JSON.parse(fs.readFileSync(file, "utf8")).step);
+  return run;
+}
+
+test("foreman_ci.mjs under a holder that is killed stops its steps, says that the outer run ended and exits 125 without a verdict", { skip: posixOnly }, async (t) => {
+  const run = await startUnderHolder(t, 500);
+  run.holder.kill("SIGKILL");
+  assert.equal(await run.exit(), 125, run.out);
+  assert.deepEqual(run.steps.filter(groupAlive), []);
+  assert.match(run.out, /^test:ci stopped: the outer run stand-in ended$/m);
+  assert.doesNotMatch(run.out, /test:ci (passed|failed)|stopped by/);
+  assert.ok(!fs.existsSync(path.join(run.f.cwd, "installer-started")), "a step started after the outer run was gone");
+});
+
+test("a signal before the end of the outer run decides the last line and the exit code", { skip: posixOnly }, async (t) => {
+  const run = await startUnderHolder(t, 1500);
+  run.proc.kill("SIGTERM");
+  // The stop is on its way once a step has the signal; only then may the holder end, else its poll could come first.
+  const signalled = () => slowSteps.every((name) => fs.existsSync(path.join(run.f.cwd, `${name}.signalled`)));
+  for (const end = Date.now() + 10_000; !signalled(); await sleep(10)) assert.ok(Date.now() < end, run.out);
+  run.holder.kill("SIGKILL");
+  assert.equal(await run.exit(), 143, run.out);
+  assert.deepEqual(run.steps.filter(groupAlive), []);
+  assert.match(run.out, /^test:ci stopped by SIGTERM$/m);
+  assert.doesNotMatch(run.out, /the outer run/);
 });
 
 for (const [code, status, line] of [[132, "skip", "the lint tool cannot run on this CPU; CI checks it"], [1, "fail", "exit 1"]]) {
