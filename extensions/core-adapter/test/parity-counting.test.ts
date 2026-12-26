@@ -6,9 +6,23 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { HOOK_PATH } from "../parityflag.mjs";
 import { corpusDir, type RecordRef } from "../paritycorpus.ts";
-import { Normaliser, applyVolatile, compareObserved, emptyRecord, type Observed, type ParityRecord, type PortIo, type PortMain } from "../paritykit.ts";
+import {
+  Normaliser,
+  applyVolatile,
+  compareObserved,
+  emptyRecord,
+  finalState,
+  judge,
+  type Effect,
+  type Observed,
+  type ParityRecord,
+  type PortIo,
+  type PortMain,
+  type Sandbox,
+} from "../paritykit.ts";
 import { PORTS, moduleData } from "../parity-ports.ts";
 import { shadowRecord, withParentFolders, type OutcomeLine } from "../parityreplay.ts";
+import { appendOutcome } from "../paritywork.ts";
 import type { PythonInfo } from "../python.ts";
 import { needPython } from "./_parity.ts";
 import { cleanup, mk, record, TOY_ECHO, world, writeScript, type World } from "./_shadow-world.ts";
@@ -85,7 +99,24 @@ describe("a masked record of any module", () => {
     assert.deepEqual(got(line), ["equal", true, undefined], JSON.stringify(line));
     assert.equal(fs.readFileSync(fileOf(x), "utf8"), before);
   });
-  test("a long word the script does not hold stays hidden", async (t) => {
+  test("a long setting name of the packaged defaults is restored and leaves no trace on disk", async (t) => {
+    const defaults = path.join(path.dirname(HOOK_PATH), "..", "config", "foreman.defaults.json");
+    const name = Object.keys((JSON.parse(fs.readFileSync(defaults, "utf8")) as { ceremony: Record<string, unknown> }).ceremony).find((k) => /^[A-Za-z]{24,}$/.test(k));
+    assert.ok(name, "the defaults hold a name the recorder takes for a token");
+    // the script reads the name from the file, as foreman_config does; its own text does not hold it
+    const x = await toy(t, `import json\nd = json.load(open(${JSON.stringify(defaults)}, encoding="utf-8"))["ceremony"]\nprint([k for k in d if len(k) >= 24])\n`);
+    if (!x) return;
+    assert.equal(readRecord(x).flags2.masked, true);
+    const before = fs.readFileSync(fileOf(x), "utf8");
+    const line = await shadow(x);
+    assert.deepEqual(got(line), ["skipped", true, "no-port"], JSON.stringify(line));
+    assert.equal(fs.readFileSync(fileOf(x), "utf8"), before);
+    appendOutcome(x.w.pdir, line);
+    const files = fs.readdirSync(x.w.pdir, { withFileTypes: true, recursive: true }).filter((e) => e.isFile()).map((e) => path.join(e.parentPath, e.name));
+    assert.ok(files.length > 3);
+    assert.deepEqual(files.filter((f) => fs.readFileSync(f).includes(name)), []);
+  });
+  test("a long word of neither public file stays hidden", async (t) => {
     const x = await toy(t, 'import os\nprint(os.environ["HC_WORD"] + str(len(os.environ["HC_WORD"])))\n', { HC_WORD: `word${"Qx".repeat(12)}` });
     if (!x) return;
     assert.deepEqual(got(await shadow(x)), ["masked", false, "stdout"]);
@@ -180,6 +211,63 @@ describe("the parent of a folder the run made", () => {
   });
 });
 
+describe("ledger: the port's copy of the ledger to its temp file", () => {
+  const LED = "/w/.workflow/LEDGER-a.md";
+  const DONE = "/w/.workflow/LEDGER-a.done.md";
+  const save = (file: string, text: string, copy: boolean, tmp = `/w/.workflow/.ledger-${file === DONE ? "ab12_xyz" : "cd34_uvw"}.tmp`): Effect[] => [
+    ...(copy ? [{ op: "copyfile", from: file, to: tmp } as Effect] : []),
+    { op: "write", path: tmp, blob: text },
+    { op: "rename", from: tmp, to: file },
+  ];
+  const side = (effects: Effect[], over: Partial<Observed> = {}): Observed => {
+    const { writes, ops } = finalState(effects);
+    return { exit: 0, stdout: "ok\n", stderr: "", writes, ops, effects, children: [], ...over };
+  };
+  const { volatile, rules } = moduleData("ledger");
+  const outcome = (python: Observed, ts: Observed): string => {
+    const n = new Normaliser({});
+    const sandbox = { sandboxNorm: n, recordNorm: n, roots: { tmp: "/t" }, outside: [] } as unknown as Sandbox;
+    return judge({ record: emptyRecord(), sandbox, actual: ts, expectedSide: { observed: python, norm: n, tmpRoot: "/t" }, faithful: true, volatile, rules }).outcome;
+  };
+  const python = side([...save(DONE, "d\n", false), ...save(LED, "l\n", false)]);
+  const both = [...save(DONE, "d\n", true), ...save(LED, "l\n", true)];
+  test("the copy of the live and the done ledger is explained", () => {
+    assert.equal(outcome(side(save(LED, "l\n", false)), side(save(LED, "l\n", true))), "explained");
+    assert.equal(outcome(python, side(both)), "explained");
+  });
+  const other: [string, Observed][] = [
+    ["another extra operation", side([...both, { op: "remove", path: "/w/x" }])],
+    ["an extra rename", side([...both, { op: "rename", from: "/w/x", to: "/w/y" }])],
+    ["a third copy", side([...save(LED, "l\n", true), ...both])],
+    ["a copy to another name", side([...both, { op: "copyfile", from: LED, to: "/w/.workflow/LEDGER-b.md" }])],
+    ["the only copy goes to another name", side([...save(DONE, "d\n", false), { op: "copyfile", from: LED, to: "/w/.workflow/x.tmp" }, ...save(LED, "l\n", false)])],
+    ["a copy to a temp file in another folder", side([...save(DONE, "d\n", false), ...save(LED, "l\n", true, "/w/.ledger-ab12_xyz.tmp")])],
+    ["a copy of another file", side([...save(DONE, "d\n", false), { op: "copyfile", from: "/w/.workflow/notes.md", to: "/w/.workflow/.ledger-ab12_xyz.tmp" }, ...save(LED, "l\n", false)])],
+    ["a wrong final ledger", side([...save(DONE, "d\n", true), ...save(LED, "L\n", true)])],
+    ["no rename", side([...save(DONE, "d\n", true), ...save(LED, "l\n", true).slice(0, 2)])],
+    ["another exit", side(both, { exit: 1 })],
+    ["another stdout", side(both, { stdout: "no\n" })],
+    ["another stderr", side(both, { stderr: "x\n" })],
+  ];
+  for (const [name, ts] of other) test(`${name} stays unexplained`, () => assert.equal(outcome(python, ts), "unexplained"));
+  test("an operation of Python stays unexplained", () => {
+    assert.equal(outcome(side([...save(LED, "l\n", false), { op: "mkdir", path: "/w/x" }]), side(save(LED, "l\n", true))), "unexplained");
+  });
+  test("mark with the real script and the real port", async (t) => {
+    const py = await needPython(t);
+    if (!py) return;
+    const w = world();
+    const core = path.join(path.dirname(HOOK_PATH), "..", "core", "scripts");
+    for (const f of fs.readdirSync(core).filter((n) => /^ledger.*\.py$/.test(n))) fs.copyFileSync(path.join(core, f), path.join(w.scripts, f));
+    process.env.PI_FOREMAN_PARITY_SCRIPTS_DIR = w.scripts;
+    const led = path.join(w.cwd, ".workflow", "LEDGER-a.md");
+    fs.mkdirSync(path.dirname(led));
+    fs.writeFileSync(led, "- [ ] 1. first\n- [ ] V. verify\n");
+    const line = await shadow({ py, w, ref: record(py, w, "ledger", ["-f", led, "mark", "1"]) });
+    assert.deepEqual(got(line), ["explained", true, "ops"], JSON.stringify(line));
+  });
+});
+
 describe("foreman_pressure: values read live", () => {
   const rules = moduleData("foreman_pressure").volatile;
   const host = (over: Record<string, unknown> = {}): Record<string, unknown> => ({ loadPerCore: 0.51, load1PerCore: 1, freeMemMB: 8000, freeDiskGB: 1.5e-5, swapUsedMB: 10, totalMemMB: 16000, ...over });
@@ -212,8 +300,10 @@ describe("foreman_pressure: values read live", () => {
     process.env.PI_FOREMAN_PARITY_SCRIPTS_DIR = w.scripts;
     // limits no machine crosses, so the level does not depend on the moment
     const args = ["sample", "--state", path.join(w.home, "st", "p.json"), "--limits", '{"maxLoadPerCore": 100000, "minFreeMemMB": 0, "minFreeDiskGB": 0}'];
-    const x = { py, w, ref: record(py, w, "foreman_pressure", args) };
-    const line = await shadow(x);
+    const once = (): Promise<OutcomeLine> => shadow({ py, w, ref: record(py, w, "foreman_pressure", args) });
+    let line = await once();
+    // `at` has whole seconds and the replay clock starts at the start of the record: a sample across a second boundary differs, so record again
+    for (let i = 0; i < 4 && line.outcome === "unfaithful" && line.reason === "stdout"; i++) line = await once();
     if (process.platform === "win32") assert.deepEqual(got(line), ["skipped", false, "ctypes"], JSON.stringify(line));
     else assert.deepEqual(got(line), ["equal", true, undefined], JSON.stringify(line));
   });

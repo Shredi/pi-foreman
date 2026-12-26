@@ -374,7 +374,7 @@ function readMaskKey(parityDir: string): Buffer | undefined {
 
 /**
  * An in-memory copy of a masked record that can be replayed: a placeholder whose text the record itself shows in a path, or that is a word of
- * the harness script (`source`; public, `permissionDecisionReason` for one), is that text again, every other placeholder becomes a made-up
+ * the package's own public files (`source`, see `publicText`), is that text again, every other placeholder becomes a made-up
  * value (40 hex characters: valid as a commit id and as a file name on every OS), equal ones the same. The replay decides whether the made-up
  * input still gives the recorded result. The copy goes into the sandbox only: never store or print it. A binary blob (`b64`) holds no
  * placeholder in readable form and stays as it is.
@@ -398,6 +398,10 @@ export function unmaskForReplay(record: ParityRecord, key: Buffer | undefined, s
   const { masked: _masked, ...flags2 } = copy.flags2;
   return { ...copy, flags2 };
 }
+
+/** The public text a hidden word may come from: the harness script and the packaged default settings (setting names of 24 letters and more). Never a user's or a project's file. */
+const publicText = (script: string | undefined): string =>
+  [...(script ? [script] : []), path.join(PACKAGE_ROOT, "config", "foreman.defaults.json")].map((f) => fs.readFileSync(f, "utf8")).join("\n");
 
 /** A stored record without any input or output: over the total cap (records before the hook set `capped` for it), nothing to replay. */
 function isEnvelope(json: unknown): boolean {
@@ -430,7 +434,7 @@ export function withParentFolders(record: ParityRecord): ParityRecord {
  */
 export function markTempProbes(o: Observed, sandbox: Sandbox, record: ParityRecord): Observed {
   const effects = o.effects ?? [];
-  const there = new Set([...record.reads.map((r) => r.path), ...record.lists.flatMap((l) => l.names.map((n) => `${l.dir}/${n}`))].map(sandbox.mapPath));
+  const there = new Set([...record.reads.map((r) => r.path), ...record.lists.flatMap((l) => l.names.map((n) => `${l.dir}/${n}`))].map((p) => sandbox.mapPath(p)));
   const named = (e: Effect, p: string): boolean => ("path" in e ? e.path === p : e.from === p || e.to === p);
   const marked = effects.map((e, i): Effect => {
     if (e.op !== "write" || !/^tmp[a-z0-9_]{8}$/.test(path.relative(sandbox.roots.tmp, e.path)) || blobText(e.blob) !== "blat" || there.has(e.path)) return e;
@@ -469,7 +473,7 @@ export async function shadowRecord(i: ShadowInput): Promise<OutcomeLine> {
     if (f.masked) {
       if (flagged || skip) return done("masked", false);
       hidden = true;
-      rec = unmaskForReplay(rec, readMaskKey(i.parityDir), script ? fs.readFileSync(script, "utf8") : "");
+      rec = unmaskForReplay(rec, readMaskKey(i.parityDir), publicText(script));
     }
     if (flagged) return done("skipped", false, { reason: flagged });
     if (skip) return done("skipped", false, { reason: skip });
