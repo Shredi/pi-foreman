@@ -3,7 +3,7 @@
 // segments or the opaque reason. Windows and POSIX paths are fixtures with an injected platform: no OS-specific assertion.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseShell } from "../shellast.ts";
+import { carryFacts, parseShell } from "../shellast.ts";
 import type { ShellParseOptions, ShellSegment } from "../shellast.ts";
 import { splitChain } from "../shellchain.ts";
 import { classify, effectCtx, RUNNERS } from "../effects.ts";
@@ -29,6 +29,39 @@ test("command substitution $(...) (old: null)", () => {
 test("backticks (old: null)", () => {
   assert.equal(old("echo `rm x`"), "null");
   assert.deepEqual(views("echo `rm x`"), ["`>rm x", "echo `rm x` !unresolved_var"]);
+});
+
+test("definedBefore marks calls after a top-level definition, including a first logical operand", () => {
+  for (const join of [";", " &&"]) {
+    const call = parseShell(`f(){ :; }${join} f x`, POSIX).find((s) => s.program === "f" && s.argv[0] === "x")!;
+    assert.equal(call.definedBefore, true);
+    assert.equal(Object.keys(call).includes("definedBefore"), false);
+    const copy = carryFacts({ ...call }, call);
+    assert.equal(copy.definedBefore, true);
+    assert.equal(Object.keys(copy).includes("definedBefore"), false);
+  }
+});
+
+test("definedBefore does not mark calls without a prior unconditional definition in the line's shell", () => {
+  const def = "f(){ :; }";
+  for (const line of [
+    `f x; ${def}`, `(${def}); f x`, `if false; then ${def}; fi; f x`, `while false; do ${def}; done; f x`, `case a in b) ${def};; esac; f x`,
+    `false && ${def}; f x`, `true || ${def}; f x`, `${def} | cat; f x`, `${def} & f x`, `v=$(${def}); f x`, `${def} > x; f x`, `! ${def}; f x`,
+    `bash -c '${def}'; f x`, `eval '${def}'; f x`,
+  ]) {
+    const calls = parseShell(line, POSIX).filter((s) => s.program === "f" && s.argv[0] === "x");
+    assert.equal(calls.length, 1, line);
+    assert.equal(calls[0].definedBefore, undefined, line);
+  }
+});
+
+test("definedBefore stays off first and repeated definitions and look-behind trial calls", () => {
+  const list = parseShell("f(){ :; }; f(){ :; }; unknown-tool f x; f x", POSIX);
+  assert.deepEqual(list.filter((s) => s.opaque === "function_def").map((s) => s.definedBefore), [undefined, undefined]);
+  const trial = list.find((s) => s.program === "unknown-tool")?.behind?.flatMap((b) => b.segments).find((s) => s.program === "f");
+  assert.ok(trial);
+  assert.equal(trial.definedBefore, undefined);
+  assert.equal(list.find((s) => s.program === "f" && s.argv[0] === "x")?.definedBefore, true);
 });
 
 test("newline (old: null)", () => {
