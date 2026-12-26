@@ -6,6 +6,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { test, type TestContext } from "node:test";
 import type { RecordRoots } from "../paritykit.ts";
+import { needPython } from "./_parity.ts";
 import { git, initRepo, type OpCase, type OpRun, type Patch, sameOp, write } from "./_safeops.ts";
 import { buildSubmoduleRig } from "./_submodules.ts";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
@@ -314,15 +315,25 @@ def patched(args, **kw):
     if args[7] == ${JSON.stringify(sub)}:
         seen[0] += 1
         if seen[0] == ${nth}:
-            ${python}
+            try:
+                ${python}
+            except Exception as e:
+                note({"hookError": f"Python git {args[7]} hook #{seen[0]} failed: {type(e).__name__}: {e}"})
+                raise
     return inner(args, **kw)
 subprocess.run = patched`, port: () => ({}) },
   atGit: (args, top, state) => {
     if (args[6] === sub && ++state.n === nth) port(top);
   },
 });
+// Git for Windows hides a worktree's .git file, so a truncating open is denied.
 const put = (rel: string, text = "late"): [string, (top: string) => void] => [
-  `open(os.path.join(top, *${JSON.stringify(rel.split("/"))}), "w").write(${JSON.stringify(text)})`, (top) => fs.writeFileSync(path.join(top, ...rel.split("/")), text),
+  `from pathlib import Path; p = Path(top, *${JSON.stringify(rel.split("/"))}); p.unlink(missing_ok=True); p.write_text(${JSON.stringify(text)}, encoding="utf-8")`,
+  (top) => {
+    const p = path.join(top, ...rel.split("/"));
+    fs.rmSync(p, { force: true });
+    fs.writeFileSync(p, text);
+  },
 ];
 /** An `os` function that fails for a path that ends in `rel`. */
 const fails = (py: string, members: readonly string[], rel: string): Patch => ({
@@ -337,6 +348,14 @@ os.${py} = failing`,
     if (p.replaceAll("\\", "/").endsWith(rel)) throw Object.assign(new Error("EACCES"), { code: "EACCES", syscall: m, path: p });
     return (root[m as keyof typeof root] as (...x: unknown[]) => unknown)(p, ...a);
   }])),
+});
+
+test("a failed git hook names the hook and both runtimes", async (t) => {
+  if (!(await needPython(t))) return;
+  const broken = atGit("worktree", 1, 'raise OSError("broken Python hook")', () => { throw Object.assign(new Error("broken port hook"), { code: "EPERM" }); });
+  await assert.rejects(sameOp(t, { request: ask(), setup: tree([remote], []), index: true, ...broken }), {
+    message: /Python git worktree hook #1 failed: OSError: broken Python hook\nTypeScript git worktree hook #1 failed: Error: broken port hook/,
+  });
 });
 
 cases("worktree_remove, races and failures", {

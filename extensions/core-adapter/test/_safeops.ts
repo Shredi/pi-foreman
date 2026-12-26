@@ -226,6 +226,7 @@ export function opCase(folder: string, c: OpCase): { live: LiveCase; records: ()
   fs.writeFileSync(script, WRAPPER.replace("# patch", () => c.patch?.python ?? ""));
   const tops: string[] = [];
   const ts: GitCall[] = [];
+  const tsHookErrors: string[] = [];
   let tsEnd: Entry[] = [];
   const setup = c.setup ?? initRepo;
   const main: PortMain = async (argv, io) => {
@@ -234,7 +235,12 @@ export function opCase(folder: string, c: OpCase): { live: LiveCase; records: ()
     const state = { n: 0 };
     const spy = spyOn(defaultSpawner, ts, top);
     const real = realIo(io, (command, args, opts) => {
-      c.atGit?.(args, top, state);
+      try {
+        c.atGit?.(args, top, state);
+      } catch (e) {
+        tsHookErrors.push(`TypeScript git ${args[6]} hook #${state.n} failed: ${String(e)}`);
+        throw e;
+      }
       return spy(command, args, opts);
     });
     try {
@@ -259,7 +265,10 @@ export function opCase(folder: string, c: OpCase): { live: LiveCase; records: ()
     },
   };
   const records = () => {
-    const lines = fs.readFileSync(record, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as GitCall | { end: Entry[] });
+    const lines = fs.readFileSync(record, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as GitCall | { end: Entry[] } | { hookError: string });
+    const pyHookErrors = lines.flatMap((l) => ("hookError" in l ? [l.hookError] : []));
+    const hookErrors = [...masked(pyHookErrors, tops[0]!), ...masked(tsHookErrors, tops[1]!)];
+    if (hookErrors.length > 0) throw new Error(hookErrors.join("\n"));
     const end = lines.pop() as { end: Entry[] };
     return { python: masked(lines as GitCall[], tops[0]!), ts: masked(ts, tops[1]!), ends: [masked(end.end, tops[0]!), masked(tsEnd, tops[1]!)] as [Entry[], Entry[]] };
   };
@@ -275,10 +284,12 @@ export async function sameOp(t: TestContext, c: OpCase): Promise<OpRun | null> {
     const { live, records } = opCase(folder, c);
     const [result] = (await runLive(py, live)) as [LiveResult];
     const { python } = result;
+    // An operation can turn a thrown hook into a result or swallow it entirely.
+    const hooked = c.atGit ? records() : undefined;
     assert.equal(result.comparison.equal, true, `${JSON.stringify(result.comparison.diffs, null, 1)}\npython: ${python.stdout}${python.stderr}\nport: ${result.ts.stdout}${result.ts.stderr}`);
     const run: OpRun = { answer: python.stdout ? JSON.parse(python.stdout) : {}, calls: [], end: [], exit: python.exit, stderr: python.stderr };
     if (c.unwrapped) return run;
-    const { python: a, ts: b, ends } = records();
+    const { python: a, ts: b, ends } = hooked ?? records();
     assert.deepEqual(b, a, "the git calls");
     assert.deepEqual(ends[1], ends[0], "the tree at the end");
     return { ...run, calls: a, end: ends[0] };
