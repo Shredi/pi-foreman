@@ -6,7 +6,7 @@ import * as path from "node:path";
 import type { Word } from "unbash";
 import { lexUnder, memoLookup, type Resolver } from "./pathnorm.ts";
 import { physicalTarget, realDefault, realPlace, realSpelling, wordPaths } from "./pathrules.ts";
-import { linkWords, wordFiles } from "./secretnames.ts";
+import { atFiles, linkWords, maybeSecret, wordFiles } from "./secretnames.ts";
 
 /** The most names one brace list gives; reaching it means the list is cut (`WordNames.cut`). */
 export const BRACE_LIMIT = 64;
@@ -67,10 +67,11 @@ export interface WordNames {
 
 // ------------------------------------------------------------------ the names of a word, from the parser's parts
 
-/** `syn`: a `{`, `,` or `}` that may be brace syntax. */
+/** `syn`: a `{`, `,` or `}` that may be brace syntax; `range`: a closed brace pair with `..` in it. */
 interface Piece {
   text: string;
   syn?: boolean;
+  range?: boolean;
   open?: "glob" | "other";
   tilde?: boolean;
 }
@@ -138,7 +139,8 @@ function plainText(nodes: Node[]): string {
 
 /**
  * The pieces with each brace list as one node. A brace pair without a comma is a range (it stays open) or plain text; so is a brace without its partner. What stands in plain braces
- * is a node with one entry: copied into the level above, each piece would move once per level.
+ * is a node with one entry: copied into the level above, each piece would move once per level. The text of a range is not read again for the same reason: it holds a `..`, so each
+ * pair around it is a range too.
  */
 function braceTree(pieces: Piece[]): Node[] {
   const stack: Node[][][] = [[[]]];
@@ -151,9 +153,9 @@ function braceTree(pieces: Piece[]): Node[] {
     else {
       const alts = stack.pop()!;
       // plain braces in it hold no `..`, or they would be a range
-      const src = alts[0].map((n) => (!("alts" in n) ? n.text : n.alts.length === 1 ? "{}" : "")).join("");
+      const src = alts[0].map((n) => (!("alts" in n) ? (n.range ? ".." : n.text) : n.alts.length === 1 ? "{}" : "")).join("");
       if (alts.length > 1) last().push({ alts });
-      else if (src.includes("..")) last().push({ text: `{${plainText(alts[0])}}`, open: "other" });
+      else if (src.includes("..")) last().push({ text: `{${plainText(alts[0])}}`, open: "other", range: true });
       else last().push({ text: "{" }, { alts }, { text: "}" });
     }
   }
@@ -391,14 +393,19 @@ function placesOf(argv: readonly string[], cwd: string | null, env: DiskEnv, d: 
   return { list: [...known, ...list.filter((dir) => dir !== cwd).map((dir) => ({ dir, outside: outside(dir) }))], cut };
 }
 
-/** Whether a part the shell replaces lies in the first `len` characters of `p`, wherever `p` stands in the text of `n`. Both lists run forward once, so the work is one pass over the word. */
+/**
+ * Whether a part the shell replaces lies in the first `len` characters of `p`, wherever `p` stands in the text of `n`. Both lists run forward once, and a place that ends before the next
+ * such part is not looked at (a long `aaa…` stands in a longer one at every character), so the work is one pass over the word.
+ */
 function hidden(n: WordName, p: string, len: number): boolean {
-  let k = 0;
-  for (let s = n.text.indexOf(p); s >= 0 && k < n.opens.length; s = n.text.indexOf(p, s + 1)) {
+  for (let k = 0, from = 0; k < n.opens.length; ) {
+    const s = n.text.indexOf(p, Math.max(from, n.opens[k].at - len + 1));
+    if (s < 0) return false;
     while (k < n.opens.length && n.opens[k].end <= s) k++;
     // a home word at its start hides nothing, a second part behind it does
     const o = n.opens[k] && homeOpen(n.text, n.opens[k], s) ? n.opens[k + 1] : n.opens[k];
     if (o && o.at < s + len) return true;
+    from = s + 1;
   }
   return false;
 }
@@ -486,10 +493,18 @@ export function operandChecks(seg: { argv: string[]; cwd: string | null }, env: 
     const place = placesAt(target?.cwd === undefined ? at : target.cwd);
     const bases = [...new Set([...(at === null ? [] : [at]), ...place.list.map((x) => x.dir)])];
     const checks: OperandCheck[] = [];
+    const seen = new Set<string>();
     let many = false;
     const add = (c: OperandCheck): void => {
-      if (!checks.some((x) => x.word === c.word && x.cwd === c.cwd && x.unsure === c.unsure)) checks.push(c);
+      const key = JSON.stringify([c.word, c.cwd, c.unsure]);
+      if (!seen.has(key)) checks.push(c);
+      seen.add(key);
     };
+    // the paths of this word looked up in the folders of the line, and the others; `f=@a,b` and `@a,b` stand beside the names of a list
+    const limit = PATH_LIMIT + 2;
+    const lookups = new Set<string>();
+    const rest = new Set<string>();
+    let walked = 0;
     const written: WordName = { text: w, opens: [], tilde: false };
     for (const n of [written, ...(own?.list ?? [])]) {
       // a word that is not literal keeps its quotes in `w`: only its names say whether it is a file
@@ -500,14 +515,31 @@ export function operandChecks(seg: { argv: string[]; cwd: string | null }, env: 
         const whole = text === n.text;
         add({ word: text, cwd: at, whole, unsure });
         if (target?.cwd) add({ word: text, cwd: target.cwd, whole, unsure });
-        for (const x of place.list) add({ word: text, cwd: x.dir, whole, unsure });
-        if (target?.dup) continue;
-        for (const { dir } of place.list.filter((x) => x.outside)) {
-          linkWords(text).forEach((p, k) => {
-            if (p === "" || !d.relative(p) || d.spellings(p).length !== 1) return;
+        if (place.list.length === 0) continue;
+        const paths = new Set(linkWords(text));
+        const list = new Set(atFiles(text));
+        // a long list is read name by name, each one once: its text would be read again in every folder, and for every name of a brace list around it
+        const split = list.size > 1 && (walked += paths.size) > limit;
+        if (!split) for (const { dir } of place.list) add({ word: text, cwd: dir, whole, unsure });
+        // a write target may be a new file; a word with an open part, or as written, only counts when it exists
+        const sure = !!target && !target.read && n.opens.length === 0 && !(n === written && own);
+        const look: string[] = [];
+        for (const p of paths) {
+          if (p === "" || !d.spellings(p).some(d.relative)) continue;
+          if (lookups.size < limit) lookups.add(p);
+          const key = JSON.stringify([p, unsure, sure]);
+          if (!lookups.has(p)) many = true;
+          if (lookups.has(p) || !rest.has(key)) look.push(p);
+          rest.add(key);
+        }
+        for (const { dir, outside } of place.list) {
+          for (const p of look) {
             const abs = d.join(dir, p);
-            if (d.exists(abs) || (target && !target.read && n.opens.length === 0 && !(n === written && own))) add({ word: abs, cwd: dir, whole: whole && k === 0, unsure });
-          });
+            // behind the limit only a path with the name of a secret is looked up, so that it stays refused
+            if (!lookups.has(p) && !maybeSecret(d.px.normalize(abs))) continue;
+            if (split && list.has(p)) add({ word: p, cwd: dir, whole: false, unsure });
+            if (outside && !target?.dup && d.spellings(p).length === 1 && (sure || d.exists(abs))) add({ word: abs, cwd: dir, whole: whole && p === text, unsure });
+          }
         }
       }
     }

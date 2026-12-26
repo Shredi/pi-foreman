@@ -32,6 +32,12 @@ export const ENV_BARE = /^\.env(\.[^/]+)?$/i;
 export const GIT_CONFIG_FILE = /(^|\/)\.git\/config$/i;
 export const ENV_EXEMPT = /\.env\.(example|sample|template)$/i;
 
+/** Whether the text of the path `p` alone fits one of the names above, Pi's auth file or a win32 short name: cheap, wider than the floor's own test, no look at the disk. */
+export function maybeSecret(p: string): boolean {
+  const s = p.replaceAll("\\", "/");
+  return [SECRET_DIRS, SECRET_FILE, SECRET_EXTRA, ENV_FILE, GIT_CONFIG_FILE, /\/auth\.json$|~\d/i].some((r) => r.test(s));
+}
+
 /** The OpenSSH public key types (certificates included) a `*.pub` file may start with. */
 const SSH_PUB_TYPES = new Set(["ssh-rsa", "ssh-dss", "ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com",
   "ssh-rsa-cert-v01@openssh.com", "ssh-ed25519-cert-v01@openssh.com", "ecdsa-sha2-nistp256-cert-v01@openssh.com", "ecdsa-sha2-nistp384-cert-v01@openssh.com", "ecdsa-sha2-nistp521-cert-v01@openssh.com",

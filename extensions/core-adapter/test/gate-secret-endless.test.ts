@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { operandChecks } from "../secretoperand.ts";
 import { mulberry32 } from "./_prng.ts";
 import { trackedTmp } from "./_tmpbase.ts";
 
@@ -75,4 +76,63 @@ test("braces nested thousands deep in a list are read once, not once per level",
   const [out] = verdicts([`cat {a,"b"${"{x".repeat(n)}${"}".repeat(n)}}`], [["builder", "judge"]], 60_000);
   t.diagnostic(`${out.ms} ms`);
   assert.deepEqual(out.v, ["judge danger-unclassified"]);
+});
+
+/** Work that grows with the text takes 4 times as long for 4 times the text, work that grows with its square 16 times. */
+const GROWTH = 8;
+/** The best times of `small` and of a text 4 times as long, in turns: the ratio does not depend on how fast or how busy the machine is. */
+function growth(t: { diagnostic(m: string): void }, small: number[], large: number[]): void {
+  const [a, b] = [Math.min(...small), Math.min(...large)];
+  t.diagnostic(`${a.toFixed(1)} ms, 4 times the text ${b.toFixed(1)} ms, ratio ${(b / a).toFixed(1)}`);
+  assert.ok(b / a < GROWTH, `4 times the text takes ${(b / a).toFixed(1)} times as long (${a.toFixed(1)} and ${b.toFixed(1)} ms)`);
+}
+const SLOW: [name: string, n: number, line: (n: number) => string][] = [
+  ["braces nested around a range", 8000, (n) => `cat {a,${"{x".repeat(n)}..1${"}".repeat(n)}}`],
+  ["a long name that stands in a longer one at every character", 12_000, (n) => `cat "${"a".repeat(2 * n)}@${"a".repeat(n)}; $X b"`],
+];
+for (const [name, n, line] of SLOW) test(`the time grows with the text, not with its square: ${name}`, (t) => {
+  const out = verdicts(Array.from({ length: 10 }, (_, i) => line(i % 2 ? 4 * n : n)), [["builder", "judge"]], 120_000);
+  assert.deepEqual([...new Set(out.map((x) => x.v[0]))], ["judge danger-unclassified"]);
+  // whole milliseconds: a time of 0 counts as 1
+  const ms = (odd: number): number[] => out.filter((x) => x.i % 2 === odd).map((x) => Math.max(1, x.ms));
+  growth(t, ms(0), ms(1));
+});
+
+test("the time grows with the text, not with its square: a long list as a redirect target in an outside folder", (t) => {
+  // the look at the disk is a table here: only the work of the check itself counts
+  const run = (n: number): number => {
+    const word = `f=@${Array.from({ length: n }, (_, i) => `a${i}`).join(",")}`;
+    const at = performance.now();
+    operandChecks({ argv: [], cwd: "/wt" }, { cwd: "/wt", home: "/home/u", platform: "linux", resolver: () => null })(word, 0, { cwd: "/out", read: false, dup: false });
+    return performance.now() - at;
+  };
+  const times = Array.from({ length: 10 }, (_, i) => run(i % 2 ? 20_000 : 5000));
+  growth(t, times.filter((_, i) => i % 2 === 0), times.filter((_, i) => i % 2 === 1));
+});
+
+const LIST = (n: number, last = ""): string => `f=@${Array.from({ length: last ? n - 1 : n }, (_, i) => `a${i}`).join(",")}${last && `,${last}`}`;
+test("a list of more than 64 names is left to the judge in a folder outside, one of 64 is not", () => {
+  const cut = "judge danger-login-file";
+  for (const use of [(w: string) => `cat < "${w}"`, (w: string) => `cat "${w}"`]) {
+    const at = (n: number): string => `cd "$B/scratch"; ${use(LIST(n))}`;
+    const [small, large, plain] = verdicts([at(64), at(65), use(LIST(65))], RUNS, 30_000);
+    assert.deepEqual(small.v, RUNS.map(() => "allow default-read"), at(64));
+    assert.deepEqual(large.v, RUNS.map(() => cut), at(65));
+    // no folder in doubt: the list is read whole
+    assert.deepEqual(plain.v, RUNS.map(() => "allow default-read"));
+  }
+});
+
+test("a secret name behind the 64th name of a list stays refused", () => {
+  const lines = ["../home/.ssh/id_x", "../home/.npmrc", "id_rsa", ".env", "x.pem"].flatMap((name) => [
+    `cd ../out; cd $X; echo x > "${LIST(80, name)}"`, ...(name.includes("/") ? [`cd ../out; cat < "${LIST(80, name)}"`, `cd $X; cat "${LIST(80, name)}"`, `cat "${LIST(80, name)}"`] : []),
+  ]);
+  for (const { i, v } of verdicts(lines, RUNS, 30_000)) assert.deepEqual(v, RUNS.map(() => "block floor-secret-path"), lines[i].slice(-60));
+});
+
+test("a link without a secret name behind the 64th name of a list: refused in the known folder, left to the judge where the folder is not known", { skip: process.platform === "win32" && "no file links" }, () => {
+  const [known, unknown, near] = verdicts([`cd ../out; cat "${LIST(80, "lk")}"`, `cd ../out; cd $X; cat "${LIST(80, "lk")}"`, `cd ../out; cd $X; cat "${LIST(64, "lk")}"`], RUNS, 30_000);
+  assert.deepEqual(known.v, RUNS.map(() => "block floor-secret-path"));
+  assert.deepEqual(unknown.v, RUNS.map(() => "judge danger-login-file"));
+  assert.deepEqual(near.v, RUNS.map(() => "block floor-secret-path"));
 });

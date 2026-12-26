@@ -12,7 +12,7 @@ const p = (...a: string[]): string => path.join(base, ...a);
 for (const d of ["home/.ssh", "wt/sub", "wt/my dir", "out", "scratch"]) fs.mkdirSync(p(d), { recursive: true });
 for (const f of ["home/.ssh/id_x", "home/.npmrc", "wt/my dir/.env", "wt/my dir/notes.md", "wt/notes.md", "wt/sub/a.json"]) fs.writeFileSync(p(f), "x\n");
 fs.symlinkSync(p("home/.ssh"), p("wt/keys"), process.platform === "win32" ? "junction" : "dir");
-if (process.platform !== "win32") fs.symlinkSync(p("home/.ssh/id_x"), p("wt/sub/lk"));
+if (process.platform !== "win32") for (const at of ["wt/sub/lk", "out/lk"]) fs.symlinkSync(p("home/.ssh/id_x"), p(at));
 
 const wt = p("wt");
 const verdict = (line: string, role: string, unclassified: "judge" | "allow"): string => {
