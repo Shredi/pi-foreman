@@ -649,6 +649,27 @@ for (const state of ["directory replaced", "file replaced", "file created"] as c
 
 // ---------------------------------------------------------------- the refusals that protect work stay (item 5)
 
+test("a required archive omission is reported and no detached cleanup is started", async () => {
+  const w = world();
+  try {
+    const outside = path.join(w.root, "outside");
+    const link = path.join(w.wt, ".workflow", "node_modules");
+    fs.mkdirSync(outside);
+    fs.symlinkSync(outside, link, process.platform === "win32" ? "junction" : "dir");
+    const r = rig(w, { disk: true });
+    r.watches.start(K, snap(), null, false, true);
+    const req = parentClose(w);
+    await r.close(req);
+    assert.deepEqual(r.spawned, []);
+    assertStays(w);
+    const refusal = /cleanup: not started \(archive_left_out: 1 links\)/;
+    assert.match(fs.readFileSync(req.file, "utf8"), refusal);
+    assert.match(replies(r.log)[0], refusal);
+  } finally {
+    w.cleanup();
+  }
+});
+
 const refused: [string, (w: World) => void, RigOpts, RegExp][] = [
   ["unmerged commits: the branch tip is ahead of the PR head commit", (w) => {
     fs.writeFileSync(path.join(w.wt, "g.txt"), "more\n");

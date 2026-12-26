@@ -185,15 +185,17 @@ A child foreman session (`PI_FOREMAN_HANDOFF_DIR` set) never closes itself, and 
   The line `workflow archive: <dir> (<n> files[, <k> sockets or pipes not copied])` goes into the report; a session cwd that is another worktree and has files
   in its snapshot adds `workflow archive (session cwd): <dir> (<n> files)` (the `workflow-cwd/` dir) for the second snapshot. When something was left out,
   `workflow archive left out: <what (why)>; ...` follows (`closed/ (other rounds)`, `archive/ (earlier snapshots)`, `N links`,
-  `N unreadable or special entries` (unreadable folders, files that fail `stat`, devices; sockets and FIFOs are not listed, they hold no data and never block),
-  `N files older than the session` (main worktree only), `N files over the 64 MiB cap: a, b, ...`). The report separately
-  counts files and links left out under disposable paths and names up to three. Those omissions do not block removal:
-  the links themselves go with the worktree, never their targets. In self-clean this applies to both an ignored and an
-  untracked `.workflow/`. When nothing required was left out, the whole folder no longer counts for `ignored_files`.
-  Otherwise (self-clean only) an ignored `.workflow/` file that still matches its archive copy does not count, so
-  `ignored_files` names what was left out (for example a note over the cap) and any other ignored file. A file that changed
-  after the copy or cannot be compared still counts. The ignored-path check does not descend into disposable folders;
-  a Git removal error there is reported as `remove_failed`. An ignored socket or FIFO under `.workflow/` never counts.
+  `N files whose archive path holds a link`, `N unreadable or special entries` (unreadable folders, files that fail `stat`, devices),
+  `N files older than the session` (main worktree only), `N files over the 64 MiB cap: a, b, ...`). Self-clean refuses
+  if the target's archive leaves out anything required. A link named like a disposable folder counts as a required
+  omission. Omissions from the separate session cwd archive are reported but do not keep the target worktree.
+  The report separately counts disposable files and links left out and names up to three. A link inside a disposable
+  folder does not block removal: the link goes with the worktree, never its target. This applies to both ignored and
+  untracked `.workflow/` folders. Sockets and FIFOs under `.workflow/` never block removal.
+  When nothing required was left out, the whole folder no longer counts for `ignored_files`. Otherwise, an ignored
+  `.workflow/` file that still matches its archive copy does not count. A file that changed after the copy or cannot be
+  compared still counts. If the worktree check gives no more specific reason, `archive_left_out` names what was left out.
+  The ignored-path check does not descend into disposable folders. A Git removal error is reported as `remove_failed`.
   For an exact top-level untracked `?? .workflow/` record, the archive must still contain all required files, and the
   nested-repository scan still checks inside disposable folders: a `.git` at any depth, a read error or a scan over the
   entry cap keeps the worktree.

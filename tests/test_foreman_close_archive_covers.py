@@ -83,6 +83,88 @@ class ArchiveCovers(unittest.TestCase):
     def merged(self):
         g(self.repo, "merge", "--ff-only", "feat")  # feat == main tip: merged, so no verified-merged fact is needed
 
+    def directory_link(self, link, target):
+        if os.name == "nt":
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)
+        else:
+            link.symlink_to(target, target_is_directory=True)
+
+    def bound_log(self):
+        agent_dir = self.state.parents[1]
+        (agent_dir / "foreman.json").write_text(json.dumps({
+            "safety": {"ops": {"worktreeDisposable": ["node_modules/", "*.log"]}},
+        }), encoding="utf-8")
+        ledger = self.put("LEDGER-x.md", b"ledger\n")
+        (self.state / "fable-orch-model-child-1.json").write_text(json.dumps({"ledger": str(ledger)}), encoding="utf-8")
+        return self.put("LEDGER-x.log", b"log\n" * 8)
+
+    def assert_archive_refusal(self, result, detail):
+        code, out = result
+        self.assertEqual(out["leftOut"], [detail])
+        self.assertEqual((code, out["ok"]), (3, False), out)
+        self.assertEqual(out["reason"], "archive_left_out: " + detail)
+
+    @unittest.skipUnless(POSIX and os.geteuid() != 0, "mode 000 requires POSIX and a non-root user")
+    def test_unreadable_directory_inside_disposable_folder_blocks(self):
+        locked = self.put("node_modules/locked/notes.md").parent
+        locked.chmod(0o000)
+        self.addCleanup(locked.chmod, 0o700)
+        self.assert_archive_refusal(self.selfclean(), "1 unreadable or special entries")
+
+    def test_link_named_like_disposable_folder_blocks(self):
+        link = self.src / "node_modules"
+        outside = self.tmp / "outside"
+        content = self.put("data.txt", b"outside\n", root=outside)
+        self.directory_link(link, outside)
+        self.assert_archive_refusal(self.selfclean(), "1 links")
+        self.assertTrue(safe_ops.is_link(link))
+        self.assertEqual(content.read_text(encoding="utf-8"), "outside\n")
+
+    def test_over_cap_bound_ledger_log_blocks_under_custom_pattern(self):
+        log = self.bound_log()
+        with mock.patch.object(fcl, "SNAPSHOT_CAP", 16):
+            self.assert_archive_refusal(self.selfclean(), "1 files over the 64 MiB cap: LEDGER-x.log")
+        self.assertTrue(log.is_file())
+
+    def test_linked_archive_path_for_bound_ledger_log_blocks_under_custom_pattern(self):
+        log = self.bound_log()
+        outside = self.tmp / "outside"
+        content = self.put("data.txt", b"outside\n", root=outside)
+        dest = self.handoff / "workflow"
+        dest.mkdir()
+        self.directory_link(dest / log.name, outside)
+        self.assert_archive_refusal(self.selfclean(), "1 files whose archive path holds a link")
+        self.assertTrue(log.is_file())
+        self.assertEqual(content.read_text(encoding="utf-8"), "outside\n")
+
+    def test_explicit_workflow_exemption_cannot_override_archive_refusal(self):
+        self.put("big.bin", b"x" * 32)
+        with mock.patch.object(fcl, "SNAPSHOT_CAP", 16):
+            self.assert_archive_refusal(self.selfclean("--exempt-workflow"), "1 files over the 64 MiB cap: big.bin")
+
+    def test_required_omission_in_session_cwd_archive_does_not_block_target(self):
+        self.put("other.bin", b"x" * 32, root=self.repo / ".workflow")
+        with mock.patch.object(fcl, "SNAPSHOT_CAP", 16):
+            code, out = self.selfclean("--session-cwd", str(self.repo))
+        self.assertEqual((code, out["ok"], out.get("reason")), (0, True, None))
+        self.assertEqual(out["leftOut"], ["session cwd: 1 files over the 64 MiB cap: other.bin"])
+
+    def test_omitted_file_and_link_inside_disposable_folder_do_not_block(self):
+        self.put("node_modules/cache")
+        self.directory_link(self.src / "node_modules" / "link", self.repo)
+        with mock.patch.object(safe_ops, "SNAPSHOT_DISPOSABLE_CAP", 1):
+            code, out = self.selfclean()
+        self.assertEqual((code, out["ok"], out.get("reason"), out["leftOut"]), (0, True, None, []))
+        self.assertEqual(out["leftOutDisposable"], [".workflow/node_modules/cache", ".workflow/node_modules/link"])
+
+    @unittest.skipUnless(POSIX and hasattr(os, "mkfifo"), "unix socket and FIFO")
+    def test_only_socket_and_fifo_do_not_block(self):
+        (self.src / "LEDGER.md").unlink()
+        self.addCleanup(make_socket(self.src / "app.sock").close)
+        os.mkfifo(self.src / "pipe")
+        code, out = self.selfclean()
+        self.assertEqual((code, out["ok"], out.get("reason"), out["leftOut"], out["special"]), (0, True, None, [], 2))
+
     @unittest.skipUnless(POSIX, "unix socket")
     def test_a_socket_only_case_cleans_up(self):
         self.put("scratch/a.md")

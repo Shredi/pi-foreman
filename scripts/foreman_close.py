@@ -1061,6 +1061,7 @@ def main_selfclean(a):
         print("foreman close selfclean: %s" % exc, file=sys.stderr)
         return 2
     out = {"ok": False, "archived": 0, "archivedBytes": 0, "leftOut": []}
+    target_left_out = []
     exempt = a.exempt_workflow
     copied = None
     if a.archive:
@@ -1068,10 +1069,11 @@ def main_selfclean(a):
         try:
             patterns = ops_cfg["worktreeDisposable"]
             snap = archive_workflow(ws, a.archive, a.since if is_main_worktree(ws) else None, ledger, budget, patterns=patterns)
-            out.update(archived=snap["files"], archivedBytes=snap["bytes"], leftOut=snap["leftOut"], special=snap["special"])
+            target_left_out = snap["leftOut"]
+            out.update(archived=snap["files"], archivedBytes=snap["bytes"], leftOut=target_left_out, special=snap["special"])
             out.update(safe_ops.disposable_archive_report(snap["leftOutDisposable"]))
             copied = snap["copied"]  # only the target's archive; the workflow-cwd one belongs to another checkout
-            exempt = exempt or not snap["leftOut"]
+            exempt = exempt or not target_left_out
             if a.session_cwd and os.path.isdir(a.session_cwd) and safe_ops.norm(os.path.realpath(a.session_cwd)) != safe_ops.norm(ws):
                 cwd_real = os.path.realpath(a.session_cwd)
                 cwd_dest = os.path.join(os.path.dirname(os.path.abspath(a.archive)), "workflow-cwd")
@@ -1086,6 +1088,8 @@ def main_selfclean(a):
             return 3
     info = {}
     reason, _ = selfclean_check(ws, a.branch, state, a.session, ops_cfg, a.verified_merged, exempt, info, copied)
+    if reason is None and target_left_out:
+        reason = "archive_left_out: " + "; ".join(target_left_out)
     out.update(info)
     out["ok"] = reason is None
     if reason:
