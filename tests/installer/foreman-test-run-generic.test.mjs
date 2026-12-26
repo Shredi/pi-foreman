@@ -177,17 +177,24 @@ test("--detach returns at once with the log path; --wait collects it", () => {
   const lock = tmp();
   const out = tmp();
   const e = env(lock, out);
-  const t0 = Date.now();
-  const r = foreman(["--detach", "--", process.execPath, "-e", "setTimeout(()=>console.log('late done'),1500)"], e, tmp());
-  assert.equal(r.status, 0, r.stderr);
-  assert.ok(Date.now() - t0 < 1400, "detach did not return at once");
-  const m = /run (\S+) detached; log (\S+\.log); collect with: foreman test-run --wait (\S+)/.exec(r.stdout);
-  assert.ok(m, r.stdout);
-  assert.ok(m[2].startsWith(path.join(out, "test-runs")));
-  const w = foreman(["--wait", m[1], "--max", "30"], e, tmp());
-  assert.equal(w.status, 0, w.stdout + w.stderr);
-  assert.match(w.stdout, /late done/);
-  assert.match(w.stdout, /run \S+ done, exit 0/);
+  // The command ends only after this test made the gate, so a detach call that waits for it comes back with a finished run (exit 9 after 40 s, below the limit of `foreman()`).
+  const gate = path.join(tmp(), "gate");
+  const command = `const fs = require("node:fs"); const end = Date.now() + 40_000; setInterval(() => { if (fs.existsSync(${JSON.stringify(gate)})) { console.log("late done"); process.exit(0); } if (Date.now() > end) process.exit(9); }, 20)`;
+  try {
+    const r = foreman(["--detach", "--", process.execPath, "-e", command], e, tmp());
+    assert.equal(r.status, 0, r.stderr);
+    const m = /run (\S+) detached; log (\S+\.log); collect with: foreman test-run --wait (\S+)/.exec(r.stdout);
+    assert.ok(m, r.stdout);
+    assert.ok(!fs.existsSync(path.join(lock, "test-history", `${m[1]}.done.json`)), "detach returned only after the run ended");
+    assert.ok(m[2].startsWith(path.join(out, "test-runs")));
+    fs.writeFileSync(gate, "");
+    const w = foreman(["--wait", m[1], "--max", "30"], e, tmp());
+    assert.equal(w.status, 0, w.stdout + w.stderr);
+    assert.match(w.stdout, /late done/);
+    assert.match(w.stdout, /run \S+ done, exit 0/);
+  } finally {
+    fs.writeFileSync(gate, "");
+  }
 });
 
 test("--stop finds a detached generic run by id", () => {

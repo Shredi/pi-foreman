@@ -26,8 +26,9 @@ test.after(() => {
 
 const realGit = spawnSync("which", ["git"], { encoding: "utf8" }).stdout.trim();
 
-/** {work: a git checkout, bin: a folder with the slow git shim, mark: file the shim appends its pid to, requested: file a test creates before it asks a run to end, late: file with every git call that started after that}. */
-function setup(delayS) {
+/** {work: a git checkout, bin: a folder with the slow git shim, mark: file the shim appends its pid to, requested: file a test creates before it asks a run to end, late: file with every git call that started after that}.
+ * With `gate` (a file) the shim does not sleep `delayS` but waits until that file exists, 30 s at most, and then runs the real git. */
+function setup(delayS, gate) {
   const root = tmp();
   const work = path.join(root, "work");
   fs.mkdirSync(work);
@@ -41,7 +42,7 @@ function setup(delayS) {
   const mark = path.join(root, "shim.pids");
   const requested = path.join(root, "requested");
   const late = path.join(root, "late.calls");
-  fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh\n[ -e "${requested}" ] && echo "$*" >> "${late}"\ncase " $* " in *" core.quotepath=off "*) echo $$ >> "${mark}"; exec sleep ${delayS};; esac\nexec "${realGit}" "$@"\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh\n[ -e "${requested}" ] && echo "$*" >> "${late}"\ncase " $* " in *" core.quotepath=off "*) echo $$ >> "${mark}"; ${gate ? `n=0; while [ ! -e "${gate}" ] && [ $n -lt 300 ]; do sleep 0.1; n=$((n+1)); done` : `exec sleep ${delayS}`};; esac\nexec "${realGit}" "$@"\n`, { mode: 0o755 });
   return { work, bin, mark, requested, late, lock: path.join(root, "lock") };
 }
 
@@ -81,14 +82,26 @@ const alive = (pid) => {
 };
 
 test("a queued run prints its wait line before the slow git calls finish", { skip }, async () => {
-  const s = setup(2);
-  const a = launch(s, exec("setTimeout(() => {}, 1500)"), {}, tmp());
-  await waitFor(() => fs.existsSync(path.join(s.lock, "test-lock")));
-  const b = launch(s, exec('console.log("b ran")'));
+  // The git calls of b and the command of a, which holds the lock, end only once this test has seen the wait line of b. A b that waited for git first would never print it: heldBudget keeps
+  // the 10 s facts budget from ending that wait, and both 30 s fallbacks are longer than waitFor.
+  const gate = path.join(tmp(), "gate");
+  const s = setup(0, gate);
+  const a = launch(s, exec(`const end = Date.now() + 30_000; setInterval(() => { if (require("node:fs").existsSync(${JSON.stringify(gate)})) process.exit(0); if (Date.now() > end) process.exit(9); }, 20)`), {}, tmp());
+  let b;
+  try {
+    await waitFor(() => fs.existsSync(path.join(s.lock, "test-lock")));
+    b = launch(s, exec('console.log("b ran")'), heldBudget());
+    await waitFor(() => b.waitLineAt);
+  } finally {
+    fs.writeFileSync(gate, "");
+    await Promise.all([a.done, b?.done]);
+  }
   assert.equal(await a.done, 0);
   assert.equal(await b.done, 0);
-  assert.ok(b.waitLineAt - b.t0 < 1500, `wait line after ${b.waitLineAt - b.t0} ms`);
   assert.match(b.out, /b ran/);
+  const row = rows(s, "history.jsonl").find((r) => r.id === b.id());
+  assert.ok(row);
+  assert.equal(row.changedError, undefined, "the git calls of b did not finish");
 });
 
 test("the time limit and its figure do not count the slow git calls", { skip }, async () => {

@@ -12,7 +12,6 @@ from __future__ import annotations
 import json
 import os
 import sys
-import time
 import unittest
 from pathlib import Path
 
@@ -50,12 +49,12 @@ class TestPrOps(ReplayCase):
         def count():
             return len(calls.read_text("utf-8").splitlines()) if calls.exists() else 0
 
-        # pr_watch is store-only: it never polls the host itself (the PR tracker does); outwait the 30 s tick floor
+        # pr_watch is store-only: it never polls the host itself (the PR tracker does). A tick (floor 30 s) writes `tracker_down`, so once it is there a tick has passed
         armed = count()
-        time.sleep(32)
+        safe = "".join(c for c in sid if c.isalnum() or c in "-_")
+        rig.wait_trace(lambda t: any(r.get("event") == "pr_watch" and r.get("outcome") == "tracker_down" for r in t.get("trace-" + safe, [])), timeout=120)
         self.assertEqual(count(), armed, "the host was called while the watch lived")
         pi.close()
-        safe = "".join(c for c in sid if c.isalnum() or c in "-_")
         trace = rig.traces()["trace-" + safe]
         ev = [r for r in trace if r.get("event") in ("tool_pack", "pr_watch")]
         self.assertEqual(shape(ev, KEYS), [
