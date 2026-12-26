@@ -56,6 +56,14 @@ test("the unresolved realpath puts the split-off parts back with a plain separat
   assert.equal(ntRealpathUnresolved(R`||`), R`||`);
 });
 
+test("a relative path, `.` and `..` included, is one the file root answers for: its links are followed, and no `.` or `..` is left", () => {
+  const linked = { ...nodeRoot, realpath: (p: string) => path.win32.resolve(CWD, p).replace(CWD, "C:\\real") } as unknown as CompatRoot;
+  for (const [p, want] of [[".", "C:\\real"], [".\\", "C:\\real"], ["./a.txt", "C:\\real\\a.txt"], ["a", "C:\\real\\a"], ["a\\..", "C:\\real"], ["..", "C:\\Users"], ["..\\wt", "C:\\Users\\wt"], ["./../wt", "C:\\Users\\wt"]] as const) {
+    assert.equal(realpathP(linked, p, abs, "win32"), want, p);
+    assert.equal(realpathStrictP(linked, p, abs, "win32"), want, p);
+  }
+});
+
 // Python's keys (the CI failures), derive_key under the win32-host model
 /** derive_key under the win32-host model: the real path of the abspath, its basename, the sha1 of its norm (abspath and lower case; the host model is passed in, a Mac does not run GetFullPathNameW). */
 const deriveKey = (_c: ConfigCtx, ws: string): string => {

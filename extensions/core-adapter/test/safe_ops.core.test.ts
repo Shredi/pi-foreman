@@ -247,3 +247,10 @@ test("a file that cannot be opened: on Windows Python gives the errno of the C r
   assert.equal(text("EPERM", "linux"), "[Errno 1] Operation not permitted: 'a'");
   assert.match((pyFsError({ code: "ENOENT" }, ["a"], "win32") as Error).message, /^\[WinError 2\]/);
 });
+
+test("a folder renamed into itself: Python on Windows gives the WinError of the rename; the C runtime keeps its errno", () => {
+  const e = { code: "EINVAL", errno: -4071, syscall: "rename" };
+  assert.equal((pyFsError(e, ["a", "a\\b"], "win32") as Error).message, "[WinError 87] The parameter is incorrect: 'a' -> 'a\\\\b'");
+  assert.match((pyFsError(e, ["a"], "linux") as Error).message, /^\[Errno 22\] Invalid argument: 'a'$/);
+  assert.match((pyFsError({ ...e, syscall: "open" }, ["a"], "win32") as Error).message, /^\[Errno 22\] Invalid argument: 'a'$/);
+});

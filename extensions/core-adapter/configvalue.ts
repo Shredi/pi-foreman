@@ -304,7 +304,7 @@ export function isDirStrictP(fs: CompatRoot, p: string): boolean | null {
  */
 export function ntUnplaced(p: string, abspath: (p: string) => string): string | null {
   const n = ntpath.normpath(p);
-  const q = ntpath.isabs(n) ? n : ntpath.join(abspath("."), n);
+  const q = ntpath.isabs(n) ? n : ntpath.normpath(ntpath.join(abspath("."), n)); // `.` and `..` are left in `n`, and Node's answer has none
   if (!ntpath.isabs(q)) return null; // a drive-relative `D:x` joined onto another drive's cwd: the file root answers for it
   const r = path.win32.resolve("C:\\", q);
   if (r === q || (q.endsWith("\\") && ntpath.splitroot(q)[2] !== "" && r === q.slice(0, -1))) return null;
