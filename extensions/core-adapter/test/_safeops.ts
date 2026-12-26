@@ -73,11 +73,14 @@ def run(args, **kw):
 
 
 def index():  # the entries in place of the bytes, which hold inode numbers and times
-    p = os.path.join(here, ".git", "index")
-    if INDEX and os.path.exists(p):
-        text = real(["git", "ls-files", "--stage"], cwd=here, stdout=subprocess.PIPE).stdout
-        with open(p, "wb") as f:
-            f.write(text)
+    linked = os.path.join(here, ".git", "worktrees")
+    dirs = [os.path.join(here, ".git")] + [os.path.join(linked, n) for n in (os.listdir(linked) if os.path.isdir(linked) else [])]
+    for d in dirs if INDEX else []:
+        p = os.path.join(d, "index")
+        if os.path.exists(p):
+            text = real(["git", "--git-dir=" + d, "ls-files", "--stage"], cwd=here, stdout=subprocess.PIPE).stdout
+            with open(p, "wb") as f:
+                f.write(text)
 
 
 subprocess.run = run
@@ -186,7 +189,9 @@ export interface OpCase {
   /** Runs the script itself, without the wrapper: no git calls are compared. */
   unwrapped?: boolean;
   patch?: Patch;
-  /** The operation writes the index of git: its entries are compared, not its bytes. */
+  /** Runs on the port's side before a git call is noted and starts; `args` are those of the call, `state` lives as long as the run. The patch does it in Python. */
+  atGit?: (args: readonly string[], top: string, state: { n: number }) => void;
+  /** Git may write an index (that of a linked worktree included): its entries are compared, not its bytes. */
   index?: boolean;
   /** The message of the exception is the interpreter's and changes with its version: only the type is compared (exit code and stdout as ever). */
   interpreterText?: boolean;
@@ -222,14 +227,22 @@ export function opCase(folder: string, c: OpCase): { live: LiveCase; records: ()
   const main: PortMain = async (argv, io) => {
     const top = path.dirname(io.cwd);
     const stdin = io.stdin.replaceAll("{cwd}", JSON.stringify(io.cwd).slice(1, -1));
-    const real = realIo(io, spyOn(defaultSpawner, ts, top));
+    const state = { n: 0 };
+    const spy = spyOn(defaultSpawner, ts, top);
+    const real = realIo(io, (command, args, opts) => {
+      c.atGit?.(args, top, state);
+      return spy(command, args, opts);
+    });
     try {
       return await (c.main ?? safeOps)(argv, { ...real, fs: { ...real.fs, ...c.patch?.port(real.fs, io.cwd) }, stdin });
     } finally {
       c.patch?.portEnd?.(io.cwd);
       tsEnd = treeOf(top);
-      const index = path.join(io.cwd, ".git", "index");
-      if (c.index && fs.existsSync(index)) fs.writeFileSync(index, execFileSync("git", ["ls-files", "--stage"], { cwd: io.cwd }));
+      const linked = path.join(io.cwd, ".git", "worktrees");
+      for (const dir of c.index ? [path.join(io.cwd, ".git"), ...(fs.existsSync(linked) ? fs.readdirSync(linked).map((n) => path.join(linked, n)) : [])] : []) {
+        const index = path.join(dir, "index");
+        if (fs.existsSync(index)) fs.writeFileSync(index, execFileSync("git", [`--git-dir=${dir}`, "ls-files", "--stage"], { cwd: io.cwd }));
+      }
     }
   };
   const live: LiveCase = {

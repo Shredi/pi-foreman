@@ -190,7 +190,7 @@ export const join = (a: string, ...rest: string[]): string => pyJoin(PLATFORM, a
 
 // ------------------------------------------------------------------ git
 
-export type GitIo = Pick<PortIo, "spawn" | "fs" | "env" | "cwd" | "signal">;
+export type GitIo = Pick<PortIo, "spawn" | "fs" | "env" | "cwd" | "signal" | "now">;
 
 export interface GitResult {
   code: number;

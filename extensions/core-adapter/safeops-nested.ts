@@ -83,7 +83,7 @@ export function gitDirsAbove(io: PathIo, start: string): GitDirs | null {
 }
 
 /** `os.path.islink` of an entry that is a file for `isfile`: on Windows a file with another mark (a cloud client's) is none, so the target decides. */
-const isSymlink = (io: PathIo, p: string): boolean => (io.fs.readlink ? io.fs.readlink(p) !== null : isLink(io, p));
+export const isSymlink = (io: PathIo, p: string): boolean => (io.fs.readlink ? io.fs.readlink(p) !== null : isLink(io, p));
 
 function acceptsDirectly(io: PathIo, modules: readonly string[], c: string): boolean {
   const dot = join(c, ".git");
