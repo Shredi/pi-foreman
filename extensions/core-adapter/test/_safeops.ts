@@ -6,7 +6,8 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { TestContext } from "node:test";
-import { createFileRoot, fsdecode, hostPathEnv, type PortIo, type PortMain, type RecordRoots } from "../paritykit.ts";
+import { cmpCodePoints } from "../configvalue.ts";
+import { createFileRoot, encodeSurrogateEscapes, type FileRoot, fsdecode, hostPathEnv, type PortIo, type PortMain, type RecordRoots } from "../paritykit.ts";
 import { main as safeOps } from "../safe-ops.ts";
 import { defaultSpawner, type Spawner } from "../spawn.ts";
 import { needPython, runLive, type LiveCase, type LiveResult } from "./_parity.ts";
@@ -19,23 +20,35 @@ const win = process.platform === "win32";
 /** The variables `_git_env` sets or removes. */
 const ENV_KEYS = ["GIT_LITERAL_PATHSPECS", "GIT_TERMINAL_PROMPT", "LC_ALL", "GIT_CONFIG_NOSYSTEM", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"];
 
-// argv: the scripts folder, safe_ops.py, the record file. `{cwd}` in the request is the folder of that side.
+/** Modification times below this count (2010, seconds): a setup gave them. Later ones are of the run. */
+const OLD = 1_262_304_000;
+
+// argv: the scripts folder, safe_ops.py, the record file. `{cwd}` in the request is the folder of that side. The patch of a case replaces the line `# patch`.
 const WRAPPER = String.raw`import atexit, io, json, os, runpy, stat, subprocess, sys, traceback
 scripts, script, record = sys.argv[1:4]
 sys.path.insert(0, scripts)
 here = os.getcwd()
 top = os.path.dirname(here)
-MODE = 0o222 if os.name == "nt" else 0o777
+MODE = 0o222 if os.name == "nt" else 0o7777
 KEYS = ${JSON.stringify(ENV_KEYS)}
+INDEX = "index" in sys.argv[4:]
 
 
 def tree(folder, rel=""):
     out = []
-    for name in sorted(os.listdir(folder)):
+    try:
+        names = sorted(os.listdir(folder))
+    except PermissionError:
+        return [[rel, "closed", ""]]
+    for name in names:
         p, r = os.path.join(folder, name), rel + name
-        st = os.lstat(p)
+        try:
+            st = os.lstat(p)
+        except PermissionError:
+            out.append([r, "closed", ""])
+            continue
         kind = "link" if stat.S_ISLNK(st.st_mode) else "dir" if stat.S_ISDIR(st.st_mode) else "file"
-        out.append([r, kind, os.readlink(p) if kind == "link" else "%o" % (st.st_mode & MODE)])
+        out.append([r, kind, os.readlink(p) if kind == "link" else "%o" % (st.st_mode & MODE)] + ([str(st.st_mtime_ns)] if st.st_mtime < ${OLD} else []))
         if kind == "dir" and name != ".git":
             out.extend(tree(p, r + "/"))
     return out
@@ -58,10 +71,20 @@ def run(args, **kw):
     return real(args, **kw)
 
 
+
+def index():  # the entries in place of the bytes, which hold inode numbers and times
+    p = os.path.join(here, ".git", "index")
+    if INDEX and os.path.exists(p):
+        text = real(["git", "ls-files", "--stage"], cwd=here, stdout=subprocess.PIPE).stdout
+        with open(p, "wb") as f:
+            f.write(text)
+
+
 subprocess.run = run
 sys.stdin = io.TextIOWrapper(io.BytesIO(sys.stdin.buffer.read().replace(b"{cwd}", json.dumps(here)[1:-1].encode())), encoding="utf-8")
 sys.argv = [script]
-atexit.register(lambda: note({"end": tree(top)}))  # before the script's own, so it runs after them
+atexit.register(lambda: (note({"end": tree(top)}), index()))  # before the script's own, so it runs after them
+# patch
 try:
     runpy.run_path(script, run_name="__main__")
 except Exception as e:  # only the last line of a traceback has a twin
@@ -69,7 +92,8 @@ except Exception as e:  # only the last line of a traceback has a twin
     sys.exit(1)
 `;
 
-type Entry = [rel: string, kind: "link" | "dir" | "file", modeOrTarget: string];
+/** `closed`: a folder nobody may list, or an entry nobody may look at. */
+type Entry = [rel: string, kind: "link" | "dir" | "file" | "closed", modeOrTarget: string, mtimeNs?: string];
 export interface GitCall {
   argv: string[];
   cwd: string;
@@ -80,18 +104,28 @@ export interface GitCall {
   tree: Entry[];
 }
 
-const byCodePoint = (a: string, b: string): number => Buffer.compare(Buffer.from(a), Buffer.from(b));
-
 /** Every entry below `folder`, a `.git` folder as one entry. */
 export function treeOf(folder: string, rel = ""): Entry[] {
-  const names = fs.readdirSync(folder, { encoding: "buffer" }).map((n) => fsdecode(n as Buffer)).sort(byCodePoint);
-  return names.flatMap((name): Entry[] => {
-    const p = path.join(folder, name);
-    const st = fs.lstatSync(p);
-    if (st.isSymbolicLink()) return [[rel + name, "link", fs.readlinkSync(p)]];
-    const bits = (st.mode & (win ? 0o222 : 0o777)).toString(8);
-    if (!st.isDirectory()) return [[rel + name, "file", bits]];
-    return [[rel + name, "dir", bits], ...(name === ".git" ? [] : treeOf(p, `${rel}${name}/`))];
+  const raw = (p: string): string | Buffer => (win ? p : encodeSurrogateEscapes(p));
+  const seen = <T>(look: () => T): T | null => {
+    try {
+      return look();
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "EACCES") return null;
+      throw e;
+    }
+  };
+  const names = seen(() => fs.readdirSync(raw(folder), { encoding: "buffer" }));
+  if (!names) return [[rel, "closed", ""]];
+  return names.map((n) => fsdecode(n as Buffer)).sort(cmpCodePoints).flatMap((name): Entry[] => {
+    const p = `${folder}${path.sep}${name}`;
+    const st = seen(() => fs.lstatSync(raw(p), { bigint: true }));
+    if (!st) return [[rel + name, "closed", ""]];
+    const time: [string?] = Number(st.mtimeMs) < OLD * 1000 ? [String(st.mtimeNs)] : [];
+    if (st.isSymbolicLink()) return [[rel + name, "link", fs.readlinkSync(raw(p)), ...time]];
+    const bits = (Number(st.mode) & (win ? 0o222 : 0o7777)).toString(8);
+    if (!st.isDirectory()) return [[rel + name, "file", bits, ...time]];
+    return [[rel + name, "dir", bits, ...time], ...(name === ".git" ? [] : treeOf(p, `${rel}${name}/`))];
   });
 }
 
@@ -133,6 +167,16 @@ export function initRepo(cwd: string): void {
   git(cwd, "commit", "-q", "-m", "init");
 }
 
+/** What changes the folder, or lets a file call fail, at the same point on both sides. */
+export interface Patch {
+  /** Runs in the wrapper before the script; `here` is the working folder. */
+  python: string;
+  /** Members in place of those of the file root. */
+  port: (root: FileRoot, cwd: string) => Partial<FileRoot>;
+  /** Runs after the port, before anything is compared. */
+  portEnd?: (cwd: string) => void;
+}
+
 export interface OpCase {
   /** The request; `{cwd}` in it is the folder the process starts in. A string is given as it is. */
   request: Record<string, unknown> | string;
@@ -141,6 +185,9 @@ export interface OpCase {
   env?: Record<string, string>;
   /** Runs the script itself, without the wrapper: no git calls are compared. */
   unwrapped?: boolean;
+  patch?: Patch;
+  /** The operation writes the index of git: its entries are compared, not its bytes. */
+  index?: boolean;
   main?: PortMain;
 }
 
@@ -163,7 +210,7 @@ const masked = <T>(value: T, top: string): T => {
 export function opCase(folder: string, c: OpCase): { live: LiveCase; records: () => { python: GitCall[]; ts: GitCall[]; ends: [Entry[], Entry[]] } } {
   const script = path.join(folder, "wrapper.py");
   const record = path.join(folder, "calls.jsonl");
-  fs.writeFileSync(script, WRAPPER);
+  fs.writeFileSync(script, WRAPPER.replace("# patch", () => c.patch?.python ?? ""));
   const tops: string[] = [];
   const ts: GitCall[] = [];
   let tsEnd: Entry[] = [];
@@ -171,12 +218,18 @@ export function opCase(folder: string, c: OpCase): { live: LiveCase; records: ()
   const main: PortMain = async (argv, io) => {
     const top = path.dirname(io.cwd);
     const stdin = io.stdin.replaceAll("{cwd}", JSON.stringify(io.cwd).slice(1, -1));
-    const out = await (c.main ?? safeOps)(argv, { ...realIo(io, spyOn(defaultSpawner, ts, top)), stdin });
-    tsEnd = treeOf(top);
-    return out;
+    const real = realIo(io, spyOn(defaultSpawner, ts, top));
+    try {
+      return await (c.main ?? safeOps)(argv, { ...real, fs: { ...real.fs, ...c.patch?.port(real.fs, io.cwd) }, stdin });
+    } finally {
+      c.patch?.portEnd?.(io.cwd);
+      tsEnd = treeOf(top);
+      const index = path.join(io.cwd, ".git", "index");
+      if (c.index && fs.existsSync(index)) fs.writeFileSync(index, execFileSync("git", ["ls-files", "--stage"], { cwd: io.cwd }));
+    }
   };
   const live: LiveCase = {
-    python: { script: c.unwrapped ? SAFE_OPS_PY : script }, main, argv: c.unwrapped ? [] : [SCRIPTS, SAFE_OPS_PY, record],
+    python: { script: c.unwrapped ? SAFE_OPS_PY : script }, main, argv: c.unwrapped ? [] : [SCRIPTS, SAFE_OPS_PY, record, ...(c.index ? ["index"] : [])],
     stdin: typeof c.request === "string" ? c.request : JSON.stringify(c.request), env: { ...hostPathEnv(), ...c.env }, flagSets: [["-X", "utf8", "-E", "-s"]],
     setup: (roots) => {
       tops.push(path.dirname(roots.cwd));

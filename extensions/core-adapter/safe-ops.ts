@@ -6,6 +6,7 @@ import { pyFsError, pyOutput } from "./hookio.ts";
 import type { PortIo, PortMain } from "./paritykit.ts";
 import { pyJsonDumps, pyJsonParse } from "./pyjson.ts";
 import { ActionError, GIT_TIMEOUT, type GitContext, GitTimeout, isOSError, Precondition, withGitContext } from "./safeops-core.ts";
+import { opCopy, opMove } from "./safeops-files.ts";
 import { opBranchState, opDiffStat, opLog, opStatus } from "./safeops-read.ts";
 import { PyUncaught } from "./pytext.ts";
 
@@ -15,8 +16,8 @@ const PR_OPS = ["pr_create", "pr_status", "pr_checks", "pr_comments", "pr_repo",
 
 /** Every operation of the script; a step that ports one replaces its NOT_PORTED. */
 const OPS = new Map<string, Op | typeof NOT_PORTED>([
-  // move, copy and worktree_remove: run 2 of this step
-  ["move", NOT_PORTED], ["copy", NOT_PORTED], ["worktree_remove", NOT_PORTED],
+  ["move", opMove], ["copy", opCopy],
+  ["worktree_remove", NOT_PORTED], // run 3 of this step
   ["worktree_add", NOT_PORTED], // step 17
   ["status", opStatus], ["log", opLog], ["diff_stat", opDiffStat], ["branch_state", opBranchState],
   ...["commit_ci", ...PR_OPS].map((op): [string, typeof NOT_PORTED] => [op, NOT_PORTED]), // step 11

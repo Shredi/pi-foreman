@@ -11,9 +11,9 @@ import { main } from "../safe-ops.ts";
 import { checkPortFile } from "./_parity.ts";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 
-const FILES = ["safe-ops.ts", "safeops-core.ts", "safeops-nested.ts", "safeops-read.ts"];
+const FILES = ["safe-ops.ts", "safeops-core.ts", "safeops-files.ts", "safeops-nested.ts", "safeops-read.ts"];
 /** Every op of scripts/safe_ops.py and pr_ops.py that still runs in Python. */
-const OPEN = ["move", "copy", "worktree_remove", "worktree_add", "commit_ci", "pr_create", "pr_status", "pr_checks", "pr_comments", "pr_repo", "pr_find", "pr_batch", "pr_draft", "pr_rerun", "pr_label", "pr_body", "pr_attach"];
+const OPEN = ["worktree_remove", "worktree_add", "commit_ci", "pr_create", "pr_status", "pr_checks", "pr_comments", "pr_repo", "pr_find", "pr_batch", "pr_draft", "pr_rerun", "pr_label", "pr_body", "pr_attach"];
 
 for (const file of FILES) test(`${file} has no direct file, process or network access`, () => assert.deepEqual(checkPortFile(path.resolve(import.meta.dirname, "..", file)), []));
 
