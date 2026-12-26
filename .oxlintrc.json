@@ -39,7 +39,7 @@
     { "files": ["extensions/core-adapter/configcore.ts"], "rules": { "eslint/max-lines": ["error", { "max": 1063 }] } },
     { "files": ["extensions/core-adapter/defaults.ts"], "rules": { "eslint/max-lines": ["error", { "max": 1523 }] } },
     { "files": ["extensions/core-adapter/floors.ts"], "rules": { "eslint/max-lines": ["error", { "max": 2499 }] } },
-    { "files": ["extensions/core-adapter/index.ts"], "rules": { "eslint/max-lines": ["error", { "max": 10386 }] } },
+    { "files": ["extensions/core-adapter/index.ts"], "rules": { "eslint/max-lines": ["error", { "max": 10384 }] } },
     { "files": ["extensions/core-adapter/paritykit.ts"], "rules": { "eslint/max-lines": ["error", { "max": 1789 }] } },
     { "files": ["extensions/core-adapter/prwatch.ts"], "rules": { "eslint/max-lines": ["error", { "max": 2031 }] } },
     { "files": ["extensions/core-adapter/remotewatch.ts"], "rules": { "eslint/max-lines": ["error", { "max": 1105 }] } },
@@ -51,6 +51,6 @@
     { "files": ["extensions/core-adapter/test/parity-kit.test.ts"], "rules": { "eslint/max-lines": ["error", { "max": 1067 }] } },
     { "files": ["extensions/core-adapter/test/r2-ported-allows.test.ts"], "rules": { "eslint/max-lines": ["error", { "max": 1506 }] } },
     { "files": ["extensions/core-adapter/test/r2-ported-pins.test.ts"], "rules": { "eslint/max-lines": ["error", { "max": 1575 }] } },
-    { "files": ["extensions/core-adapter/wait.ts"], "rules": { "eslint/max-lines": ["error", { "max": 1311 }] } }
+    { "files": ["extensions/core-adapter/wait.ts"], "rules": { "eslint/max-lines": ["error", { "max": 1310 }] } }
   ]
 }

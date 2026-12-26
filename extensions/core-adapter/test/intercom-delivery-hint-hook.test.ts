@@ -11,7 +11,7 @@ test("a failed hc send gets one appended hint line; a local or successful one is
   const r = await r11Rig(t, {}, { config: {} });
   fs.mkdirSync(path.join(r.agentDir, "intercom"), { recursive: true });
   fs.writeFileSync(path.join(r.agentDir, "intercom", "config.json"), JSON.stringify({ crossMachine: { transport: "hc" } }));
-  const original = [{ type: "text", text: "Explicit cross-machine message to \"w@<machine>\" was not delivered: hc: cannot start" }];
+  const original = [{ type: "text", text: "Explicit cross-machine send to \"w@<machine>\" failed: hc: cannot start" }];
   const fire = (input: unknown, details: unknown) => r.fire("tool_result", { toolName: "intercom", toolCallId: "i1", input, details, content: original, isError: false }) as Promise<Out>;
   const failed = await fire({ action: "send", to: "w@<machine>", message: "x" }, { error: true, crossMachine: false });
   assert.equal(failed?.content?.length, 2);

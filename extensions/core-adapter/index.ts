@@ -78,7 +78,7 @@ import { missingFloorTools } from "./toolfloor.ts";
 import { DEFERRED_ENTRY, DEFERRED_SECTION, MODEL_ONLY_SECTION, modelOnlyHint, addedPatterns, deferredDoctorLines, deferredHint, hiddenSet, latestDeferredLoaded, mergeDeferredLayers } from "./deferred.ts";
 import { createToolSearchTool } from "./toolsearch.ts";
 import { ToolUsageTracker, packageOf } from "./toolusage.ts";
-import { takeWakes } from "./wakequeue.ts";
+import { registerQueuedWakes } from "./wakequeue.ts";
 import { SKILLS_SECTION, skillRulesOf, skillsHint, splitSkills, type SkillRef, type SkillRules } from "./skillvisibility.ts";
 import type { McpChildOpts } from "./mcpchild.ts";
 import { mcpHintLine, namedCeilingServers, PER_ENTRY_BINDINGS, planMcpLaunch, unknownServerLine, unknownServers, wholeOnlyServers, wholeServerLine, workflowBindingBlock } from "./mcplaunch.ts";
@@ -280,7 +280,7 @@ import { addonPresent, formatWaits, readAddonTasks, readOwnAddonTasks, wakingBgT
 import { registerWait, waitLimits } from "./wait.ts";
 import { CRITICAL_WAIT_SECONDS, criticalReason, explorerOnly, narrowTasks, overrideAvailability, overrideCauseAllowed, overrideDeclinedReason, overrideHint, overrideShape, overrideSpec, overrideUnavailableReason, takePressureOverride, taskHash, PRESSURE_FIXTURE_ENV, PressureSampler, pressurePath, pressureStatusLine, queuedReason, readPressure, sampleSecondsOf, type PressureState } from "./pressure.ts";
 import { dedupeNotices, dedupeOn, detachedLaunchLine, dropAsyncGuidance, holdCap, LaunchBatch, launchWaitMode, openRequestLine, launchWaitText, LaunchWaits, noticeRuns, REPEAT_KEY_PREFIX, REPEAT_REFUSAL_ERROR, REPEAT_STOP_REASONS, runEndOf, SUPERVISOR_SURFACED_EVENT } from "./launchwait.ts";
-import { HANDOFF_DIR_ENV, REMOTE_PARENT_ENV, closeReportArgs, lookupBaseCi, parentIntercomId, mergeNotifier, outboxSend, parseCloseReport, readCloseJson, registerClose, syncCommand } from "./close.ts";
+import { CLOSE_START_DEADLINE_MS, HANDOFF_DIR_ENV, REMOTE_PARENT_ENV, closeReportArgs, lookupBaseCi, parentIntercomId, mergeNotifier, outboxSend, parseCloseReport, readCloseJson, registerClose, syncCommand } from "./close.ts";
 import { mergedReturn, realGit } from "./returntobase.ts";
 import { worktreeArchivePlan } from "./worktreearchive.ts";
 import { samePath, selfFinish, spawnDetached, verifiedMergeFor, worktreeRoot as containingWorktree } from "./selffinish.ts";
@@ -317,6 +317,7 @@ import { liftSizing, mcpDescription, misplacedHint, subagentDescription, planSiz
 import { ManifestRecorder, manifestOwner, recordEntries } from "./manifest.ts";
 import { asyncRunDirs, bashOutputLogs, recordBashOutputLog, childSurface, hubWorkflowDirs, mainWorkflowReadable, ownTaskReadable, roundWorktrees, sessionOwnedSplit } from "./roundsurface.ts";
 import { CustomSeen, isSubagentWake } from "./idlecustom.ts";
+import { HandledIntercom, SettleTurn, continuesForIntercom, registerHeldIntercom } from "./heldintercom.ts";
 import { intercomHcDoctor } from "./intercomhc.ts";
 import { INTERCOM_MESSAGE_TYPE, INTERCOM_TOOL, intercomBlock, intercomDeliveryHint, intercomInbound, intercomSender, remoteChildAddress } from "./intercomguard.ts";
 import { strOf, strRaw } from "./strof.ts";
@@ -515,6 +516,10 @@ interface Session {
   inRun: boolean;
   /** Foreman only: custom messages handled so far, so an idle-appended one is handled once at the next input (idlecustom.ts, ledger 11). */
   customSeen: CustomSeen;
+  /** Foreman only: intercom messages handled so far; only the scan for messages held during a run reads it (heldintercom.ts). */
+  handledIntercom: HandledIntercom;
+  /** Foreman only: a turn the adapter queued during this agent_settled runs before a close may start (heldintercom.ts). */
+  settleTurn: SettleTurn;
   /** Needs-attention notices: ended runs (RUN_END_EVENTS) and what was shown (notices.ts, R12 item 9). */
   attention: AttentionNotices;
   /** The most recent completed builder model per checkout, persisted with the ceremony state. */
@@ -1411,6 +1416,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       carry: new IntercomCarry(),
       inRun: false,
       customSeen: new CustomSeen(),
+      handledIntercom: new HandledIntercom(),
+      settleTurn: new SettleTurn({ ms: CLOSE_START_DEADLINE_MS, isIdle: () => s.idleCtx?.isIdle() ?? true, released: () => close.resume(s.id) }),
       attention: new AttentionNotices(),
       builderModels: new Map(), reviewerLaunches,
       reviewerRoles: new LiveReviewerRoles(agentDir, provider, config, (p) => loadMergedConfig({ python: pyPath(s), pkgRoot: PKG_ROOT, provider: p, agentDir, projectDir: cwd, trusted, spawner }), () => reviewerLaunches.skips.listChanged()),
@@ -3020,6 +3027,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const folderStartEntries = ctx.sessionManager.getEntries?.().length ?? null;
     // First: startSession, intercom and the sidebar read the identity env, and pi-intercom (loaded after this extension) reads PI_INTERCOM_STABLE_ID.
     const restored = restoreIdentity({ env: process.env, reason: event.reason, piSessionId: ctx.sessionManager.getSessionId?.() ?? "", branch: (ctx.sessionManager.getBranch?.() ?? []) as unknown[], currentName: pi.getSessionName?.(), setSessionName: (name) => pi.setSessionName?.(name) });
+    for (const x of sessions.values()) x.settleTurn.clear(); // a release timer never fires into a new session
     let s: Session;
     try {
       s = await startSession(ctx);
@@ -3032,6 +3040,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       ctx.ui.notify(text, "error");
       return;
     }
+    s.handledIntercom.markAll(ctx.sessionManager.getBranch?.() ?? []); // an old foreman:close never runs again; before any await, so a new one is never marked
     closingSessions.delete(s.id);
     const { store } = gateRuntimeOf(s);
     store.resolve();
@@ -3119,7 +3128,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       if (!process.env.PI_FOREMAN_HANDOFF_DIR?.trim()) s.steward.restore((ctx.sessionManager.getBranch?.() ?? []) as unknown[]); // the steward watch and its lock (steward.ts)
     }
     if (event.reason === "reload" || event.reason === "resume") restoreStoredPlans(s, ctx);
-    scheduleWakeCheck(s, ctx, event.reason);
+    queuedWakes.scheduleCheck(s, ctx, event.reason);
     emitReady(pi.events as EventBus | undefined, core.claim);
     if (!s.isChild) emitPendingLessons(reportSession(s)); // lessons the CLI appended or an earlier crash left: after foreman:ready, once (reports.ts claimLessons)
     if (!s.isChild) {
@@ -3590,6 +3599,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (!s) return;
     s.idleCtx = ctx;
     s.running = true;
+    s.settleTurn.clear();
     if (s.isChild) return;
     syncKeepalives(s, ctx);
     idleBind = { s, ctx };
@@ -3868,6 +3878,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   pi.on("agent_settled", async (_event, ctx) => {
     const s = sessionFor(ctx);
     if (s) s.stopContinued = false;
+    s?.settleTurn.begin();
     s?.live?.onSettled(ctx.isIdle?.());
     radarTouch(s, ctx);
     if (s) {
@@ -3885,40 +3896,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (s && !s.isChild) waits.settled(s.id);
   });
 
-  // Brief wakes (wakequeue.ts): a session child (not a subagent) takes the wakes a brief writer queued when its wake send failed, at the end of a turn
-  // that was not aborted and once after a restart when idle. Appended follow-ups only: nothing earlier in the conversation changes.
-  const wakeDir = (s: Session | undefined): string | null => (s && !s.isChild ? process.env.PI_FOREMAN_HANDOFF_DIR?.trim() || null : null);
-  function sendQueuedWakes(s: Session): void {
-    const dir = wakeDir(s);
-    if (!dir) return;
-    for (const text of takeWakes(dir, { trace: (r) => s.trace?.emit(r) })) pi.sendUserMessage(text, { deliverAs: "followUp" });
-  }
-  pi.on("agent_settled", async (event, ctx) => {
-    if (event.aborted) return;
-    const s = sessionFor(ctx);
-    if (s) sendQueuedWakes(s);
-  });
-  let wakeCheck: ReturnType<typeof setTimeout> | undefined;
-  /** A restarted child (`--session <file>`: reason resume, or startup with user messages in its history) takes the queue once after 5 s when idle; a fresh launch never does. */
-  function scheduleWakeCheck(s: Session, ctx: ExtensionContext, reason: string): void {
-    if (!wakeDir(s)) return;
-    const hasUser = ((ctx.sessionManager.getEntries?.() ?? []) as { type?: unknown; message?: { role?: unknown } }[]).some((e) => e?.type === "message" && e.message?.role === "user");
-    if (reason !== "resume" && !(reason === "startup" && hasUser)) return;
-    if (wakeCheck) clearTimeout(wakeCheck);
-    wakeCheck = setTimeout(() => {
-      wakeCheck = undefined;
-      try {
-        if (ctx.isIdle()) sendQueuedWakes(s);
-      } catch {
-        // the session was replaced meanwhile
-      }
-    }, 5000);
-    wakeCheck.unref?.();
-  }
-  pi.on("session_shutdown", async () => {
-    if (wakeCheck) clearTimeout(wakeCheck);
-    wakeCheck = undefined;
-  });
+  /** The end-of-turn and after-restart reader of the brief wake queue; its agent_settled handler runs before the close flow's. */
+  const queuedWakes = registerQueuedWakes(pi, { session: sessionFor, trace: (s, r) => s.trace?.emit(r), sent: (s) => s.settleTurn.sent() });
 
   /** Running bg_run tasks of a session, read from disk at most every 2 s (the footer asks on each render). */
   const addonSeen = new Map<string, { at: number; on: boolean }>();
@@ -6772,9 +6751,15 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (m.role === "custom") {
       const s = sessionFor(ctx);
       // pi-subagents 0.89: the wake is a custom run with no `input`, so a notice appended with triggerTurn:false (held after an Esc, reserved, compaction) is caught up here: it is still the trailing entry before this message is saved
-      if (s && !s.isChild) for (const unseen of s.customSeen.unseenTrailing(ctx.sessionManager.getBranch?.() ?? [])) onCustomMessage(s, unseen);
+      if (s && !s.isChild) for (const unseen of s.customSeen.unseenTrailing(ctx.sessionManager.getBranch?.() ?? [])) {
+        s.handledIntercom.mark(unseen);
+        onCustomMessage(s, unseen);
+      }
       if (s) onCustomMessage(s, event.message, true);
-      if (s && !s.isChild) s.customSeen.mark(event.message);
+      if (s && !s.isChild) {
+        s.customSeen.mark(event.message);
+        s.handledIntercom.mark(event.message);
+      }
       // R12 item 9: a needs-attention notice for a run that ended is no longer displayed
       const hidden = s && !s.isChild ? hideStaleNotice(s.attention, event.message) : null;
       if (hidden) return { message: hidden };
@@ -6889,7 +6874,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     s.carry.answered(to);
   }
 
-  /** A custom message the foreman received: at message_end, or appended while idle and found at the next input (idlecustom.ts). */
+  /** A custom message the foreman received: at message_end, appended while idle and found at the next input (idlecustom.ts), or held during a run (scanHeldIntercom). */
   function onCustomMessage(s: Session, message: unknown, fresh = false): void {
     const m = message as { customType?: string; details?: unknown; content?: unknown };
     const live = (runId: string): boolean => isLiveRun(s, runId);
@@ -6934,6 +6919,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (s && !s.isChild) {
       const unseen = s.customSeen.unseenTrailing(ctx.sessionManager.getBranch?.() ?? []);
       for (const msg of unseen) {
+        s.handledIntercom.mark(msg);
         onCustomMessage(s, msg);
         idleCause = causeOfCustom(msg.customType) ?? idleCause;
       }
@@ -8140,8 +8126,16 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   });
 
   pi.on("agent_before_settle", async (event, ctx) => {
-    if (event.outcome !== "completed") return undefined;
+    if (event.outcome !== "completed" && !continuesForIntercom(event.context)) return undefined;
     const s = await ensureSession(ctx);
+    // An unread intercom message gives the run one more turn anyway (pi-intercom continues it, also after an error): it is handled now, and the ledger hold and
+    // the finish gate wait for the next settle, their counters unspent.
+    if (!s.isChild && continuesForIntercom(event.context)) {
+      s.inRun = true; // agent_end cleared it, but the run goes on: a child wait the message ends needs no wake
+      await scanHeldIntercom(s, ctx);
+      return event.outcome === "completed" ? { continue: true } : undefined;
+    }
+    if (event.outcome !== "completed") return undefined;
     await s.reviewSync; // PASS marks and the comment-only check land before the stop guard reads the ledger
     if (!s.isChild) savePause(s); // the work of this run reaches the session entry at the settle (D27)
     // A source that starts a turn by itself when it ends makes this settle a pause, not a finish: neither gate runs (the stop guard's once-per-session reminder and the refusal counter stay unspent).
@@ -8544,7 +8538,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     platform,
     session: async (ctx) => {
       const s = await ensureSession(ctx);
-      return { id: s.id, isChild: s.isChild, cwd: s.cwd, agentDir: s.agentDir, roots: await gateRootsOf(s, ctx.cwd, sessionDirOf(ctx)), config: () => s.config.config, trace: (r) => s.trace?.emit(r), owned: () => s.owned.readWrite, ownTasks: (cwd) => (s.isChild ? [] : ownTaskReadable([cwd, workspaceOf(cwd).root, s.usage.line.workspace], s.usage.line.foremanSession, platform)), pressure: () => pressureOf(s), idle: () => s.activeRuns.size === 0, intercomRun: () => s.turn.cause === "intercom", inRun: () => s.inRun, onStart: (spec, id) => {
+      return { id: s.id, isChild: s.isChild, cwd: s.cwd, agentDir: s.agentDir, roots: await gateRootsOf(s, ctx.cwd, sessionDirOf(ctx)), config: () => s.config.config, trace: (r) => s.trace?.emit(r), owned: () => s.owned.readWrite, ownTasks: (cwd) => (s.isChild ? [] : ownTaskReadable([cwd, workspaceOf(cwd).root, s.usage.line.workspace], s.usage.line.foremanSession, platform)), pressure: () => pressureOf(s), turnSent: () => s.settleTurn.sent(), idle: () => s.activeRuns.size === 0, intercomRun: () => s.turn.cause === "intercom", inRun: () => s.inRun, onStart: (spec, id) => {
         markHandoffWait(s, spec, id);
       }, onCancel: (id) => cancelHandoffWait(s, id), steer: (text) => steerFor(s).append(text) };
     },
@@ -8561,6 +8555,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       return ids;
     },
     activeRuns: (id) => sessions.get(id)?.activeRuns.size ?? 0,
+    turnQueued: (id) => sessions.get(id)?.settleTurn.queued === true,
     session: async (ctx) => {
       const s = await ensureSession(ctx);
       return { id: s.id, isChild: s.isChild, cwd: s.cwd, reviewRounds: () => closeLines(s.agentDir, s.usage.line.foremanSession), config: () => s.config.config, trace: (r) => s.trace?.emit(r), markCause: () => void (s.turn.cause = "close"), ceremonyNote: () => closeCeremonyNote(s), watchedPrs: () => s.prWatches.numbers(), prTrackerOff: () => !prFeedOn(s) || s.prWatches.trackerIsDown(), releasePane: () => releasePane(process.env), refreshWatched: () => s.prWatches.refresh(), mergedPr: () => (process.env[HANDOFF_DIR_ENV]?.trim() ? (s.prWatches.ownMergedPr() ?? s.prWatches.mergedPrs().at(-1))?.n ?? null : null), mergedOwn: (n) => s.prWatches.mergedOwn(n), selfFinish: async (c, req) => {
@@ -8621,6 +8616,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     onPlanWait: (text) => pi.sendMessage({ customType: CHILD_BLOCKED_TYPE, content: text, display: true }, { triggerTurn: false }), // append-only, quiet: no turn of its own
     session: sessionHost,
   });
+
+  // After registerClose and registerSession: at agent_settled the close flow must see its own event before the scan starts a close, else it refuses that close.
+  const scanHeldIntercom = registerHeldIntercom(pi, { session: sessionFor, sessions: () => sessions.values(), custom: (s, m) => onCustomMessage(s, m, true), inbound: [sessionCmd.inbound, close.inbound] });
 
   if (process.env.PI_SUBAGENT_CHILD !== "1") registerSessionOpenTool(pi, { spawner, preflightSpawner: spawner, pkgRoot: PKG_ROOT, session: sessionHost });
   if (process.env.PI_SUBAGENT_CHILD !== "1") registerSessionRestartTool(pi, { spawner, pkgRoot: PKG_ROOT, session: sessionHost });

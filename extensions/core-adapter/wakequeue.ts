@@ -1,10 +1,11 @@
 // The brief wake queue: `<handoff dir>/wake-queue/<unix-ms>-<rand>.json` = {v:1, sender, path, at}. A brief writer (scripts/foreman_session.py,
 // session.ts) queues the wake before it sends it and removes the entry when the send is ok; a session child takes what is left at the end of a
-// turn or after a restart (index.ts) and sends `Brief from <sender>: read <path> and act on it` as a follow-up. The wake text is rebuilt from the
+// turn or after a restart (registerQueuedWakes) and sends `Brief from <sender>: read <path> and act on it` as a follow-up. The wake text is rebuilt from the
 // checked sender and path: an entry never carries free text into the child.
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { TraceRecord } from "./trace.ts";
 
 const QUEUE = "wake-queue";
@@ -130,4 +131,51 @@ export function takeWakes(dir: string, opts: { platform?: NodeJS.Platform; trace
     else out.push(`Brief from ${e.sender}: read ${wakePath(e.path)} and act on it`);
   }
   return out;
+}
+
+/**
+ * A session child (not a subagent) takes the wakes a brief writer queued when its wake send failed, at the end of a turn that was not aborted and
+ * once after a restart when idle. Appended follow-ups only: nothing earlier in the conversation changes. `sent`: called after each wake.
+ */
+export function registerQueuedWakes<S extends { isChild: boolean }>(
+  pi: ExtensionAPI,
+  deps: { session: (ctx: ExtensionContext) => S | undefined; trace: (s: S, r: TraceRecord) => void; sent: (s: S) => void },
+): { scheduleCheck: (s: S, ctx: ExtensionContext, reason: string) => void } {
+  const wakeDir = (s: S): string | null => (s.isChild ? null : process.env.PI_FOREMAN_HANDOFF_DIR?.trim() || null);
+  const send = (s: S): void => {
+    const dir = wakeDir(s);
+    if (!dir) return;
+    for (const text of takeWakes(dir, { trace: (r) => deps.trace(s, r) })) {
+      pi.sendUserMessage(text, { deliverAs: "followUp" });
+      deps.sent(s);
+    }
+  };
+  pi.on("agent_settled", async (event, ctx) => {
+    if (event.aborted) return;
+    const s = deps.session(ctx);
+    if (s) send(s);
+  });
+  let check: ReturnType<typeof setTimeout> | undefined;
+  pi.on("session_shutdown", async () => {
+    if (check) clearTimeout(check);
+    check = undefined;
+  });
+  return {
+    /** A restarted child (`--session <file>`: reason resume, or startup with user messages in its history) takes the queue once after 5 s when idle; a fresh launch never does. */
+    scheduleCheck: (s, ctx, reason) => {
+      if (!wakeDir(s)) return;
+      const hasUser = ((ctx.sessionManager.getEntries?.() ?? []) as { type?: unknown; message?: { role?: unknown } }[]).some((e) => e?.type === "message" && e.message?.role === "user");
+      if (reason !== "resume" && !(reason === "startup" && hasUser)) return;
+      if (check) clearTimeout(check);
+      check = setTimeout(() => {
+        check = undefined;
+        try {
+          if (ctx.isIdle()) send(s);
+        } catch {
+          // the session was replaced meanwhile
+        }
+      }, 5000);
+      check.unref?.();
+    },
+  };
 }
