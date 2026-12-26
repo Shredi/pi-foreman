@@ -197,7 +197,9 @@ A child foreman session (`PI_FOREMAN_HANDOFF_DIR` set) never closes itself, and 
   When nothing required was left out, the whole folder no longer counts for `ignored_files`. Otherwise, an ignored
   `.workflow/` file that still matches its archive copy does not count. A file that changed after the copy or cannot be
   compared still counts. If the worktree check gives no more specific reason, `archive_left_out` names what was left out.
-  The ignored-path check does not descend into disposable folders. A Git removal error is reported as `remove_failed`.
+  The ignored-path check does not descend into disposable folders. A nested Git repository in an ignored `.workflow/`
+  does not keep the worktree by itself: inside a disposable folder it can go without a copy; elsewhere its files are
+  archived like other notes, and an omitted required file keeps the worktree. A Git removal error is reported as `remove_failed`.
   For an exact top-level untracked `?? .workflow/` record, the archive must still contain all required files, and the
   nested-repository scan still checks inside disposable folders: a `.git` at any depth, a read error or a scan over the
   entry cap keeps the worktree.

@@ -354,12 +354,19 @@ class DevelopSettingsCleanup(fixtures.ArchiveBase):
                    PI_FOREMAN_PYTHON=sys.executable, FAKE_PI_LOG=str(self.tmp / "pi.jsonl"),
                    PI_FOREMAN_PI_BIN=str(root / "tests/installer/fixtures/fake-pi.mjs"))
         output = checkout / self.rel
+        # Default add-ons can run a real npm install for qmd even with fake Pi.
+        cmd = ["node", str(checkout / "setup.mjs"), "--develop", "--no-env", "--no-addons", "--agent-dir", str(agent)]
         for packages in ([], ["git:github.com/Shredi/pi-foreman"]):
             with self.subTest(packages=packages):
                 put(agent, "settings.json", json.dumps({"packages": packages}))
-                result = subprocess.run(["node", str(checkout / "setup.mjs"), "--develop", "--no-env", "--agent-dir", str(agent)],
-                                        cwd=checkout, env=env, capture_output=True, text=True, encoding="utf-8", timeout=60)
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                try:
+                    # Allow two 90 s Pi version probes, the Python probe and three 30 s config calls.
+                    result = subprocess.run(cmd, cwd=checkout, env=env, stdout=subprocess.PIPE,
+                                            stderr=subprocess.STDOUT, timeout=300)
+                except subprocess.TimeoutExpired as exc:
+                    log = (exc.stdout or b"").decode("utf-8", errors="replace")
+                    self.fail(f"setup --develop timed out after {exc.timeout} s; output so far:\n{log}")
+                self.assertEqual(result.returncode, 0, result.stdout.decode("utf-8", errors="replace"))
                 self.assertEqual(len(json.loads(output.read_bytes())["packages"]), 1 + len(packages))
                 put(self.wt, self.rel).write_bytes(output.read_bytes())
                 self.assertEqual(self.check()["branch"], "feat")
