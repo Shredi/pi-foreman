@@ -1046,6 +1046,8 @@ export interface WaitSession {
   intercomRun?: () => boolean;
   /** True while a run is in progress (agent_start .. agent_end): a child notice that came as an intercom message is then already in that run. */
   inRun: () => boolean;
+  /** Called after a wake that starts a run of its own was sent (heldintercom.ts SettleTurn). */
+  turnSent?: () => void;
 }
 
 const PARAMS = {
@@ -1074,6 +1076,14 @@ const PARAMS = {
 /** Register `foreman_wait` (foreman sessions only) and its shutdown cleanup. */
 export function registerWait(pi: ExtensionAPI, deps: { session: (ctx: ExtensionContext) => Promise<WaitSession>; home: string; platform: string; /** The pid and liveness check the timer lock uses (default: this process); tests stand two runtimes for two processes. */ pid?: number; alive?: (pid: number) => boolean }): { active: (sessionId: string) => ReturnType<WaitRuntime["list"]>; warmActive: (sessionId: string, untilMs: number | null) => ReturnType<WaitRuntime["list"]>; childNotice: (sessionId: string, label: string, kind: string, notePath: string, carried?: boolean) => boolean; cancelAll: (sessionId: string) => string[]; onChange: (sessionId: string, cb: () => void) => () => void; startPressure: (ctx: ExtensionContext, spec: Extract<ValidSpec, { kind: "pressure" }>) => Promise<{ id: string } | { error: string }>; hasPressure: (ctx: ExtensionContext, args: unknown) => boolean; dropPressure: (ctx: ExtensionContext, args: unknown) => Promise<number>; restore: (ctx: ExtensionContext) => Promise<void>; settled: (sessionId: string) => void } {
   /** `held`: outcomes that resolved while a run was active; `settled` sends them as one wake that starts a run of its own. */
+  /** A notice starts a turn in an idle session, else it joins the run as a follow-up. */
+  const sendOpts = (ctx: ExtensionContext): { triggerTurn: true } | { deliverAs: "followUp" } => {
+    try {
+      return ctx.isIdle() ? { triggerTurn: true } : { deliverAs: "followUp" };
+    } catch {
+      return { triggerTurn: true }; // a stale context: treat as idle
+    }
+  };
   const runtimes = new Map<string, { rt: WaitRuntime; ctx: ExtensionContext; held: Outcome[]; send: (outcomes: Outcome[], followUp?: boolean) => void }>();
   const listeners = new Map<string, Set<() => void>>();
   const handle = {
@@ -1142,13 +1152,7 @@ export function registerWait(pi: ExtensionAPI, deps: { session: (ctx: ExtensionC
       }
       s.trace({ event: "wait", decision: "lost" });
     }
-    let idle = true;
-    try {
-      idle = ctx.isIdle();
-    } catch {
-      // a stale context: treat as idle
-    }
-    pi.sendMessage(msg, idle ? { triggerTurn: true } : { deliverAs: "followUp" });
+    pi.sendMessage(msg, sendOpts(ctx));
   };
   const limitsOf = (s: WaitSession) => () => waitLimits((k) => get(s.config(), `wait.${k}`));
   /** The session's runtime, created with its first wait; foreman_wait uses it. */
@@ -1160,18 +1164,13 @@ export function registerWait(pi: ExtensionAPI, deps: { session: (ctx: ExtensionC
     }
     const holder = { ctx, held: [] as Outcome[] } as { rt: WaitRuntime; ctx: ExtensionContext; held: Outcome[]; send: (outcomes: Outcome[], followUp?: boolean) => void };
     const sendNotice = (content: string): void => {
-      let idle = true;
-      try {
-        idle = holder.ctx.isIdle();
-      } catch {
-        // a stale context: treat as idle
-      }
-      pi.sendMessage({ customType: WAKE_MESSAGE_TYPE, content, display: true, details: { lost: [] } }, idle ? { triggerTurn: true } : { deliverAs: "followUp" });
+      pi.sendMessage({ customType: WAKE_MESSAGE_TYPE, content, display: true, details: { lost: [] } }, sendOpts(holder.ctx));
     };
     holder.send = (outcomes, followUp) => {
       const msg = wakeMessage(outcomes);
       if (s.steer) msg.content = s.steer(msg.content);
       pi.sendMessage(msg, followUp ? { deliverAs: "followUp" } : { triggerTurn: true });
+      if (!followUp) s.turnSent?.();
       holder.rt.delivered(outcomes.map((o) => o.id));
     };
     const quiet = (o: Outcome): void => {

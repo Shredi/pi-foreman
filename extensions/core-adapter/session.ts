@@ -114,8 +114,8 @@ export function parseSessionArgs(args: string): SessionCommand {
 
 /**
  * The opener's intercom id: PI_INTERCOM_SESSION_ID first (pi-intercom publishes its resolved id
- * there, index.ts:1143, which also covers ids claimed via intercom:session-identity), else its own
- * rule (index.ts:636): PI_INTERCOM_STABLE_ID, else `stableId` in <agent dir>/intercom/config.json,
+ * there, index.ts:1157, which also covers ids claimed via intercom:session-identity), else its own
+ * rule (index.ts:656): PI_INTERCOM_STABLE_ID, else `stableId` in <agent dir>/intercom/config.json,
  * else the Pi session id.
  */
 export function openerIntercomId(env: Record<string, string | undefined>, agentDir: string, piSessionId: string): string {
@@ -1115,7 +1115,7 @@ const commandNames = (pi: ExtensionAPI): string[] => pi.getCommands?.().map((c) 
 export function registerSession(
   pi: ExtensionAPI,
   deps: { session: (ctx: ExtensionContext) => Promise<SessionHost>; spawner: Spawner; pkgRoot: string; preflightSpawner?: Spawner; onChildNotice?: (sessionId: string, label: string, kind: string, notePath: string) => void; onPlanWait?: (text: string) => void },
-): { command: (args: string, ctx: ExtensionContext) => Promise<void> } {
+): { command: (args: string, ctx: ExtensionContext) => Promise<void>; inbound: (ctx: ExtensionContext, details: unknown) => Promise<void> } {
   const seen = new Set<string>();
   const onInbound = async (ctx: ExtensionContext, details: unknown): Promise<void> => {
     const d = (details && typeof details === "object" ? details : {}) as { from?: { id?: unknown }; message?: { id?: unknown; content?: { text?: unknown } } };
@@ -1168,8 +1168,7 @@ export function registerSession(
     if (!hit || process.env.PI_SUBAGENT_CHILD === "1") return;
     await onInbound(ctx, hit.details);
   });
-  // Legacy Pi < 1.2.0: an idle session gets the message without an extension message_end, then the
-  // wake line (see close.ts); display only. Pi 1.2+ delivers every message through message_end.
+  // Legacy Pi < 1.2.0: an idle session gets the message without an extension message_end, then the wake line (see close.ts); display only.
   pi.on("input", async (event, ctx) => {
     const hit = process.env.PI_SUBAGENT_CHILD === "1" ? null : intercomInbound({ hook: "input", source: event.source, text: event.text, branch: ctx.sessionManager.getBranch?.() ?? [] });
     if (hit) await onInbound(ctx, hit.details);
@@ -1177,6 +1176,7 @@ export function registerSession(
   });
 
   return {
+    inbound: onInbound, // a message held during a run (heldintercom.ts)
     command: async (args, ctx) => {
       const s = await deps.session(ctx);
       const r = await runSessionCommand(

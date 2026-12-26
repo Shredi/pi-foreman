@@ -109,6 +109,45 @@ class TestRemoteClose(ReplayCase):
         self.assertEqual([r["decision"] for r in trace if r.get("event") == "close"], ["accepted", "turn", "synced", "report", "shutdown"])
         self.assertEqual([r["cause"] for r in trace if r.get("event") == "turn"], ["user", "close"])
 
+    def test_intercom_close_from_the_parent_while_a_tool_runs(self):
+        """The busy case: pi-intercom 0.20 holds the message until the turn ends, without an extension message_end."""
+        script = load_fixture("close")
+        script["foreman"]["p1"] = [{"text": "Parent ready."}]
+        script["foreman"]["b1"] = [
+            {"tools": [{"name": "bash", "arguments": {"command": "for i in $(seq 1 300); do test -e go.txt && break; sleep 0.1; done"}}]},
+            {"text": "Tool done."},
+            *script["foreman"]["c1"][1:],  # the close turn: writes the result file
+        ]
+        rig = self.rig("icbusy", script, config={"sync": {"runRetro": False}}, intercom=True)
+        a = rig.start(env={"PI_FOREMAN_PARENT_INTERCOM": "parent-x"})
+        sid = a.session_id()
+        a.prompt("[[replay:c1]] hello", timeout=90)
+        script["foreman"]["p2"] = [{"tools": [{"name": "intercom", "arguments": {"action": "send", "to": sid, "message": "foreman:close .workflow/result-close.md"}}]}, {"text": "sent"}]
+        rig.script.write_text(json.dumps(script), "utf-8")
+        parent = rig.start(env={"PI_INTERCOM_STABLE_ID": "parent-x"})
+        parent.prompt("[[replay:p1]] hi", timeout=90)
+        a.send({"id": a.next_id(), "type": "prompt", "message": "[[replay:b1]] work"})
+        deadline = time.time() + 60
+        while a._next(deadline).get("type") != "tool_execution_start":
+            pass
+        sent = tool_results(parent.prompt("[[replay:p2]] send", timeout=90))
+        self.assertEqual([(n, e) for n, e, _ in sent], [("intercom", False)], sent)
+        time.sleep(1)  # the message is in the session's process before its tool ends
+        (rig.project / "go.txt").write_text("go\n", "utf-8")
+        try:
+            a.drain(30)
+        except EOFError:
+            pass
+        deadline = time.time() + 30
+        while a.proc.poll() is None and time.time() < deadline:
+            time.sleep(0.2)
+        safe = "".join(c for c in sid if c.isalnum() or c in "-_")
+        trace = rig.traces()["trace-" + safe]
+        self.assertEqual([r["decision"] for r in trace if r.get("event") == "close"], ["accepted", "turn", "synced", "report", "shutdown"])
+        self.assertEqual([r["cause"] for r in trace if r.get("event") == "turn"], ["user", "intercom", "close"])
+        self.assertEqual(a.proc.poll(), 0, "\n".join(a.stderr[-15:]))
+        self.assertIn("replay close", (rig.project / ".workflow" / "result-close.md").read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()
