@@ -165,7 +165,7 @@ export function encodeSurrogateEscapes(s: string): Buffer {
 }
 
 /** `os.fsdecode` on POSIX: valid UTF-8 is decoded, each other byte becomes the lone surrogate U+DC00 + byte (surrogateescape). */
-function fsdecode(b: Buffer): string {
+export function fsdecode(b: Buffer): string {
   const dec = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   let out = "";
   let i = 0;

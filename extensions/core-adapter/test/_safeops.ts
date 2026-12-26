@@ -1,0 +1,213 @@
+// Live comparison of scripts/safe_ops.py with its port: both sides answer the same request in their own copy of a real repository. The Python side runs through a wrapper
+// script (written to the test's temp folder), the TypeScript side with a spy around the spawner: each git call is recorded where it starts, with its arguments, folder,
+// environment and the tree at that moment. Compared are the answer, the exit code, the files, the ordered git calls and the tree at the end.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import type { TestContext } from "node:test";
+import { createFileRoot, fsdecode, hostPathEnv, type PortIo, type PortMain, type RecordRoots } from "../paritykit.ts";
+import { main as safeOps } from "../safe-ops.ts";
+import { defaultSpawner, type Spawner } from "../spawn.ts";
+import { needPython, runLive, type LiveCase, type LiveResult } from "./_parity.ts";
+import { SCRIPTS } from "./_pylib.ts";
+import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
+
+export const SAFE_OPS_PY = path.join(SCRIPTS, "safe_ops.py");
+const win = process.platform === "win32";
+
+/** The variables `_git_env` sets or removes. */
+const ENV_KEYS = ["GIT_LITERAL_PATHSPECS", "GIT_TERMINAL_PROMPT", "LC_ALL", "GIT_CONFIG_NOSYSTEM", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"];
+
+// argv: the scripts folder, safe_ops.py, the record file. `{cwd}` in the request is the folder of that side.
+const WRAPPER = String.raw`import atexit, io, json, os, runpy, stat, subprocess, sys, traceback
+scripts, script, record = sys.argv[1:4]
+sys.path.insert(0, scripts)
+here = os.getcwd()
+top = os.path.dirname(here)
+MODE = 0o222 if os.name == "nt" else 0o777
+KEYS = ${JSON.stringify(ENV_KEYS)}
+
+
+def tree(folder, rel=""):
+    out = []
+    for name in sorted(os.listdir(folder)):
+        p, r = os.path.join(folder, name), rel + name
+        st = os.lstat(p)
+        kind = "link" if stat.S_ISLNK(st.st_mode) else "dir" if stat.S_ISDIR(st.st_mode) else "file"
+        out.append([r, kind, os.readlink(p) if kind == "link" else "%o" % (st.st_mode & MODE)])
+        if kind == "dir" and name != ".git":
+            out.extend(tree(p, r + "/"))
+    return out
+
+
+def note(entry):
+    with open(record, "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry) + "\n")
+
+
+real = subprocess.run
+
+
+def run(args, **kw):
+    env = kw["env"]
+    if any("\0" in a for a in args):  # no process starts
+        return real(args, **kw)
+    note({"argv": args[1:], "cwd": os.path.abspath(kw["cwd"]), "env": {k: env.get(k) for k in KEYS}, "limit": kw["timeout"],
+          "emptyStdin": kw["stdin"] == subprocess.DEVNULL, "tree": tree(top)})
+    return real(args, **kw)
+
+
+subprocess.run = run
+sys.stdin = io.TextIOWrapper(io.BytesIO(sys.stdin.buffer.read().replace(b"{cwd}", json.dumps(here)[1:-1].encode())), encoding="utf-8")
+sys.argv = [script]
+atexit.register(lambda: note({"end": tree(top)}))  # before the script's own, so it runs after them
+try:
+    runpy.run_path(script, run_name="__main__")
+except Exception as e:  # only the last line of a traceback has a twin
+    sys.stderr.write("".join(traceback.format_exception_only(e)))
+    sys.exit(1)
+`;
+
+type Entry = [rel: string, kind: "link" | "dir" | "file", modeOrTarget: string];
+export interface GitCall {
+  argv: string[];
+  cwd: string;
+  env: Record<string, string | null>;
+  /** Seconds. */
+  limit: number;
+  emptyStdin: boolean;
+  tree: Entry[];
+}
+
+const byCodePoint = (a: string, b: string): number => Buffer.compare(Buffer.from(a), Buffer.from(b));
+
+/** Every entry below `folder`, a `.git` folder as one entry. */
+export function treeOf(folder: string, rel = ""): Entry[] {
+  const names = fs.readdirSync(folder, { encoding: "buffer" }).map((n) => fsdecode(n as Buffer)).sort(byCodePoint);
+  return names.flatMap((name): Entry[] => {
+    const p = path.join(folder, name);
+    const st = fs.lstatSync(p);
+    if (st.isSymbolicLink()) return [[rel + name, "link", fs.readlinkSync(p)]];
+    const bits = (st.mode & (win ? 0o222 : 0o777)).toString(8);
+    if (!st.isDirectory()) return [[rel + name, "file", bits]];
+    return [[rel + name, "dir", bits], ...(name === ".git" ? [] : treeOf(p, `${rel}${name}/`))];
+  });
+}
+
+/** A spawner that notes each call in `calls` before it starts; `top` is the folder whose tree is noted. */
+export function spyOn(spawn: Spawner, calls: GitCall[], top: string): Spawner {
+  return (command, args, opts) => {
+    calls.push({
+      argv: [...args], cwd: path.resolve(String(opts?.cwd)), env: Object.fromEntries(ENV_KEYS.map((k) => [k, opts?.env?.[k] ?? null])),
+      limit: (opts?.timeoutMs ?? 0) / 1000, emptyStdin: opts?.input === "", tree: treeOf(top),
+    });
+    return spawn(command, args, opts);
+  };
+}
+
+/** The real `io` of a run: git is found and started, and the file root is the root of the drive, as `boardIo` sets it. */
+export const realIo = (io: PortIo, spawn: Spawner = defaultSpawner): PortIo => ({ ...io, spawn, fs: createFileRoot(path.parse(io.cwd).root, { cwd: io.cwd }) });
+
+/** git for the setup of a case: no config but the given one, fixed names and dates, so both sides get equal ids. */
+export function git(cwd: string, ...args: string[]): string {
+  const id = { NAME: "t", EMAIL: "t@example.invalid", DATE: "2026-01-02T03:04:05+00:00" };
+  const fixed = Object.fromEntries(Object.entries(id).flatMap(([k, v]) => [[`GIT_AUTHOR_${k}`, v], [`GIT_COMMITTER_${k}`, v]]));
+  return execFileSync("git", ["-c", "commit.gpgsign=false", "-c", "core.autocrlf=false", ...args], {
+    cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: path.join(cwd, ".no-such-config"), ...fixed },
+  });
+}
+
+export function write(root: string, rel: string, text: string): void {
+  const p = path.join(root, ...rel.split("/"));
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  fs.writeFileSync(p, text);
+}
+
+/** The repository `SafeOpsCase` starts from, in `cwd`. */
+export function initRepo(cwd: string): void {
+  git(cwd, "init", "-q", "-b", "main");
+  write(cwd, "tracked.txt", "one\n");
+  write(cwd, ".gitignore", "*.log\nnode_modules/\n");
+  git(cwd, "add", "tracked.txt", ".gitignore");
+  git(cwd, "commit", "-q", "-m", "init");
+}
+
+export interface OpCase {
+  /** The request; `{cwd}` in it is the folder the process starts in. A string is given as it is. */
+  request: Record<string, unknown> | string;
+  /** Builds the tree; default `initRepo`. */
+  setup?: (cwd: string, roots: RecordRoots) => void;
+  env?: Record<string, string>;
+  /** Runs the script itself, without the wrapper: no git calls are compared. */
+  unwrapped?: boolean;
+  main?: PortMain;
+}
+
+export interface OpRun {
+  answer: Record<string, any>;
+  calls: GitCall[];
+  end: Entry[];
+  exit: number;
+  stderr: string;
+}
+
+/** The random name of the hooks folder and the folder of the sandbox. */
+const masked = <T>(value: T, top: string): T => {
+  const forms = [...new Set([top, top.replaceAll("\\", "/")])];
+  const text = (s: string): string => forms.reduce((x, f) => x.replaceAll(f, "<top>"), s).replace(/pf-nohooks-[a-z0-9_]{8}/g, "pf-nohooks-<random>");
+  return JSON.parse(JSON.stringify(value), (_k, v) => (typeof v === "string" ? text(v) : v)) as T;
+};
+
+/** The live case of one request and the records of both sides; `folder` holds the wrapper and is the caller's to remove. */
+export function opCase(folder: string, c: OpCase): { live: LiveCase; records: () => { python: GitCall[]; ts: GitCall[]; ends: [Entry[], Entry[]] } } {
+  const script = path.join(folder, "wrapper.py");
+  const record = path.join(folder, "calls.jsonl");
+  fs.writeFileSync(script, WRAPPER);
+  const tops: string[] = [];
+  const ts: GitCall[] = [];
+  let tsEnd: Entry[] = [];
+  const setup = c.setup ?? initRepo;
+  const main: PortMain = async (argv, io) => {
+    const top = path.dirname(io.cwd);
+    const stdin = io.stdin.replaceAll("{cwd}", JSON.stringify(io.cwd).slice(1, -1));
+    const out = await (c.main ?? safeOps)(argv, { ...realIo(io, spyOn(defaultSpawner, ts, top)), stdin });
+    tsEnd = treeOf(top);
+    return out;
+  };
+  const live: LiveCase = {
+    python: { script: c.unwrapped ? SAFE_OPS_PY : script }, main, argv: c.unwrapped ? [] : [SCRIPTS, SAFE_OPS_PY, record],
+    stdin: typeof c.request === "string" ? c.request : JSON.stringify(c.request), env: { ...hostPathEnv(), ...c.env }, flagSets: [["-X", "utf8", "-E", "-s"]],
+    setup: (roots) => {
+      tops.push(path.dirname(roots.cwd));
+      setup(roots.cwd, roots);
+    },
+  };
+  const records = () => {
+    const lines = fs.readFileSync(record, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as GitCall | { end: Entry[] });
+    const end = lines.pop() as { end: Entry[] };
+    return { python: masked(lines as GitCall[], tops[0]!), ts: masked(ts, tops[1]!), ends: [masked(end.end, tops[0]!), masked(tsEnd, tops[1]!)] as [Entry[], Entry[]] };
+  };
+  return { live, records };
+}
+
+/** Runs the request on both sides and fails on any difference. Null when no Python is there. */
+export async function sameOp(t: TestContext, c: OpCase): Promise<OpRun | null> {
+  const py = await needPython(t);
+  if (!py) return null;
+  const folder = mkTestTmp("pf-safeops-");
+  try {
+    const { live, records } = opCase(folder, c);
+    const [result] = (await runLive(py, live)) as [LiveResult];
+    const { python } = result;
+    assert.equal(result.comparison.equal, true, `${JSON.stringify(result.comparison.diffs, null, 1)}\npython: ${python.stdout}${python.stderr}\nport: ${result.ts.stdout}${result.ts.stderr}`);
+    const run: OpRun = { answer: python.stdout ? JSON.parse(python.stdout) : {}, calls: [], end: [], exit: python.exit, stderr: python.stderr };
+    if (c.unwrapped) return run;
+    const { python: a, ts: b, ends } = records();
+    assert.deepEqual(b, a, "the git calls");
+    assert.deepEqual(ends[1], ends[0], "the tree at the end");
+    return { ...run, calls: a, end: ends[0] };
+  } finally {
+    rmTestTmp(folder);
+  }
+}

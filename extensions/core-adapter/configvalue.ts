@@ -238,7 +238,7 @@ const realOpenName = (fs: CompatRoot, p: string): string => {
 };
 
 /** The name a Windows file root is asked for: Win32 trims trailing periods and spaces before it opens a name (`ntOpenName`), so the root, the links and the guards see the trimmed one. */
-const openName = (fs: CompatRoot, p: string): string => {
+export const openName = (fs: CompatRoot, p: string): string => {
   if (!/^[A-Za-z]:|\\/.test(fs.root) || !ntpath.isabs(p)) return p;
   const n = ntOpenName(p);
   if (n === null) throw new Error(`file access outside the sandbox: ${p}`); // a component of nothing but periods and spaces: refused like a path the root cannot place
