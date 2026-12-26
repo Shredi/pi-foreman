@@ -115,7 +115,7 @@ test("ops_config, arg_n and read_args", async (t) => {
 
 test("git files: text, `gitdir:` lines and config values", async (t) => {
   const raw: Record<string, string> = {
-    bom: "\xef\xbb\xbfgitdir: a\n", bad: "gitdir: a\xff\xe2\x82b\n", crlf: "x\r\ngitdir:  sub/../b \r\ngitdir: c", cr: "x\rgitdir: d\r", blank: "gitdir:   ", next: "gitdir:\n\n  e\n", late: " gitdir: f", u2028: "gitdir: a\xe2\x80\xa8b\n", nul: "gitdir: a\0b\n", empty: "",
+    bom: "\xef\xbb\xbfgitdir: a\n", bad: "gitdir: a\xff\xe2\x82b\n", crlf: "x\r\ngitdir:  sub/../b \r\ngitdir: c", cr: "x\rgitdir: d\r", blank: "gitdir:   ", next: "gitdir:\n\n  e\n", late: " gitdir: f", u2028: "gitdir: a\xe2\x80\xa8b\n", zero: "gitdir: a\0b\n", empty: "",
     config: '[core]\n\tworktree = a ; note\n[Core "x"]\nworktree = no\n[ CORE ]\n WorkTree="q ; r"\nworktree\n[other] worktree = z\nworktree = y\n', quoted: '[core]\nworktree = "\n', ctl: "[core]\x0cworktree = a\x1cworktree=b\x85", hash: "[core]\nworktree = a#b # c # d\nworktree-x = 1\n",
     header: '[core"x"]\nworktree=1\n[core]x\nworktree=2\n[co re]\nworktree=3\n',
   };
