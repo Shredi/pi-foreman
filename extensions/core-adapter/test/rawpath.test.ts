@@ -91,6 +91,14 @@ function bytesOf(dir: Buffer): string[] {
   });
 }
 
+/** Opens a folder again that a member closed (a file's mode put on it), else only root could look into it or remove it; returns the mode it had. */
+function reopen(p: Buffer): string {
+  const st = fs.lstatSync(p, { throwIfNoEntry: false });
+  if (!st?.isDirectory() || (st.mode & 0o700) === 0o700) return "open";
+  fs.chmodSync(p, 0o755);
+  return (st.mode & 0o777).toString(8);
+}
+
 /** The entry `name` beside one whose name holds U+FFFD, and what `member` answers, notes and leaves for it. */
 async function act(member: string, name: string, kind: "file" | "folder"): Promise<unknown> {
   return inTempAsync(async (dir) => {
@@ -105,8 +113,9 @@ async function act(member: string, name: string, kind: "file" | "folder"): Promi
     const answer = await (async () => call())().then((v) => v ?? null, (e: Error & { code?: string }) => `throws ${e.code ?? e.message}`);
     const text = JSON.stringify({ answer, notes }, (k, v) => (typeof v === "bigint" || k === "bavail" ? "<n>" : v))
       .replaceAll(JSON.stringify(name).slice(1, -1), "<name>").replaceAll(r.root, "<root>").replace(/\d+\.\d+/, "<time>");
+    const closed = [name, ALIAS].map((n) => reopen(named(dir, n)));
     const left = bytesOf(Buffer.from(dir)).map((x) => x.replaceAll(latin(name), "<name>"));
-    return { member, text: text.replace(/t[a-z0-9_]{8}u/g, "<temp>"), left: left.map((x) => x.replace(/t[a-z0-9_]{8}u/, "<temp>")).sort() };
+    return { member, closed, text: text.replace(/t[a-z0-9_]{8}u/g, "<temp>"), left: left.map((x) => x.replace(/t[a-z0-9_]{8}u/, "<temp>")).sort() };
   });
 }
 
