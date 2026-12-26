@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { test, type TestContext } from "node:test";
 import { buildReport, readCoverDir, staticAnalysis } from "../../../scripts/parity_cov.mjs";
+import { main as safeOps } from "../safe-ops.ts";
 import { needPython } from "./_parity.ts";
 import { git, initRepo, type OpCase, type OpRun, SAFE_OPS_PY, sameOp, write } from "./_safeops.ts";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
@@ -323,4 +324,16 @@ test("a git whose interpreter is missing is `os_error`", { skip: win && "POSIX s
   fs.writeFileSync(path.join(bin, "git"), "#!/no/such/interpreter\n", { mode: 0o755 });
   const run = await sameOp(t, { request: op("status"), env: { PATH: bin } });
   if (run) assert.deepEqual([run.answer.ok, run.answer.error], [false, "os_error"]);
+});
+
+test("a git that does not answer in time is `timeout`", async (t) => {
+  const run = await sameOp(t, {
+    request: op("status"),
+    patch: { python: `
+def late(args, **kw):
+    raise subprocess.TimeoutExpired(args, kw["timeout"])
+subprocess.run = late`, port: () => ({}) },
+    main: (argv, io) => safeOps(argv, { ...io, spawn: () => Promise.resolve({ code: null, stdout: "", stderr: "", timedOut: true }) }),
+  });
+  if (run) assert.deepEqual([run.answer.ok, run.answer.error], [false, "timeout"]);
 });

@@ -340,6 +340,14 @@ os.${py} = failing`,
 });
 
 cases("worktree_remove, races and failures", {
+  "git worktree list fails": { request: ask({ cwd: "../wt" }), setup: wt(), ...atGit("worktree", 1, ...put("wt/.git", "no gitdir")), check: refused2("not_a_git_repo", /git worktree list failed: ./) },
+  "the list of the other clone fails, that of the own repository counts": { request: ask(), setup: tree([remote], []), ...atGit("worktree", 1, ...put("wt/.git", "no gitdir")), check: all(refused2("worktree_dirty", /git status failed/), (run) => assert.equal(subs(run).filter((c) => c === "worktree list").length, 2)) },
+  "git status --ignored fails": { request: ask(), setup: wt(), ...atGit("status", 2, ...put("wt/.git", "no gitdir")), check: refused2("worktree_dirty", /git status --ignored failed/) },
+  "the base branch is gone after the check: no branch is the default": {
+    request: withSha(verified()), setup: wt(commit()), ...atGit("stash", 1, `os.unlink(os.path.join(here, ".git", "refs", "heads", "main"))`, (top) => fs.unlinkSync(path.join(top, "cwd/.git/refs/heads/main"))), check: removed(),
+  },
+  "a worktree that nobody may list": { request: arch(), setup: wt(file(".workflow/a")), needs: "rights", patch: locked(".", 0o300), check: all(there("wt"), gone("arch")) },
+  "the time of the archive folder cannot be set": { request: arch(), setup: wt(file(".workflow/a")), patch: fails("utime", ["utime"], "arch/w"), check: archived(1, "a") },
   "a file appears after the check: git refuses": { request: ask(), setup: wt(file("dist/a")), ...atGit("worktree", 2, ...put("wt/new.txt")), check: all(failed("git_failed", /git worktree: .*modified or untracked/s), there("wt/new.txt", "wt/tracked.txt"), gone("wt/dist"), (run) => assert.equal(subs(run).at(-1), "worktree remove")) },
   "a tracked file changes after the check: git refuses": { request: ask(), setup: wt(), ...atGit("stash", 1, ...put("wt/tracked.txt")), check: all(failed("git_failed"), there("wt/tracked.txt")) },
   "a lock after the check: git refuses": { request: ask(), setup: wt(), ...atGit("stash", 1, ...put("cwd/.git/worktrees/wt/locked", "why")), check: all(failed("git_failed"), there("wt/tracked.txt")) },
@@ -386,7 +394,8 @@ function refused2(name: string, detail: RegExp): Check {
     assert.deepEqual([run.answer.ok, run.answer.precondition], [false, name], JSON.stringify(run.answer));
     assert.match(run.answer.message, detail);
     assert.ok(!subs(run).includes("worktree remove"));
-    there("wt/.workflow", "wt/tracked.txt")(run);
+    there("wt/tracked.txt")(run);
+    if (run.calls[0]!.tree.some(([p]) => p === "wt/.workflow")) there("wt/.workflow")(run);
   };
 }
 
