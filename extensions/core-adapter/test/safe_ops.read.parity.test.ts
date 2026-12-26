@@ -124,6 +124,7 @@ cases("cwd", {
   "inside .git": { request: op("status", undefined, { cwd: ".git" }), check: refused("not_a_git_repo") },
   "a bare repository": { request: op("status"), setup: (cwd) => void git(cwd, "init", "-q", "--bare"), check: refused("not_a_git_repo") },
   "no git on PATH": { request: op("status"), env: { PATH: path.resolve("no-such-folder") }, check: refused("git_missing") },
+  "a PATH entry outside the drive of the working folder, then git": { request: op("status"), env: { PATH: [path.resolve("no-such-folder"), process.env.PATH].join(path.delimiter) }, check: ok }, // Windows CI: the checkout is on D:, the temp folder on C:
   "GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE do not count": {
     request: op("status"), env: { GIT_DIR: "nowhere", GIT_WORK_TREE: "nowhere", GIT_INDEX_FILE: "nowhere", LC_ALL: "de_DE.UTF-8", GIT_TERMINAL_PROMPT: "1" }, check: ok,
   },

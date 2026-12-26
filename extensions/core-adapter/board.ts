@@ -82,6 +82,15 @@ export function boardIo(o: { spawner?: Spawner; stdin?: string | (() => string);
     env,
     cwd,
     fetch: globalThis.fetch,
+    isProgram: (p) => {
+      const file = path.resolve(cwd, p);
+      try {
+        if (process.platform !== "win32") fs.accessSync(file, fs.constants.X_OK);
+        return fs.statSync(file).isFile();
+      } catch {
+        return false;
+      }
+    },
   };
 }
 

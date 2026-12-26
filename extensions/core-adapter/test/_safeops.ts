@@ -7,6 +7,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { TestContext } from "node:test";
 import { cmpCodePoints } from "../configvalue.ts";
+import { boardIo } from "../board.ts";
 import { createFileRoot, encodeSurrogateEscapes, type FileRoot, fsdecode, hostPathEnv, type PortIo, type PortMain, type RecordRoots } from "../paritykit.ts";
 import { main as safeOps } from "../safe-ops.ts";
 import { defaultSpawner, type Spawner } from "../spawn.ts";
@@ -141,7 +142,7 @@ export function spyOn(spawn: Spawner, calls: GitCall[], top: string): Spawner {
 }
 
 /** The real `io` of a run: git is found and started, and the file root is the root of the drive, as `boardIo` sets it. */
-export const realIo = (io: PortIo, spawn: Spawner = defaultSpawner): PortIo => ({ ...io, spawn, fs: createFileRoot(path.parse(io.cwd).root, { cwd: io.cwd }) });
+export const realIo = (io: PortIo, spawn: Spawner = defaultSpawner): PortIo => ({ ...io, spawn, fs: createFileRoot(path.parse(io.cwd).root, { cwd: io.cwd }), isProgram: boardIo({ cwd: io.cwd }).isProgram });
 
 /** git for the setup of a case: no config but the given one, fixed names and dates, so both sides get equal ids. */
 export function git(cwd: string, ...args: string[]): string {

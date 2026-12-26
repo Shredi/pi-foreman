@@ -5,7 +5,7 @@
 import { randomInt } from "node:crypto";
 import { isDirStrictP, isFileStrictP, isDict, openName, realpathStrictP, type D, type V } from "./configvalue.ts";
 import { lexists as rootLexists, lstat, mkdirExclusive, realpathRaw, rmdirEntry } from "./fsroot-compat.ts";
-import { memoTempdir, pyFsError, pyPathPredicate } from "./hookio.ts";
+import { isSandboxRefusal, memoTempdir, pyFsError, pyPathPredicate } from "./hookio.ts";
 import { programLaunch, whichProgram } from "./npmlaunch.ts";
 import { fsdecode, LoneSurrogatePathError, refuseLoneSurrogate, type PortIo } from "./paritykit.ts";
 import { isCaseInsensitive, norm as pyNorm, pyPathFor as pathText } from "./pynorm.ts";
@@ -173,7 +173,7 @@ export const join = (a: string, ...rest: string[]): string => pyJoin(PLATFORM, a
 
 // ------------------------------------------------------------------ git
 
-export type GitIo = Pick<PortIo, "spawn" | "fs" | "env" | "cwd" | "signal">;
+export type GitIo = Pick<PortIo, "spawn" | "fs" | "env" | "cwd" | "signal" | "isProgram">;
 
 export interface GitResult {
   code: number;
@@ -222,6 +222,19 @@ function makeHooksDir(io: GitIo, tempdir: () => string): string {
   }
 }
 
+/** `shutil.which("git")`. A PATH entry the file root refuses (on Windows any other drive) stops no operation: `io.isProgram` answers for it, or nothing is there. */
+function findGit(io: GitIo): string | null {
+  const isExecutable = (p: string): boolean => {
+    try {
+      return io.fs.isExecutable?.(p) ?? false;
+    } catch (e) {
+      if (!isSandboxRefusal(e)) throw e;
+      return io.isProgram?.(p) ?? false;
+    }
+  };
+  return whichProgram("git", { env: io.env, fs: { isExecutable } }, PLATFORM);
+}
+
 /** The OSError Python raises when git cannot be started. */
 function startError(io: GitIo, e: Error, exe: string, cwd: string): unknown {
   if (!isDir(io, cwd)) return pyFsError(PLATFORM === "win32" ? { code: "ENOTDIR" } : e, PLATFORM === "win32" ? [] : [cwd], PLATFORM);
@@ -237,7 +250,7 @@ export async function withGitContext<T>(io: GitIo, opts: { preview?: boolean }, 
   let hooks: string | undefined;
   const run = async (args: readonly string[], cwd: string, check = false): Promise<GitResult> => {
     checkAbort(io);
-    const exe = whichProgram("git", io, PLATFORM);
+    const exe = findGit(io);
     if (exe === null) throw new Precondition("git_missing", "git is not on PATH");
     const all = opts.preview ? ["--no-pager", "--no-optional-locks", ...args] : [...args];
     const hooksPath = opts.preview ? (PLATFORM === "win32" ? "nul" : "/dev/null") : (hooks ??= makeHooksDir(io, tempdir));
