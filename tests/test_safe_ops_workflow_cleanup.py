@@ -101,6 +101,66 @@ class WorkflowCleanupLinks(fixtures.ArchiveBase):
         self.assertTrue(os.path.lexists(link))
         self.assertEqual(content.read_text("utf-8"), "keep outside\n")
 
+    def archive_with_patterns(self, patterns):
+        config = {"worktreeDisposable": patterns}
+        (self.state.parents[1] / "foreman.json").write_text(json.dumps({"safety": {"ops": config}}), encoding="utf-8")
+        code, out = self.selfclean("--archive", str(self.dest))
+        return config, code, out
+
+    def assert_link_archive_rule(self, rel, patterns, *, disposable):
+        # A directory link works without Windows symlink privileges, and must still be judged as a link.
+        link, content = self.link("junction" if os.name == "nt" else "folder", rel)
+        config, code, out = self.archive_with_patterns(patterns)
+        with self.subTest(path="selfclean"):
+            if disposable:
+                self.assertEqual((code, out["ok"], out["leftOut"]), (0, True, []), out)
+                self.assertEqual(out["leftOutDisposable"], [".workflow/" + rel])
+            else:
+                self.assertEqual((code, out["ok"], out["leftOut"]), (3, False, ["1 links"]), out)
+                self.assertNotIn("leftOutDisposable", out)
+        with self.subTest(path="archive_before_remove"):
+            if disposable:
+                result = safe_ops.op_worktree_remove(self.req(config=config))
+                self.assertEqual(result["workflowArchive"]["leftOutDisposable"], [".workflow/" + rel])
+                self.assertFalse(self.wt.exists())
+            else:
+                self.assertIn("left out: 1 links", self.refused("worktree_dirty", config=config).detail)
+                self.assertTrue(os.path.lexists(link))
+        self.assertFalse(os.path.lexists(self.dest / rel))
+        self.assertEqual(content.read_text(encoding="utf-8"), "keep outside\n")
+
+    def test_file_pattern_does_not_exempt_a_link_directly_in_workflow(self):
+        self.assert_link_archive_rule("run.log", ["*.log"], disposable=False)
+
+    def test_file_pattern_does_not_exempt_a_link_in_an_ordinary_subfolder(self):
+        self.assert_link_archive_rule("notes/run.log", ["*.log"], disposable=False)
+
+    def test_anchored_file_pattern_does_not_exempt_a_link(self):
+        self.assert_link_archive_rule("run.log", [".workflow/run.log"], disposable=False)
+
+    def test_folder_pattern_does_not_exempt_a_link_with_that_name(self):
+        self.assert_link_archive_rule("node_modules", ["node_modules/"], disposable=False)
+
+    def test_link_directly_inside_a_disposable_folder_is_exempt(self):
+        self.assert_link_archive_rule("node_modules/run.log", ["node_modules/"], disposable=True)
+
+    def test_link_nested_below_a_disposable_folder_is_exempt(self):
+        self.assert_link_archive_rule("node_modules/pkg/run.log", ["node_modules/"], disposable=True)
+
+    def test_link_inside_a_disposable_folder_matched_by_an_anchored_pattern_is_exempt(self):
+        self.assert_link_archive_rule("cache/run.log", [".workflow/cache/"], disposable=True)
+
+    def test_file_pattern_still_exempts_a_regular_file(self):
+        put(self.wt, ".workflow/run.log")
+        with mock.patch.object(safe_ops, "SNAPSHOT_DISPOSABLE_CAP", 1):
+            config, code, out = self.archive_with_patterns(["*.log"])
+            self.assertEqual((code, out["ok"], out["leftOut"]), (0, True, []), out)
+            self.assertEqual(out["leftOutDisposable"], [".workflow/run.log"])
+            result = safe_ops.op_worktree_remove(self.req(config=config))
+        self.assertEqual(result["workflowArchive"]["leftOutDisposable"], [".workflow/run.log"])
+        self.assertFalse(self.wt.exists())
+        self.assertFalse((self.dest / "run.log").exists())
+
 
 class IgnoredWorkflowCleanupLinks(WorkflowCleanupLinks):
     ignore = True

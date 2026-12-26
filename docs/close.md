@@ -104,7 +104,7 @@ A removed entry is marked `removed: <ts>` in the manifest, so a second run of th
 `timeout`, `not sent`) under the CLOSE report. This never fails the parent's close. See
 [sessions](sessions.md#closing-the-children-with-the-parent).
 
-When a local child turns `closed` (it answered the close), its kept terminal is ended and removed: `hc rm` for a finished one, `hc kill` then `hc rm` for one a shell took over after a grace period, and only when the terminal still carries the child's name (another name is left alone). Never a tab or pane close. The close flow runs this once, bounded, and `foreman session list` or `prune` retries what is left. After the terminal is gone the child's worktree and local branch are removed the safe way (never `--force`; the worktree's top-level `.workflow/` is first copied to `<handoff>/workflow` (a fixed folder: a retry overwrites the same files, so it never grows) and only a complete copy of the required files lets it go with the worktree; a link outside the disposable paths, an unreadable entry, or a note over the 64 MiB cap keeps the worktree and names what was left out. Omitted disposable files and links are reported but do not keep the worktree. An entry with no handoff dir keeps its worktree too; a branch that is not merged stays). An entry that `foreman session prune` closed (a crashed child that may be restarted) keeps its worktree and branch; its terminal is still removed.
+When a local child turns `closed` (it answered the close), its kept terminal is ended and removed: `hc rm` for a finished one, `hc kill` then `hc rm` for one a shell took over after a grace period, and only when the terminal still carries the child's name (another name is left alone). Never a tab or pane close. The close flow runs this once, bounded, and `foreman session list` or `prune` retries what is left. After the terminal is gone the child's worktree and local branch are removed the safe way (never `--force`; the worktree's top-level `.workflow/` is first copied to `<handoff>/workflow` (a fixed folder: a retry overwrites the same files, so it never grows) and only a complete copy of the required files lets it go with the worktree; a link outside a disposable folder, an unreadable entry, or a note over the 64 MiB cap keeps the worktree and names what was left out. Omitted disposable files and links are reported but do not keep the worktree. An entry with no handoff dir keeps its worktree too; a branch that is not merged stays). An entry that `foreman session prune` closed (a crashed child that may be restarted) keeps its worktree and branch; its terminal is still removed.
 
 For a child on another machine, run `foreman session close-remote <label>@<machine>`. The result wake names that address. The `intercom` tool refuses a cross-machine `foreman:close` request before sending, even with `intercom.allowRemote` set. Its refusal names the command and uses the registry's address when known. A local `foreman:close` from the child's parent works as before.
 
@@ -187,11 +187,13 @@ A child foreman session (`PI_FOREMAN_HANDOFF_DIR` set) never closes itself, and 
   `workflow archive left out: <what (why)>; ...` follows (`closed/ (other rounds)`, `archive/ (earlier snapshots)`, `N links`,
   `N files whose archive path holds a link`, `N unreadable or special entries` (unreadable folders, files that fail `stat`, devices),
   `N files older than the session` (main worktree only), `N files over the 64 MiB cap: a, b, ...`). Self-clean refuses
-  if the target's archive leaves out anything required. A link named like a disposable folder counts as a required
-  omission. Omissions from the separate session cwd archive are reported but do not keep the target worktree.
-  The report separately counts disposable files and links left out and names up to three. A link inside a disposable
-  folder does not block removal: the link goes with the worktree, never its target. This applies to both ignored and
-  untracked `.workflow/` folders. Sockets and FIFOs under `.workflow/` never block removal.
+  if the target's archive leaves out anything required. Omissions from the separate session cwd archive are reported
+  but do not keep the target worktree.
+  The report separately counts disposable files and links left out and names up to three. In both removal paths, a
+  link is disposable only if a folder above it matches a disposable directory pattern: the link goes with the
+  worktree, never its target. A link matched only by a file pattern (such as `*.log`), or named like a disposable
+  folder but not inside one, counts in `N links` and keeps the worktree. This applies to both ignored and untracked
+  `.workflow/` folders. Sockets and FIFOs under `.workflow/` never block removal.
   When nothing required was left out, the whole folder no longer counts for `ignored_files`. Otherwise, an ignored
   `.workflow/` file that still matches its archive copy does not count. A file that changed after the copy or cannot be
   compared still counts. If the worktree check gives no more specific reason, `archive_left_out` names what was left out.

@@ -256,6 +256,44 @@ class LeftoverLinkSwaps(LeftoverBase):
 
 
 class LeftoverCallers(LeftoverBase):
+    def test_leftover_handover_and_sweep_clean_the_displayed_worktree_path(self):
+        raw_path = self.tmp / "wt-\u202e\u2028"
+        g(self.repo, "worktree", "move", str(self.wt), str(raw_path))
+        self.wt = raw_path
+        fcl.record(str(self.state), "top", "worktree", str(self.wt))
+        cfg = safe_ops.ops_config({})
+        failure = safe_ops.WorktreeRemains("folder remains: wt-??")
+        with mock.patch.object(safe_ops, "remove_worktree", side_effect=failure):
+            handover = fcl.cleanup([{"kind": "worktree", "path": str(self.wt)}], str(self.state), "top", cfg, True, False)
+            result = self.tmp / "result.md"
+            child_handovers = [dict(handover["handovers"][0], **{"from": "child-1"})]
+            report = dict(ready=False, uncommitted=[], unmerged=[], openItems=[], pendingChildren=[], childHandovers=child_handovers, **handover)
+            with result.open("w", encoding="utf-8") as stream:
+                stream.write("\n".join(fcl.render_lines(report)))
+            sweep = fw.sweep(str(self.repo), {}, str(self.state), "top")
+        shown = str(self.tmp / "wt-??")
+        self.assertEqual(handover["handovers"][0]["path"], str(raw_path))
+        with self.subTest(surface="result.md"):
+            lines = result.read_text(encoding="utf-8").splitlines()
+            self.assertTrue(any(line.startswith(f"handover: {shown}{fcl.SEP}worktree_remains") for line in lines), lines)
+            self.assertTrue(any(line.startswith(f"child handover: {shown}{fcl.SEP}worktree_remains") for line in lines), lines)
+        with self.subTest(surface="sweep"):
+            self.assertTrue(any(line.startswith(f"skipped: {shown}{fw.SEP}worktree_remains") for line in sweep), sweep)
+            self.assertNotIn(str(raw_path), "\n".join(sweep))
+
+    def test_selfclean_write_error_cleans_the_displayed_output_path(self):
+        target = self.tmp / "cleanup-\u202e\u2028.json"
+        stderr = io.StringIO()
+        outcome = {"status": "failed", "reason": "worktree_dirty"}
+        failure = OSError(f"open failed for {target}")
+        with mock.patch.object(fcl, "selfclean_remove", return_value=outcome), \
+                mock.patch.object(fcl, "write_json", side_effect=failure), contextlib.redirect_stderr(stderr):
+            code = fcl.main(["selfclean", "--ws", str(self.wt), "--branch", "feat", "--state", str(self.state),
+                             "--session", "child-1", "--wait-pid", "0", "--out", str(target)])
+        self.assertEqual(code, 3)
+        shown = self.tmp / "cleanup-??.json"
+        self.assertEqual(stderr.getvalue(), f"foreman close selfclean: could not write {shown}: open failed for {shown}\n")
+
     def test_selfclean_also_reports_long_path_and_removes_second_target(self):
         long_path = self.tmp / ("first-" + "x" * 85)
         g(self.repo, "worktree", "move", str(self.wt), str(long_path))

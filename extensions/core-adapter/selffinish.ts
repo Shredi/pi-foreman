@@ -7,7 +7,7 @@
 import { spawn as nodeSpawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { cleanArchivePath, disposableArchiveSummary } from "./archive-report.ts";
+import { cleanArchivePath, cleanArchiveText, disposableArchiveSummary } from "./archive-report.ts";
 import type { SelfFinish } from "./close.ts";
 import type { SafeOpOutcome } from "./safeops.ts";
 import type { PrKey } from "./prhost.ts";
@@ -147,7 +147,7 @@ const PRECONDITIONS = "reads the cleanup preconditions in docs/close.md before r
 
 /** The line for a cleanup that does not start: names the real worktree and branch, says what the owner does. */
 function stays(target: string, branch: string, reason: string, named = ""): string {
-  const head = `cleanup: not started (${reason}${named}); worktree ${target} and branch ${branch} stay: `;
+  const head = `cleanup: not started (${cleanArchiveText(reason)}${named}); worktree ${cleanArchiveText(target)} and branch ${cleanArchiveText(branch)} stay: `;
   if (NEVER.has(reason)) return `${head}this worktree and branch are never removed; there is nothing for the user to do with them`;
   if (!Object.hasOwn(ACTIONS, reason)) return `${head}the user ${PRECONDITIONS}`;
   return `${head}${ACTIONS[reason]}, then ${PRECONDITIONS}`;
@@ -169,10 +169,10 @@ function archiveLines(out: CheckOut, archive: string, removing = false): string[
   const lines: string[] = [];
   if (typeof out.archived === "number" && out.archived > 0) {
     const k = typeof out.special === "number" && Number.isFinite(out.special) && out.special > 0 ? Math.floor(out.special) : 0;
-    lines.push(`workflow archive: ${archive} (${out.archived} files${k ? `, ${k} sockets or pipes not copied` : ""})`);
+    lines.push(`workflow archive: ${cleanArchiveText(archive)} (${out.archived} files${k ? `, ${k} sockets or pipes not copied` : ""})`);
   }
-  if (typeof out.archivedCwd === "number" && out.archivedCwd > 0) lines.push(`workflow archive (session cwd): ${path.join(path.dirname(archive), "workflow-cwd")} (${out.archivedCwd} files)`);
-  const left = Array.isArray(out.leftOut) ? out.leftOut.filter((x): x is string => typeof x === "string") : [];
+  if (typeof out.archivedCwd === "number" && out.archivedCwd > 0) lines.push(`workflow archive (session cwd): ${cleanArchiveText(path.join(path.dirname(archive), "workflow-cwd"))} (${out.archivedCwd} files)`);
+  const left = Array.isArray(out.leftOut) ? out.leftOut.filter((x): x is string => typeof x === "string").map(cleanArchiveText) : [];
   if (left.length) lines.push(`workflow archive left out: ${left.join("; ")}`);
   const disposable = disposableArchiveSummary(out, removing);
   if (disposable) lines.push(`workflow archive: ${disposable}`);
@@ -190,7 +190,7 @@ interface TargetFinish {
   duplicate?: boolean;
 }
 
-const removalLine = (r: Removal): string => `cleanup: worktree ${r.worktree} and branch ${r.branch} are removed after this session exits (result: ${r.out})`;
+const removalLine = (r: Removal): string => `cleanup: worktree ${cleanArchiveText(r.worktree)} and branch ${cleanArchiveText(r.branch)} are removed after this session exits (result: ${cleanArchiveText(r.out)})`;
 
 function removalArgs(d: SelfFinishDeps, r: Removal): string[] {
   return ["selfclean", "--ws", r.worktree, "--branch", r.branch, "--state", d.stateDir, "--session", d.sessionId, ...(r.sha ? ["--verified-merged", r.sha] : []), ...(d.trusted ? ["--trusted-project"] : []), "--exempt-workflow", "--wait-pid", String(d.pid), "--out", r.out];
@@ -282,7 +282,7 @@ async function checkTarget(d: SelfFinishDeps, n: number, previous: string[], key
   if (batch && !headRef) return { lines: [`cleanup: not started (could not determine the PR head branch); the user checks the PR and ${PRECONDITIONS}`] };
   if (!root) {
     const snap = batch ? [] : (await snapshotOnly(d, d.cwd, cwdBranch ?? headRef ?? "HEAD")).lines;
-    return { lines: [...snap, `cleanup: not started (the session cwd ${d.cwd} is in no worktree of this repository); nothing is removed; the user ${PRECONDITIONS}`] };
+    return { lines: [...snap, `cleanup: not started (the session cwd ${cleanArchiveText(d.cwd)} is in no worktree of this repository); nothing is removed; the user ${PRECONDITIONS}`] };
   }
   let target = root;
   let branch = cwdBranch;
@@ -290,22 +290,24 @@ async function checkTarget(d: SelfFinishDeps, n: number, previous: string[], key
     const w = wts.find((x) => x.branch === headRef);
     branch = headRef;
     if (!w) {
-      if (batch) return { lines: [`head branch ${headRef} is not checked out in a worktree of this repository; nothing is removed; the user checks the branch location before removing anything`] };
-      const lines = [`merged fact: not verified (PR #${n} head branch ${headRef} is not checked out in a worktree of this repository)`];
+      const headLabel = cleanArchiveText(headRef);
+      if (batch) return { lines: [`head branch ${headLabel} is not checked out in a worktree of this repository; nothing is removed; the user checks the branch location before removing anything`] };
+      const lines = [`merged fact: not verified (PR #${n} head branch ${headLabel} is not checked out in a worktree of this repository)`];
       const snap = await snapshotOnly(d, root, cwdBranch ?? headRef);
+      const rootLabel = cleanArchiveText(root);
       // the check's reason describes the branch checked out in root; with a detached root there is none
-      const never = cwdBranch !== null && NEVER.has(snap.reason ?? "");
       const kept = samePath(root, wts[0].path)
-        ? `worktree ${root} is the main checkout and is never removed; branch ${headRef} is checked out in no worktree and nothing is done with it; there is nothing for the user to do with them`
-        : never
-        ? `worktree ${root} and branch ${cwdBranch} are never removed; branch ${headRef} is checked out in no worktree and nothing is done with it; there is nothing for the user to do with them`
-        : `worktree ${root} stays; branch ${headRef} is checked out in no worktree and nothing is done with it; the user ${PRECONDITIONS}`;
+        ? `worktree ${rootLabel} is the main checkout and is never removed; branch ${headLabel} is checked out in no worktree and nothing is done with it; there is nothing for the user to do with them`
+        : cwdBranch !== null && NEVER.has(snap.reason ?? "")
+        ? `worktree ${rootLabel} and branch ${cleanArchiveText(cwdBranch)} are never removed; branch ${headLabel} is checked out in no worktree and nothing is done with it; there is nothing for the user to do with them`
+        : `worktree ${rootLabel} stays; branch ${headLabel} is checked out in no worktree and nothing is done with it; the user ${PRECONDITIONS}`;
       lines.push(...snap.lines, `cleanup: not started; nothing is removed: ${kept}`);
       return { lines };
     }
     target = w.path;
   }
-  if (checked?.has(pathKey(target))) return { lines: [`worktree ${target} was already checked for another merged PR`], duplicate: true };
+  const targetLabel = cleanArchiveText(target);
+  if (checked?.has(pathKey(target))) return { lines: [`worktree ${targetLabel} was already checked for another merged PR`], duplicate: true };
   const found: Worktree = { path: target, branch };
   const slot = (checked?.size ?? 0) + 1;
   const archive = path.join(d.handoff, slot === 1 ? ARCHIVE_DIR : `workflow-${slot}`);
@@ -313,23 +315,24 @@ async function checkTarget(d: SelfFinishDeps, n: number, previous: string[], key
   if (!branch) {
     if (isMain) {
       const snap = (await snapshotOnly(d, root, "HEAD")).lines;
-      return { lines: [...snap, `cleanup: not started (worktree ${target} is the main checkout and has no branch checked out); nothing is removed: worktree ${target} is never removed; there is nothing for the user to do with it`] };
+      return { lines: [...snap, `cleanup: not started (worktree ${targetLabel} is the main checkout and has no branch checked out); nothing is removed: worktree ${targetLabel} is never removed; there is nothing for the user to do with it`] };
     }
-    return { lines: [`cleanup: not started (the worktree ${target} has no branch checked out); nothing is removed: worktree ${target} stays; the user checks out the round's branch in it, then ${PRECONDITIONS}`] };
+    return { lines: [`cleanup: not started (the worktree ${targetLabel} has no branch checked out); nothing is removed: worktree ${targetLabel} stays; the user checks out the round's branch in it, then ${PRECONDITIONS}`] };
   }
+  const branchLabel = cleanArchiveText(branch);
   const lines: string[] = [];
   if (isMain || branch === baseRef) {
-    const why = isMain ? `worktree ${target} is the main checkout` : `branch ${branch} is the base branch of PR #${n}`;
+    const why = isMain ? `worktree ${targetLabel} is the main checkout` : `branch ${branchLabel} is the base branch of PR #${n}`;
     const kept = isMain
-      ? `worktree ${target} is the main checkout and is never removed; branch ${branch} stays while it is checked out there; there is nothing for the user to do with them`
-      : `worktree ${target} stays and branch ${branch} is the PR base branch and is kept; there is nothing for the user to do with the branch`;
+      ? `worktree ${targetLabel} is the main checkout and is never removed; branch ${branchLabel} stays while it is checked out there; there is nothing for the user to do with them`
+      : `worktree ${targetLabel} stays and branch ${branchLabel} is the PR base branch and is kept; there is nothing for the user to do with the branch`;
     const snap = await snapshotOnly(d, batch ? target : root, branch, archive, batch && slot === 1 ? root : undefined);
     return { lines: [...snap.lines, `cleanup: not started (${why}); nothing is removed: ${kept}`], checked: found, ...(snap.archived && (batch || samePath(target, root)) ? { archive } : {}) };
   }
   const tip = await d.git(["rev-parse", "--verify", "HEAD"], samePath(target, root) ? undefined : target);
-  if (!tip) return { lines: [`cleanup: not started (the worktree ${target} has no commit checked out); nothing is removed: worktree ${target} and branch ${branch} stay; the user commits the round's work in it; a later close then checks it again`], checked: found };
+  if (!tip) return { lines: [`cleanup: not started (the worktree ${targetLabel} has no commit checked out); nothing is removed: worktree ${targetLabel} and branch ${branchLabel} stay; the user commits the round's work in it; a later close then checks it again`], checked: found };
   const fact = status ? await verifyMerged(async () => status, n, branch, tip) : { why: "pr_status failed" };
-  if ("why" in fact) lines.push(`merged fact: not verified (${fact.why})${keyed ? "" : "; only a branch merged into the base is removed"}`);
+  if ("why" in fact) lines.push(`merged fact: not verified (${cleanArchiveText(fact.why)})${keyed ? "" : "; only a branch merged into the base is removed"}`);
   const common = ["selfclean", "--ws", target, "--branch", branch, "--state", d.stateDir, "--session", d.sessionId, ...("sha" in fact ? ["--verified-merged", fact.sha] : []), ...(d.trusted ? ["--trusted-project"] : [])];
   let out: CheckOut = {};
   try {
@@ -351,7 +354,7 @@ async function checkTarget(d: SelfFinishDeps, n: number, previous: string[], key
     lines.push(stays(target, branch, reason, namedFiles(out)));
     return { lines, checked: found, ...(typeof out.archived === "number" && out.archived > 0 ? { archive } : {}) };
   }
-  if (typeof out.remoteBranch === "string") lines.push(`kept: remote branch ${branch} (enable delete head branch on merge)`);
+  if (typeof out.remoteBranch === "string") lines.push(`kept: remote branch ${branchLabel} (enable delete head branch on merge)`);
   return { lines: [...lines, removalLine(removal)], checked: found, archive, args };
 }
 

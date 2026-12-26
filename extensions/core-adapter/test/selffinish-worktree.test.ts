@@ -268,6 +268,36 @@ test("batch: duplicate and missing worktrees get one line each, without extra sn
   }
 });
 
+test("merge cleanup paths are cleaned for display but passed to the check and removal unchanged", async () => {
+  const root = path.resolve("fixtures");
+  const main = path.join(root, "main");
+  const target = path.join(root, "round-\u202e\u2028");
+  const handoff = path.join(root, "handoff-\n\x1b" + "x".repeat(125));
+  const branch = "feat-\u202e";
+  const tip = "a".repeat(40);
+  const checks: string[][] = [];
+  const spawned: string[][] = [];
+  const r = await selfFinish({
+    cwd: main, handoff, sessionId: "child-1", stateDir: root, pid: 1, trusted: false,
+    status: async () => ran({ state: "merged", headRefName: branch, baseRef: "main", headSha: tip }),
+    git: async ([cmd]) => cmd === "worktree" ? `worktree ${main}\nbranch refs/heads/main\n\nworktree ${target}\nbranch refs/heads/${branch}\n` : cmd === "symbolic-ref" ? "main" : tip,
+    closeScript: async (args) => { checks.push(args); return JSON.stringify({ ok: true, archived: 1, archivedCwd: 2, remoteBranch: `origin/${branch}` }); },
+    spawnCleanup: (args) => void spawned.push(args),
+  }, [7, 8]);
+  r.spawn?.();
+  const out = path.join(handoff, "cleanup.json");
+  assert.ok(checks[0].includes(target) && checks[0].includes(path.join(handoff, "workflow")));
+  assert.ok(spawned[0].includes(target) && spawned[0].includes(out));
+  const shownTarget = path.join(root, "round-??");
+  const shownHandoff = path.join(root, "handoff-??" + "x".repeat(125));
+  assert.ok(r.lines.includes(`workflow archive: ${path.join(shownHandoff, "workflow")} (1 files)`));
+  assert.ok(r.lines.includes(`workflow archive (session cwd): ${path.join(shownHandoff, "workflow-cwd")} (2 files)`));
+  assert.ok(r.lines.includes(`cleanup: worktree ${shownTarget} and branch feat-? are removed after this session exits (result: ${path.join(shownHandoff, "cleanup.json")})`));
+  assert.ok(r.lines.includes("kept: remote branch feat-? (enable delete head branch on merge)"));
+  assert.ok(r.lines.includes(`PR #8: worktree ${shownTarget} was already checked for another merged PR`));
+  for (const line of r.lines) assert.doesNotMatch(line, /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u);
+});
+
 test("a dirty second worktree is left and the message names its path and branch", async () => {
   const w = world();
   try {

@@ -795,8 +795,8 @@ def render_lines(rep):
     lines += ["would remove: %s then %s" % (" then ".join(g["inner"]), g["path"]) for g in rep.get("groups", [])]
     lines += ["note: %s" % n for n in rep.get("notes", [])]
     lines += ["kept: %s" % p for p in rep["kept"]]
-    lines += ["handover: %s%s%s" % (h["path"], SEP, h["reason"]) for h in rep["handovers"]]
-    lines += ["child handover: %s%s%s (from %s)" % (h["path"], SEP, h.get("reason"), h["from"])
+    lines += [safe_ops.clean_path_text("handover: %s%s%s" % (h["path"], SEP, h["reason"])) for h in rep["handovers"]]
+    lines += [safe_ops.clean_path_text("child handover: %s%s%s (from %s)" % (h["path"], SEP, h.get("reason"), h["from"]))
               for h in rep["childHandovers"]]
     return lines
 
@@ -961,7 +961,7 @@ def selfclean_run(a, state):
             try:
                 write_json(target["out"], out)
             except OSError as exc:
-                print("foreman close selfclean: could not write %s: %s" % (target["out"], exc), file=sys.stderr)
+                print(safe_ops.clean_path_text("foreman close selfclean: could not write %s: %s" % (target["out"], exc)), file=sys.stderr)
                 ok = False
     return 0 if ok else 3
 

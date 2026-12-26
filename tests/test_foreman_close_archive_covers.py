@@ -137,6 +137,26 @@ class ArchiveCovers(unittest.TestCase):
         self.assertTrue(log.is_file())
         self.assertEqual(content.read_text(encoding="utf-8"), "outside\n")
 
+    @unittest.skipIf(os.name == "nt", "Windows does not allow control characters in file names")
+    def test_over_cap_name_is_clean_in_the_remove_refusal(self):
+        note = self.put("big-a\nb\x1b[31m\u202ec\u2028d.bin", b"x" * 32)
+        with mock.patch.object(safe_ops, "SNAPSHOT_CAP", 16), self.assertRaises(safe_ops.Precondition) as cm:
+            safe_ops.op_worktree_remove({"cwd": str(self.wt), "args": {"path": str(self.wt)},
+                                         "workflowArchive": str(self.handoff / "workflow")})
+        self.assertEqual(cm.exception.name, "worktree_dirty")
+        self.assertEqual(cm.exception.detail, "the .workflow/ archive left out: 1 files over the 0 MiB cap: "
+                         "big-a?b?[31m?c?d.bin; nothing was removed")
+        self.assertTrue(note.is_file())
+
+    def test_over_cap_name_with_a_surrogate_is_clean_in_the_selfclean_answer(self):
+        # APFS and Windows cannot create this name. Supply the scanner's result at the archive boundary.
+        def snapshot(_src, _skip_abs, left):
+            left.update(skip=[], links=0, other=0, special=0, linkPaths=[], otherPaths=[])
+            return [("big-\udcff.bin", 32, 0)]
+
+        with mock.patch.object(safe_ops, "_snapshot_files", side_effect=snapshot), mock.patch.object(fcl, "SNAPSHOT_CAP", 16):
+            self.assert_archive_refusal(self.selfclean("--exempt-workflow"), "1 files over the 64 MiB cap: big-?.bin")
+
     def test_explicit_workflow_exemption_cannot_override_archive_refusal(self):
         self.put("big.bin", b"x" * 32)
         with mock.patch.object(fcl, "SNAPSHOT_CAP", 16):

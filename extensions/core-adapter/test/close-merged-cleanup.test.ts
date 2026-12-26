@@ -128,6 +128,7 @@ interface RigOpts {
   disk?: boolean;
   /** A fake self-finish that starts the cleanup of `wt` and `feat` without any check (for a test that asserts nothing on git). */
   fake?: boolean;
+  closeScript?: typeof py;
   /** The pre-close pr_status waits for this promise. */
   gate?: Promise<void>;
 }
@@ -198,7 +199,7 @@ function rig(w: World, o: RigOpts = {}) {
         cwd: w.wt, handoff: w.handoff, sessionId: "child-1", stateDir: w.state, pid: 99999999, trusted: false, sinceMs: Date.now() - 60_000,
         status: async () => ran({ state: "merged", headRefName: "feat", baseRef: "main", headSha: o.headSha ?? w.tip }),
         git: async (a, dir) => git(dir ?? w.wt, ...a),
-        closeScript: (a) => py(a),
+        closeScript: o.closeScript ?? py,
         spawnCleanup: (a) => void spawned.push(a),
       }, req.pr!.n),
   };
@@ -550,6 +551,27 @@ function remoteMergeRig(w: World, handoff: string) {
 
 const APPEND_WARNING = /could not append Merge cleanup to the remote handoff result/;
 
+test("remote merge cleanup cleans the handoff path in an append failure notice", async (t) => {
+  const w = world(true);
+  t.after(w.cleanup);
+  const handoff = path.join(w.root, "missing-\u202e\u2028");
+  const r = remoteMergeRig(w, handoff);
+  await r.close({ source: "remote-parent", file: path.join(w.wt, ".workflow", "result.md") });
+  const warning = r.warnings.find((line) => APPEND_WARNING.test(line)) ?? "";
+  assert.ok(warning.includes(path.join(w.root, "missing-??")), warning);
+  assert.doesNotMatch(warning, /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u);
+  assert.deepEqual(r.remote, [["closed", undefined]]);
+});
+
+test("the close notice cleans a handover path returned by Python", async (t) => {
+  const w = world(true);
+  t.after(w.cleanup);
+  const pathFromPython = path.join(w.root, "kept-\n\x1b\u202e\udcff");
+  const r = rig(w, { fake: true, report: { ready: false, removed: 0, closeLine: "CLOSE: open", handover: [{ path: pathFromPython, reason: "worktree_remains: leftover" }] } });
+  await r.close(parentClose(w));
+  assert.ok(r.log.some((line) => line.startsWith("notify:") && line.includes(`handover: ${path.join(w.root, "kept-????")} — worktree_remains: leftover`)));
+});
+
 for (const state of ["linked ancestor", "requested alias", "requested real path", "missing result", "missing requested alias"] as const) {
   test(`remote merge cleanup resolves handoff aliases: ${state}`, async (t) => {
     const w = world(true);
@@ -668,6 +690,60 @@ test("a required archive omission is reported and no detached cleanup is started
   } finally {
     w.cleanup();
   }
+});
+
+function assertCleanArchiveRefusal(r: ReturnType<typeof rig>, req: CloseRequest, leftOut: string[]) {
+  const left = `workflow archive left out: ${leftOut.join("; ")}`;
+  const reason = `cleanup: not started (archive_left_out: ${leftOut.join("; ")})`;
+  assert.deepEqual(r.spawned, []);
+  const result = fs.readFileSync(req.file, "utf8").split("## Merge cleanup\n")[1];
+  const notice = r.log.find((l) => l.startsWith("notify:") && l.includes("workflow archive left out:"))?.slice("notify:".length) ?? "";
+  const reply = replies(r.log)[0];
+  for (const [surface, text] of [["result.md", result], ["pane notice", notice], ["parent reply", reply]]) {
+    assert.ok(text.includes(left), `${surface}: ${JSON.stringify(text)}`);
+    assert.ok(text.includes(reason), `${surface}: ${JSON.stringify(text)}`);
+    assert.doesNotMatch(text.replaceAll("\n", ""), /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u, surface);
+  }
+  for (const text of [result, notice]) {
+    assert.equal(text.split("\n").filter((line) => line === left).length, 1);
+    assert.equal(text.split("\n").filter((line) => line.startsWith(reason)).length, 1);
+  }
+  assert.doesNotMatch(reply, /\n/);
+}
+
+test("an over-cap filename stays on one clean line from Python through the close report", { skip: process.platform === "win32" }, async (t) => {
+  const w = world();
+  t.after(w.cleanup);
+  const filename = path.join(w.wt, ".workflow", "LEDGER-a\nb\x1b[31m\u202ec.log");
+  fs.writeFileSync(filename, "");
+  fs.truncateSync(filename, 64 * 1024 * 1024 + 1);
+  fs.writeFileSync(path.join(w.state, "fable-orch-model-child-1.json"), JSON.stringify({ ledger: filename }));
+  fs.writeFileSync(path.join(w.state, "..", "..", "foreman.json"), JSON.stringify({ safety: { ops: { worktreeDisposable: ["*.log"] } } }));
+  const left = "1 files over the 64 MiB cap: LEDGER-a?b?[31m?c.log";
+  let pythonAnswer = "";
+  const r = rig(w, { disk: true, closeScript: async (args) => (pythonAnswer = await py(args)) });
+  r.watches.start(K, snap(), null, false, true);
+  const req = parentClose(w);
+  await r.close(req);
+  const out = JSON.parse(pythonAnswer) as { ok: boolean; leftOut: string[]; reason: string };
+  assert.deepEqual([out.ok, out.leftOut, out.reason], [false, [left], `archive_left_out: ${left}`]);
+  assertCleanArchiveRefusal(r, req, [left]);
+  assert.ok(fs.existsSync(filename));
+});
+
+test("the adapter cleans an untrusted archive refusal without cutting its long reason", async (t) => {
+  const w = world();
+  t.after(w.cleanup);
+  const last = "1 files whose archive path holds a link";
+  const prefix = `1 files over the 64 MiB cap: ${"long-".repeat(16)}`;
+  const left = [prefix + "a\nb\x1b[31m\u202ec\u2028d\u2029e\udcff.log", last];
+  const answer = { ok: false, leftOut: left, reason: `archive_left_out: ${left.join("; ")}` };
+  assert.ok(answer.reason.length > 120);
+  const r = rig(w, { disk: true, closeScript: async () => JSON.stringify(answer) });
+  r.watches.start(K, snap(), null, false, true);
+  const req = parentClose(w);
+  await r.close(req);
+  assertCleanArchiveRefusal(r, req, [prefix + "a?b?[31m?c?d?e?.log", last]);
 });
 
 const refused: [string, (w: World) => void, RigOpts, RegExp][] = [

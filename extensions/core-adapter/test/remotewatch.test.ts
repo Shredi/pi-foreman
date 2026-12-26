@@ -320,6 +320,26 @@ for (const timing of ["before", "with", "after"] as const) {
   });
 }
 
+test("watcher: cleanup pointer cleans the displayed mirror path, not the saved result path", async (t) => {
+  const r = rig();
+  t.after(() => r.w.stop());
+  const notes: string[] = [];
+  (r.w as unknown as { d: { notify?: (s: string) => void } }).d.notify = (s) => void notes.push(s);
+  const reg = readRegistry(r.dir);
+  const mirror = path.join(r.dir, "m", "round-\u202e\u2028");
+  reg.sessions[0].mirror = mirror;
+  writeRegistry(r.dir, reg);
+  const content = "## Merge cleanup\n";
+  r.put("result.md", content);
+  r.w.start();
+  await r.send(ev(label(1, "closed", content)));
+  const file = path.join(mirror, "result.md");
+  assert.equal(fs.readFileSync(file, "utf8"), content);
+  const shown = path.join(r.dir, "m", "round-??", "result.md") + " (cleanup: see Merge cleanup there)";
+  assert.deepEqual(r.wakes, [`child demo: closed ${shown}`]);
+  assert.ok(notes.includes(`pi-foreman session demo@alpha: closed ${shown}`));
+});
+
 test("watcher: a closed notice without a mirror does not point to the cleanup section", async () => {
   const r = rig();
   const reg = readRegistry(r.dir);

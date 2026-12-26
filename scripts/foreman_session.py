@@ -4377,16 +4377,16 @@ def decide_closed_worktree(adir, entry, live, sessions, after=None, *, archive_r
             try:
                 report = safe_ops.archive_before_remove(chk, dest, patterns=cfg["worktreeDisposable"])
             except safe_ops.Precondition as e:
-                return strip_control(e.detail or e.name)[:200]
+                return safe_ops.clean_path_text(e.detail or e.name)
             if archive_report is not None and report:
                 archive_report.update(report)
 
-        after = ReapAction("archive", ".workflow/ to %s" % dest, archive, after=after)
+        after = ReapAction("archive", ".workflow/ to %s" % safe_ops.clean_path_text(dest), archive, after=after)
         actions.append(after)
     disposable = chk["disposable"]
     details = "%s; disposable paths: %s; trust release; branch delete: %s" % (
         chk["target"], ", ".join(disposable["untracked"] + disposable["with_git"]) or "none", chk["branch"] or "none")
-    actions.append(ReapAction("remove worktree", details, lambda: safe_ops.remove_worktree(chk), after=after))
+    actions.append(ReapAction("remove worktree", safe_ops.clean_path_text(details), lambda: safe_ops.remove_worktree(chk), after=after))
     return actions, None
 
 

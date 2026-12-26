@@ -31,6 +31,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { cleanArchiveText } from "./archive-report.ts";
 import { get } from "./config.ts";
 import type { SafeOpOutcome } from "./safeops.ts";
 import { workspaceOf } from "./python.ts";
@@ -336,7 +337,7 @@ export async function lookupBaseCi(d: BaseCiDeps): Promise<BaseCi | undefined> {
 
 /** The CLOSE line, the base CI line when there is one, and one `handover: <path> — <reason>` line per handover. */
 export function closeReportLines(r: CloseReport): string[] {
-  return [r.closeLine, ...(r.baseCiLine ? [r.baseCiLine] : []), ...r.handover.map((h) => `handover: ${h.path}${h.reason ? ` — ${h.reason}` : ""}`)];
+  return [r.closeLine, ...(r.baseCiLine ? [r.baseCiLine] : []), ...r.handover.map((h) => `handover: ${cleanArchiveText(h.path)}${h.reason ? ` — ${cleanArchiveText(h.reason)}` : ""}`)];
 }
 
 /** The session's close.json, or null (missing, unreadable, not a report). */
@@ -651,7 +652,7 @@ export class CloseFlow {
       try {
         fin = this.d.selfFinish ? await this.d.selfFinish(selfReq) : { lines: ["cleanup: not started (no self-finish)"] };
       } catch (err) {
-        fin = { lines: [`cleanup: not started (${(err as Error).message})`] };
+        fin = { lines: [`cleanup: not started (${cleanArchiveText(err instanceof Error ? err.message : String(err))})`] };
       }
       spawn = fin.spawn;
       this.d.trace({ event: "close", cause: req.source, decision: spawn ? "cleanup" : "no-cleanup" });
@@ -669,7 +670,7 @@ export class CloseFlow {
         try {
           appendRemoteResult(remoteResult, section);
         } catch (e) {
-          this.d.notify(`pi-foreman: could not append Merge cleanup to the remote handoff result: ${(e as Error).message}`, "warning");
+          this.d.notify(`pi-foreman: could not append Merge cleanup to the remote handoff result: ${cleanArchiveText(e instanceof Error ? e.message : String(e))}`, "warning");
         }
       }
       try {
@@ -683,7 +684,7 @@ export class CloseFlow {
         try {
           shown = fin.keepResult(req.file);
         } catch (err) {
-          this.d.notify(`pi-foreman: could not keep a copy of the result file ${req.file} outside the worktree: ${(err as Error).message}`, "warning");
+          this.d.notify(`pi-foreman: could not keep a copy of the result file ${cleanArchiveText(req.file)} outside the worktree: ${cleanArchiveText(err instanceof Error ? err.message : String(err))}`, "warning");
         }
       }
       try {
@@ -722,7 +723,7 @@ export class CloseFlow {
     try {
       spawn?.();
     } catch (err) {
-      this.d.notify(`pi-foreman: could not start the cleanup: ${(err as Error).message}`, "warning");
+      this.d.notify(`pi-foreman: could not start the cleanup: ${cleanArchiveText(err instanceof Error ? err.message : String(err))}`, "warning");
     }
     if (this.d.releasePane) {
       let released = false;

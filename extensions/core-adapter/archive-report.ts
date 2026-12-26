@@ -1,7 +1,11 @@
-/** Control, line-separator and bidi characters out of a path from Python, cut to 120 characters. */
+/** Single-line archive display text without control, line-separator, bidi or lone surrogate characters. */
+export function cleanArchiveText(s: string): string {
+  return s.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, "?");
+}
+
+/** A bounded path sample, not a path for the user to open. */
 export function cleanArchivePath(s: string): string {
-  const t = s.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, "?");
-  return t.length > 120 ? `${t.slice(0, 117)}...` : t;
+  return s.length > 120 ? `${cleanArchiveText(s.slice(0, 117))}...` : cleanArchiveText(s);
 }
 
 /** A short report of what could be left out; not a removal decision. */

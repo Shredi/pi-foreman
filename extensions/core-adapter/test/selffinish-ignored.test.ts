@@ -113,6 +113,17 @@ test("close reports disposable omissions without affecting the removal decision"
   }
 });
 
+test("cutting an ignored filename cannot introduce a lone surrogate", async (t) => {
+  const w = world();
+  t.after(w.cleanup);
+  const prefix = "a".repeat(116);
+  const files = [prefix + "\u{1f4c4}.env"];
+  const r = await selfFinish({ ...w.deps(), closeScript: async () => JSON.stringify({ ok: false, reason: "ignored_files", files }) }, 7);
+  const line = closeLine(r.lines);
+  assert.ok(line.includes(`(ignored_files: ${prefix}?...)`), line);
+  assert.doesNotMatch(line, /\p{Cs}/u);
+});
+
 test("a lone surrogate in a name is printed as ?", async () => {
   const w = world();
   try {

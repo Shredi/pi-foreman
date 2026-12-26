@@ -649,9 +649,14 @@ def disposable(path, patterns):
 UNSAFE_CHARS_RX = re.compile("[\\x00-\\x1f\\x7f-\\x9f\\u061c\\u200e\\u200f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069\\ud800-\\udfff]")
 
 
+def clean_path_text(text):
+    """Single-line display text without control, line-separator, bidi or surrogate characters."""
+    return UNSAFE_CHARS_RX.sub("?", text)
+
+
 def clean_path(p):
-    """`p` with control, line-separator and bidi characters replaced by `?`, cut to 120 characters."""
-    t = UNSAFE_CHARS_RX.sub("?", p)
+    """A bounded path sample, not a path for the user to open."""
+    t = clean_path_text(p)
     return t[:117] + "..." if len(t) > 120 else t
 
 
@@ -1110,8 +1115,10 @@ def archive_workflow(ws, dest, since=None, ledger=None, budget=None, *, patterns
     lo.extend(left["skip"])
     kept_links = left["links"]
     for rel in left["linkPaths"]:
-        if disposable(".workflow/" + rel, patterns):
-            omitted.append(".workflow/" + rel)
+        workspace_rel = ".workflow/" + rel
+        # Only a disposable directory above the link can exempt it, not a match on the link's name.
+        if disposable(workspace_rel.rsplit("/", 1)[0] + "/", patterns):
+            omitted.append(workspace_rel)
             kept_links -= 1
     omitted.sort()
     if kept_links:
@@ -1123,7 +1130,7 @@ def archive_workflow(ws, dest, since=None, ledger=None, budget=None, *, patterns
     if old:
         lo.append("%d files older than the session" % old)
     if over:
-        names = ", ".join(over[:SNAPSHOT_NAMES]) + (", ..." if len(over) > SNAPSHOT_NAMES else "")
+        names = ", ".join(clean_path(p) for p in over[:SNAPSHOT_NAMES]) + (", ..." if len(over) > SNAPSHOT_NAMES else "")
         lo.append("%d files over the %d MiB cap: %s" % (len(over), SNAPSHOT_CAP // (1024 * 1024), names))
     return res
 
@@ -1236,7 +1243,7 @@ def remove_worktree(chk, force_branch=False, verified_sha=None):
                 raise
             branch_unknown = True
     if left is not None:
-        detail = "Git removed the worktree entry, but the folder remains: %s" % UNSAFE_CHARS_RX.sub("?", target)
+        detail = "Git removed the worktree entry, but the folder remains: %s" % clean_path_text(target)
         if left:
             detail += " (remaining: %s)" % ", ".join(left)
         if branch and not result["branchDeleted"]:
