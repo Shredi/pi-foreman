@@ -227,7 +227,7 @@ const SECOND_ERRORS: [what: string, event: (dir: string) => void, posix: string,
   ["another process makes a file of that name", (dir) => fs.writeFileSync(path.join(dir, "a", "b"), ""),
     "[Errno 17] File exists", "[WinError 183] Cannot create a file when that file already exists"],
   ["the parent vanishes again", (dir) => fs.rmdirSync(path.join(dir, "a")),
-    "[Errno 2] No such file or directory", "[WinError 2] The system cannot find the file specified"],
+    "[Errno 2] No such file or directory", "[WinError 3] The system cannot find the path specified"],
   ["no rights", () => { throw Object.assign(new Error("EACCES: permission denied, mkdir"), { code: "EACCES", errno: -13, syscall: "mkdir" }); },
     "[Errno 13] Permission denied", "[WinError 5] Access is denied"],
 ];

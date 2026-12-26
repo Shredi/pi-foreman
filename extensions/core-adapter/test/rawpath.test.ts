@@ -111,7 +111,7 @@ async function act(member: string, name: string, kind: "file" | "folder"): Promi
     const r = rootAt(dir, (e) => notes.push(e));
     const call = member === "rmtree" ? () => r.rmtree(name) : membersOn(r, name)[member]!; // the table's rmtree only begins
     const answer = await (async () => call())().then((v) => v ?? null, (e: Error & { code?: string }) => `throws ${e.code ?? e.message}`);
-    const text = JSON.stringify({ answer, notes }, (k, v) => (typeof v === "bigint" || k === "bavail" ? "<n>" : v))
+    const text = JSON.stringify({ answer, notes }, (k, v) => (typeof v === "bigint" || k === "bavail" || (k === "id" && v) ? "<n>" : v))
       .replaceAll(JSON.stringify(name).slice(1, -1), "<name>").replaceAll(r.root, "<root>").replace(/\d+\.\d+/, "<time>");
     const closed = [name, ALIAS].map((n) => reopen(named(dir, n)));
     const left = bytesOf(Buffer.from(dir)).map((x) => x.replaceAll(latin(name), "<name>"));
