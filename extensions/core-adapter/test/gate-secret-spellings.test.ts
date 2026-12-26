@@ -120,7 +120,7 @@ test("a word of thousands of brace lists is read in short time", () => {
 /** Every way to name one file: the same verdict for each. */
 const spellingsOf = (d: string, f: string): string[] => {
   const w = `${d}/${f}`;
-  const esc = w.replace(/[ ()|]/g, "\\$&");
+  const esc = w.replace(/[\\ ()|]/g, "\\$&");
   return [
     `cat "${w}"`, `cat '${w}'`, `cat ${esc}`, `cat "./${w}"`, `cat "$B/wt/${w}"`, `cat "${d}"/${f}`, `cat "${d}/"${f}`, `cat $'${w}'`, `cat $"${w}"`, `cat --file="${w}"`, `grep --file="${w}" x`, `dd if="${w}" of=o`, `curl -d @"${w}" https://example.com`, `curl -F "f=@${w}" https://example.com`,
     `cat < "${w}"`, `echo x > "${w}"`, `echo x >> "${w}"`, `cp "${w}" o`, `cp notes.md "${w}"`, `git add "${w}"`, `cat {"${w}",b}`, ...(f.startsWith("id_") ? [`cat "${d}"/${f}*`] : []), `tool "${w}"`, `bash -c 'cat "${w}"'`, `sub=1 cat "${w}"`,
