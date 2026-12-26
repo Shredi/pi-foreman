@@ -1018,15 +1018,20 @@ def main_selfclean(a):
     if a.archive:
         budget, ledger = [SNAPSHOT_CAP], (bound_ledger(state, a.session) if a.session else None)
         try:
-            snap = archive_workflow(ws, a.archive, a.since if is_main_worktree(ws) else None, ledger, budget)
+            patterns = ops_cfg["worktreeDisposable"]
+            snap = archive_workflow(ws, a.archive, a.since if is_main_worktree(ws) else None, ledger, budget, patterns=patterns)
             out.update(archived=snap["files"], archivedBytes=snap["bytes"], leftOut=snap["leftOut"], special=snap["special"])
+            out.update(safe_ops.disposable_archive_report(snap["leftOutDisposable"]))
             copied = snap["copied"]  # only the target's archive; the workflow-cwd one belongs to another checkout
             exempt = exempt or not snap["leftOut"]
             if a.session_cwd and os.path.isdir(a.session_cwd) and safe_ops.norm(os.path.realpath(a.session_cwd)) != safe_ops.norm(ws):
                 cwd_real = os.path.realpath(a.session_cwd)
-                other = archive_workflow(cwd_real, os.path.join(os.path.dirname(os.path.abspath(a.archive)), "workflow-cwd"), a.since if is_main_worktree(cwd_real) else None, ledger, budget)
+                cwd_dest = os.path.join(os.path.dirname(os.path.abspath(a.archive)), "workflow-cwd")
+                other = archive_workflow(cwd_real, cwd_dest, a.since if is_main_worktree(cwd_real) else None, ledger, budget, patterns=patterns)
                 out.update(archivedCwd=other["files"], archivedBytes=out["archivedBytes"] + other["bytes"])
                 out["leftOut"] = out["leftOut"] + ["session cwd: " + s for s in other["leftOut"]]
+                if other["leftOutDisposable"]:
+                    out["sessionCwdArchive"] = safe_ops.disposable_archive_report(other["leftOutDisposable"])
         except OSError as exc:
             out["reason"] = "archive_failed (%s)" % str(exc)[:80]
             print(json.dumps(out))

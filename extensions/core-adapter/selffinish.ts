@@ -12,6 +12,7 @@
 import { spawn as nodeSpawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { cleanArchivePath, disposableArchiveSummary } from "./archive-report.ts";
 import type { SelfFinish } from "./close.ts";
 import type { SafeOpOutcome } from "./safeops.ts";
 
@@ -155,25 +156,19 @@ function stays(target: string, branch: string, reason: string, named = ""): stri
   return `${head}${ACTIONS[reason]}, then ${PRECONDITIONS}`;
 }
 
-/** Control, line-separator and bidi characters out of a name taken from the check's JSON, cut to 120 characters. */
-function cleanName(s: string): string {
-  const t = s.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, "?");
-  return t.length > 120 ? `${t.slice(0, 117)}...` : t;
-}
-
 /** `: a, b, c, +N more` for the ignored files a check answer names, else nothing. */
 function namedFiles(out: CheckOut): string {
   if (out.reason !== "ignored_files" || !Array.isArray(out.files)) return "";
-  const names = out.files.filter((x): x is string => typeof x === "string").slice(0, 3).map(cleanName);
+  const names = out.files.filter((x): x is string => typeof x === "string").slice(0, 3).map(cleanArchivePath);
   if (!names.length) return "";
   const more = typeof out.filesMore === "number" && Number.isFinite(out.filesMore) && out.filesMore > 0 ? Math.floor(out.filesMore) : 0;
   return `: ${[...names, ...(more ? [`+${more} more`] : [])].join(", ")}`;
 }
 
-interface CheckOut { ok?: unknown; reason?: unknown; files?: unknown; filesMore?: unknown; archived?: unknown; special?: unknown; archivedCwd?: unknown; leftOut?: unknown; remoteBranch?: unknown }
+interface CheckOut { ok?: unknown; reason?: unknown; files?: unknown; filesMore?: unknown; archived?: unknown; special?: unknown; archivedCwd?: unknown; leftOut?: unknown; remoteBranch?: unknown; sessionCwdArchive?: unknown }
 
-/** The archive lines of a check answer: the byte-identical `workflow archive:` line, then `workflow archive left out:` when something was. */
-function archiveLines(out: CheckOut, archive: string): string[] {
+/** Keep the existing archive lines and report disposable omissions separately. */
+function archiveLines(out: CheckOut, archive: string, removing = false): string[] {
   const lines: string[] = [];
   if (typeof out.archived === "number" && out.archived > 0) {
     const k = typeof out.special === "number" && Number.isFinite(out.special) && out.special > 0 ? Math.floor(out.special) : 0;
@@ -182,6 +177,10 @@ function archiveLines(out: CheckOut, archive: string): string[] {
   if (typeof out.archivedCwd === "number" && out.archivedCwd > 0) lines.push(`workflow archive (session cwd): ${path.join(path.dirname(archive), "workflow-cwd")} (${out.archivedCwd} files)`);
   const left = Array.isArray(out.leftOut) ? out.leftOut.filter((x): x is string => typeof x === "string") : [];
   if (left.length) lines.push(`workflow archive left out: ${left.join("; ")}`);
+  const disposable = disposableArchiveSummary(out, removing);
+  if (disposable) lines.push(`workflow archive: ${disposable}`);
+  const cwdDisposable = disposableArchiveSummary(out.sessionCwdArchive, false);
+  if (cwdDisposable) lines.push(`workflow archive (session cwd): ${cwdDisposable}`);
   return lines;
 }
 
@@ -247,7 +246,7 @@ export async function selfFinish(d: SelfFinishDeps, n: number): Promise<SelfFini
   } catch {
     out = { reason: "the check did not answer" };
   }
-  lines.push(...archiveLines(out, archive));
+  lines.push(...archiveLines(out, archive, out.ok === true));
   if (out.ok !== true) {
     const reason = typeof out.reason === "string" ? out.reason : "refused";
     lines.push(stays(target, branch, reason, namedFiles(out)));

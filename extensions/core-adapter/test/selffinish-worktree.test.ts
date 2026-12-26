@@ -20,7 +20,7 @@ const EMPTY_GITCONFIG = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "pf-gitc
 fs.writeFileSync(EMPTY_GITCONFIG, "");
 const run = (cmd: string, args: string[], cwd: string): string => execFileSync(cmd, args, { cwd, encoding: "utf8", env: { ...cleanEnv(), GIT_CONFIG_GLOBAL: EMPTY_GITCONFIG, GIT_CONFIG_NOSYSTEM: "1" } }).trim();
 const git = (cwd: string, ...args: string[]): string => run("git", ["-c", "user.name=T", "-c", "user.email=t@example.invalid", ...args], cwd);
-const py = (args: string[]): Promise<{ code: number; out: string }> => new Promise((resolve) => execFile(PY, ["-E", "-s", SCRIPT, ...args], { encoding: "utf8", env: { ...cleanEnv(), GIT_CONFIG_GLOBAL: EMPTY_GITCONFIG } }, (err, stdout) => resolve({ code: err ? ((err as { code?: number }).code ?? 1) : 0, out: String(stdout) })));
+const py = (args: string[], script = [SCRIPT]): Promise<{ code: number; out: string }> => new Promise((resolve) => execFile(PY, ["-E", "-s", ...script, ...args], { encoding: "utf8", env: { ...cleanEnv(), GIT_CONFIG_GLOBAL: EMPTY_GITCONFIG } }, (err, stdout) => resolve({ code: err ? ((err as { code?: number }).code ?? 1) : 0, out: String(stdout) })));
 const ran = (result: Record<string, unknown>): SafeOpOutcome => ({ kind: "ran", result });
 const fwd = (s: string): string => s.replace(/\\/g, "/").toLowerCase();
 
@@ -174,8 +174,15 @@ test("Closed/ and ARCHIVE/ stay out of the snapshot whatever their case", async 
 test("something left out of the linked worktree's .workflow keeps it: the message names its path and branch", async () => {
   const w = world();
   try {
-    fs.writeFileSync(path.join(w.wt, ".workflow", "big.bin"), Buffer.alloc(17 * 1024 * 1024));
-    const r = await selfFinish(w.deps(), 7);
+    fs.writeFileSync(path.join(w.wt, ".workflow", "big.bin"), Buffer.alloc(32));
+    const capped = ["-c", [
+      "import os, sys",
+      "sys.path.insert(0, os.path.dirname(sys.argv[1]))",
+      "import foreman_close",
+      "foreman_close.SNAPSHOT_CAP = 16",
+      "raise SystemExit(foreman_close.main(sys.argv[2:]))",
+    ].join("\n"), SCRIPT];
+    const r = await selfFinish(w.deps({ closeScript: async (a) => (await py(a, capped)).out }), 7);
     assert.equal(r.spawn, undefined);
     assert.ok(r.lines.some((l) => l.startsWith("workflow archive left out: ") && l.includes("big.bin")), r.lines.join("\n"));
     const line = r.lines.find((l) => l.startsWith("cleanup: not started"))!;

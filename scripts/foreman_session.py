@@ -4303,7 +4303,7 @@ def inside_path(root, path):
     return path == root or path.startswith(root + os.sep)
 
 
-def decide_closed_worktree(adir, entry, live, sessions, after=None):
+def decide_closed_worktree(adir, entry, live, sessions, after=None, *, archive_report=None):
     """Plan the worktree cleanup after the terminal phase. A keep can be permanent (no retry) or a failed check."""
     def keep(why, retry=True):
         return [ReapAction("keep:", why, after=after)], why if retry else None
@@ -4349,9 +4349,11 @@ def decide_closed_worktree(adir, entry, live, sessions, after=None):
 
         def archive():
             try:
-                safe_ops.archive_before_remove(chk, dest)
+                report = safe_ops.archive_before_remove(chk, dest, patterns=cfg["worktreeDisposable"])
             except safe_ops.Precondition as e:
                 return strip_control(e.detail or e.name)[:200]
+            if archive_report is not None and report:
+                archive_report.update(report)
 
         after = ReapAction("archive", ".workflow/ to %s" % dest, archive, after=after)
         actions.append(after)
@@ -4362,15 +4364,24 @@ def decide_closed_worktree(adir, entry, live, sessions, after=None):
     return actions, None
 
 
-def remove_closed_worktree(adir, entry, live):
+def remove_closed_worktree(adir, entry, live, *, out=None):
     """Remove a closed entry's worktree, or return the reason it stays for a later retry."""
+    archive_report = {}
     try:
-        actions, why = decide_closed_worktree(adir, entry, live, read_registry(adir)["sessions"])
+        actions, why = decide_closed_worktree(adir, entry, live, read_registry(adir)["sessions"], archive_report=archive_report)
         if why is not None:
             return why
-        return next(iter(run_reap_actions(actions, entry).values()), None)
+        reason = next(iter(run_reap_actions(actions, entry).values()), None)
     except Exception as e:  # noqa: BLE001 - a failed action leaves the worktree; the next pass retries
-        return strip_control(getattr(e, "name", None) or e)[:120]
+        reason = strip_control(getattr(e, "name", None) or e)[:120]
+    left = archive_report.get("leftOutDisposable")
+    if left and out is not None:
+        from safe_ops import clean_path
+        count = len(left) + archive_report.get("leftOutDisposableMore", 0)
+        action = "go with" if reason is None else "stay in"
+        print("workflow archive: %d disposable paths not archived; %s the worktree: %s" %
+              (count, action, ", ".join(clean_path(p) for p in left[:3])), file=out)
+    return reason
 
 
 def reap_local_closed(adir, out=None):
@@ -4425,7 +4436,7 @@ def _reap_local_closed(adir, out=None, preview_closed=None):
                     if actions and actions[-1].verb == "remove worktree":
                         planned_removals.add(cwd)
                 continue
-            why = remove_closed_worktree(adir, s, live)
+            why = remove_closed_worktree(adir, s, live, out=out)
             if why is None:
                 fields["worktreeDone"] = True
                 fields["worktreePending"] = False

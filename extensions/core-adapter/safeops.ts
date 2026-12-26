@@ -5,6 +5,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { disposableArchiveSummary } from "./archive-report.ts";
 import { nativeResolver } from "./pathnorm.ts";
 import { asciiJson } from "./payload.ts";
 import { spawnScript } from "./board.ts";
@@ -269,6 +270,9 @@ function summary(r: Record<string, unknown>): string {
     if (r[k] !== undefined && r[k] !== null) parts.push(`${k}=${typeof r[k] === "string" ? r[k] : JSON.stringify(r[k])}`);
   }
   const wa = r.workflowArchive as { dir?: unknown; files?: unknown } | undefined;
-  if (wa && typeof wa === "object" && typeof wa.dir === "string") parts.push(`workflowArchive=${wa.dir} (${typeof wa.files === "number" ? wa.files : 0} files)`);
+  if (wa && typeof wa === "object" && typeof wa.dir === "string") {
+    const omitted = disposableArchiveSummary(wa, true);
+    parts.push(`workflowArchive=${wa.dir} (${typeof wa.files === "number" ? wa.files : 0} files)${omitted ? `; ${omitted}` : ""}`);
+  }
   return parts.join(" ");
 }

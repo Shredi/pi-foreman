@@ -104,7 +104,7 @@ A removed entry is marked `removed: <ts>` in the manifest, so a second run of th
 `timeout`, `not sent`) under the CLOSE report. This never fails the parent's close. See
 [sessions](sessions.md#closing-the-children-with-the-parent).
 
-When a local child turns `closed` (it answered the close), its kept terminal is ended and removed: `hc rm` for a finished one, `hc kill` then `hc rm` for one a shell took over after a grace period, and only when the terminal still carries the child's name (another name is left alone). Never a tab or pane close. The close flow runs this once, bounded, and `foreman session list` or `prune` retries what is left. After the terminal is gone the child's worktree and local branch are removed the safe way (never `--force`; the worktree's top-level `.workflow/` is first copied to `<handoff>/workflow` (a fixed folder: a retry overwrites the same files, so it never grows) and only a complete copy lets it go with the worktree; an incomplete copy (a link, an unreadable entry, over the 16 MiB cap) keeps the worktree and names what was left out, and an entry with no handoff dir keeps it too; a branch that is not merged stays). An entry that `foreman session prune` closed (a crashed child that may be restarted) keeps its worktree and branch; its terminal is still removed.
+When a local child turns `closed` (it answered the close), its kept terminal is ended and removed: `hc rm` for a finished one, `hc kill` then `hc rm` for one a shell took over after a grace period, and only when the terminal still carries the child's name (another name is left alone). Never a tab or pane close. The close flow runs this once, bounded, and `foreman session list` or `prune` retries what is left. After the terminal is gone the child's worktree and local branch are removed the safe way (never `--force`; the worktree's top-level `.workflow/` is first copied to `<handoff>/workflow` (a fixed folder: a retry overwrites the same files, so it never grows) and only a complete copy of the required files lets it go with the worktree; a link outside the disposable paths, an unreadable entry, or a note over the 64 MiB cap keeps the worktree and names what was left out. Omitted disposable files and links are reported but do not keep the worktree. An entry with no handoff dir keeps its worktree too; a branch that is not merged stays). An entry that `foreman session prune` closed (a crashed child that may be restarted) keeps its worktree and branch; its terminal is still removed.
 
 For a child on another machine, run `foreman session close-remote <label>@<machine>`. The result wake names that address. The `intercom` tool refuses a cross-machine `foreman:close` request before sending, even with `intercom.allowRemote` set. Its refusal names the command and uses the registry's address when known. A local `foreman:close` from the child's parent works as before.
 
@@ -163,28 +163,39 @@ A child foreman session (`PI_FOREMAN_HANDOFF_DIR` set) never closes itself, and 
   copied: the adapter looks the worktree up in the session registry and passes the folder as an adapter-only request key
   `workflowArchive` (never taken from the model's arguments): the newest closed entry's `<handoff>/workflow`, else a fixed
   folder per worktree under the state dir (`workflow-archive/<name>-<hash of the real path>`; each `foreman close` run, not a dry run, deletes the folders there whose newest file is older than 30 days, a fixed age with no setting; a link there is unlinked, never followed; the count is `archivesPruned` in `close.json`. The `<handoff>/workflow` copies stay: they belong to that round's record). The copy runs after every
-  other check passed (including the verified-merge checks), uses the same rules and 16 MiB cap as the snapshot above, and
-  the folder goes with the worktree only when nothing was left out; else `worktree_dirty` names the reason and the copy
-  stays. Sockets and FIFOs under `.workflow/` hold no data: they are not copied and do not count as left out (the report line says how many). The same holds when the folder changes between the check and the copy: if it became tracked, a case variant of the name appeared, or a file was added or changed while it was copied, `worktree_dirty` says so and nothing is removed (the copy stays). The tool also refuses (`worktree_in_use`) a worktree that a local registry session uses: one that is open,
+  other check passed (including the verified-merge checks), uses the rules and caps below, and the folder goes with the
+  worktree only when nothing required was left out; else `worktree_dirty` names the reason and the copy stays. Unreadable
+  entries and devices block even in a disposable folder; sockets and FIFOs hold no data and do not block. If the folder
+  became tracked, a case variant of the name appeared, a file was added or changed, or a link path changed while it was
+  copied, `worktree_dirty` says so and nothing is removed (the copy stays). The tool also refuses (`worktree_in_use`) a worktree that a local registry session uses: one that is open,
   pending or closing, or that `prune` closed (it may be restarted there); the calling session's own registry entry (its intercom id or Pi session id) does not count, as the session close skips its own id; a session registry that exists but cannot be read is refused too (`registry_unreadable`). Untracked files of the user still block. `.pi-tmp/` and the replace rule of `safety.ops.worktreeDisposable` are in [safety.md](safety.md); a `.workflow/` with tracked files keeps the old rules (no archive, no exemption).
 - **`.workflow/` archive.** In the self-finish close (`foreman close selfclean`) the copy runs before the checks; in the remove tool it runs after every other check (see above). The target worktree's `.workflow/` is snapshotted into
   `<handoff dir>/workflow/`; a session cwd that is another worktree gets `<handoff dir>/workflow-cwd/` by the same rule.
   The snapshot keeps only what the session itself produced. The age rule (only files written since the pi process started;
   the session's bound ledger and its `.done.md` and `.log` siblings are always kept) applies to the `.workflow/` of the repository's main worktree, the folder shared
   by all rounds, whether it is reached as the target or as the session cwd (decided from `git worktree list`, by real path).
-  A linked worktree's own `.workflow/` belongs to its round: all its regular files are kept whatever their age (a file the
+  A linked worktree's own `.workflow/` belongs to its round: regular files are eligible whatever their age (a file the
   opener wrote before the session started does not block the cleanup). In both, never the top-level folders `closed/` and `archive/` (matched in any case; so a snapshot never contains a
-  snapshot), never a symlink or junction (links are not followed or copied), never the destination itself. The total is
-  capped at 16 MiB over both snapshots of one close (ledgers, plans and notes are kilobytes; the cap keeps a handoff dir cheap
-  to copy); a file that would cross the cap is skipped, smaller later ones still go in. There is no config key for it.
+  snapshot), never a symlink or junction (links are not followed or copied), never the destination itself. The bound ledger
+  goes first, other files next, and disposable files last. The total is capped at 64 MiB over both snapshots of one close;
+  disposable files can only use space within the first 16 MiB of that total. A file that would cross its limit is skipped;
+  smaller later ones still go in. `safety.ops.worktreeDisposable` patterns match from the worktree root (`.workflow/<path>`),
+  so a top-level-only pattern like `.pi/tasks/` does not match inside `.workflow/`. There is no new config key.
   The line `workflow archive: <dir> (<n> files[, <k> sockets or pipes not copied])` goes into the report; a session cwd that is another worktree and has files
   in its snapshot adds `workflow archive (session cwd): <dir> (<n> files)` (the `workflow-cwd/` dir) for the second snapshot. When something was left out,
   `workflow archive left out: <what (why)>; ...` follows (`closed/ (other rounds)`, `archive/ (earlier snapshots)`, `N links`,
   `N unreadable or special entries` (unreadable folders, files that fail `stat`, devices; sockets and FIFOs are not listed, they hold no data and never block),
-  `N files older than the session` (main worktree only), `N files over the 16 MiB cap: a, b, ...`). Only when nothing of the target's `.workflow/` was
-  left out does the whole folder no longer count for `ignored_files`. Otherwise (the self-finish close only) an ignored `.workflow/` file that the archive copied and whose bytes still equal the copy does not count either, so the refusal `ignored_files` names only what was left out (for example a note over the cap) and any other ignored file; a file that changed after the copy, or that cannot be compared, still counts. An ignored socket or FIFO under `.workflow/` never counts. A completely archived `.workflow/` also stops
-  counting in its untracked form (a project that does not ignore `.workflow/`), as an exact top-level `?? .workflow/` record; it is refused when the folder holds a `.git` at any depth,
-  is too large to walk, or cannot be read, and an incomplete archive still refuses.
+  `N files older than the session` (main worktree only), `N files over the 64 MiB cap: a, b, ...`). The report separately
+  counts files and links left out under disposable paths and names up to three. Those omissions do not block removal:
+  the links themselves go with the worktree, never their targets. In self-clean this applies to both an ignored and an
+  untracked `.workflow/`. When nothing required was left out, the whole folder no longer counts for `ignored_files`.
+  Otherwise (self-clean only) an ignored `.workflow/` file that still matches its archive copy does not count, so
+  `ignored_files` names what was left out (for example a note over the cap) and any other ignored file. A file that changed
+  after the copy or cannot be compared still counts. The ignored-path check does not descend into disposable folders;
+  a removal error there is reported as `remove_failed`. An ignored socket or FIFO under `.workflow/` never counts.
+  For an exact top-level untracked `?? .workflow/` record, the archive must still contain all required files, and the
+  nested-repository scan still checks inside disposable folders: a `.git` at any depth, a read error or a scan over the
+  entry cap keeps the worktree.
   When the adapter refuses up front (the target is the main checkout, or the head ref is the PR base branch), the session
   cwd's `.workflow/` is still snapshotted by the same rule, with the same lines; nothing is removed. Every other precondition stays: clean tree, no stash entry referencing the branch, not locked, no other live
   session with its cwd inside.
@@ -252,6 +263,11 @@ Cleanup runs when `close.autoClean` is on and not `--dry-run`. Per manifest entr
   `refs/remotes/` or does not resolve; the adapter sends the refs only after a `not_merged` refusal. This is how a builder
   worktree whose commits are in the pushed round branch is removed. The sweep and `foreman close` cleanup use no such refs. Removal is `git worktree remove` without `--force`, then `git branch -d`
   (`-D` only with the verified-merged fact of a [self-finish](#self-finish-on-merge)). Cleanup of a manifest entry never uses `-D`.
+- Ignored settings: a top-level `.pi/settings.json` is allowed only if it is a regular file, not a link, no larger than
+  64 KiB, and parses to the fresh `setup --develop` shape: only a `packages` key, with `".."` first and at most one override
+  after it. The override must have exactly `source` (a string) and `extensions`, `skills`, `prompts`, `themes` (all empty
+  lists). An identical hand-written file also qualifies; other settings, nested copies, and untracked or tracked settings
+  keep their existing rules.
 - Scratch: a directory inside `.workflow/scratch/` or `<state>/scratch/`, not a symlink, no live session inside.
   Removal uses `trash` when available, else removes exactly that path and nothing else.
 - A failed precondition turns the entry into a handover with the reason (`worktree_dirty`, `ignored_files`,
@@ -266,7 +282,7 @@ Cleanup runs when `close.autoClean` is on and not `--dry-run`. Per manifest entr
 - `foreman close --drop PATH`: stop listing it; nothing is removed.
 - Untaken child handovers are re-listed on every run and keep the parent's report open.
 - `foreman close selfclean --ws <worktree> --branch <b> [--verified-merged <sha>] [--archive <dir>]`: the checks of a
-  [self-finish](#self-finish-on-merge) as one JSON object (`ok`, `reason`, `archived`, `archivedBytes`, `leftOut`, `archivedCwd`, `remoteBranch`; exit 0 ok, 3 refused; `--since <epoch s>` is the pi process start for the age rule of the main worktree's `.workflow/`; `--session-cwd <dir>` is a session cwd that is another worktree, snapshotted too).
+  [self-finish](#self-finish-on-merge) as one JSON object (`ok`, `reason`, `archived`, `archivedBytes`, `leftOut`, `leftOutDisposable` and `leftOutDisposableMore` for disposable omissions, `archivedCwd`, `remoteBranch`; exit 0 ok, 3 refused; `--since <epoch s>` is the pi process start for the age rule of the main worktree's `.workflow/`; `--session-cwd <dir>` is a session cwd that is another worktree, snapshotted too).
   With `--wait-pid <pid> --exempt-workflow --out <file>` it is the detached removal. An adapter-internal command, not a model tool.
 - `foreman worktree sweep [--cwd D] [--dry-run]`: removes every linked worktree of the repository that passes
   the same preconditions, listed in a manifest or not (`removed:`, `would remove:`, `skipped: <path> — <reason>`).

@@ -107,23 +107,24 @@ class Snapshot(unittest.TestCase):
         self.assertEqual(len(snap["leftOut"]), 2)
 
     def test_over_the_cap_files_are_left_out_and_named(self):
-        self.put("big.bin", b"\0" * (17 * MIB))
+        self.put("big.bin", b"\0" * 32)
         self.put("small.md", b"s\n")
-        code, out = self.selfclean("--verified-merged", self.tip, "--archive", str(self.handoff / "workflow"))
+        with mock.patch.object(fcl, "SNAPSHOT_CAP", 16):
+            code, out = self.selfclean("--verified-merged", self.tip, "--archive", str(self.handoff / "workflow"))
         self.assertEqual(out["archived"], 2)
-        self.assertEqual(out["leftOut"], ["1 files over the 16 MiB cap: big.bin"])
+        self.assertEqual(out["leftOut"], ["1 files over the 64 MiB cap: big.bin"])
         self.assertTrue((self.handoff / "workflow" / "small.md").is_file())
         self.assertFalse((self.handoff / "workflow" / "big.bin").exists())
 
     def test_the_cap_is_shared_by_both_snapshots_of_one_close(self):
-        self.put("a.bin", b"\0" * (10 * MIB))
+        self.put("a.bin", b"\0" * 10)
         other = self.tmp / "other"
-        self.put("b.bin", b"\0" * (10 * MIB), root=other / ".workflow")
-        budget = [fcl.SNAPSHOT_CAP]
+        self.put("b.bin", b"\0" * 10, root=other / ".workflow")
+        budget = [18]
         first = fcl.archive_workflow(str(self.wt), str(self.handoff / "w1"), budget=budget)
         second = fcl.archive_workflow(str(other), str(self.handoff / "w2"), budget=budget)
         self.assertEqual((first["files"], second["files"]), (2, 0))
-        self.assertEqual(second["leftOut"], ["1 files over the 16 MiB cap: b.bin"])
+        self.assertEqual(second["leftOut"], ["1 files over the 64 MiB cap: b.bin"])
 
     def test_no_symlink_is_followed_or_copied(self):
         outside = self.tmp / "outside"
@@ -204,8 +205,9 @@ class Snapshot(unittest.TestCase):
         self.assertEqual(snap["leftOut"], ["1 unreadable or special entries"])
 
     def test_something_left_out_of_a_linked_worktree_keeps_it(self):
-        self.put("big.bin", b"\0" * (17 * MIB))
-        code, out = self.selfclean("--verified-merged", self.tip, "--archive", str(self.handoff / "workflow"))
+        self.put("big.bin", b"\0" * 32)
+        with mock.patch.object(fcl, "SNAPSHOT_CAP", 16):
+            code, out = self.selfclean("--verified-merged", self.tip, "--archive", str(self.handoff / "workflow"))
         self.assertEqual((code, out["ok"], out["reason"]), (3, False, "ignored_files"))
         self.assertTrue(self.wt.is_dir())
 

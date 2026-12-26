@@ -21,7 +21,6 @@ import _isolation  # noqa: E402,F401  (agent dir -> temp)
 import foreman_close as fcl  # noqa: E402
 import safe_ops  # noqa: E402
 
-MIB = 1024 * 1024
 POSIX = os.name == "posix"
 
 
@@ -111,16 +110,18 @@ class ArchiveCovers(unittest.TestCase):
     def test_an_over_cap_note_blocks_naming_only_it(self):
         for i in range(5):
             self.put("notes/n%d.md" % i)
-        self.put("big.bin", b"\0" * (17 * MIB))
-        code, out = self.selfclean()
+        self.put("big.bin", b"\0" * 32)
+        with mock.patch.object(fcl, "SNAPSHOT_CAP", 16):
+            code, out = self.selfclean()
         self.assertEqual((code, out["reason"], out["files"]), (3, "ignored_files", [".workflow/big.bin"]))
         self.assertEqual(out["filesMore"], 0)
-        self.assertEqual(len(out["leftOut"]), 1)
+        self.assertEqual(out["leftOut"], ["1 files over the 64 MiB cap: big.bin"])
 
     def test_a_note_changed_after_the_copy_blocks_when_something_was_left_out(self):
-        self.put("big.bin", b"\0" * (17 * MIB))
+        self.put("big.bin", b"\0" * 32)
         self.put("notes/a.md", b"one\n")
-        snap = safe_ops.archive_workflow(str(self.wt), str(self.handoff / "w"))
+        with mock.patch.object(safe_ops, "SNAPSHOT_CAP", 16):
+            snap = safe_ops.archive_workflow(str(self.wt), str(self.handoff / "w"))
         self.put("notes/a.md", b"two!\n")
         with self.assertRaises(safe_ops.Precondition) as cm:
             safe_ops.check_worktree(str(self.wt), str(self.wt), safe_ops.ops_config({}), verified_merged=True, copied=snap["copied"])
