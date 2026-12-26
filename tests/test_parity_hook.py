@@ -575,6 +575,11 @@ class MaskCache(Counted):
         d = self.parity / "maskcache"
         return sorted(p.name for p in d.iterdir()) if d.exists() else []
 
+    def live_rec(self, h=None):
+        rec = (h or importlib_util_load()).Rec(str(self.parity), "adapter", False, str(self.work / "s.py"), [])
+        rec.pending_blobs, rec.live = {}, True
+        return rec
+
     def test_an_unchanged_file_is_masked_once_and_the_record_is_the_same(self):
         f = self.data_file("a.txt", "text with %s inside\n" % self.SECRET)
         p = self.reader(f, then="import sys\nprint(sys.argv[1])\n")
@@ -653,6 +658,125 @@ class MaskCache(Counted):
             self.assertEqual(len(masked), 1, bad)
             self.assertEqual(self.last()["reads"][-1]["blob"], blob)
         self.assertEqual(self.errors(), [])
+
+    def test_only_an_entry_the_recorder_wrote_for_this_content_is_used_and_any_other_is_written_anew(self):
+        secret, plain = self.data_file("a.txt", "text with %s inside\n" % self.SECRET), self.data_file("b.txt", "plain text\n")
+        self.run_noted(self.reader(secret, then=""))
+        first = self.entries()
+        p = self.reader(secret, plain, then="")
+        self.run_noted(p, "cold")
+        entry = self.parity / "maskcache" / next(n for n in self.entries() if n not in first)
+        good = entry.read_bytes()
+        other = (self.parity / "maskcache" / first[0]).read_bytes()
+
+        def record():
+            return {k: v for k, v in self.last().items() if k not in ("argv", "clock", "ms")}
+
+        def field(i, value):
+            parts = good.split(b" ")
+            parts[i] = value
+            return b" ".join(parts)
+        cold = record()
+        cases = {
+            "negative hit": field(2, b"-1"),
+            "empty": b"",
+            "cut off": good[:-1],
+            "no MAC": good[:good.rindex(b" ")],
+            "of another content": other,
+            "upper-case hash": field(0, good.split(b" ")[0].upper()),
+            "wrong MAC": good[:-1] + (b"1" if good.endswith(b"0") else b"0"),
+        }
+        for name, bad in cases.items():
+            with self.subTest(case=name):
+                entry.write_bytes(bad)
+                self.assertEqual(len(self.run_noted(p, name)[1]), 1, "a miss")
+                self.assertEqual(record(), cold)
+                self.assertEqual(entry.read_bytes(), good)
+                self.assertEqual(self.run_noted(p, name + ", again")[1], [], "a hit")
+                self.assertEqual(record(), cold)
+        self.assertEqual(self.errors(), [])
+
+    def test_a_negative_hit_in_an_entry_does_not_clear_the_masked_mark(self):
+        # the hook alone: the environment of a whole call can mark the record as masked on its own
+        secret, plain = self.data_file("a.txt", "text with %s inside\n" % self.SECRET), self.data_file("b.txt", "plain text\n")
+        cold = self.live_rec().file_entry(str(plain))
+        entry = self.parity / "maskcache" / self.entries()[0]
+        parts = entry.read_bytes().split(b" ")
+        entry.write_bytes(b" ".join([*parts[:2], b"-1", *parts[3:]]))
+        rec = self.live_rec()
+        rec.file_entry(str(secret))
+        self.assertEqual(rec.file_entry(str(plain)), cold)
+        self.assertGreater(rec.masker.hits, 0)
+
+    def test_an_entry_that_cannot_be_written_costs_only_the_cache(self):
+        p = self.reader(self.data_file("a.txt", "plain text\n"))
+        self.run_noted(p, "cold")
+        entry = self.parity / "maskcache" / self.entries()[0]
+        entry.unlink()
+        entry.mkdir()
+        r, masked, _ = self.run_noted(p, "folder")
+        self.assertEqual((r.returncode, r.stdout, r.stderr, len(masked)), (0, "ok\n", "", 2))
+        self.assertEqual((len(self.records()), self.errors()), (2, []))
+        self.assertEqual(self.entries(), [entry.name])  # no temp file stays
+
+    def test_a_blob_of_the_wrong_size_is_replaced_and_the_counters_move_by_the_difference(self):
+        p = self.reader(self.data_file("a.txt", "a line of the file\n"), then="print('a line of the output')\n")
+        self.run_noted(p, "cold")
+        rec = self.last()
+        for way, ref in (("cached_blob", rec["reads"][-1]), ("write_record", rec["stdout"])):
+            blob = self.parity / "blobs" / ref["blob"]
+            good = blob.read_bytes()
+            for bad in (b"", b"short", good + b"more"):
+                for arg in ("cold", "%s %d" % (way, len(bad))):  # a call that is on record already, and a new one
+                    with self.subTest(way=way, bad=bad, arg=arg):
+                        blob.write_bytes(bad)
+                        stored, size, day = self.stored(), self.size()["bytes"], self.day()["bytes"]
+                        self.run_noted(p, arg)
+                        self.assertEqual(blob.read_bytes(), good)
+                        added = self.stored() - stored
+                        self.assertEqual((self.size()["bytes"] - size, self.day()["bytes"] - day), (added, added))
+        self.assertEqual(self.errors(), [])
+
+    def test_a_folder_in_the_place_of_a_blob_changes_nothing_for_the_script_and_is_never_recorded(self):
+        probe = self.work / "folder"
+        probe.mkdir()
+        size = max(os.path.getsize(probe), 2)  # contents as long as the folder's own size: the size alone must not pass
+        p = self.reader(self.data_file("a.txt", "x " * (size // 2)), then="import sys\nsys.stdout.write('y ' * %d)\n" % (size // 2))
+        self.run_noted(p, "cold")
+        rec = self.last()
+        for n, ref in enumerate((rec["reads"][-1], rec["stdout"])):
+            with self.subTest(blob=n):
+                blob = self.parity / "blobs" / ref["blob"]
+                good = blob.read_bytes()
+                blob.unlink()
+                blob.mkdir()
+                r, _, _ = self.run_noted(p, "folder %d" % n)
+                self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "y " * (size // 2), ""))
+                self.assertEqual((len(self.records()), len(self.errors())), (1, n + 1))
+                self.assertEqual([q.name for q in blob.parent.iterdir() if ".tmp" in q.name], [])
+                blob.rmdir()
+                blob.write_bytes(good)
+
+    def test_a_refused_write_adds_nothing_only_when_the_whole_file_is_there(self):
+        h = importlib_util_load()
+        path = self.work / "blob"
+
+        def refused(left):
+            def write(p, data):
+                Path(p).write_bytes(left)
+                raise PermissionError("in use")
+            return write
+        for old in (None, b"short"):  # a parallel hook writes the file, or replaces the short one, at the same moment
+            path.unlink(missing_ok=True)
+            if old is not None:
+                path.write_bytes(old)
+            h.write_atomic = refused(b"the content")
+            self.assertEqual(self.live_rec(h).store(str(path), b"the content"), 0)
+            self.assertEqual(path.read_bytes(), b"the content")
+        path.write_bytes(b"short")
+        h.write_atomic = refused(b"short")
+        with self.assertRaises(PermissionError):
+            self.live_rec(h).store(str(path), b"the content")
 
     def test_a_call_over_the_time_limit_leaves_progress_and_a_later_call_records(self):
         files = [self.data_file("f%d.txt" % i, "".join("line %d of file %d\n" % (n, i) for n in range(300))) for i in range(4)]

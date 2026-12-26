@@ -553,6 +553,16 @@ def write_atomic(path, data):
         raise
 
 
+def regular_size(path):
+    """The size of a regular file; None for anything else at `path`, or nothing there."""
+    import stat
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    return st.st_size if stat.S_ISREG(st.st_mode) else None
+
+
 def read_counts(path, names):
     """The whole numbers `names` of a small JSON file; 0 for each one that is missing or unreadable."""
     import json
@@ -730,16 +740,17 @@ class Rec:
         return True
 
     def store(self, path, data):
-        """Write a file whose name stands for its content; one that is there stays. Returns the bytes added."""
-        if os.path.exists(path):
+        """Write a blob; a regular file of its size stays, anything else (a file cut short by a crash or a full disk) is replaced. Returns the bytes added."""
+        old = regular_size(path)
+        if old == len(data):
             return 0
         try:
             write_atomic(path, data)
         except PermissionError:  # Windows: a parallel hook just wrote the same file and it is still in use
-            if os.path.exists(path):
+            if regular_size(path) == len(data):
                 return 0
             raise
-        return len(data)
+        return len(data) - (old or 0)
 
     def flush_counts(self):
         """End of the call, a stopped one included: add what it stored to the module's day counter and to size.json. Never raises."""
@@ -859,25 +870,32 @@ class Rec:
 
     def cached_blob(self, data):
         """`put_blob(masker.data(data))` for a file, with the mask cache: `maskcache/<keyed hash>` names the masked blob of a content masked before.
-        The name covers everything `Masker.data` depends on; only the keyed hash and masked bytes reach the disk."""
+        The name covers everything `Masker.data` depends on; only the keyed hash and masked bytes reach the disk. A MAC over name and text ends the
+        entry: one that is damaged, or was not written for this content, is a miss."""
         if self.cache_id is None:
             with open(HOOK_FILE, "rb") as f:
                 rules = _sha256(f.read()).hexdigest()
             # repr keeps the parts apart, so two different lists cannot give one text
             parts = [rules, os.name, sys.version, self.roots_known, [r and os.path.realpath(r) for r in self.roots_known]]
             self.cache_id = _sha256(repr(parts).encode("utf-8", "surrogateescape")).digest()
-        name = hmac_sha256(self.masker.key(), self.cache_id + _sha256(data).digest()).hex()
+        key = self.masker.key()
+        name = hmac_sha256(key, self.cache_id + _sha256(data).digest()).hex()
+
+        def mac(text):
+            return hmac_sha256(key, b"maskcache entry " + name.encode() + b" " + text).hex().encode()
         entry = os.path.join(self.dir, "maskcache", name)
         bdir = os.path.join(self.dir, "blobs")
         try:
-            with open(entry, encoding="ascii") as f:
-                h, size, hit = f.read().split()
-            if len(h) == 64 and h.isalnum() and os.path.getsize(os.path.join(bdir, h)) == int(size):
+            with open(entry, "rb") as f:
+                text, _, seal = f.read().rpartition(b" ")
+        except OSError:
+            text = seal = b""
+        if seal == mac(text):
+            h, size, hit = text.decode().split()
+            if regular_size(os.path.join(bdir, h)) == int(size):
                 self.masker.hits += int(hit)
                 self.named[h] = int(size)
                 return {"blob": h, "size": int(size)}
-        except (OSError, ValueError):
-            pass
         before = self.masker.hits
         out = self.masker.data(data)
         e = self.put_blob(out)
@@ -886,7 +904,11 @@ class Rec:
             mkdirs700(bdir)
             self.tally += self.store(os.path.join(bdir, e["blob"]), out)
             mkdirs700(os.path.dirname(entry))
-            self.store(entry, ("%s %d %d" % (e["blob"], len(out), self.masker.hits > before)).encode())
+            text = ("%s %d %d" % (e["blob"], len(out), self.masker.hits > before)).encode()
+            try:
+                write_atomic(entry, text + b" " + mac(text))
+            except OSError:  # in use by a parallel hook (Windows), or a folder: the next call masks the file again
+                pass
         return e
 
     def file_entry(self, apath):
@@ -1480,6 +1502,10 @@ def write_record(rec, record):
         with open(index, "a", encoding="utf-8") as f:
             f.write(json.dumps({"id": rid, "count": 1}) + "\n")
         rec.kept = True
+        for h, data in blobs.items():  # only a blob that is there can belong to the stored record: its output may differ from this call's
+            p = os.path.join(rec.dir, "blobs", h)
+            if os.path.lexists(p):
+                rec.tally += rec.store(p, data)
         return True
     new_today = 0
     try:
