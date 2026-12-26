@@ -1,9 +1,18 @@
 import * as path from "node:path";
 import { contained, redirectOk, type EffectCtx } from "./effects.ts";
 import { physicalTarget, resolveWord, type GateRoots } from "./pathrules.ts";
-import type { ShellRedirect, ShellSegment } from "./shellast.ts";
+import type { ShellSegment } from "./shellast.ts";
 import type { Redirect, Segment } from "./shellchain.ts";
 import { BRACE_LIMIT, braceVariants, type TargetFacts, type WordName, type WordNames } from "./secretoperand.ts";
+
+export interface ShellRedirect {
+  /** `dup` is an fd duplication (`2>&1`, target the fd or `-`). */
+  op: ">" | ">>" | "&>" | "&>>" | "<" | "<>" | ">|" | "dup";
+  fd: string | null;
+  target: string;
+  /** Set on a `dup` written `<&` (an input dup: it replaces the fd's input). */
+  input?: true;
+}
 
 // Keep the opener's cwd (null: unknown), even when a nested segment inherits the redirect, whether the parse knows the target, and the names of a target that is not literal.
 const opener = new WeakMap<ShellRedirect, { cwd: string | null; known: boolean; names?: WordNames }>();

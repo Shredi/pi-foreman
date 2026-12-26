@@ -22,8 +22,9 @@ import type { Assignment, Command, CommandNode, CompoundList, ParsedScript as Sc
 import { READ_PROGS, RUNNERS, effectsNames } from "./effects.ts";
 import { cdTarget, childAssignValues, grammarStatements, headerOf, resolveVars } from "./shellvars.ts";
 import type { ChildAssign } from "./shellvars.ts";
-import { shellRedirect } from "./shellredirect.ts";
-import { argvOf, lastComponentLiteral, noteFolders, recordCd, recordFolder, wordNames, type Folders, type WordNames } from "./secretoperand.ts";
+import { shellRedirect, type ShellRedirect } from "./shellredirect.ts";
+import { argvOf, noteFolders, recordCd, recordFolder, wordNames, type Folders, type NamedWord } from "./secretoperand.ts";
+import { lastComponentLiteral, ownBody, unconditionalDefinitions } from "./shellbodies.ts";
 
 export type OpaqueReason =
   | "unresolved_var" // a variable outside the closed grammar, `$(...)` in a word, `~`, arithmetic
@@ -41,15 +42,6 @@ export type OpaqueReason =
   | "writing_wrapper" // time -o, flock <file>, nohup without redirect, tee, script
   | "wrapper_option" // an option of a wrapper this walker does not model
   | "unsupported"; // select, coproc, [[ ]], (( )) ...
-
-export interface ShellRedirect {
-  /** `dup` is an fd duplication (`2>&1`, target the fd or `-`). */
-  op: ">" | ">>" | "&>" | "&>>" | "<" | "<>" | ">|" | "dup";
-  fd: string | null;
-  target: string;
-  /** Set on a `dup` written `<&` (an input dup: it replaces the fd's input). */
-  input?: true;
-}
 
 export interface ShellSegment {
   program: string;
@@ -101,6 +93,10 @@ export interface ShellSegment {
   inLoop?: boolean;
   /** Set (true only; not enumerable, handed on by `carryFacts`) on a segment whose command word carried an assignment prefix (`NAME=value cmd`). */
   assignPrefix?: true;
+  /** Set (not enumerable, handed on by `carryFacts`) when a command word was walked: true if it names the program without expansions. */
+  programLiteral?: boolean;
+  /** Set (true only; not enumerable, handed on by `carryFacts`) on an unwrapped plain name the line already defined unconditionally in its own shell. */
+  definedBefore?: true;
 }
 
 /** Hands the non-enumerable facts of `from` on to `copy` (a `{ ...seg }` copy drops them). */
@@ -110,6 +106,8 @@ export function carryFacts<S extends object>(copy: S, from: ShellSegment): S {
   if (from.walked) Object.defineProperty(copy, "walked", { value: true, enumerable: false, configurable: true, writable: true });
   if (from.inLoop) Object.defineProperty(copy, "inLoop", { value: true, enumerable: false, configurable: true, writable: true });
   if (from.assignPrefix) Object.defineProperty(copy, "assignPrefix", { value: true, enumerable: false, configurable: true, writable: true });
+  if (from.programLiteral !== undefined) Object.defineProperty(copy, "programLiteral", { value: from.programLiteral, enumerable: false, configurable: true, writable: true });
+  if (from.definedBefore) Object.defineProperty(copy, "definedBefore", { value: true, enumerable: false, configurable: true, writable: true });
   if (from.behind !== undefined) Object.defineProperty(copy, "behind", { value: from.behind, enumerable: false, configurable: true, writable: true });
   return copy;
 }
@@ -210,6 +208,9 @@ interface Run {
   funcs?: Map<string, string[]>;
   /** The folders the line changes to, in walk order (secretoperand.ts). Set for the line's own walk; a trial copy of the run gets a copy of it. */
   folders?: Folders;
+  /** Unconditional function definitions in the line's own script and the names of those already walked. Neither belongs to a trial walk. */
+  unconditionalDefs?: Set<SyntaxNode>;
+  definedNames?: Set<string>;
   /** The work done so far, shared by every trial copy of the run: body walks (`MAX_BODY_WALKS`), commands walked inside bodies (`MAX_BODY_CMDS`), look-behind starts (`BEHIND_BUDGET`). */
   budget?: { walks: number; cmds: number; starts: number };
   /** The segments of a command whose program names a function of `funcs` at the time it was walked; any other segment with such a program is marked unknown after the walk. */
@@ -303,6 +304,7 @@ interface Cmd {
   docs: string[];
   feeds: boolean;
   reason: OpaqueReason | null;
+  programWord?: W;
   /** The command text ends in its last redirect (nothing follows the redirect target); true for redirects inherited from a compound command. */
   redirectEnd?: boolean;
 }
@@ -313,20 +315,17 @@ interface Assign {
   value: string | null;
 }
 
-interface W {
-  text: string;
-  /** The literal value; null when the word is not literal. */
-  value: string | null;
+interface W extends NamedWord {
   reason: OpaqueReason | null;
   assign?: Assign;
+  /** True only for a parsed word with no expansion, even if the walk could resolve that expansion. */
+  literal?: boolean;
   /** A word with an expansion in it: the literal text after the last expansion, when it holds a path separator (`$V/bin/pip` is `/bin/pip`). */
   tail?: string;
   /** Whether the part of the word after its last `/` (the whole word without one) has no expansion, glob or brace in it: such a word names its program by that part (`~/bin/tool`). */
   lit?: boolean;
   /** The word as the shell runs it (unquoted, unescaped) where an expansion left it opaque; names a tilde program in its segment. */
   decoded?: string;
-  /** The names the shell makes of a word that is not literal (secretoperand.ts). */
-  names?: WordNames;
 }
 
 interface Opt {
@@ -363,7 +362,9 @@ function wordOf(w: Word, vars?: Map<string, string | undefined>): W {
     tail = "";
     if (comp) computed = true;
   };
+  let expanded = false;
   const ref = (name: string): void => {
+    expanded = true;
     const v = vars?.get(name);
     if (v === undefined) brk("unresolved_var");
     else {
@@ -407,7 +408,7 @@ function wordOf(w: Word, vars?: Map<string, string | undefined>): W {
     out = w.value;
     tail = w.value;
   }
-  return { text: w.text, value: reason ? null : out, reason, ...(reason && !computed && /[\\/]/.test(tail) ? { tail } : {}), ...(reason ? { lit: lastComponentLiteral(w), decoded: out, names: wordNames(w) } : {}) };
+  return { text: w.text, value: reason ? null : out, reason, literal: !reason && !expanded, ...(reason && !computed && /[\\/]/.test(tail) ? { tail } : {}), ...(reason ? { lit: lastComponentLiteral(w), decoded: out, names: wordNames(w) } : {}) };
 }
 
 function asAssign(w: W): Assign | undefined {
@@ -488,6 +489,10 @@ function seg(sc: Scope, program: string, argv: string[], reason: OpaqueReason | 
   if (sc.run.flow?.dyn && (!sc.run.behind || sc.run.behindRuns) && runsRelative(program, argv)) Object.defineProperty(out, "programUnknown", { value: true, enumerable: false, configurable: true, writable: true });
   if (sc.inLoop) Object.defineProperty(out, "inLoop", { value: true, enumerable: false, configurable: true, writable: true });
   if (sc.fnStack?.length) Object.defineProperty(out, "walked", { value: true, enumerable: false, configurable: true, writable: true });
+  const word = c?.programWord;
+  const literal = word?.literal === true && word.value === program;
+  if (word) Object.defineProperty(out, "programLiteral", { value: literal, enumerable: false, configurable: true, writable: true });
+  if (literal && word.text === program && !/[\\/]/.test(program) && sc.wrappers.length === 0 && sc.run.definedNames?.has(program)) Object.defineProperty(out, "definedBefore", { value: true, enumerable: false, configurable: true, writable: true });
   noteFolders(argv, sc.run.folders, !!(sc.inLoop || sc.inSelect || sc.inTrap));
   sc.run.out.push(out);
 }
@@ -690,6 +695,7 @@ function walkNode(n: any, sc: Scope): string | null {
     case "Function":
       seg(sc, n.name.text, [], "function_def");
       withBodies(sc, nodeBodies(n, sc.src ?? ""));
+      if (sc.run.unconditionalDefs?.has(n)) sc.run.definedNames?.add(n.name.text);
       return sc.cwd;
     default: {
       const names: Record<string, string> = { Select: "select", Coproc: "coproc", ArithmeticFor: "for", TestCommand: "[[", ArithmeticCommand: "((" };
@@ -1038,6 +1044,7 @@ function runWord(words: W[], c: Cmd, cwd: string | null): string | null {
   const sc = c.sc;
   const p = words[0];
   const rest = words.slice(1);
+  c = { ...c, programWord: p };
   if (p.value === null) {
     // `$V/bin/pip`: the program is named by the literal basename after the expansion; the name goes through the same lookup a literal program does, so the segment is not opaque for its program word
     const leaf = p.tail?.split(/[\\/]/).pop();
@@ -1381,7 +1388,7 @@ function attachBehind(rest: W[], starts: number[], c: Cmd, cwd: string | null, r
   }
   budget.starts += starts.length;
   const behind = starts.map((k) => {
-    const trial: Run = { ...sc.run, out: [], strings: [], behind: true, behindAt: sc.depth, ...(runs ? { behindRuns: true } : {}), ...(sc.run.flow ? { flow: { ...sc.run.flow } } : {}), ...(sc.run.folders ? { folders: [...sc.run.folders] } : {}) };
+    const trial: Run = { ...sc.run, out: [], strings: [], unconditionalDefs: undefined, definedNames: undefined, behind: true, behindAt: sc.depth, ...(runs ? { behindRuns: true } : {}), ...(sc.run.flow ? { flow: { ...sc.run.flow } } : {}), ...(sc.run.folders ? { folders: [...sc.run.folders] } : {}) };
     run(rest.slice(k), { ...c, sc: { ...sc, run: trial } }, cwd);
     return { text: rest.slice(k).map((a) => a.value ?? a.text).join(" "), segments: trial.out };
   });
@@ -1780,6 +1787,8 @@ function parseShellUnguarded(command: string, opts: ShellParseOptions): ShellSeg
   sc.run.rebound = an.rebound;
   sc.run.unsafe = an.unsafe;
   sc.run.seed = opts.rebound;
+  sc.run.unconditionalDefs = unconditionalDefinitions(script);
+  if (sc.run.unconditionalDefs) sc.run.definedNames = new Set();
   walkScript(script, command, sc);
   // a segment that names a function the line defines, but was walked before the definition was known (one made inside a later `eval`): its body was not walked
   for (const x of sc.run.out) if (x.opaque !== "function_def" && sc.run.funcs?.has(x.program) && !sc.run.resolved?.has(x)) Object.defineProperty(x, "programUnknown", { value: true, enumerable: false, configurable: true, writable: true });
@@ -1816,26 +1825,6 @@ export function parseErrorCuts(cmd: string): string[] {
   }
   if (short === 0) return [];
   return long > short ? [cmd.slice(0, short), cmd.slice(0, long)] : [cmd.slice(0, short)];
-}
-
-const BODY_NODES = new Set(["Function", "Select", "Coproc", "ArithmeticFor"]);
-
-
-/** `text` without its closing `done` or `}` and the blanks and `;` around it (what `/[\s;]*(?:\bdone|\})\s*$/` cut, in one pass: that expression backtracks quadratically on a long run of blanks and `;`). */
-function stripLoopEnd(text: string): string {
-  let end = text.length;
-  while (end > 0 && /\s/.test(text[end - 1]!)) end--;
-  if (text[end - 1] === "}") end--;
-  else if (text.slice(Math.max(0, end - 4), end) === "done" && (end < 5 || !/\w/.test(text[end - 5]!))) end -= 4;
-  else return text;
-  while (end > 0 && (text[end - 1] === ";" || /\s/.test(text[end - 1]!))) end--;
-  return text.slice(0, end);
-}
-function ownBody(n: SyntaxNode, cmd: string): string | null {
-  const b = BODY_NODES.has(n.type) ? (n as { body?: { pos: number; end: number; type: string } }).body : undefined;
-  // a select or arithmetic for body ends before its heredocs: the slice runs to the end of the node, less the closing `done` or `}`
-  if (b && typeof b === "object" && b.type !== "Word") return n.type === "Select" || n.type === "ArithmeticFor" ? stripLoopEnd(cmd.slice(b.pos, n.end)) : cmd.slice(b.pos, b.end);
-  return null;
 }
 
 /** The body text of one function, select, coproc or arithmetic for node (none for any other node). */

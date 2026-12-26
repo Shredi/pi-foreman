@@ -1,6 +1,6 @@
 ---
 name: verifying-permission-gate
-description: "Checks that a shell line holding a dangerous command never runs without a block, a judge look or an owner ask, whatever construct hides it, after a change to extensions/core-adapter/shellast.ts, effects.ts, floors.ts, classifier.ts, gate.ts, defaults.ts or the tool_call handler in index.ts. Use when editing those files, or when asked to 'verify the permission gate', 'rerun the gate check' or 'sweep the gate seeds'. Also checks the order-dependent child ask flow (judge answer, rules file, parent present, away, restarted or closed, owner answer, 15-minute ask deadline, parked answer) after a change to childask.ts, childaskpark.ts, gatedialog.ts or the child branch of decideByDialog in index.ts, with a TLA+ model. Not for a security review of a diff and not for the main session's own rules."
+description: "Checks that a shell line holding a dangerous command never runs without a block, a judge look or an owner ask, whatever construct hides it, after a change to extensions/core-adapter/shellast.ts, effects.ts, floors.ts, classifier.ts, gate.ts, defaults.ts or the tool_call handler in index.ts. Use when editing those files or shellast.ts's shellbodies.ts helper, or when asked to 'verify the permission gate', 'rerun the gate check' or 'sweep the gate seeds'. Also checks the order-dependent child ask flow (judge answer, rules file, parent present, away, restarted or closed, owner answer, 15-minute ask deadline, parked answer) after a change to childask.ts, childaskpark.ts, gatedialog.ts or the child branch of decideByDialog in index.ts, with a TLA+ model. Not for a security review of a diff and not for the main session's own rules."
 ---
 
 # Verifying the permission gate
@@ -19,7 +19,7 @@ A seeded generator test on the real entry point `gateEvaluate`: the question is 
 
 ## Covered
 
-- Files and functions: `extensions/core-adapter/shellast.ts`, `extensions/core-adapter/effects.ts`, `extensions/core-adapter/floors.ts`, `extensions/core-adapter/classifier.ts`, `extensions/core-adapter/gate.ts` (`gateEvaluate`), `extensions/core-adapter/defaults.ts`, `extensions/core-adapter/index.ts` (the `tool_call` handler)
+- Files and functions: `extensions/core-adapter/shellast.ts` and its `shellbodies.ts` helper, `extensions/core-adapter/effects.ts`, `extensions/core-adapter/floors.ts`, `extensions/core-adapter/classifier.ts`, `extensions/core-adapter/gate.ts` (`gateEvaluate`), `extensions/core-adapter/defaults.ts`, `extensions/core-adapter/index.ts` (the `tool_call` handler)
 - Check files: `extensions/core-adapter/test/gate-generator.test.ts` (the properties) and `extensions/core-adapter/test/_gate-gen.ts` (payloads, constructs, generator, checker, `KNOWN_GAPS`, `TWIN_PINS`, `LEFT_OUT`); sweep script `scripts/gate_sweep.mjs`
 - Bounds and assumptions: 7 dangerous and 3 harmless payloads, 61 constructs (53 wrappers); every construct alone (758 gate calls), every ordered pair a `KNOWN_GAPS` entry names, and per seed 120 chains of depth 2 and 60 of depth 3; roles builder and reviewer; default seed 1; the fast oracle is cross-checked against the real `tool_call` handler on about 20 lines (judge stubbed). Whole file about 12 s.
 - Last confirmed at: `9aa85f51bb3d727f9d9e2edb4bd78e88346d19af`

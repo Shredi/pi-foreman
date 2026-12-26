@@ -629,7 +629,7 @@ function segmentDenyOf(seg: ShellSegment, env: FloorEnv, line: ShellSegment[], s
     if (d !== undefined && outside(d, seg.cwd, env)) return hit("delete-outside", `\`rsync --delete\` into '${d}' deletes files outside the worktree, your scratch dir and /tmp.`);
   }
   keep(fsScanFloor(seg, env));
-  const pub = publishFloor(prog, seg.argv);
+  const pub = publishFloor(prog, seg);
   if (pub) return hit("publish", `${pub} publishes a package or image. Ask the user to publish; build and test locally instead.`);
   if (downloadFeedsShell(seg, line)) return hit("download-shell", DOWNLOAD_SHELL_REASON);
   // quoted text and regexes are data (r79 item 4); a terminal payload is typed text, judged by the inject floor above
@@ -920,27 +920,26 @@ function injectFloor(seg: ShellSegment, prog: string): FloorHit | null {
   return judgeHit("inject", `Typing into another terminal pane: ${why}. Such input drives dialogs and commands of the other session.`);
 }
 
-/** Index of the publish verb where the tool's own command position holds it (`npm publish`, `gh release create`, `python -m twine upload`); -1 when it sits elsewhere (`pnpm run publish`, `python3 rel.py twine upload`). */
+/** Fixed publish-verb position for the help exception; a multi-word verb must have its literal prefix. */
 function publishVerbAt(prog: string, a: string[]): number {
-  const si = a.findIndex((w) => !w.startsWith("-"));
-  if (["npm", "pnpm", "yarn", "bun"].includes(prog)) return /^(publish|unpublish|deprecate)$/.test(a[si] ?? "") ? si : -1;
+  if (["npm", "pnpm", "yarn", "bun"].includes(prog)) return /^(publish|unpublish|deprecate)$/.test(a[0] ?? "") ? 0 : -1;
   if (/^python[0-9.]*$/.test(prog)) return a[0] === "-m" && a[1] === "twine" && a[2] === "upload" ? 2 : -1;
   if (prog === "dotnet") return a[0] === "nuget" && a[1] === "push" ? 1 : -1;
   if (prog === "gh") return a[0] === "release" ? 1 : -1;
-  return si;
+  return 0;
 }
 
-/** A help flag after the verb, before any `--`, and no option word right before it (it could be that option's value, `--notes --help`): the call prints help and publishes nothing. */
-function publishHelp(prog: string, a: string[]): boolean {
+/** Only a direct call with a literal program, the fixed verb and a sole help flag qualifies. */
+function publishHelp(prog: string, seg: ShellSegment): boolean {
+  if (seg.wrappers.length !== 0 || seg.assignPrefix || seg.programUnknown === true || seg.programLiteral !== true) return false;
+  const a = seg.argv;
   const v = publishVerbAt(prog, a);
-  if (v < 0) return false;
-  const end = a.includes("--") ? a.indexOf("--") : a.length;
-  for (let i = v + 1; i < end; i++) if ((a[i] === "--help" || a[i] === "-h") && !a[i - 1].startsWith("-")) return true;
-  return false;
+  return v >= 0 && a.length === v + 2 && (a[v + 1] === "--help" || a[v + 1] === "-h");
 }
 
-function publishFloor(prog: string, a: string[]): string | null {
-  if (publishHelp(prog, a)) return null;
+function publishFloor(prog: string, seg: ShellSegment): string | null {
+  if (publishHelp(prog, seg)) return null;
+  const a = seg.argv;
   const sub = a.find((w) => !w.startsWith("-"));
   if (["npm", "pnpm", "yarn", "bun"].includes(prog) && (a.some((w) => w === "publish") || /^(unpublish|deprecate)$/.test(sub ?? ""))) return `\`${prog} ${a.includes("publish") ? "publish" : sub}\``;
   if ((prog === "cargo" || prog === "poetry" || prog === "uv" || prog === "hatch" || prog === "flit") && sub === "publish") return `\`${prog} publish\``;
@@ -2306,16 +2305,16 @@ const hasKey = (line: ShellSegment[]): boolean => {
 /** A program the write knowledge names: the verbs of `WRITE_FLAGS` (`tee` and `cp` included), `sed` (here only with `-i`) and `rsync`. The words it is given may be written. */
 const knownWriter = (prog: string): boolean => Object.hasOwn(WRITE_FLAGS, prog) || prog === "sed" || prog === "rsync";
 
-/** A call of a function the same line defines: the parser marks the program unknown, no wrapper runs another program (`command truncate` with a `truncate` function runs the real one), and a `function_def` of that name is on the line. */
-function lineFunctionCall(seg: ShellSegment, line: ShellSegment[]): boolean {
-  return seg.programUnknown === true && seg.opaque !== "function_def" && seg.wrappers.length === 0 && line.some((d) => d.opaque === "function_def" && d.program === seg.program);
+/** An unknown call with no wrapper and a definition already executed unconditionally in the line's own shell. */
+function lineFunctionCall(seg: ShellSegment): boolean {
+  return seg.programUnknown === true && seg.opaque !== "function_def" && seg.wrappers.length === 0 && seg.definedBefore === true;
 }
 
 const writesToFile = (s: ShellSegment): boolean => s.redirects.some((r) => r.op !== "<" && r.op !== "dup" && !NULL_TARGET.test(r.target));
 
 /** No segment of the line writes visibly: each is a non-writing segment, a function definition (its body is walked as segments of its own), or a call of such a function, none with a write redirect. */
 function readingCfg(line: ShellSegment[], env: FloorEnv, text = ""): boolean {
-  return line.length > 0 && line.every((s) => nonWritingSegment(s, env, text) || ((s.opaque === "function_def" && s.argv.length === 0 || lineFunctionCall(s, line)) && !writesToFile(s)));
+  return line.length > 0 && line.every((s) => nonWritingSegment(s, env, text) || ((s.opaque === "function_def" && s.argv.length === 0 || lineFunctionCall(s)) && !writesToFile(s)));
 }
 
 /**
@@ -2351,7 +2350,7 @@ function protectedWrite(seg: ShellSegment, prog: string, env: FloorEnv, line: Sh
       return protHit(`\`${prog}\` writes`, w);
     }
     if (configWord(w)) {
-      if (hold && lineFunctionCall(seg, line) && !knownWriter(prog) && readingCfg(line, env)) {
+      if (hold && lineFunctionCall(seg) && !knownWriter(prog) && readingCfg(line, env)) {
         hold(judgeHit("config-keys", `\`${prog}\` is a function this line defines; the gate cannot tell whether its body reads or writes the config file '${w.slice(0, 120)}'.`, w));
         continue;
       }

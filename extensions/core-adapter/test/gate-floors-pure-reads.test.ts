@@ -224,3 +224,113 @@ test("gateEvaluate: a publish help call and a function call with the config file
   assert.notEqual((f.result as Res)?.rule, "floor-config-keys");
   assert.equal(f.danger?.name, "danger-config-keys");
 });
+
+const PUBLISH_HELP_REFUSALS = [
+  ["1a: unreadable word before help", ["npm publish $X --help", "npm publish $'pkg' --help", "npm publish {x,y} --help"]],
+  ["1b: readable word before help", ["npm publish ./pkg --help"]],
+  ["1c: word after help", ["npm publish --help x", "npm publish --help --no-help", "npm publish --help $X"]],
+  ["1d: option before the verb", ["npm --workspace=a publish --help"]],
+  ["1e: wrapper or assignment before the tool", [
+    "xargs npm publish --help", "timeout 5 npm publish --help",
+    "env npm publish --help", "bash -c 'npm publish --help'", "echo $(npm publish --help)", "LANG=C npm publish --help",
+  ]],
+  ["1f: the tool name is a function with an unknown call", ['npm(){ ls "$1"; }; npm publish --help']],
+] as const;
+
+const def = 'f(){ ls "$1"; }';
+const call = `f ${CFG}`;
+const key = "echo gate.judge";
+const CONFIG_CALL_REFUSALS = [
+  ["2a: definition after the call", [`${call}; ${def}; ${key}`]],
+  ["2b: definition in a subshell", [`(${def}); ${call}; ${key}`]],
+  ["2c: definition in a branch", [
+    `if false; then ${def}; fi; ${call}; ${key}`,
+    `while false; do ${def}; done; ${call}; ${key}`,
+    `case a in b) ${def};; esac; ${call}; ${key}`,
+  ]],
+  ["2d: definition after a logical operator", [`false && ${def}; ${call}; ${key}`, `true || ${def}; ${call}; ${key}`]],
+  ["2e: definition in a pipeline stage", [`${def} | cat; ${call}; ${key}`]],
+  ["2f: definition in the background", [`${def} & ${call}; ${key}`]],
+  ["2g: definition in a substitution", [`x=$(${def}); ${call}; ${key}`]],
+  ["2h: redirected or negated definition", [`${def} > x; ${call}; ${key}`, `! ${def}; ${call}; ${key}`]],
+  ["2h: definition reading from /dev/null", [`${def} < /dev/null; ${call}; ${key}`]],
+  ["2h: definition writing to /dev/null", [`${def} > /dev/null; ${call}; ${key}`]],
+] as const;
+
+const emptyBody = 'case "$1" in esac';
+const PATH_CALL_REFUSALS = [
+  ...["~/bin/f", "~user/f", "~/a/b/f"].map((p) => [`empty body, ${p}`, `f(){ ${emptyBody}; }; ${p} ${CFG}; ${key}`]),
+  ["empty interpreter body", `python3(){ ${emptyBody}; }; ~/bin/python3 ${CFG}; ${key}`],
+  ["spent walk budget", `g(){ ls "$1"; }; f(){ tee "$1"; }; ${"g; ".repeat(65)}~/bin/f ${CFG}; ${key}`],
+  ["spent command budget", `g(){ ${'ls "$1"; '.repeat(502)}}; ${def}; g; ~/bin/f ${CFG}; ${key}`],
+  ...["~/bin/f", "$DIR/f", "${DIR}/f"].map((p) => [`reading body, ${p}`, `${def}; ${p} ${CFG}; ${key}`]),
+  ...["$F", "${F}"].map((word) => [`expanded definition, ${word}`, `${word}(){ ls "$1"; }; ${word} ${CFG}; ${key}`]),
+];
+
+for (const [name, line] of PATH_CALL_REFUSALS) {
+  test(`gateEvaluate: ${name} keeps floor-config-keys`, { skip: posixOnly }, () => {
+    for (const child of [false, true]) {
+      const r = gate(line, child).result as Res;
+      assert.deepEqual([r?.block, r?.rule], [true, "floor-config-keys"], child ? "builder" : "main");
+    }
+  });
+}
+
+for (const word of ["$DIR/npm", "${DIR}/npm", "~/bin/npm", "~user/npm"]) {
+  test(`gateEvaluate: expanded command ${word} keeps floor-publish with help`, { skip: posixOnly }, () => {
+    for (const child of [false, true]) {
+      const r = gate(`${word} publish --help`, child).result as Res;
+      assert.deepEqual([r?.block, r?.rule], [true, "floor-publish"], child ? "builder" : "main");
+    }
+  });
+}
+
+test("publish help fails closed if a segment copy loses its command word fact", () => {
+  const line = "npm publish --help";
+  const segs = parseShell(line, { cwd: env.cwd });
+  assert.equal(lineFloors(line, segs, env), null);
+  assert.equal(lineFloors(line, segs.map((s) => ({ ...s })), env)?.rule, "floor-publish");
+});
+
+test("gateEvaluate: a literal publish command path keeps the help lift", { skip: posixOnly }, () => {
+  for (const child of [false, true]) assert.notEqual((gate("/usr/local/bin/npm publish --help", child).result as Res)?.rule, "floor-publish");
+});
+
+for (const child of [false, true]) {
+  const role = child ? "builder" : "main";
+  for (const [rule, cases] of [["floor-publish", PUBLISH_HELP_REFUSALS], ["floor-config-keys", CONFIG_CALL_REFUSALS]] as const) {
+    for (const [name, lines] of cases) test(`gateEvaluate (${role}): ${name} keeps ${rule}`, { skip: posixOnly }, () => {
+      const misses = lines.flatMap((line) => {
+        const r = gate(line, child);
+        const res = r.result as Res;
+        return res?.block && res.rule === rule ? [] : [{ line, rule: res?.rule ?? r.danger?.name }];
+      });
+      assert.deepEqual(misses, []);
+    });
+  }
+
+  test(`gateEvaluate (${role}): 1e: a find exec trial stays with the judge`, { skip: posixOnly }, () => {
+    for (const flag of ["", " --help"]) {
+      const r = gateEvaluate("bash", { command: `find . -exec npm publish${flag} {} +` }, wt, {
+        env: (c) => baseFloorEnv(c, { child }), roots: () => ({ ...roots(), child, role: child ? "builder" : "foreman" }), unclassified: "judge",
+      });
+      assert.equal(r.result, undefined);
+      assert.equal(r.danger?.name, "danger-unknown-program");
+    }
+  });
+
+  test(`gateEvaluate (${role}): 1g: plain help keeps its lift with either flag, pipe or redirect`, { skip: posixOnly }, () => {
+    const verbs = ["npm publish", "npm unpublish", "npm deprecate", "cargo publish", "docker push", "gh release create", "dotnet nuget push", "python3 -m twine upload"];
+    for (const verb of verbs) for (const flag of ["--help", "-h"]) for (const tail of ["", " | head", " > x"]) {
+      const line = `${verb} ${flag}${tail}`;
+      assert.notEqual((gate(line, child).result as Res)?.rule, "floor-publish", line);
+    }
+  });
+
+  test(`gateEvaluate (${role}): 2i: a call after an unconditional definition still goes to the judge`, { skip: posixOnly }, () => {
+    for (const line of [`${def}; ${call}; ${key}`, `${def} && ${call}; ${key}`, `${def}; for i in a b; do ${call}; done; ${key}`, `${def}; (${call}); ${key}`]) {
+      const r = gate(line, child);
+      assert.equal(child ? r.danger?.name : (r.result as Res)?.rule, "danger-config-keys", line);
+    }
+  });
+}

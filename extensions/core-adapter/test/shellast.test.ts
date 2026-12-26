@@ -3,8 +3,10 @@
 // segments or the opaque reason. Windows and POSIX paths are fixtures with an injected platform: no OS-specific assertion.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseShell } from "../shellast.ts";
+import { parse } from "unbash";
+import { carryFacts, parseShell } from "../shellast.ts";
 import type { ShellParseOptions, ShellSegment } from "../shellast.ts";
+import { unconditionalDefinitions } from "../shellbodies.ts";
 import { splitChain } from "../shellchain.ts";
 import { classify, effectCtx, RUNNERS } from "../effects.ts";
 
@@ -30,6 +32,95 @@ test("backticks (old: null)", () => {
   assert.equal(old("echo `rm x`"), "null");
   assert.deepEqual(views("echo `rm x`"), ["`>rm x", "echo `rm x` !unresolved_var"]);
 });
+
+test("definedBefore marks calls after a top-level definition, including a first logical operand", () => {
+  for (const join of [";", " &&"]) {
+    const call = parseShell(`f(){ :; }${join} f x`, POSIX).find((s) => s.program === "f" && s.argv[0] === "x")!;
+    assert.equal(call.definedBefore, true);
+    assert.equal(Object.keys(call).includes("definedBefore"), false);
+    const copy = carryFacts({ ...call }, call);
+    assert.equal(copy.definedBefore, true);
+    assert.equal(Object.keys(copy).includes("definedBefore"), false);
+  }
+});
+
+test("definedBefore does not mark calls without a prior unconditional definition in the line's shell", () => {
+  const def = "f(){ :; }";
+  for (const line of [
+    `f x; ${def}`, `(${def}); f x`, `if false; then ${def}; fi; f x`, `while false; do ${def}; done; f x`, `case a in b) ${def};; esac; f x`,
+    `false && ${def}; f x`, `true || ${def}; f x`, `${def} | cat; f x`, `${def} & f x`, `v=$(${def}); f x`, `${def} > x; f x`, `! ${def}; f x`,
+    `bash -c '${def}'; f x`, `eval '${def}'; f x`,
+  ]) {
+    const calls = parseShell(line, POSIX).filter((s) => s.program === "f" && s.argv[0] === "x");
+    assert.equal(calls.length, 1, line);
+    assert.equal(calls[0].definedBefore, undefined, line);
+  }
+});
+
+test("definedBefore stays off first and repeated definitions and look-behind trial calls", () => {
+  const list = parseShell("f(){ :; }; f(){ :; }; unknown-tool f x; f x", POSIX);
+  assert.deepEqual(list.filter((s) => s.opaque === "function_def").map((s) => s.definedBefore), [undefined, undefined]);
+  const trial = list.find((s) => s.program === "unknown-tool")?.behind?.flatMap((b) => b.segments).find((s) => s.program === "f");
+  assert.ok(trial);
+  assert.equal(trial.definedBefore, undefined);
+  assert.equal(list.find((s) => s.program === "f" && s.argv[0] === "x")?.definedBefore, true);
+});
+
+for (const word of ["~/bin/f", "~user/f", "$DIR/f", "${DIR}/f", "/bin/f", "./f", String.raw`'dir\f'`, '"f"', String.raw`\f`]) {
+  test(`definedBefore needs a plain command name: ${word}`, () => {
+    const segs = parseShell(`f(){ ls "$1"; }; ${word} x`, POSIX);
+    const call = segs.find((s) => s.argv[0] === "x")!;
+    assert.ok(call);
+    assert.equal(call.definedBefore, undefined);
+    // Leaf reduction must still walk the body, even though its call cannot get the lift.
+    if (["~/bin/f", "~user/f", "$DIR/f", "${DIR}/f"].includes(word)) {
+      assert.ok(segs.some((s) => s.program === "ls" && s.walked));
+    }
+  });
+}
+
+for (const word of ["$F", "${F}", "$(echo f)"]) {
+  test(`definedBefore stays off an unresolved command word: ${word}`, () => {
+    const call = parseShell(`${word}(){ :; }; ${word} x`, POSIX).find((s) => s.argv[0] === "x")!;
+    assert.equal(call.opaque, "unresolved_var");
+    assert.equal(call.definedBefore, undefined);
+  });
+}
+
+for (const word of ["$F", "${F}", "$(echo f)", '"f"', "'f'", String.raw`\f`, "dir/f", String.raw`dir\f`]) {
+  test(`unconditionalDefinitions only counts the plain definition before ${word}`, () => {
+    const line = `f(){ :; }; ${word}(){ :; }; f x`;
+    const script = parse(line);
+    const [plain, other] = script.commands;
+    assert.equal(other.command.type, "Function");
+    assert.deepEqual([...(unconditionalDefinitions(script) ?? [])], [plain.command]);
+    assert.equal(parseShell(line, POSIX).at(-1)?.definedBefore, true);
+  });
+}
+
+for (const wrapped of ["bash -c 'f x'", "command f x", "env f x", "exec f x", "xargs f x"]) {
+  test(`definedBefore stays off a wrapped call: ${wrapped}`, () => {
+    const call = parseShell(`f(){ :; }; ${wrapped}`, POSIX).find((s) => s.program === "f" && s.argv[0] === "x")!;
+    assert.ok(call.wrappers.length > 0);
+    assert.equal(call.definedBefore, undefined);
+  });
+}
+
+for (const [word, literal] of [
+  ["npm", true], ["/usr/local/bin/npm", true], ['"npm"', true], [String.raw`\npm`, true],
+  ["$DIR/npm", false], ["${DIR}/npm", false], ["~/bin/npm", false], ["~user/npm", false],
+  ["$(echo /bin)/npm", false], ['"$FOREMAN_SCRATCH/npm"', false],
+] as const) {
+  test(`carryFacts keeps command word provenance: ${word}`, () => {
+    const seg = parseShell(`${word} publish --help`, POSIX).find((s) => s.argv[0] === "publish")!;
+    assert.equal(seg.programLiteral, literal);
+    assert.equal(Object.keys(seg).includes("programLiteral"), false);
+    const copy = { ...seg };
+    assert.equal(copy.programLiteral, undefined);
+    assert.equal(carryFacts(copy, seg).programLiteral, literal);
+    assert.equal(Object.keys(copy).includes("programLiteral"), false);
+  });
+}
 
 test("newline (old: null)", () => {
   assert.equal(old("ls\nrm x"), "null");

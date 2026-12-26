@@ -675,7 +675,7 @@ For an opaque `powershell` call, the policy-file and config-keys write floors st
 
 ## Parser and prior art
 
-The gate parses with `unbash` 6 (pinned exact, upgraded only with the tests green). Its AST types are isolated in `shellast.ts`, because the v5 to v6 change shows node shapes can move. Where the parser cannot state a line, the floors read the raw text and the rest runs; nothing in the table below is widened for it. The parser's closed variable grammar, the quoted-pattern relaxation for `grep` and `rg` and the "line only reads" exceptions on some text floors stay, because they spare common lines a refusal; a new line shape goes to the judge-first list or a floor, not to a new parse rule.
+The gate parses with `unbash` 6 (pinned exact, upgraded only with the tests green). The shell walk uses its AST types in `shellast.ts` and `shellbodies.ts`, because the v5 to v6 change shows node shapes can move. Where the parser cannot state a line, the floors read the raw text and the rest runs; nothing in the table below is widened for it. The parser's closed variable grammar, the quoted-pattern relaxation for `grep` and `rg` and the "line only reads" exceptions on some text floors stay, because they spare common lines a refusal; a new line shape goes to the judge-first list or a floor, not to a new parse rule.
 
 | Option | Install | Platforms | Accuracy | Verdict |
 |---|---|---|---|---|
