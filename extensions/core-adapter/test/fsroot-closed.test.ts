@@ -20,7 +20,7 @@ const CONTENT = ["readFile", "readdir", "mtime"];
 const TEXT_ONLY = "symlink target";
 
 /** Behind a step that cannot be looked at: a question gets its "no", content the system's error, every other member refuses. */
-async function closedOn(r: Root, paths: string[], code = "EACCES", posix = false): Promise<void> {
+async function closedOn(r: Root, paths: string[], code: string, posix = false): Promise<void> {
   for (const p of paths) {
     const all = membersOn(r, p);
     for (const [name, no] of Object.entries(QUESTIONS)) assert.equal(all[name]!(), no, `${name} ${p}`);
@@ -433,11 +433,13 @@ test("Windows: links that deny their attributes in a folder that denies its list
           t.diagnostic(`NOT PROVEN: the rights of this account defeat the setup (${passed.join(", ")})`);
           throw new NotProven(`the account passes the denied rights: ${passed.join(", ")}`);
         }
+        const { code } = attempt(() => fs.lstatSync(junc)); // content throws what lstat gave: libuv calls denied access EPERM
+        assert.ok(code === "EPERM" || code === "EACCES", `lstat of the junction: ${code}`);
         const r = rootAt(at());
         assert.throws(() => r.writeFile(DANGLING, "evil"), /outside the sandbox/);
         assert.throws(() => r.unlink(BEHIND[0]!), /outside the sandbox/);
         await assert.rejects(r.rmtree(BEHIND[1]!), /outside the sandbox/);
-        await closedOn(r, BEHIND);
+        await closedOn(r, BEHIND, code);
         await refusedOn(r, [DANGLING], FOLLOWING);
         assert.throws(() => r.copyExclusive("plain", DANGLING), { code: "EEXIST" });
       } finally {
