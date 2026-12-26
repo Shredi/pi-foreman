@@ -4,7 +4,6 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { spawnSync } from "node:child_process";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 import { posixOnly } from "./_platform.ts";
 
@@ -48,8 +47,8 @@ function rig(t: { after: (fn: () => void) => void }) {
   return { root, runs, results, sent, traces, env, init };
 }
 
-/** Its pid exited: a dead pid. */
-const deadPid = (): number => spawnSync(process.execPath, ["-e", ""]).pid as number;
+/** A pid no system hands out; the pid of an ended process can be in use again. */
+const deadPid = (): number => 2147483647;
 
 test("D12 resume: a dead pid's run that started before the boot is marked failed by the package reconciler; the restart message still names it", { skip: posixOnly }, async (t) => {
   const mod = await fresh();

@@ -40,7 +40,7 @@ import type { GateAnswer, GateKind, GateLog, GateLayer } from "./gatelog.ts";
 import { ChildAskWatch, childAskDir, childAskParentDir, awaitChildRuling, inputHash, writeChildAsk } from "./childask.ts";
 import { ChildAskPark, parkKey } from "./childaskpark.ts";
 import type { ChildAnswer, ChildAsk, ChildAskEvent } from "./childask.ts";
-import { askOwner, DEFAULT_ASK_TIMEOUT_MS, STOP_TEXT } from "./gatedialog.ts";
+import { askOutcome, askOwner, DEFAULT_ASK_TIMEOUT_MS, OwnerStops, STOP_TEXT } from "./gatedialog.ts";
 import { childNpmNote } from "./childnpm.ts";
 import type { DialogCall, OwnerAnswer, OwnerDeps } from "./gatedialog.ts";
 import { JudgeLimit } from "./judgelimit.ts";
@@ -1099,7 +1099,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const s = sessionFor(ctx);
     s?.live?.setBlocked(false);
     if (s) uiClosed(s, s.live?.uiKey("input", (e as { source?: unknown }).source));
-    if (s && (e as { source?: string }).source !== "extension") gateStopped.delete(s.id); // a new user prompt ends a "deny and stop"
+    if (s && (e as { source?: string }).source !== "extension") gateStopped.prompt(s.id); // a new user prompt ends a "deny and stop"
   });
   pi.on("agent_end", async (_e, ctx) => {
     const s = sessionFor(ctx);
@@ -4798,7 +4798,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   const gateRuntimes = new Map<string, GateRuntime>();
   const readToolsWarned = new Set<string>();
   /** Sessions whose owner answered "deny and stop" (until the next user prompt), and per-session allows keyed `tool\0payload`. */
-  const gateStopped = new Set<string>();
+  const gateStopped = new OwnerStops();
   /** The owner's prompts of a session, newest first. */
   const gateOwnerMessages = new Map<string, string[]>();
   /** Answered `ask_user_question` dialogs of the main session, newest first (the last MAX_ANSWERS dialogs; one entry holds a dialog's lines); the judge reads them next to the owner message. */
@@ -4857,6 +4857,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   });
   const gateDecision = async (event: ToolCallEvent, ctx: ExtensionContext) => {
     const gs = sessionFor(ctx);
+    const stopped = gateStopped.watch(gs?.id); // before the first await: asked again after each await that can let the call go on
     // a `test_run` run call is judged as the bash call it stands for (testruntool.ts); every other call as itself
     const gview = gateView(event.toolName, event.input);
     const via = gview.toolName !== event.toolName ? { via: gview.toolName } : {};
@@ -4953,7 +4954,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     // wait, stop, list and history of the test_run tool only read or stop test runs: no check
     if (!r && isTestRunControl(event.toolName, event.input)) return allowed(TEST_RUN_CONTROL_RULE, "default", TEST_RUN_CONTROL_RULE);
     try {
-      if (gateStopped.has(gs.id)) return denied("user-stop", "dialog", STOP_TEXT);
+      const userStop = () => denied("user-stop", "dialog", STOP_TEXT);
+      if (stopped()) return userStop();
       const base = { kind, role, tool: gview.toolName, input: gview.input, payload, segments: out.segments, roots, allowed, denied, ...(checksAt !== undefined ? { deadlineAt: checksAt } : {}) };
       // a line nothing else names (`gate.unclassified: judge`) must not reach the judge, or the shell-write refusal, ahead of a later guard's own refusal: the payload check and the self-ruling guard are deterministic
       if (out.danger?.name === "danger-unclassified") {
@@ -4967,6 +4969,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       if (((r && "ask" in r) || out.danger) && (gview.toolName === "bash" || gview.toolName === "powershell" || gview.toolName === ADDON_BG_TOOL)) {
         const shellWrite = await shellWriteBlock(ctx, gview.toolName === "powershell" ? "powershell" : "bash", gview.input as Record<string, unknown>);
         if (shellWrite) return shellWrite;
+        if (stopped()) return userStop();
       }
       const onProviderError = ({ provider, modelId, message }: { provider: string; modelId: string; message: string }): void => {
         if (ctx.signal?.aborted) return; // the protected check does not pass its signal to the classifier
@@ -5006,6 +5009,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         // file reads: not for the withheld kinds (the judge sees no task text for them on purpose); a call on another machine or in a container may read the local files it names (the judge is told the read shows the local copy); a child adds its own output and scratch dirs
         const { readScope, declared } = declaredFor(labels, false, () => withSiblings(judgeReadScope({ cwd: ctx.cwd, worktree: workspaceOf(ctx.cwd).root, ...(gs.isChild && roots?.out ? { out: roots.out } : {}), ...(gs.isChild && roots?.scratch[0] ? { scratch: roots.scratch[0] } : {}), agentDir: gs.agentDir, home: os.homedir(), platform, config: gs.config.config as never, ...(roots ? { readRoots: readRootsOfGate(roots), install: roots.install, writeRoots: [roots.worktree, ...roots.scratch, ...(roots.out ? [roots.out] : [])] } : {}) })), workspaceOf(ctx.cwd).root);
         const owns = withhold || helper ? undefined : await sessionOwns({ piSessionId: gs.id, foremanSession: gs.usage.line.foremanSession, intercomId: openerIntercomId(process.env, gs.agentDir, gs.id), cwd: ctx.cwd, agentDir: gs.agentDir, env: process.env, watches: gs.prWatches.records(), failedRuns: (k, h) => gs.prWatches.failedRuns(k, h), ...(ownCi && readScope ? { cancellableRuns: () => gs.prWatches.cancellableRuns(ctx.cwd, facts, [...protectedSet(floorEnvOf(gs, ctx.cwd, sessionDirOf(ctx)))]) } : {}) });
+        if (stopped()) return userStop();
         // Whole readable task texts and their lengths, which mark a shown text cut even when it cannot be read.
         const full = { ...(gs.isChild && launchTask !== undefined ? { task: launchTask } : {}), ...(!gs.isChild && launchTask !== undefined ? (() => { const brief = readBriefFull(process.env.PI_FOREMAN_HANDOFF_DIR); return brief ? { brief } : {}; })() : {}), ...(helper ? {} : { owner: ownerMessage ?? "" }) };
         const fullLengths = Object.fromEntries(Object.entries(full).map(([k, v]) => [k, v.trim().length]));
@@ -5025,6 +5029,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             ...(checksAt !== undefined ? { deadlineAt: checksAt } : {}),
           },
         );
+        if (stopped()) return userStop();
         if (judged.clear) return allowed(danger.name, judged.cached ? "cache" : "classifier", `judge:${danger.name}${judged.sentence ? `:sentence:${judged.sentence}` : ""}`);
         const writeLabel = (n: string): boolean => n === "danger-write-outside" || n === "danger-unknown-write-target";
         if (judged.cause === "owner") {
@@ -5089,6 +5094,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             ...denyFields(v.reason, gview.toolName, gview.input, role, [PKG_ROOT, ctx.cwd]),
             ...(v.accepted === "deny" && v.entry ? { entry: v.entry } : {}),
           });
+          if (stopped()) return userStop();
           if (v.accepted === "allow") {
             // the line carries a judge-first danger (a program the code does not know, another machine, a delete...): the protected allow is one step, the main judge decides the rest with the fixed limits (reads on, as for any judge call)
             if (!out.danger) return allowed(rule, "protected", rule, false, v.reason);
@@ -5107,6 +5113,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             ...denyFields(msg.slice(0, 200), gview.toolName, gview.input, role, [PKG_ROOT, ctx.cwd]),
           });
         }
+        if (stopped()) return userStop();
         if (failedText) return refused(rule, "protected", failedText, null);
         gs.trace?.emit({ event: "guard", guard: "gate", toolFamily: event.toolName, decision: "ask", rule, role });
         return await decideByDialog(gs, ctx, rt, resolved, { ...base, cause: askCause });
@@ -5233,7 +5240,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (kind !== "owner") return done("no-ui", false, NO_PANE_TEXT); // no UI: an immediate deny
     const ans: OwnerAnswer = await withBlockedOn(herdrEvents, BLOCK_APPROVAL, `pi-foreman: ${tool} asks`, () => askOwner({ tool, payload, cwd: ctx.cwd, cause, ...(a.classifierReason ? { classifierReason: a.classifierReason } : {}) }, ownerDeps(gs, ctx, rt, ctx.signal)), { tool, summary: typeof payload === "string" ? payload : "" }, (r) => r.how === "aborted");
     if (ans.allow === true) return done("allow-once", true);
-    if (ans.how === "stop") gateStopped.add(gs.id);
+    if (ans.how === "stop") gateStopped.stop(gs.id);
     return done(ans.how, false, ans.reason);
   }
 
@@ -10327,7 +10334,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   }
 }
 
-/** Trace label for a core-guard ask, from the translated block reason (undefined = approved). */
 /** `tools.deferred` of the shipped config/foreman.defaults.json (empty when unreadable). */
 function shippedDeferred(): string[] {
   try {
@@ -10343,13 +10349,6 @@ function isLaunchArgs(args: unknown): boolean {
   if (!args || typeof args !== "object" || Array.isArray(args)) return false;
   const a = actionOf(args as Record<string, unknown>);
   return a === null || a === "resume";
-}
-
-function askOutcome(isChild: boolean, reason: string | undefined): string {
-  if (reason === undefined) return "approved";
-  if (isChild) return "child";
-  if (reason.startsWith("Denied by the user.")) return "denied";
-  return "no-ui";
 }
 
 /** The drift confirm of `ctx`; `trace` gets one `dialog` record (surface `drift`) when the confirm actually opens. */

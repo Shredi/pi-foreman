@@ -10,7 +10,7 @@ import ts from "typescript";
 const ROOT = path.join(import.meta.dirname, "..", "..", "..");
 const ADAPTER = "extensions/core-adapter";
 const MODULE = `${ADAPTER}/gitask.ts`;
-const SEAM = "setGitAnswerForTest";
+const SEAMS = ["setGitAnswerForTest", "setGitMinTimeoutForTest"];
 
 type Exception = { file: string; fn: string; count: number; reason: string };
 const RUNNER = "standalone JavaScript test runner";
@@ -55,8 +55,8 @@ function scan(sources: Iterable<[string, string]>, allow: readonly Exception[]):
         fn = node.name?.getText(sf) ?? (ts.isVariableDeclaration(parent) || ts.isPropertyAssignment(parent) ? parent.name.getText(sf) : fn);
       }
       const line = () => sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
-      if ((ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && node.text === SEAM) {
-        problems.push(`${file}:${line()}: product code names ${SEAM}`);
+      if ((ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && SEAMS.includes(node.text)) {
+        problems.push(`${file}:${line()}: product code names ${node.text}`);
       }
       if (ts.isCallExpression(node)) {
         const [program, args] = node.arguments;
@@ -111,5 +111,11 @@ test("scan rejects a stale exception and ignores messages, comments and template
 test("only gitask.ts may name the test setter in product sources", () => {
   assert.deepEqual(scan([[MODULE, "export function setGitAnswerForTest(fn) {}"], ["x.ts", 'import { setGitAnswerForTest as change } from "./gitask.ts";']], []), [
     "x.ts:1: product code names setGitAnswerForTest",
+  ]);
+});
+
+test("only gitask.ts may name the setter of the test minimum in product sources", () => {
+  assert.deepEqual(scan([[MODULE, "export function setGitMinTimeoutForTest(ms) {}"], ["x.ts", 'import * as gitask from "./gitask.ts"; gitask.setGitMinTimeoutForTest(1);']], []), [
+    "x.ts:1: product code names setGitMinTimeoutForTest",
   ]);
 });

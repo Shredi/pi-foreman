@@ -30,6 +30,8 @@ Before saving a private note or memory, the foreman sorts it: a harness fault or
 
 `.workflow/reports/reports.jsonl` in the main checkout of the repository: a linked worktree writes into its main checkout, so a worktree that is removed at close does not take its reports with it; outside git, in a submodule and in a bare layout the store lives in the workspace root. The first write creates `.workflow/reports/.gitignore` with `*`, so the store is never committed, also in a repository that does not ignore `.workflow/`. The rows are append-only (`report`, `group`, `state`); the entries, counts and states are a fold over them, and a row of an unknown type is skipped. Every writer holds `reports.jsonl.lock` (waits up to 5 seconds, breaks a lock older than 60 seconds).
 
+The store stays on its machine. A brief to a session on another machine that names report keys carries their texts along (see [sessions](sessions.md#remote-child-sessions)).
+
 A report row carries `id`, `key`, `kind`, `subject`, `what`, `effect`, `suggest`, `repo` (`owner/name` of the `origin` remote, else the first remote by name, else null), `workspace` (the workspace key of the main checkout, see `retro.workspaceKey`), `branch`, `role`, `session`, `runId`, `version`, `ts` and `source` (`agent`, or `owner` for a flagged ask). `session` is the foreman session: a child counts as its foreman's session. The count of an entry is the number of distinct sessions that reported its key, so one looping session never makes a fault look common. A test or fixture workspace is a temporary repository with its own store.
 
 ### States

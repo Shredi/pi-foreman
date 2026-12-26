@@ -51,6 +51,43 @@ test("a commit that is not an ancestor of HEAD, an unknown ref and a flag are re
   }
 });
 
+// a commit on top of HEAD whose sha starts with 4+ digits; fixed dates make the search repeat the same shas
+function digitsCommit(dir: string): { sha: string; digits: number } {
+  const env = { ...process.env, GIT_AUTHOR_DATE: "2026-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2026-01-01T00:00:00Z" };
+  const tree = git(dir, "rev-parse", "HEAD^{tree}");
+  for (let i = 0; i < 200; i++) {
+    const sha = execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit-tree", tree, "-p", "HEAD", "-m", `n${i}`], { cwd: dir, env, encoding: "utf8" }).trim();
+    const run = /^[1-9]\d{3,14}/.exec(sha)?.[0];
+    if (run) return { sha, digits: Number(run) };
+  }
+  throw new Error("no digits-only prefix found");
+}
+
+test("a digits-only short sha that arrives as a number resolves like its text", async () => {
+  const r = repo();
+  try {
+    const c = digitsCommit(r.dir);
+    git(r.dir, "reset", "-q", "--soft", c.sha);
+    assert.deepEqual(await resolveDiffBase(r.dir, String(c.digits)), { sha: c.sha });
+    assert.deepEqual(await resolveDiffBase(r.dir, c.digits), { sha: c.sha });
+  } finally {
+    fs.rmSync(r.dir, { recursive: true, force: true });
+  }
+});
+
+test("a number that names no commit, and a value that is no non-negative safe integer, are refused", async () => {
+  const r = repo();
+  try {
+    const none = await resolveDiffBase(r.dir, 0);
+    assert.ok("error" in none && /not a commit in this checkout/.test(none.error));
+    for (const bad of [-1234, 12.5, 2 ** 53, Number.NaN, true, {}, [1234]]) {
+      assert.deepEqual(await resolveDiffBase(r.dir, bad), { error: "diffBase is a commit (sha, branch or tag), one line" });
+    }
+  } finally {
+    fs.rmSync(r.dir, { recursive: true, force: true });
+  }
+});
+
 test("takeLaunchFlags hands the diffBase of a reviewer entry over and removes the field from the call", () => {
   const input: Record<string, unknown> = { agent: "reviewer", task: "t", diffBase: "abc1234" };
   const f = takeLaunchFlags(input);

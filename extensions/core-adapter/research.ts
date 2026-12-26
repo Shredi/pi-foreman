@@ -1,4 +1,5 @@
-// Research launches (docs/ladder.md): a launch entry tagged in its task text routes to a stronger rung.
+// Research launches (docs/ladder.md): a launch entry whose task starts with a marker routes to a stronger rung.
+// Only the head run of tags counts (occasion.ts headTokens); a tag later in the text or in backticks is a mention and has no effect.
 //   [research]       web or PDF research: the entry runs at least on its role's strong rung.
 //   [fact-critical]  a wrong fact is costly: implies [research]; the rung is ladder.research.factCriticalRung,
 //                    else the role's strong rung. The reviewer keeps its pick.
@@ -6,18 +7,17 @@
 import { get, type Json } from "./config.ts";
 import { launchEntries } from "./ladder.ts";
 import { cappedRung, launchModel, splitLevel } from "./launchmodel.ts";
+import { headTokens } from "./occasion.ts";
 import { ranksOf, tierOf } from "./ranks.ts";
 
 export type ResearchMarker = "research" | "fact-critical";
 
 const isObj = (v: unknown): v is Json => !!v && typeof v === "object" && !Array.isArray(v);
 
-/** The marker a task text names (case-insensitive); `[fact-critical]` wins over `[research]`. */
+/** The marker the head run of a task text names (case-insensitive); `[fact-critical]` wins over `[research]`. */
 export function researchMarkerOf(text: unknown): ResearchMarker | null {
-  const t = typeof text === "string" ? text.toLowerCase() : "";
-  if (t.includes("[fact-critical]")) return "fact-critical";
-  if (t.includes("[research]")) return "research";
-  return null;
+  const tags = headTokens(typeof text === "string" ? text : "").map((t) => t.trim().toLowerCase());
+  return (["fact-critical", "research"] as const).find((m) => tags.includes(m)) ?? null;
 }
 
 export interface MarkedEntry {
