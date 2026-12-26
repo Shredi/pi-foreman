@@ -1,5 +1,6 @@
-// pi-intercom 0.18.1 on Pi 1.2+: an idle session gets foreman:close as a triggerTurn run (before_agent_start,
-// then message_end, no `input`); a busy one steers it in (message_end). Both start the close once.
+// pi-intercom 0.20.0 on Pi 1.2+: an idle session gets foreman:close as a triggerTurn run (before_agent_start, then
+// message_end, no `input`). A message_end while the session is busy starts the close once as well; the message Pi
+// appends during a run fires none: held-intercom*.test.ts.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -108,7 +109,7 @@ test("close, triggerTurn path: other messages and user runs are left alone", asy
   });
 });
 
-test("close, busy path: message_end of a steered foreman:close sends the close prompt once, after the run settles", async () => {
+test("close, busy path: message_end of a foreman:close during a run sends the close prompt once, after the run settles", async () => {
   await withParent(async () => {
     const r = rig();
     r.setIdle(false);

@@ -8,9 +8,9 @@
 // PI_FOREMAN_PARENT_INTERCOM, the parent recorded at spawn). A refused request is traced and
 // otherwise stays plain data. An accepted intercom close replies `foreman:closed <result path>`
 // to the sender before the shutdown.
-// The extension `message_end` of the inbound intercom message is the trigger on every Pi: a busy
-// session steers it in, and on Pi 1.2+ pi-intercom (0.18.1) starts an idle session with triggerTurn
-// (no wake line, no `input` event; the close waits for that run to settle). Only on Pi before 1.2.0 an
+// The trigger is the inbound intercom message. A busy session gets it when the turn ends, without an extension
+// `message_end`: heldintercom.ts finds it and calls `inbound`. On Pi 1.2+ pi-intercom starts an idle session with
+// triggerTurn (no wake line, no `input` event; the close waits for that run to settle). Only on Pi before 1.2.0 an
 // idle foreman gets the message without `message_end`, then pi-intercom's wake line
 // (INTERCOM_WAKE_TEXT): the `input` hook reads the newest intercom entry from the branch then
 // (review S1) and replaces the wake turn with the close turn. Every session takes the message
@@ -36,6 +36,7 @@ import type { SafeOpOutcome } from "./safeops.ts";
 import { workspaceOf } from "./python.ts";
 import { realDeep, under } from "./triage.ts";
 import { intercomInbound } from "./intercomguard.ts";
+import { outboxSend, type OutboxOpts } from "./intercomoutbox.ts";
 import { INTERCOM_WAKE_TEXT } from "./usage.ts";
 
 export const CLOSE_TEXT = "foreman:close";
@@ -66,16 +67,11 @@ export function parentIntercomId(env: Record<string, string | undefined>): strin
   }
   return env[PARENT_INTERCOM_ENV] || undefined;
 }
-/** pi-intercom extension-api.ts: the outbox result event. */
-export const INTERCOM_OUTBOX_RESULT_EVENT = "intercom:outbox-result";
-/** How long an outbox send (the closed ack) waits for its result before going ahead. */
-export const OUTBOX_WAIT_MS = 5_000;
+export { INTERCOM_OUTBOX_EVENT, INTERCOM_OUTBOX_RESULT_EVENT, OUTBOX_WAIT_MS, outboxSend, outboxSendDetailed, type OutboxOpts, type OutboxOutcome } from "./intercomoutbox.ts";
 /** How long the send of a `foreman:close` to a child session waits for its outbox result. */
 const SEND_WAIT_MS = 15_000;
 export { INTERCOM_MESSAGE_TYPE as INTERCOM_INBOUND_TYPE } from "./intercomguard.ts";
 export { INTERCOM_WAKE_TEXT } from "./usage.ts";
-/** pi-intercom extension-api.ts: outbox request event (reply to the sender). */
-export const INTERCOM_OUTBOX_EVENT = "intercom:outbox-request";
 /** customType of the close prompt a triggerTurn intercom run carries (before_agent_start). */
 export const CLOSE_MESSAGE_TYPE = "foreman_close";
 export const CLOSE_SOURCES = ["herdr", "intercom-parent", "remote-parent"] as const;
@@ -421,6 +417,11 @@ export class CloseFlow {
     return this.phase !== null;
   }
 
+  /** Accepted, and waiting for the session to become idle. */
+  get waiting(): boolean {
+    return this.phase === "idle-wait";
+  }
+
   refuse(reason: string, source: CloseSource, replyTo?: string): void {
     this.d.trace({ event: "close", cause: source, decision: "refused" });
     const text = `pi-foreman: close refused: ${reason}`;
@@ -500,12 +501,21 @@ export class CloseFlow {
     if (open) this.d.notify(`pi-foreman: ceremony incomplete. ${open}`, "warning");
     this.d.pushNotice?.();
     if (inRun || ctx.isIdle()) {
-      this.closeTurn(refreshed, inRun).catch((e) => {
-        this.reset();
-        this.refuse(`${CLOSE_START_FAILED_REASON} ${e instanceof Error ? e.message : String(e)}`, req.source, req.replyTo);
-      });
+      this.closeTurn(refreshed, inRun).catch((e) => this.startFailed(req, e));
     }
     else this.phase = "idle-wait";
+  }
+
+  private startFailed(req: CloseRequest, e: unknown): void {
+    this.reset();
+    this.refuse(`${CLOSE_START_FAILED_REASON} ${e instanceof Error ? e.message : String(e)}`, req.source, req.replyTo);
+  }
+
+  /** The turn queued before a waiting close started no run: the close goes on. In any other phase nothing happens (`onSettled` would refuse a close turn without a reply). */
+  resume(ctx: { isIdle(): boolean; shutdown(): void }): void {
+    const req = this.req;
+    if (!this.waiting || !req) return;
+    this.onSettled(ctx).catch((e) => this.startFailed(req, e));
   }
 
   private async closeTurn(refreshed = false, inRun = false): Promise<void> {
@@ -771,59 +781,11 @@ export interface CloseSession {
   reviewRounds?: () => string[];
 }
 
-type Bus = { emit(channel: string, data: unknown): void; on?(channel: string, handler: (data: unknown) => void): (() => void) | void } | undefined;
-let outboxSeq = 0;
-
-/** Outbox request options. `noWake`: the message is delivered without starting a turn in an idle receiver (an older pi-intercom drops the field and wakes it). */
-export interface OutboxOpts {
-  noWake?: boolean;
-}
-
-/** An outbox result: pi-intercom's `status` (sent|failed|blocked|rejected) with its `code` and `detail` when it sent them. */
-export interface OutboxOutcome {
-  status: string;
-  code?: string;
-  detail?: string;
-}
-
-/**
- * Emit one pi-intercom outbox request; resolves with the outbox result (status, code, detail), or status "timeout"
- * after `waitMs` (also when no result event arrives). Never rejects.
- */
-export function outboxSendDetailed(events: Bus, to: string, message: string, kind: string, waitMs = OUTBOX_WAIT_MS, opts: OutboxOpts = {}): Promise<OutboxOutcome> {
-  if (!events) return Promise.resolve({ status: "no-events" });
-  const requestId = `pi-foreman-${kind}-${Date.now()}-${++outboxSeq}`;
-  return new Promise((resolve) => {
-    let off: (() => void) | void;
-    const done = (out: OutboxOutcome): void => {
-      clearTimeout(timer);
-      if (typeof off === "function") off();
-      resolve(out);
-    };
-    const timer = setTimeout(() => done({ status: "timeout" }), waitMs);
-    timer.unref?.();
-    try {
-      off = events.on?.(INTERCOM_OUTBOX_RESULT_EVENT, (data) => {
-        const d = data as { requestId?: unknown; status?: unknown; code?: unknown; detail?: unknown } | null;
-        if (d && d.requestId === requestId) done({ status: typeof d.status === "string" ? d.status : "unknown", ...(typeof d.code === "string" ? { code: d.code } : {}), ...(typeof d.detail === "string" ? { detail: d.detail } : {}) });
-      });
-      events.emit(INTERCOM_OUTBOX_EVENT, { version: 1, requestId, extensionId: "pi-foreman", extensionName: "pi-foreman", to, message, ...(opts.noWake ? { noWake: true } : {}) });
-    } catch {
-      done({ status: "failed" });
-    }
-  });
-}
-
-/** `outboxSendDetailed`, reduced to the status. */
-export async function outboxSend(events: Bus, to: string, message: string, kind: string, waitMs = OUTBOX_WAIT_MS, opts: OutboxOpts = {}): Promise<string> {
-  return (await outboxSendDetailed(events, to, message, kind, waitMs, opts)).status;
-}
-
 /** Wire the intercom trigger and the sequence events; returns the `/foreman close` handler. */
 export function registerClose(
   pi: ExtensionAPI,
-  deps: { session: (ctx: ExtensionContext) => Promise<CloseSession>; activeWaits: (sessionId: string) => { id: string; kind: string; note: string }[]; activeRuns: (sessionId: string) => number; cancelWaits?: (sessionId: string) => string[]; platform: string },
-): { command: (args: string, ctx: ExtensionContext) => Promise<void>; closing: (sessionId: string) => boolean; shutdownByClose: (sessionId: string) => boolean } {
+  deps: { session: (ctx: ExtensionContext) => Promise<CloseSession>; activeWaits: (sessionId: string) => { id: string; kind: string; note: string }[]; activeRuns: (sessionId: string) => number; cancelWaits?: (sessionId: string) => string[]; /** The adapter queued a turn during this agent_settled: a close waits for its settle, although Pi reports idle. */ turnQueued?: (sessionId: string) => boolean; platform: string },
+): { command: (args: string, ctx: ExtensionContext) => Promise<void>; inbound: (ctx: ExtensionContext, details: unknown) => Promise<void>; resume: (sessionId: string) => void; closing: (sessionId: string) => boolean; shutdownByClose: (sessionId: string) => boolean } {
   const flows = new Map<string, { flow: CloseFlow; ctx: ExtensionContext }>();
   const closeShutdowns = new Set<string>();
   const flowFor = (s: CloseSession, ctx: ExtensionContext): CloseFlow => {
@@ -875,6 +837,9 @@ export function registerClose(
     return holder.flow;
   };
   const sid = (ctx: ExtensionContext): string => ctx.sessionManager.getSessionId();
+  const queued = (id: string): boolean => deps.turnQueued?.(id) === true;
+  /** Idle for the start of a close, read at each call (a PR watch refresh comes between). */
+  const idleFor = (id: string, ctx: ExtensionContext) => ({ isIdle: () => ctx.isIdle() && !queued(id) });
 
   pi.on("session_shutdown", async (_event, ctx) => {
     flows.delete(sid(ctx));
@@ -902,12 +867,12 @@ export function registerClose(
       flow.refuse(file.error, source, replyTo);
       return false;
     }
-    const started = Promise.resolve(flow.request({ source, file: file.path, shown: file.shown, replyTo }, ctx, viaWake, inRun)).catch(() => undefined).then(() => true as const);
+    const started = Promise.resolve(flow.request({ source, file: file.path, shown: file.shown, replyTo }, idleFor(s.id, ctx), viaWake, inRun)).catch(() => undefined).then(() => true as const);
     return inRun ? started : true;
   };
-  // The single trigger on every Pi: a busy session steers the message in, Pi 1.2+ also runs an idle
-  // session through triggerTurn; either way the extension message_end fires. No wake line follows, so
-  // wakePending stays false.
+  // A message that starts a run (Pi 1.2+, triggerTurn) or that Pi steers into one fires the extension message_end;
+  // one that Pi appends during a run does not and comes through `inbound` (heldintercom.ts). No wake line follows,
+  // so wakePending stays false.
   pi.on("message_end", async (event, ctx) => {
     const m = event.message as { role?: string; stopReason?: unknown };
     if (m.role === "assistant") {
@@ -958,10 +923,21 @@ export function registerClose(
     const slot = flows.get(sid(ctx));
     if (!slot?.flow.active) return;
     slot.ctx = ctx;
+    if (slot.flow.waiting && queued(sid(ctx))) return; // the queued turn runs first; its settle starts the close turn
     await slot.flow.onSettled(ctx);
   });
 
   return {
+    /** A message held during a run, found in the session branch (heldintercom.ts). */
+    inbound: async (ctx, details) => {
+      const s = await deps.session(ctx);
+      if (!s.isChild) void fromIntercom(s, ctx, details, false);
+    },
+    /** The queued turn (`turnQueued`) started no run: a close that waits for it starts now. */
+    resume: (sessionId) => {
+      const slot = flows.get(sessionId);
+      slot?.flow.resume(slot.ctx);
+    },
     /** True while this session's close flow is active (a triggered run was claimed as the close turn). */
     closing: (sessionId) => flows.get(sessionId)?.flow.active === true,
     /** True once, when this session's shutdown was started by the close flow (read and cleared by the shutdown handler). */
@@ -977,7 +953,7 @@ export function registerClose(
       const raw = args.trim();
       const file = resultPath(raw || undefined, { cwd: s.cwd, sessionId: s.id, now: new Date(), platform: deps.platform });
       if ("error" in file) return flow.refuse(file.error, "herdr");
-      await flow.request({ source: "herdr", file: file.path, shown: file.shown }, ctx);
+      await flow.request({ source: "herdr", file: file.path, shown: file.shown }, idleFor(s.id, ctx));
     },
   };
 }

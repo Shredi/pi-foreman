@@ -1,6 +1,6 @@
-// One detector for an inbound pi-intercom message on both delivery paths (pi-intercom 0.18.1):
-// Pi 1.2+ idle triggerTurn (before_agent_start, then message_end, no `input`), busy steer (message_end),
-// Pi < 1.2.0 wake line (`input`).
+// One detector for an inbound pi-intercom message (pi-intercom 0.20.0): Pi 1.2+ idle triggerTurn (before_agent_start,
+// then message_end, no `input`), a message Pi steers into a run (message_end), Pi < 1.2.0 wake line (`input`).
+// A message appended during a run fires none of these: held-intercom.test.ts.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { intercomInbound, intercomSender, isIntercomCustom } from "../intercomguard.ts";
@@ -28,7 +28,7 @@ test("before_agent_start (Pi 1.2+ idle triggerTurn run) detects the custom messa
   assert.equal(intercomInbound({ hook: "before_agent_start", messageType: "custom" }), null);
 });
 
-test("message_end (busy steer, and the triggerTurn run) detects a custom-role message only", () => {
+test("message_end (the triggerTurn run, and a message steered into a run) detects a custom-role message only", () => {
   assert.equal(intercomInbound({ hook: "message_end", message: custom() })?.id, "m1");
   assert.equal(intercomInbound({ hook: "message_end", message: { ...custom(), role: "assistant" } }), null);
   assert.equal(intercomInbound({ hook: "message_end", message: custom(details(), "other") }), null);
