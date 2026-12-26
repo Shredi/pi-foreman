@@ -103,10 +103,11 @@ export function snapshot(dir: string): Map<string, Buffer> {
   // Entry names are read as bytes: a non-UTF-8 name would decode to U+FFFD and its path would no longer exist. The key uses the
   // surrogateescape mapping of Python's os.fsdecode (a stray byte 0x80-0xFF becomes U+DC80+), the read uses the raw bytes.
   const walk = (dirKey: string, dirRaw: Buffer): void => {
-    for (const e of fs.readdirSync(dirRaw, { encoding: "buffer", withFileTypes: true })) {
-      const nameRaw = Buffer.from(e.name as unknown as Uint8Array);
+    // No Dirent: Bun gives bare Buffers for the buffer encoding.
+    for (const nameRaw of fs.readdirSync(dirRaw, { encoding: "buffer" })) {
       const key = path.join(dirKey, fsdecode(nameRaw));
       const raw = Buffer.concat([dirRaw, Buffer.from(path.sep), nameRaw]);
+      const e = fs.lstatSync(raw);
       if (e.isDirectory()) walk(key, raw);
       else if (e.isFile()) out.set(key, fs.readFileSync(raw));
     }
