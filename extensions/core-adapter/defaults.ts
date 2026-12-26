@@ -9,7 +9,7 @@ import { webReadAllow } from "./webread.ts";
 import { gitDirsAbove } from "./worktreeroot.ts";
 import { GIT_GREP_PAGER } from "./patternargs.ts";
 import type { EffectCtx } from "./effects.ts";
-import { BRACE_LIMIT, lineFloors, ownStdinText, braceVariants, gitGlobalWidth, gitOptSpellings, injection, nestedSegments as nestedSegmentsOf, remoteCommand, unknownTargetDelete } from "./floors.ts";
+import { lineFloors, ownStdinText, braceVariants, gitGlobalWidth, gitOptSpellings, injection, nestedSegments as nestedSegmentsOf, remoteCommand, unknownTargetDelete } from "./floors.ts";
 import type { FloorEnv } from "./floors.ts";
 import { linkOperand } from "./linkoperand.ts";
 import { protectedMatch } from "./protectedmatch.ts";
@@ -17,9 +17,10 @@ import { pathSelfmod } from "./selfmod.ts";
 import { childHandoffWrite, folderProtected, inAutoFolder, inOneAutoFolder, PATH_TOOL_NAMES, pathDecide, pathOutsideTarget, physicalTarget, realDefault, readRootsOfGate, resolveWord, rootHolds, stateReadExcepts, under } from "./pathrules.ts";
 import type { GateRoots } from "./pathrules.ts";
 import { nullDevice } from "./pathnorm.ts";
-import { carryFacts, type ShellRedirect, type ShellSegment } from "./shellast.ts";
+import { carryFacts, type ShellSegment } from "./shellast.ts";
 import type { Segment } from "./shellchain.ts";
-import { redirectContained, toChain, unresolvedWord, withTarget } from "./shellredirect.ts";
+import { placedNames, redirectContained, redirectSpellings, toChain, unreadTarget, unresolvedList } from "./shellredirect.ts";
+import { BRACE_LIMIT } from "./secretoperand.ts";
 export { toChain } from "./shellredirect.ts";
 
 /** Git facts the push and switch rules need; injected so tests stay hermetic. */
@@ -1146,27 +1147,31 @@ export function shellWriteTargets(segments: ShellSegment[], platform: string, cw
 /**
  * The named write words `shellWriteTargets` skips because they do not resolve: a `$` or backtick, a brace list, `~`, a drive-relative word, a relative word under an
  * unknown cwd (after `cd "$X"`). A standard sink and a `$FOREMAN_SCRATCH` form never count; the catch-all targets are not words and are left to their own rules.
- * A comma brace list counts only when a variant of it does not resolve (or the expansion is cut at the limit); `braceWriteTargets` names the paths the others reach.
+ * A comma brace list counts only when a variant of it does not resolve (or the expansion is cut at the limit); a redirect also counts with a `~` name or a cut list that quotes hide (`unreadTarget`); `braceWriteTargets` names the paths the others reach.
  */
 export function unresolvedShellWriteWords(segments: ShellSegment[], platform: string): string[] {
   const out: string[] = [];
   for (const seg of segments) {
     for (const t of segWriteWords(seg)) {
       if (t.any || SINK.has(t.w) || nullDevice(platform, t.w)) continue;
-      const vs = braceVariants(t.w);
-      if (vs.length > 1 && vs.length < BRACE_LIMIT ? vs.some((v) => unresolvedWord(seg, platform, v)) : unresolvedWord(seg, platform, t.w)) out.push(t.w);
+      if (unresolvedList(seg, platform, t.w)) out.push(t.w);
     }
+    for (const r of seg.redirects) if (r.op !== "<" && r.op !== "dup" && unreadTarget(r) && !out.includes(r.target)) out.push(r.target);
   }
   return out;
 }
 
 /**
  * The paths the variants of a comma brace list in a named write word reach (`touch sub/{a,b}`, `{x,<scratch>}/f`), for the words `unresolvedShellWriteWords` does not
- * report: `shellWriteTargets` sees such a word as one literal name. A `$FOREMAN_SCRATCH` variant is the scratch dir and is left out.
+ * report: `shellWriteTargets` sees such a word as one literal name. A `$FOREMAN_SCRATCH` variant is the scratch dir and is left out. A redirect also gives the names the shell reads in it.
  */
 export function braceWriteTargets(segments: ShellSegment[], platform: string): ShellWriteTarget[] {
   const out: ShellWriteTarget[] = [];
   for (const seg of segments) {
+    for (const n of seg.redirects.flatMap((r) => (r.op === "<" || r.op === "dup" ? [] : placedNames(r, seg)))) {
+      const abs = n.opens.some((o) => !o.glob) || SINK.has(n.text) || nullDevice(platform, n.text) ? null : resolveWord(platform, seg.cwd ?? "/", n.text);
+      if (abs) out.push({ path: abs, named: true, redirect: false, seg });
+    }
     for (const t of segWriteWords(seg)) {
       const vs = braceVariants(t.w);
       if (t.any || vs.length < 2 || vs.length >= BRACE_LIMIT) continue;
@@ -1253,16 +1258,6 @@ export function unknownCwdTarget(call: DangerCall, env: DangerEnv): { word: stri
   if (pathOutsideTarget(call, env) !== null) return null;
   const r = shellOutside(call, env);
   return r.target !== null && r.unknownCwd ? { word: r.word ?? null } : null;
-}
-
-/**
- * The spellings of a write redirect the outside check reads: the target as written, and each variant of a comma brace list (zsh writes them all) when all of them resolve.
- * `known` segments are always read as written; of any other segment a target that does not resolve is left to the judge (`danger-write-outside`).
- */
-function redirectSpellings(r: ShellRedirect, s: ShellSegment, platform: string, known: boolean): ShellRedirect[] {
-  const vs = braceVariants(r.target);
-  if (vs.length > 1 && vs.length < BRACE_LIMIT && !vs.some((v) => unresolvedWord(s, platform, v))) return [known ? r : withTarget(r, r.target), ...vs.map((v) => withTarget(r, v))];
-  return known || !unresolvedWord(s, platform, r.target) ? [r] : [];
 }
 
 function shellOutside(c: DangerCall, env: DangerEnv): { target: string | null; unknownCwd?: boolean; word?: string } {

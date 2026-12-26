@@ -15,6 +15,9 @@ import { FIND_BAD, GIT_READ, READ_CLASS, READ_PROGS, RUNNERS, WRITE_FLAGS, gitRe
 import { nonPathArgs } from "./patternargs.ts";
 import { atFiles, ENV_BARE, ENV_EXEMPT, ENV_FILE, GIT_CONFIG_FILE, linkWords, SECRET_DIRS, SECRET_EXTRA, SECRET_FILE, SECRET_NAMES, SECRET_SYSTEM, sshPublicKeyFile, type LinkCheck } from "./secretnames.ts";
 export { SECRET_GLOBS, SECRET_PATHS_FILE } from "./secretnames.ts";
+import { braceVariants, dataWord, operandChecks } from "./secretoperand.ts";
+export { braceVariants } from "./secretoperand.ts";
+import { targetFacts, unreadTarget, unresolvedList } from "./shellredirect.ts";
 import { SSH_ARG } from "./protected.ts";
 import { webOutputWords } from "./weboutput.ts";
 import { protectedMatch } from "./protectedmatch.ts";
@@ -634,18 +637,25 @@ function segmentDenyOf(seg: ShellSegment, env: FloorEnv, line: ShellSegment[], s
   const patterns = searchPatterns(seg, prog);
   const words = [...seg.argv, ...seg.redirects.map((r) => r.target)];
   const reads = readOperands(seg, prog);
+  const checksOf = operandChecks(seg, env);
   for (const [i, w] of words.entries()) {
-    if ((dataWord(w) && !FORM_LIST.test(w)) || payload.includes(w) || patterns.has(i)) continue;
-    const senv = { ...env, segCwd: seg.cwd ?? null };
+    if (payload.includes(w) || patterns.has(i)) continue;
     const redirect = i < seg.argv.length ? null : seg.redirects[i - seg.argv.length];
     // a plain delete removes the link itself; the target of an fd duplication (`2>&1`) is no file
     const links: LinkCheck = redirect ? (redirect.op === "dup" ? "off" : "follow") : linkOperand(prog, seg.argv, w) ? "self" : "follow";
-    const s = secretPath(w, senv, redirect ? redirect.op === "<" : reads.argv(w), links);
-    if (!s) continue;
-    // the login file as a plain word of a program that is no reader, writer or copier of it (`curl --netrc-file ~/.netrc URL`): the judge decides; a deny found on a later word wins
-    const login = redirect ? null : loginFileHit(seg, prog, senv, w, reads.argv(w));
-    if (!login) return s;
-    keep(login);
+    const { checks, cut } = checksOf(w, i, redirect ? targetFacts(redirect) : undefined);
+    for (const c of checks) {
+      const senv = { ...env, segCwd: c.cwd };
+      const s = secretPath(c.word, senv, redirect ? redirect.op === "<" : reads.argv(w), links);
+      if (!s) continue;
+      // the login file as a plain word of a program that is no reader, writer or copier of it (`curl --netrc-file ~/.netrc URL`): the judge decides; a deny found on a later word wins
+      const login = redirect || !c.whole ? null : loginFileHit(seg, prog, senv, c.word, w, reads.argv(w));
+      if (!login && !c.unsure) return s;
+      keep(login ?? judgeHit("login-file", `The word '${cutFragment(w)}' has the name of a secret file, but a variable or a wildcard hides whether it is a file or a text.`, w));
+    }
+    // a child's write the parse cannot place has its own label (`danger-write-outside`), and no answer of a parent lifts that one: a second label would let the child ask
+    const own = !!env.child && !!redirect && redirect.op !== "<" && (unreadTarget(redirect) || unresolvedList(seg, env.platform ?? process.platform, w));
+    if (cut && !own) keep(judgeHit("login-file", `The names of '${cutFragment(w)}' or the folders of this line are more than the gate checks, so a secret file may be among them.`, w));
   }
   return null;
 }
@@ -657,10 +667,10 @@ const LOGIN_WORD = /^(?:[^-@=<][^@=<]*)?[\\/](?:\.netrc|_netrc)$/i;
  * The judge-first hit for the stored-login file named as an argument (`secretPath` is a hit for it): only when the word is exactly that path (no other secret
  * place in it) and nothing on the segment shows that the file is read, written, copied or sent: not a read program's operand, a redirect target, an argument of a
  * known writer, an output file of curl or wget (`webOutputWords`) or a copy source. The judge refuses reading, copying, sending or changing the file.
- * A link counts by both ends: every secret place it leads to must be a login file outside any other secret place too, so a `.netrc` that links to a private key stays refused.
+ * `written` is the word of the segment `w` was read from. A link counts by both ends: every secret place it leads to must be a login file outside any other secret place too, so a `.netrc` that links to a private key stays refused.
  */
-function loginFileHit(seg: ShellSegment, prog: string, env: FloorEnv, w: string, reads: boolean): FloorHit | null {
-  if (!LOGIN_WORD.test(w) || reads || knownWriter(prog) || cleanReadSegment(seg, env) || webOutputWords(seg).has(w) || copySourceWords(seg, prog).has(w)) return null;
+function loginFileHit(seg: ShellSegment, prog: string, env: FloorEnv, w: string, written: string, reads: boolean): FloorHit | null {
+  if (!LOGIN_WORD.test(w) || reads || knownWriter(prog) || cleanReadSegment(seg, env) || webOutputWords(seg).has(written) || copySourceWords(seg, prog).has(written)) return null;
   const elsewhere = (p: string): string => p.replace(/(?:\.netrc|_netrc)$/i, "x");
   if (secretPath(elsewhere(w), env) !== null) return null;
   if (secretTargets(w, env, false, "follow").some((t) => !LOGIN_WORD.test(t.judged) || secretName(elsewhere(t.judged), env) !== null)) return null;
@@ -859,14 +869,6 @@ const PATTERN_PROGS = new Set(["grep", "egrep", "fgrep", "rg", "sed", "awk", "ga
 function searchPatterns(seg: ShellSegment, prog: string): Set<number> {
   if (!PATTERN_PROGS.has(prog)) return new Set();
   return new Set(nonPathArgs([seg.program, ...seg.argv], new Set()).map((i) => i - 1).filter((i) => i >= 0));
-}
-
-/** A curl `-F` value (`f=@a.json, .env`): its file list may hold a space, so the word is read by `secretPath` although it holds whitespace. */
-const FORM_LIST = /^[^@/\s=]+=[@<]/;
-
-/** A word that is text or a pattern, not a path: it holds whitespace (and does not start like a path), or an alternation or group character. */
-function dataWord(w: string): boolean {
-  return (/\s/.test(w) && !/^(?:~|\.{0,2}[\\/]|[A-Za-z]:[\\/])/.test(w)) || /[|()]/.test(w);
 }
 
 // ------------------------------------------------------------------ terminal injection (r79 Addendum S3)
@@ -2146,36 +2148,6 @@ export function harnessFolderWord(words: string[], cwd: string, env: FloorEnv): 
 export function harnessFolderPaths(words: string[], cwd: string, env: FloorEnv): string[] {
   const entries = agentDirs(env).map((a) => ({ p: path.join(a, "pi-foreman"), tree: true }));
   return words.flatMap((w) => braceVariants(w).flatMap((v) => protectedAt(v, cwd, env, entries)?.abs ?? []));
-}
-
-export const BRACE_LIMIT = 64;
-
-/** `word` with its first top-level `{a,b}` group expanded (not `${..}`), recursively, at most BRACE_LIMIT variants; the word itself when it has none. */
-export function braceVariants(word: string): string[] {
-  const out: string[] = [];
-  const walk = (w: string): void => {
-    if (out.length >= BRACE_LIMIT) return;
-    for (let i = 0; i < w.length; i++) {
-      if (w[i] !== "{" || w[i - 1] === "$" || w[i - 1] === "\\") continue;
-      let depth = 0;
-      const cuts: number[] = [];
-      let end = -1;
-      for (let j = i; j < w.length; j++) {
-        if (w[j] === "{") depth++;
-        else if (w[j] === "}" && --depth === 0) {
-          end = j;
-          break;
-        } else if (w[j] === "," && depth === 1) cuts.push(j);
-      }
-      if (end < 0 || cuts.length === 0) continue;
-      const bounds = [i, ...cuts, end];
-      for (let k = 0; k < bounds.length - 1; k++) walk(w.slice(0, i) + w.slice(bounds[k] + 1, bounds[k + 1]) + w.slice(end + 1));
-      return;
-    }
-    out.push(w);
-  };
-  walk(word);
-  return out.length ? out : [word];
 }
 
 const protectedOne = (word: string, cwd: string, env: FloorEnv, entries: Protected[], physicalCwd?: string | null): string | null => protectedAt(word, cwd, env, entries, physicalCwd)?.p ?? null;
