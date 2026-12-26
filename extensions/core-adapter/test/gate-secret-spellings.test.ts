@@ -244,14 +244,32 @@ test("a child's redirect that stays inside, or that no name decides, keeps its v
   }
 });
 
+/** The gate leaves the target to the judge under this one label: no second one, since a line with it alone is refused without a clear and never asks the parent. `refusable`: the fixed refusal is right too. */
+function unread(o: GateOutcome, refusable: boolean, what: string): void {
+  if (refusable && o.result && "block" in o.result) assert.deepEqual([o.result.rule, o.dangers], ["child-write-outside", undefined], what);
+  else assert.deepEqual([o.result, o.dangers], [undefined, [OUTSIDE]], what);
+}
+
 test("a child's redirect list cut at the limit is a target the gate cannot read, in both modes", () => {
   const r = rig();
-  for (const mode of ["judge", "allow"] as const) for (const line of [`echo x > {"}",${names(70)},"../out/a"}`, `echo x > {${names(70)},"../out/a"}`]) {
-    const o = r.gate(line, "builder", mode);
-    // no second label: a line with this one alone is refused without a clear and never asks the parent
-    assert.deepEqual([o.result, o.dangers], [undefined, [OUTSIDE]], `${mode} ${line.slice(0, 30)}`);
+  for (const mode of ["judge", "allow"] as const) {
+    // Windows drops a dot at the end of a name, so the first part of this written word (`{...,"..`) may stand for `.git` there and the word itself is refused (effects.ts segmentAlias)
+    unread(r.gate(`echo x > {"}",${names(70)},"../out/a"}`, "builder", mode), !posix, `${mode} a quoted brace first`);
+    unread(r.gate(`echo x > {${names(70)},"../out/a"}`, "builder", mode), false, `${mode} plain names first`);
   }
   for (const mode of ["judge", "allow"] as const) assert.ok(r.gate(`echo x > {"}",${names(70)},"../out/a"}`, "foreman", mode).dangers?.includes(LOGIN), `foreman/${mode}`);
+});
+
+test("the check of a cut list takes no free result and no other label, on Windows too", () => {
+  const block = (rule: string): GateOutcome["result"] => ({ block: true, rule, layer: "floor", reason: "x" });
+  const of = (result: GateOutcome["result"], dangers?: string[]): GateOutcome => ({ result, danger: null, dangers });
+  const fixed = of(block("child-write-outside"));
+  unread(fixed, true, "the fixed refusal");
+  assert.throws(() => unread(fixed, false, "the fixed refusal elsewhere"), assert.AssertionError);
+  for (const refusable of [true, false]) {
+    unread(of(undefined, [OUTSIDE]), refusable, "the label");
+    for (const o of [of(undefined), of(undefined, []), of(undefined, [LOGIN]), of(undefined, [OUTSIDE, LOGIN]), of({ allow: true, rule: "child-write-outside", layer: "default" }), of(block(SECRET)), of(block("child-write-outside"), [LOGIN])]) assert.throws(() => unread(o, refusable, ""), assert.AssertionError, `${refusable} ${show(o)}`);
+  }
 });
 
 test("a `~` name of a child's redirect goes to the judge in every spelling, in both modes", async (t) => {
