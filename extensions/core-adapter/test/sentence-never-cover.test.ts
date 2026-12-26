@@ -51,6 +51,28 @@ test("a label outside the set keeps a sentence-cited clear; a second label of th
   assert.equal(neverCoverLabel({ reason: "danger-git: x" }), undefined);
 });
 
+test("danger-login-file decides the class of a voided clear only when no other never-cover label is on the call", async () => {
+  const L = "danger-login-file";
+  const of = (...labels: string[]) => neverCoverLabel({ reason: `${labels[0]}: x`, labels });
+  for (const other of SENTENCE_NEVER_COVER.keys()) {
+    assert.equal(of(L, other), other);
+    assert.equal(of(other, L), other);
+    assert.equal(of("danger-unknown-program", L, other), other);
+  }
+  // the first other one, in the order of the call
+  assert.equal(of(L, "danger-write-outside", "danger-git-push"), "danger-write-outside");
+  assert.equal(of("danger-git-push", L, "danger-write-outside"), "danger-git-push");
+  // alone, or beside a label outside the set
+  assert.equal(of(L), L);
+  assert.equal(of("danger-unknown-program", L), L);
+  assert.equal(neverCoverLabel({ reason: `${L}: x` }), L);
+  assert.equal(of("danger-git", "danger-remote"), undefined);
+  const r = rig(cited);
+  const a = await new Classifier().judge(callOf(L, { labels: [L, "danger-delete-unknown-target"] }), r.c);
+  assert.deepEqual([a.clear, (a as { class?: string }).class], [false, "outside-write"]);
+  assert.equal(r.traces.at(-1)!.why, "sentence_void:danger-delete-unknown-target");
+});
+
 test("the sentence line says the list wins over every sentence", () => {
   assert.match(judgeSystemPrompt(false, true), /This list wins over every sentence, also one that names the very call/);
 });

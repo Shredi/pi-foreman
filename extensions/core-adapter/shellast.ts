@@ -23,6 +23,7 @@ import { READ_PROGS, RUNNERS, effectsNames } from "./effects.ts";
 import { cdTarget, childAssignValues, grammarStatements, headerOf, resolveVars } from "./shellvars.ts";
 import type { ChildAssign } from "./shellvars.ts";
 import { shellRedirect } from "./shellredirect.ts";
+import { argvOf, lastComponentLiteral, noteFolders, recordCd, recordFolder, wordNames, type Folders, type WordNames } from "./secretoperand.ts";
 
 export type OpaqueReason =
   | "unresolved_var" // a variable outside the closed grammar, `$(...)` in a word, `~`, arithmetic
@@ -207,6 +208,8 @@ interface Run {
   flow?: Flow;
   /** The function bodies the line defines (`collectFuncs`), by name: a call walks each of them where it stands (`run`). Set for the line's own walk only. */
   funcs?: Map<string, string[]>;
+  /** The folders the line changes to, in walk order (secretoperand.ts). Set for the line's own walk; a trial copy of the run gets a copy of it. */
+  folders?: Folders;
   /** The work done so far, shared by every trial copy of the run: body walks (`MAX_BODY_WALKS`), commands walked inside bodies (`MAX_BODY_CMDS`), look-behind starts (`BEHIND_BUDGET`). */
   budget?: { walks: number; cmds: number; starts: number };
   /** The segments of a command whose program names a function of `funcs` at the time it was walked; any other segment with such a program is marked unknown after the walk. */
@@ -267,6 +270,8 @@ interface Scope {
   inSelect?: boolean;
   /** The commands walked here sit inside a `while` or `until` loop (`ShellSegment.inLoop`). */
   inLoop?: boolean;
+  /** The commands walked here are the action of a `trap`: they run after any later `cd` of the line. */
+  inTrap?: boolean;
   /** stdin comes from a pipe, a heredoc, a here-string or `<`. */
   stdin: boolean;
   redirects: ShellRedirect[];
@@ -320,6 +325,8 @@ interface W {
   lit?: boolean;
   /** The word as the shell runs it (unquoted, unescaped) where an expansion left it opaque; names a tilde program in its segment. */
   decoded?: string;
+  /** The names the shell makes of a word that is not literal (secretoperand.ts). */
+  names?: WordNames;
 }
 
 interface Opt {
@@ -400,25 +407,7 @@ function wordOf(w: Word, vars?: Map<string, string | undefined>): W {
     out = w.value;
     tail = w.value;
   }
-  return { text: w.text, value: reason ? null : out, reason, ...(reason && !computed && /[\\/]/.test(tail) ? { tail } : {}), ...(reason ? { lit: lastComponentLiteral(w), decoded: out } : {}) };
-}
-
-/**
- * Whether the part of `w` after its last literal `/` (the whole word when it has none) is plain text: no expansion, quoted expansion, substitution, glob or brace in it. Read from the
- * parser's word parts. `$V/bin/pip` and `~/bin/tool` are plain, `$E`, `"$E"`, `${E}h`, `$V/bin/s$X` and `{rm,-rf}`, `$'sh'` and `$"sh"` (parts `wordOf` does not decode) are not.
- */
-function lastComponentLiteral(w: Word): boolean {
-  let lit = true;
-  const go = (parts: readonly any[]): void => {
-    for (const p of parts) {
-      if (p.type === "DoubleQuoted") go(p.parts);
-      else if (p.type === "Literal" || p.type === "SingleQuoted") {
-        if (String(p.value).includes("/")) lit = true;
-      } else lit = false;
-    }
-  };
-  if (w.parts) go(w.parts);
-  return lit;
+  return { text: w.text, value: reason ? null : out, reason, ...(reason && !computed && /[\\/]/.test(tail) ? { tail } : {}), ...(reason ? { lit: lastComponentLiteral(w), decoded: out, names: wordNames(w) } : {}) };
 }
 
 function asAssign(w: W): Assign | undefined {
@@ -431,6 +420,7 @@ function assignW(a: Assignment, vars?: Map<string, string | undefined>): W {
   const v = a.value.type === "Word" ? wordOf(a.value, vars) : { text: a.text, value: null, reason: "assignment" as OpaqueReason };
   const eq = `${a.name}${a.append ? "+" : ""}=`;
   const w: W = { text: a.text, value: v.value === null ? null : eq + v.value, reason: v.reason };
+  if (v.value === null && a.value.type === "Word") w.names = wordNames(a.value, eq);
   w.assign = { name: a.name, append: !!a.append, value: v.value };
   return w;
 }
@@ -498,6 +488,7 @@ function seg(sc: Scope, program: string, argv: string[], reason: OpaqueReason | 
   if (sc.run.flow?.dyn && (!sc.run.behind || sc.run.behindRuns) && runsRelative(program, argv)) Object.defineProperty(out, "programUnknown", { value: true, enumerable: false, configurable: true, writable: true });
   if (sc.inLoop) Object.defineProperty(out, "inLoop", { value: true, enumerable: false, configurable: true, writable: true });
   if (sc.fnStack?.length) Object.defineProperty(out, "walked", { value: true, enumerable: false, configurable: true, writable: true });
+  noteFolders(argv, sc.run.folders, !!(sc.inLoop || sc.inSelect || sc.inTrap));
   sc.run.out.push(out);
 }
 
@@ -596,7 +587,7 @@ function redirectsOf(list: readonly Redirection[], c: Cmd, vars?: Map<string, st
     }
     const t = r.target ? wordOf(r.target, vars) : { text: "", value: null, reason: "unsupported" as OpaqueReason };
     if (t.value === null) c.reason = pick(c.reason, t.reason);
-    const redirect = shellRedirect(r.operator, fd, t.value ?? t.text, t.value !== null, c.sc.cwd);
+    const redirect = shellRedirect(r.operator, fd, t.value ?? t.text, t.value !== null, c.sc.cwd, t.names);
     if ((redirect.op === "<" || redirect.op === "<>") && stdin) c.feeds = true;
     c.redirs.push(redirect);
   }
@@ -864,6 +855,7 @@ function plain(prog: string, name: string, rest: W[], c: Cmd, cwd: string | null
         const isPwd = !!w && w.value === null && at !== null && PWD_WORD.test(w.text) && sc.run.root !== undefined && !pwdBound(sc.run.root);
         if (isPwd) rest = rest.map((a, k) => (k === i + 1 ? { ...a, value: at as string, reason: null } : a));
         const d = rest[i + 1]?.value;
+        recordFolder(sc.run.folders, at, rest[i + 1]);
         // the `$PWD` word is the tracked folder itself: no `cd` resolution (a native drive path would not be absolute to a posix resolver)
         at = isPwd ? at : d == null ? null : (cdTarget(["cd", d], at ?? undefined, win32(sc.run)) ?? null);
         i += 2;
@@ -873,7 +865,7 @@ function plain(prog: string, name: string, rest: W[], c: Cmd, cwd: string | null
     }
   }
   const bad = rest.find((a) => a.value === null);
-  seg(sc, prog, rest.map((a) => a.value ?? a.text), reason ?? bad?.reason ?? null, c, at);
+  seg(sc, prog, argvOf(rest), reason ?? bad?.reason ?? null, c, at);
   if (bad) Object.defineProperty(sc.run.out[sc.run.out.length - 1], "dynamicArgs", { value: rest.flatMap((a, i) => (a.value === null ? [i] : [])), enumerable: false });
   // `builtin x ...` runs x, which is not unwrapped (that would make `builtin cd` known-safe); `find -exec $C ...` runs a program the word does not name
   if ((name === "builtin" && rest.length > 0) || (name === "find" && rest.some((a, i) => FIND_EXEC.has(a.value ?? "") && rest[i + 1] && rest[i + 1].value === null && !rest[i + 1].lit))) markUnknown(sc);
@@ -1058,14 +1050,14 @@ function runWord(words: W[], c: Cmd, cwd: string | null): string | null {
       // bash runs no builtin for a word holding a slash: the leaf walk (`~/bin/cd`, `~/bin/pushd`, `env -C`) cannot move the calling shell
       return cwd;
     }
-    seg(sc, p.text, rest.map((a) => a.value ?? a.text), p.reason ?? "unresolved_var", c, cwd);
+    seg(sc, p.text, argvOf(rest), p.reason ?? "unresolved_var", c, cwd);
     // only a program reduced to a name above (a leaf) is read by the walk; any other opaque program word is unknown
     markUnknown(sc);
     return cwd;
   }
   // under `xargs -I`, a program word that holds the replace string is (partly) the input: judge-first, and the words behind it are still walked (`xargs -I e env rm -rf /x`)
   if (sc.replace && p.text.includes(sc.replace)) {
-    seg(sc, p.text, rest.map((a) => a.value ?? a.text), "unsupported", c, cwd);
+    seg(sc, p.text, argvOf(rest), "unsupported", c, cwd);
     markUnknown(sc);
   }
   const prog = p.value;
@@ -1080,7 +1072,7 @@ function runWord(words: W[], c: Cmd, cwd: string | null): string | null {
     return run(inner, { ...c, sc: { ...sc, ...(login ? { startup: true } : {}), wrappers: [...sc.wrappers, w], passAt: pass ? [...(sc.passAt ?? []), sc.wrappers.length] : sc.passAt, cleared: clears.length ? [...(sc.cleared ?? []), ...clears] : sc.cleared } }, at);
   };
   const bad = (reason: OpaqueReason, unknown = false): string | null => {
-    seg(sc, prog, rest.map((a) => a.value ?? a.text), reason, c, cwd);
+    seg(sc, prog, argvOf(rest), reason, c, cwd);
     // the wrapped program was not walked: an option, an argument or the program position holds something this walker does not read
     if (unknown) markUnknown(sc);
     return cwd;
@@ -1096,6 +1088,7 @@ function runWord(words: W[], c: Cmd, cwd: string | null): string | null {
       // bash runs no builtin for a word holding a slash (`/x/cd DIR`): the directory stays
       if (/[\\/]/.test(prog)) return cwd;
       noteFolder(sc.run.flow, name, rest);
+      recordCd(sc.run.folders, cwd, name, rest);
       // `pushd` with an option moves nothing we track; `popd` is not tracked at all
       const one = rest.length === 1 && rest[0].value !== null && !(name === "pushd" && /^[-+]/.test(rest[0].value)) ? rest[0].value : null;
       return one === null ? null : (cdTarget(["cd", one], cwd ?? undefined, win32(sc.run)) ?? null);
@@ -1163,6 +1156,7 @@ function runWord(words: W[], c: Cmd, cwd: string | null): string | null {
       if (args[0]?.value === "-") args = args.slice(1);
       let at = cwd;
       const dir = val(o.opts, "-C", "--chdir");
+      o.opts.filter((x) => x.name === "-C" || x.name === "--chdir").forEach((x, i) => recordFolder(sc.run.folders, cwd, { text: x.value ?? "", value: x.value }, i > 0));
       if (dir !== null) at = cdTarget(["cd", dir], cwd ?? undefined, win32(sc.run)) ?? null;
       // env's own rule: every operand with an `=` before the program is a setting; a name that is not a shell identifier (an exported function, `A-B=1`) is read by the program, which may rebind anything
       let startup = false;
@@ -1315,7 +1309,7 @@ function runWord(words: W[], c: Cmd, cwd: string | null): string | null {
       const r = plain(prog, name, rest, c, cwd);
       const act = rest.find((a) => a.value === null || !a.value.startsWith("-") || a.value === "-");
       if (act && act.value === null) markUnknown(sc);
-      else if (act && act.value !== "-" && act.value !== "") runString("trap", act.value as string, c, cwd);
+      else if (act && act.value !== "-" && act.value !== "") runString("trap", act.value as string, { ...c, sc: { ...sc, inTrap: true } }, cwd);
       return r;
     }
     default:
@@ -1387,7 +1381,7 @@ function attachBehind(rest: W[], starts: number[], c: Cmd, cwd: string | null, r
   }
   budget.starts += starts.length;
   const behind = starts.map((k) => {
-    const trial: Run = { ...sc.run, out: [], strings: [], behind: true, behindAt: sc.depth, ...(runs ? { behindRuns: true } : {}), ...(sc.run.flow ? { flow: { ...sc.run.flow } } : {}) };
+    const trial: Run = { ...sc.run, out: [], strings: [], behind: true, behindAt: sc.depth, ...(runs ? { behindRuns: true } : {}), ...(sc.run.flow ? { flow: { ...sc.run.flow } } : {}), ...(sc.run.folders ? { folders: [...sc.run.folders] } : {}) };
     run(rest.slice(k), { ...c, sc: { ...sc, run: trial } }, cwd);
     return { text: rest.slice(k).map((a) => a.value ?? a.text).join(" "), segments: trial.out };
   });
@@ -1744,7 +1738,7 @@ export function blankComments(command: string): string {
 const isStackOverflow = (e: unknown): boolean => e instanceof RangeError || (e instanceof SyntaxError && /Stack overflow/.test(e.message));
 
 const startScope = (command: string, opts: ShellParseOptions): Scope => {
-  const run: Run = { out: [], vars: new Map(), assignOk: new Set(), env: opts.env ?? {}, platform: opts.platform ?? process.platform, strings: [], root: command, ...(opts.noCalls ? {} : { funcs: new Map() }), budget: { walks: 0, cmds: 0, starts: 0 }, resolved: new Set(), flow: { dyn: false, any: false, cond: 0 } };
+  const run: Run = { out: [], vars: new Map(), assignOk: new Set(), env: opts.env ?? {}, platform: opts.platform ?? process.platform, strings: [], root: command, ...(opts.noCalls ? {} : { funcs: new Map() }), budget: { walks: 0, cmds: 0, starts: 0 }, resolved: new Set(), flow: { dyn: false, any: false, cond: 0 }, folders: [] };
   return { run, cwd: opts.cwd ?? null, wrappers: [], depth: 0, stdin: false, redirects: [], heredoc: false, docs: [], reason: null };
 };
 
