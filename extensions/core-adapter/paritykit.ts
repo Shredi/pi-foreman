@@ -109,11 +109,8 @@ export interface PortIo {
    * (`Sandbox.mapPath`): under the sandbox home, the repo top, or `other/`, whichever the record's roots make of it.
    */
   packageRoot?: string;
-  /**
-   * Is `p` an executable file, wherever it lies: the one question that may reach beyond the root of `fs`, for a program on the PATH (on Windows it may be on another
-   * drive than the working folder). Only `boardIo` sets it; when unset, only `fs` is asked.
-   */
-  isProgram?(p: string): boolean;
+  /** Is `p` an executable file, on any drive: the one question that may reach beyond the root of `fs`, for a program on the PATH. Unset (all but `boardIo`): only `fs` is asked. */
+  isProgram?: (p: string) => boolean;
 }
 
 export interface PortOutput {

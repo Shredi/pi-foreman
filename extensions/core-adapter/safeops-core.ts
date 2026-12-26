@@ -222,8 +222,8 @@ function makeHooksDir(io: GitIo, tempdir: () => string): string {
   }
 }
 
-/** `shutil.which("git")`. A PATH entry the file root refuses (on Windows any other drive) stops no operation: `io.isProgram` answers for it, or nothing is there. */
-function findGit(io: GitIo): string | null {
+/** What the lookup of git asks. A PATH entry the file root refuses (on Windows any other drive) stops no operation: `io.isProgram` answers for it, or nothing is there. */
+function pathLookup(io: GitIo): Parameters<typeof whichProgram>[1] {
   const isExecutable = (p: string): boolean => {
     try {
       return io.fs.isExecutable?.(p) ?? false;
@@ -232,7 +232,7 @@ function findGit(io: GitIo): string | null {
       return io.isProgram?.(p) ?? false;
     }
   };
-  return whichProgram("git", { env: io.env, fs: { isExecutable } }, PLATFORM);
+  return { env: io.env, fs: { isExecutable } };
 }
 
 /** The OSError Python raises when git cannot be started. */
@@ -250,7 +250,7 @@ export async function withGitContext<T>(io: GitIo, opts: { preview?: boolean }, 
   let hooks: string | undefined;
   const run = async (args: readonly string[], cwd: string, check = false): Promise<GitResult> => {
     checkAbort(io);
-    const exe = findGit(io);
+    const exe = whichProgram("git", pathLookup(io), PLATFORM);
     if (exe === null) throw new Precondition("git_missing", "git is not on PATH");
     const all = opts.preview ? ["--no-pager", "--no-optional-locks", ...args] : [...args];
     const hooksPath = opts.preview ? (PLATFORM === "win32" ? "nul" : "/dev/null") : (hooks ??= makeHooksDir(io, tempdir));
