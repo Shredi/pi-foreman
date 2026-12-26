@@ -62,7 +62,7 @@ function launch(s, args, extra = {}, cwd = s.work, prefix = []) {
   h.done = new Promise((resolve) => child.on("close", (code) => resolve(code)));
   return h;
 }
-const exec = (code) => ["--exec", "--", process.execPath, "-e", code];
+const exec = (code, ...args) => ["--exec", "--", process.execPath, "-e", code, ...args];
 const waitFor = async (cond, ms = 10_000) => {
   const end = Date.now() + ms;
   for (;;) {
@@ -86,7 +86,7 @@ test("a queued run prints its wait line before the slow git calls finish", { ski
   // the 10 s facts budget from ending that wait, and both 30 s fallbacks are longer than waitFor.
   const gate = path.join(tmp(), "gate");
   const s = setup(0, gate);
-  const a = launch(s, exec(`const end = Date.now() + 30_000; setInterval(() => { if (require("node:fs").existsSync(${JSON.stringify(gate)})) process.exit(0); if (Date.now() > end) process.exit(9); }, 20)`), {}, tmp());
+  const a = launch(s, exec(`const end = Date.now() + 30_000; setInterval(() => { if (require("node:fs").existsSync(process.argv[1])) process.exit(0); if (Date.now() > end) process.exit(9); }, 20)`, gate), {}, tmp());
   let b;
   try {
     await waitFor(() => fs.existsSync(path.join(s.lock, "test-lock")));

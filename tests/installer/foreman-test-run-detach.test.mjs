@@ -56,7 +56,7 @@ function env(dir, extra = {}) {
 }
 
 const wrapper = (dir, args, extra = {}) => spawnSync(process.execPath, [SCRIPT, ...args], { env: env(dir, extra), encoding: "utf8" });
-const exec = (dir, code, extra = {}, pre = []) => wrapper(dir, [...pre, "--exec", "--", process.execPath, "-e", code], extra);
+const exec = (dir, code, extra = {}, pre = [], args = []) => wrapper(dir, [...pre, "--exec", "--", process.execPath, "-e", code, ...args], extra);
 const runsDir = (dir) => path.join(dir, "test-runs");
 const histDir = (dir) => path.join(dir, "test-history");
 const history = (dir) => fs.readFileSync(path.join(histDir(dir), "history.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
@@ -218,7 +218,7 @@ test("detach: returns at once, runs in the background with one id, a log and a d
   const gate = path.join(dir, "gate");
   const started = path.join(dir, "started");
   try {
-    const r = exec(dir, `const fs = require("node:fs"); fs.writeFileSync(${JSON.stringify(started)}, ""); const end = Date.now() + 40_000; setInterval(() => { if (fs.existsSync(${JSON.stringify(gate)})) { console.log("RUNID=" + process.env.FOREMAN_TEST_RUN_ID + " DETACHED=" + process.env.FOREMAN_TEST_DETACHED + " DETACH=" + process.env.FOREMAN_TEST_DETACH); process.exit(7); } if (Date.now() > end) process.exit(9); }, 20)`, { FOREMAN_TEST_DETACH: "1", FOREMAN_TEST_TIMEOUT: "0.2" });
+    const r = exec(dir, `const fs = require("node:fs"); fs.writeFileSync(process.argv[2], ""); const end = Date.now() + 40_000; setInterval(() => { if (fs.existsSync(process.argv[1])) { console.log("RUNID=" + process.env.FOREMAN_TEST_RUN_ID + " DETACHED=" + process.env.FOREMAN_TEST_DETACHED + " DETACH=" + process.env.FOREMAN_TEST_DETACH); process.exit(7); } if (Date.now() > end) process.exit(9); }, 20)`, { FOREMAN_TEST_DETACH: "1", FOREMAN_TEST_TIMEOUT: "0.2" }, [], [gate, started]);
     assert.equal(r.status, 0, r.stderr);
     assert.ok(!fs.existsSync(path.join(histDir(dir), `${idOf(r.stdout)}.done.json`)), "returned only after the run ended");
     // The run outlives the 0.2 s limit, which a detached worker ignores.

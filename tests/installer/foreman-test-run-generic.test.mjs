@@ -179,9 +179,9 @@ test("--detach returns at once with the log path; --wait collects it", () => {
   const e = env(lock, out);
   // The command ends only after this test made the gate, so a detach call that waits for it comes back with a finished run (exit 9 after 40 s, below the limit of `foreman()`).
   const gate = path.join(tmp(), "gate");
-  const command = `const fs = require("node:fs"); const end = Date.now() + 40_000; setInterval(() => { if (fs.existsSync(${JSON.stringify(gate)})) { console.log("late done"); process.exit(0); } if (Date.now() > end) process.exit(9); }, 20)`;
+  const command = `const fs = require("node:fs"); const end = Date.now() + 40_000; setInterval(() => { if (fs.existsSync(process.argv[1])) { console.log("late done"); process.exit(0); } if (Date.now() > end) process.exit(9); }, 20)`;
   try {
-    const r = foreman(["--detach", "--", process.execPath, "-e", command], e, tmp());
+    const r = foreman(["--detach", "--", process.execPath, "-e", command, gate], e, tmp());
     assert.equal(r.status, 0, r.stderr);
     const m = /run (\S+) detached; log (\S+\.log); collect with: foreman test-run --wait (\S+)/.exec(r.stdout);
     assert.ok(m, r.stdout);

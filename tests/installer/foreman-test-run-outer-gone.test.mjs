@@ -81,8 +81,8 @@ const r = require("node:child_process").spawnSync(process.execPath, ${JSON.strin
 fs.writeFileSync(${JSON.stringify(`${result}.tmp`)}, JSON.stringify({ exit: r.status, err: r.stderr }));
 fs.renameSync(${JSON.stringify(`${result}.tmp`)}, ${JSON.stringify(result)});
 `);
-  const relay = `require("node:child_process").spawn(process.execPath, [${JSON.stringify(middle)}], { detached: true, stdio: "ignore" })`;
-  const outer = spawn(process.execPath, [SCRIPT, "--exec", "--", process.execPath, "-e", relay], { cwd: s.dir, env: s.env, detached: true, stdio: "ignore" });
+  const relay = `require("node:child_process").spawn(process.execPath, [process.argv[1]], { detached: true, stdio: "ignore" })`;
+  const outer = spawn(process.execPath, [SCRIPT, "--exec", "--", process.execPath, "-e", relay, middle], { cwd: s.dir, env: s.env, detached: true, stdio: "ignore" });
   s.pids.push(-outer.pid);
   await until(() => fs.existsSync(s.pidFile), "the start of the inner command");
   const { id, pid } = JSON.parse(fs.readFileSync(s.lock, "utf8"));
