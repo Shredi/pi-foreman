@@ -85,8 +85,8 @@ export type BranchAct = (typeof BRANCH_ACTS)[number];
 export const LIFTS_NEVER_COVER: ReadonlySet<JudgeClass> = new Set<JudgeClass>(["secrets", "default-branch"]);
 /** The label of a judge-first reason (`<label>: <text>`). */
 export const reasonLabel = (reason: string): string => reason.split(":", 1)[0]!.trim();
-/** The first never-cover label of a call (its `labels`, else the label of its reason), or undefined. */
-export const neverCoverLabel = (call: { reason: string; labels?: readonly string[] }): string | undefined => (call.labels?.length ? call.labels : [reasonLabel(call.reason)]).find((l) => SENTENCE_NEVER_COVER.has(l));
+/** The first never-cover label of a call (its `labels`, else the label of its reason), or undefined. `danger-login-file` counts only when no other one is there: a secret name on a write line must not change the class of a voided clear. */
+export const neverCoverLabel = (call: { reason: string; labels?: readonly string[] }): string | undefined => (call.labels?.length ? call.labels : [reasonLabel(call.reason)]).filter((l) => SENTENCE_NEVER_COVER.has(l)).reduce<string | undefined>((first, l) => (first === undefined || first === "danger-login-file" ? l : first), undefined);
 /** The digest of a sentence set (ids and texts), part of every judge cache key; empty without sentences. */
 export const allowDigest = (allow: readonly AllowSentence[] | undefined): string => (allow && allow.length ? createHash("sha256").update(allow.map((a) => `${a.id}\0${a.text}`).join("\n")).digest("hex").slice(0, 16) : "");
 /** What a cache entry (and the void reason) holds for a clear whose ignored `sentence` key named no known id. */
