@@ -571,7 +571,8 @@ class ScriptedHcTest(PassBase):
             if verb == "machine":
                 return ft.completed(cmd, b'{"machines":[{"name":"alpha"}]}')
             if verb == "get":
-                return ft.completed(cmd, b'{"state":"live","labels":{},"foreground":{"name":"pi"}}')
+                terminal = {"state": "live", "name": fsn.hc_name(self.row()["child"]), "labels": {}, "foreground": {"name": "pi"}}
+                return ft.completed(cmd, json.dumps(terminal).encode("utf-8"))
             return ft.completed(cmd, ft.exec_reply() if verb == "exec" else b"{}")
 
         with mock.patch.object(fsn.time, "monotonic", clock.monotonic), mock.patch.object(fsn.time, "sleep", clock.sleep), \

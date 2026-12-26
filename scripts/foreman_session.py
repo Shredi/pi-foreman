@@ -721,6 +721,12 @@ def attach_address(entry):
     return address if isinstance(address, str) and VALUE_RE.match(address) else None
 
 
+def distinct_attach_address(entry, remote_address):
+    """The attach address for remote cleanup, unless it points at the remote terminal itself."""
+    address = attach_address(entry)
+    return address if address != remote_address else None
+
+
 def kill_attach(entry, timeout=HC_TIMEOUT):
     """Best effort: end the local attach terminal of a remote entry (errors ignored; --rm removes it)."""
     address, binary = attach_address(entry), hc_bin()
@@ -827,11 +833,6 @@ def hc_terminal_info(binary, address, timeout=HC_TIMEOUT, with_name=False):
     return out
 
 
-def hc_terminal_state(binary, address, timeout=HC_TIMEOUT):
-    """"finished", "gone" (not_found), "live" or "unknown" (hc could not tell)."""
-    return hc_terminal_info(binary, address, timeout)["state"]
-
-
 FOREIGN_REMOTE_TERMINAL = "remote terminal belongs to something else"
 
 
@@ -855,12 +856,11 @@ def rm_remote_terminal(binary, address, timeout=HC_TIMEOUT):
     return "removed" if r.returncode == 0 else "unknown"
 
 
-def reap_remote_terminal(entry, polls=0, deadline=None, check_name=False):
-    """Remove the remote `--keep` terminal of a machine entry once it has finished: `hc get`, then `hc rm` when finished
-    (`not_found` is done). Polls `polls` more times, REAP_POLL_SECONDS apart, while it is live. Returns "removed", "gone",
-    "live" or "unknown"; an `hc rm` that fails is "unknown" (never silent: the caller reports it). With a `deadline`
-    every call gets at most what is left, and no time left reads as "live". A named recheck for the cleanup pass returns
-    "foreign" without touching a terminal when the address has been reused."""
+def reap_remote_terminal(entry, polls=0, deadline=None):
+    """Remove the remote `--keep` terminal of a machine entry once it has finished and its name matches the child.
+    Returns "removed", "gone" (`not_found`), "foreign" (another or missing terminal name), "live" or "unknown" (including
+    a failed `hc rm`). A foreign terminal is left alone. Polls up to `polls` more times, REAP_POLL_SECONDS apart. With a
+    `deadline` every call gets at most what is left, and no time left reads as "live"."""
     address = entry_terminal_address(entry)
     binary = hc_bin()
     if not binary or address is None:
@@ -870,10 +870,7 @@ def reap_remote_terminal(entry, polls=0, deadline=None, check_name=False):
         if deadline and deadline.left() < 1:
             return "live"
         timeout = deadline.slice(HC_TIMEOUT) if deadline else HC_TIMEOUT
-        if check_name:
-            state = remote_reap_state(entry, hc_terminal_info(binary, address, timeout, with_name=True))
-        else:
-            state = hc_terminal_state(binary, address, timeout)
+        state = remote_reap_state(entry, hc_terminal_info(binary, address, timeout, with_name=True))
         if state in ("gone", "foreign"):
             return state
         if state == "finished":
@@ -884,10 +881,10 @@ def reap_remote_terminal(entry, polls=0, deadline=None, check_name=False):
 
 
 def force_close_remote(adir, entry, deadline):
-    """`close-remote --force` on a `closing` entry, or an `open` one with a failed or expired close attempt: kill the remote
-    terminal when it still runs, remove it, end the attach terminal, mark the entry `closed`. A terminal that cannot be
-    removed, or that the `deadline` left no time for, is reported on stderr and dropped (the entry is closed and reaped
-    regardless). Returns 0."""
+    """`close-remote --force` on a `closing` entry, or an `open` one with a failed or expired close attempt: kill and remove
+    the child's terminal, end the attach terminal, mark the entry `closed`. A foreign terminal counts as gone. A terminal
+    that cannot be removed, or that the `deadline` left no time for, is reported on stderr and dropped (the entry is closed
+    and reaped regardless). Returns 0."""
     label = entry.get("label")
     address = entry_terminal_address(entry)
     binary = hc_bin()
@@ -900,19 +897,22 @@ def force_close_remote(adir, entry, deadline):
     elif deadline.left() < 1:
         skipped = no_time
     else:
-        if hc_terminal_state(binary, address, deadline.slice(HC_TIMEOUT)) == "live" and deadline.left() >= 1:
+        result = remote_reap_state(entry, hc_terminal_info(binary, address, deadline.slice(HC_TIMEOUT), with_name=True))
+        if result == "live" and deadline.left() >= 1:
             try:
                 subprocess.run([binary, "kill", address], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                stdin=subprocess.DEVNULL, timeout=deadline.slice(HC_TIMEOUT))
             except (OSError, subprocess.TimeoutExpired):
                 pass
-        result = reap_remote_terminal(entry, polls=2, deadline=deadline)
-        if result not in ("removed", "gone"):
+        if result not in ("gone", "foreign"):
+            result = reap_remote_terminal(entry, polls=2, deadline=deadline)
+        if result not in ("removed", "gone", "foreign"):
             skipped = no_time if deadline.left() < 1 else "it is still %s (machine unreachable or hc rm failed)" % result
     if skipped:
         sys.stderr.write("pi-foreman session: remote terminal %s of %s was not removed: %s; %s is marked closed anyway\n"
                          % (address or "(none usable)", label, skipped, label))
-    kill_attach(entry, FORCE_ATTACH_SLICE)
+    if distinct_attach_address(entry, address) is not None:
+        kill_attach(entry, FORCE_ATTACH_SLICE)
     mark_entry(adir, entry, status="closed", reaped=True, note="closed by --force")
     print_json({"ok": True, "forced": True, "label": label})
     return 0
@@ -3240,7 +3240,7 @@ def cmd_close_remote(a):
     mark_entry(adir, entry, status="closing", closeSentAt=time.strftime("%Y-%m-%dT%H:%M:%S"), closeTriedAt=tried,
                closeExpiredAt=None, lastError=None, **seen_cleared)
     result = reap_remote_terminal(entry, polls=REAP_POLLS, deadline=deadline)
-    if result in ("removed", "gone"):
+    if result in ("removed", "gone", "foreign"):
         mark_entry(adir, entry, reaped=True)
     if result == "live":
         sys.stderr.write("pi-foreman session: remote terminal still running; the opening session's watcher removes it while that "
@@ -3536,7 +3536,7 @@ def decide_end_shell(binary, entry, deadline, out=None):
         return []
 
     def remove():
-        result = reap_remote_terminal(entry, polls=2, deadline=deadline, check_name=True)
+        result = reap_remote_terminal(entry, polls=2, deadline=deadline)
         if result == "foreign" and out is not None:
             print("%s  %s  %s" % (strip_control(entry.get("label")), strip_control(entry.get("child")), FOREIGN_REMOTE_TERMINAL), file=out)
         return result in ("removed", "gone", "foreign")
@@ -3764,8 +3764,7 @@ def decide_close_attempt(adir, s, info, now, hc, leftover, out):
     finish = ReapAction("mark terminal reaped" if leftover else "close", reason, settle,
                         after=terminal_steps[-1] if terminal_steps else None)
     actions += terminal_steps + [finish]
-    attach = attach_address(s)
-    if attach is not None and attach != address:
+    if (attach := distinct_attach_address(s, address)) is not None:
         actions.append(ReapAction("kill attach terminal", attach, lambda: kill_attach(s, deadline.slice(HC_TIMEOUT)), after=finish))
     return actions, terminal_steps
 
@@ -3836,7 +3835,7 @@ def decide_remote_leftover(adir, s, out, preview_removed):
     finish_step = ReapAction("close" if closing else "mark terminal reaped", reason + worktree_note, finish,
                              after=actions[-1] if actions else None)
     actions.append(finish_step)
-    if s.get("status") == "open" and (attach := attach_address(s)) is not None and attach != address:
+    if s.get("status") == "open" and (attach := distinct_attach_address(s, address)) is not None:
         actions.append(ReapAction("kill attach terminal", attach, lambda: kill_attach(s), after=finish_step))
     return actions, False
 

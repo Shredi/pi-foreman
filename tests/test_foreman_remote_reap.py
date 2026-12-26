@@ -277,6 +277,46 @@ class PruneReapTest(ReapBase):
 
 
 class ForceTest(ReapBase):
+    def test_force_leaves_a_live_foreign_terminal_alone(self):
+        self.seed("closing", attach={"address": "t3"})
+        self.set_terminal("alpha/t9", "live", name="user-build")
+        before = self.terminals()
+
+        code, out, err = self.run_main("close-remote", "demo", "--force")
+
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.hc_calls("kill", "rm"), [["kill", "t3"]])
+        self.assertEqual(self.terminals(), before)
+        self.assertNotIn("was not removed", err)
+        self.assertEqual((self.row()["status"], self.row()["reaped"]), ("closed", True))
+
+    def test_force_ignores_a_finished_foreign_childs_closed_notice(self):
+        self.seed("open", closeTriedAt=1)
+        self.set_terminal("alpha/t9", "finished", name=fsn.hc_name("fm-other-def456"),
+                          labels={"fm.notice": "4:closed:-:0"})
+        before = self.terminals()
+
+        code, out, err = self.run_main("close-remote", "demo", "--force")
+
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.hc_calls("kill", "rm"), [])
+        self.assertEqual(self.terminals(), before)
+        self.assertNotIn("was not removed", err)
+        row = self.row()
+        self.assertEqual((row["status"], row["reaped"], row["note"]), ("closed", True, "closed by --force"))
+        self.assertNotIn("last", row)
+        self.assertNotIn("noticeSeq", row)
+
+    def test_force_does_not_send_an_attach_kill_to_the_remote_address(self):
+        self.seed("closing", attach={"address": "alpha/t9"})  # no terminal there: only the attach path could send a kill
+
+        code, out, err = self.run_main("close-remote", "demo", "--force")
+
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.hc_calls("kill", "rm"), [])
+        self.assertNotIn("was not removed", err)
+        self.assertEqual((self.row()["status"], self.row()["reaped"]), ("closed", True))
+
     def test_force_kills_a_live_terminal_removes_it_and_closes(self):
         self.seed("closing", attach={"address": "t3"})
         self.set_terminal("alpha/t9", "live")
@@ -314,6 +354,22 @@ class CloseRemoteReapTest(ReapBase):
     def opened_address(self):
         self.assertEqual(self.run_main(*self.open_args())[0], 0)
         return self.row()["hc"]["address"]
+
+    def test_close_reaps_the_row_without_touching_a_finished_foreign_terminal(self):
+        address = self.opened_address()
+        self.set_terminal(address, "finished", name="user-build", labels={"fm.notice": "4:closed:-:0"})
+        before = self.terminals()
+        fsn.mark_entry(self.padir, self.row(), attach={"address": address})
+
+        code, out, err = self.run_main("close-remote", "demo")
+
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.hc_calls("kill", "rm"), [])
+        self.assertEqual(self.terminals(), before)
+        self.assertNotIn("could not be removed", err)
+        row = self.row()
+        self.assertEqual((row["status"], row["reaped"]), ("closing", True))
+        self.assertNotIn("noticeSeq", row)
 
     def test_a_finished_terminal_is_removed_after_close(self):
         address = self.opened_address()
@@ -413,8 +469,8 @@ class RmNotFoundTest(unittest.TestCase):
         def fake_run(cmd, **kw):
             if cmd[1] == "rm":
                 return mock.Mock(returncode=rm_rc, stdout=b"", stderr=rm_err)
-            return mock.Mock(returncode=0, stdout=b'{"state": "finished"}', stderr=b"")
-        entry = {"hc": {"address": "alpha/t9"}}
+            return mock.Mock(returncode=0, stdout=b'{"state": "finished", "name": "fm-demo-abc123"}', stderr=b"")
+        entry = {"child": "fm-demo-abc123", "hc": {"address": "alpha/t9"}}
         with mock.patch.object(fsn, "hc_bin", return_value="/x/hc"), \
                 mock.patch.object(fsn.subprocess, "run", side_effect=fake_run):
             return fsn.reap_remote_terminal(entry)
