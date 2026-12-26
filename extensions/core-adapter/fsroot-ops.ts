@@ -20,6 +20,7 @@
 // - Copied times go through Node's float seconds: up to 2 microseconds off (`copyTimes`).
 import { randomInt } from "node:crypto";
 import * as fs from "node:fs";
+import { fileIdOf } from "./fileid.ts";
 import type { Effect, FileRoot } from "./paritykit.ts";
 import { rawPath as path } from "./rawpath.ts";
 
@@ -32,12 +33,16 @@ export interface EntryStat {
   /** Permission and special bits. */
   mode: number;
   mtimeNs: bigint;
+  /** The identity of the file (fileid.ts), equal for its hard links; null or missing when it is not known. */
+  id?: string | null;
 }
 
 export interface EntryOps {
   lstat(p: string): EntryStat;
   /** `os.scandir(p)` in the OS order with the `lstat` of each entry; one that vanished meanwhile is left out. */
   scandir(p: string): ({ name: string } & EntryStat)[];
+  /** `os.scandir(p)` in the OS order, from the listing alone: each name, and whether it is a folder and no link. For a folder whose entries may not be looked at. */
+  scanNames(p: string): { name: string; dir: boolean }[];
   /** `os.path.lexists(p)`. */
   entryExists(p: string): boolean;
   /** `os.link`: fails when the target exists. */
@@ -204,19 +209,29 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
   const { win } = c;
   const fsArg = (p: string): string | Buffer => c.fsArg(p);
 
-  /** Names in the OS order (`readdir` would sort them), on Windows with the link mark. */
-  const list = (abs: string): { name: string; mark: boolean }[] => {
+  /** Names in the OS order (`readdir` would sort them), on Windows with the link mark; `dir` is missing where the listing has no kinds. */
+  const list = (abs: string): { name: string; mark: boolean; dir?: boolean }[] => {
     const dir = fs.opendirSync(fsArg(abs), { encoding: (win ? "utf8" : "buffer") as BufferEncoding });
     try {
-      const out: { name: string; mark: boolean }[] = [];
+      const out: ReturnType<typeof list> = [];
       for (let e = dir.readSync() as fs.Dirent | Buffer | null; e; e = dir.readSync()) {
         const name = (Buffer.isBuffer(e) ? e : e.name) as string | Buffer; // Bun gives the bare name for the buffer encoding
-        out.push({ name: Buffer.isBuffer(name) ? c.fsdecode(name) : name, mark: win && (e as fs.Dirent).isSymbolicLink() });
+        out.push({ name: Buffer.isBuffer(name) ? c.fsdecode(name) : name, mark: win && (e as fs.Dirent).isSymbolicLink(), ...(Buffer.isBuffer(e) ? {} : { dir: e.isDirectory() }) });
       }
       return out;
     } finally {
       dir.closeSync();
     }
+  };
+
+  /** `list` with the kind the listing has. Bun gives no kind beside raw names: there a second listing has it, and a name that is not UTF-8 is EACCES. */
+  const kinds = (abs: string): { name: string; dir: boolean }[] => {
+    const dirs = new Map<string, boolean>();
+    if (process.versions.bun) for (const e of fs.readdirSync(fsArg(abs) as string, { withFileTypes: true })) dirs.set(e.name, e.isDirectory());
+    return list(abs).map(({ name, dir = dirs.get(name) }) => {
+      if (dir === undefined) throw errnoError("EACCES", "lstat", path.join(abs, name));
+      return { name, dir };
+    });
   };
 
   const stat = (abs: string): fs.BigIntStats | null => {
@@ -261,6 +276,7 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
     size: Number(st?.size ?? 0),
     mode: Number(st?.mode ?? 0) & 0o7777,
     mtimeNs: st?.mtimeNs ?? 0n,
+    id: st && fileIdOf(st),
   });
 
   const children = (abs: string): ({ name: string; path: string } & Look)[] => list(abs).flatMap(({ name, mark }) => {
@@ -391,6 +407,7 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
   return {
     lstat: (p) => entryStat(look(c.resolveEntry(p, false))),
     scandir: (p) => children(c.resolve(p, false)).map((e) => ({ name: e.name, ...entryStat(e) })),
+    scanNames: (p) => kinds(readPath(() => c.resolve(p, false))),
     entryExists: (p) => exists(c.resolveEntry(p, false)),
     // link(2) on macOS follows `from`, Linux takes the link itself: the target is checked everywhere. The recorder has no effect for a hard link (as for a symlink).
     link(from, to) {

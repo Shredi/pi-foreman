@@ -92,6 +92,7 @@ export const rmdirEntry = (fs: CompatRoot, p: string): void => (fs.rmdirEntry ? 
 export const mkdirExclusive = (fs: CompatRoot, p: string, bits?: number): void => (fs.mkdirExclusive ? fs.mkdirExclusive(p, bits) : fs.mkdir(p, { recursive: false }));
 export const lstat = (fs: CompatRoot, p: string): EntryStat => (fs.lstat ? fs.lstat(p) : refuse(fs, p, "look at an entry"));
 export const scandir = (fs: CompatRoot, p: string): ReturnType<EntryOps["scandir"]> => (fs.scandir ? fs.scandir(p) : refuse(fs, p, "list entries"));
+export const scanNames = (fs: CompatRoot, p: string): ReturnType<EntryOps["scanNames"]> => (fs.scanNames ? fs.scanNames(p) : refuse(fs, p, "list entries"));
 export const link = (fs: CompatRoot, from: string, to: string): void => (fs.link ? fs.link(from, to) : refuse(fs, to, "create a hard link"));
 export const copyExclusive = (fs: CompatRoot, from: string, to: string, budget?: number): number =>
   (fs.copyExclusive ? fs.copyExclusive(from, to, budget) : refuse(fs, to, "copy to a free name"));

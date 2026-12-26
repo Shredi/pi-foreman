@@ -2,8 +2,8 @@
 // paths that stop a removal, and the copy of `.workflow/` that `worktree_remove` takes first. The folder goes only when the copy holds every file of it and the folder
 // is the same before and after the copy. As in Python, the files of a copy that failed stay in the archive folder: a retry writes over them, and nothing was removed.
 import { cmpCodePoints } from "./configvalue.ts";
-import { type EntryStat } from "./fsroot-ops.ts";
-import { lstat, mkdirExclusive, scandir } from "./fsroot-compat.ts";
+import { ClosedStep, type EntryStat } from "./fsroot-ops.ts";
+import { lstat, mkdirExclusive, scandir, scanNames } from "./fsroot-compat.ts";
 import { pyFsError, pyOpenError } from "./hookio.ts";
 import { fnmatch } from "./protectedmatch.ts";
 import { isCaseInsensitive, pyPathFor as pathText } from "./pynorm.ts";
@@ -95,14 +95,14 @@ export function workflowCovered(io: PathIo, root: string, p: string, copied: Cop
   }
 }
 
-interface Entry { name: string; st: EntryStat | null }
-/** The entries of a folder; `st` is null where only the name can be read. Rejects when the folder cannot be listed. */
+interface Entry { name: string; dir: boolean; st: EntryStat | null }
+/** The entries of a folder. `st` is null when they may not be looked at: as in Python, the listing still has the names and which one is a folder. */
 function entriesOf(io: PathIo, dir: string): Entry[] {
   try {
-    return scandir(io.fs, dir).map((e) => ({ name: e.name, st: e }));
+    return scandir(io.fs, dir).map((e) => ({ name: e.name, dir: e.kind === "dir", st: e }));
   } catch (e) {
-    if (!isOSError(e)) throw e;
-    return io.fs.readdir(dir).map((name) => ({ name, st: null }));
+    if (!isOSError(e) && !(e instanceof ClosedStep)) throw e;
+    return scanNames(io.fs, dir).map((e) => ({ ...e, st: null }));
   }
 }
 
@@ -117,11 +117,11 @@ export async function offendingIgnored(io: Io, root: string, rec: string, patter
   const stack = [rec];
   try {
     for (let cur = stack.pop(); cur !== undefined; cur = stack.pop()) {
-      for (const { name, st } of entriesOf(io, below(root, cur))) {
+      for (const { name, dir } of entriesOf(io, below(root, cur))) {
         await step();
-        if (++seen > IGNORED_WALK_CAP || !st) return [rec];
+        if (++seen > IGNORED_WALK_CAP) return [rec];
         const p = cur + name;
-        if (st.kind === "dir") {
+        if (dir) {
           if (!judged(`${p}/`)) stack.push(`${p}/`);
         } else if (!judged(p) && !workflowCovered(io, root, p, copied)) found.push(p);
       }
@@ -139,14 +139,13 @@ export async function workflowHasGit(io: Io, root: string): Promise<"nested" | "
   let seen = 0;
   const stack = [root];
   try {
-    for (let dir = stack.pop(); dir !== undefined; dir = stack.pop()) {
-      for (const { name, st } of entriesOf(io, dir)) {
+    for (let cur = stack.pop(); cur !== undefined; cur = stack.pop()) {
+      for (const { name, dir } of entriesOf(io, cur)) {
         await step();
         seen++;
         if (name === ".git") return "nested";
         if (seen > IGNORED_WALK_CAP) return "too_large";
-        if (!st) return "unreadable";
-        if (st.kind === "dir") stack.push(join(dir, name));
+        if (dir) stack.push(join(cur, name));
       }
     }
   } catch (e) {
@@ -239,9 +238,11 @@ function makedirs(io: Io, dir: string): void {
 function copyBytes(io: Io, src: string, dst: string): void {
   checkAbort(io);
   try {
-    const { kind } = lstat(io.fs, src);
-    if (kind === "link") throw changed();
-    if (kind === "fifo" || (lexists(io, dst) && lstat(io.fs, dst).kind === "fifo")) throw new PyOSError("SpecialFileError"); // opening one could wait for ever
+    const from = lstat(io.fs, src);
+    const to = lexists(io, dst) ? lstat(io.fs, dst) : null;
+    if (from.kind === "link") throw changed();
+    if (from.id && from.id === to?.id) throw new PyOSError("SameFileError"); // a hard link: writing the copy would empty the source first
+    if (from.kind === "fifo" || to?.kind === "fifo") throw new PyOSError("SpecialFileError"); // opening one could wait for ever
     io.fs.writeFile(dst, io.fs.readFile(src));
   } catch (e) {
     throw pyOpenError(e, [], PLATFORM);

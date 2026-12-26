@@ -289,6 +289,7 @@ cases("worktree_remove with an archive", {
   "a file nobody may read": { request: arch(), setup: wt(file(".workflow/a")), needs: "rights", patch: locked(".workflow/a", 0o200), check: (run) => assert.match(run.answer.message, /the \.workflow\/ archive failed: Permission denied/) },
   "a relative archive": { request: arch({}, "arch"), setup: wt(file(".workflow/a")), check: refused("bad_request", /absolute path outside/) },
   "an archive in the worktree": { request: arch({}, "{cwd}/../wt/arch"), setup: wt(file(".workflow/a")), check: refused("bad_request", /absolute path outside/) },
+  "a note that is the same file as its copy": { request: arch(), setup: wt(file(".workflow/a"), (cwd) => { write(cwd, "../arch/w/b", ""); fs.linkSync(path.join(wtOf(cwd), ".workflow/a"), path.join(cwd, "../arch/w/a")); }), check: all(refused("worktree_dirty", /archive failed: SameFileError/), there("arch/w/a")) },
   "an archive in the notes": { request: arch({}, "{cwd}/../wt/.workflow/arch"), setup: wt(file(".workflow/a")), check: refused("bad_request") },
   "an archive that is a link": { request: arch({}, "{cwd}/../l"), setup: wt(file(".workflow/a"), beside("real/x"), (cwd) => fs.symlinkSync("real", path.join(path.dirname(cwd), "l"))), needs: "posix", check: refused("bad_request", /is a link/) },
   "an archive below a link": { request: arch({}, "{cwd}/../l/w"), setup: wt(file(".workflow/a"), beside("real/x"), (cwd) => fs.symlinkSync("real", path.join(path.dirname(cwd), "l"))), needs: "posix", check: refused("bad_request", /is a link/) },

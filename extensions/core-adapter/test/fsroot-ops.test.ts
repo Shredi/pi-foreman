@@ -747,7 +747,7 @@ test("a name that is not UTF-8 is listed, moved and deleted by its bytes", { ski
 test("compat: with the members they are used; without them the older member with the same meaning, else a refusal that names the operation", async () => {
   await inTempAsync(async (dir) => {
     const full = rootAt(dir);
-    const names = ["lstat", "scandir", "entryExists", "link", "renameEntry", "unlink", "rmdirEntry", "mkdirExclusive", "copyExclusive", "copyStat", "writeTempExclusive", "rmtree"] as const satisfies readonly (keyof EntryOps)[];
+    const names = ["lstat", "scandir", "scanNames", "entryExists", "link", "renameEntry", "unlink", "rmdirEntry", "mkdirExclusive", "copyExclusive", "copyStat", "writeTempExclusive", "rmtree"] as const satisfies readonly (keyof EntryOps)[];
     const bare: Record<string, unknown> = { ...full };
     for (const n of names) {
       assert.equal(typeof full[n], "function", n);
@@ -769,11 +769,12 @@ test("compat: with the members they are used; without them the older member with
     compat.copyStat(full, "a", "c");
     assert.equal(compat.lstat(full, "c").size, 1);
     assert.equal(compat.scandir(full, ".").length, 3);
+    assert.deepEqual(compat.scanNames(full, ".").sort((x, y) => (x.name < y.name ? -1 : 1)), ["a", "b", "c"].map((name) => ({ name, dir: false })));
     compat.writeTempExclusive(full, full.root, "t", "u", "");
     full.mkdir("tree");
     await compat.rmtree(full, "tree");
     const b = bare as unknown as compat.CompatRoot;
-    for (const f of [() => compat.lstat(b, "a"), () => compat.scandir(b, "."), () => compat.link(b, "a", "z"), () => compat.copyExclusive(b, "a", "z"), () => compat.copyStat(b, "a", "c"),
+    for (const f of [() => compat.lstat(b, "a"), () => compat.scandir(b, "."), () => compat.scanNames(b, "."), () => compat.link(b, "a", "z"), () => compat.copyExclusive(b, "a", "z"), () => compat.copyStat(b, "a", "c"),
       () => compat.writeTempExclusive(b, ".", "t", "u", "")]) assert.throws(f, /^Error: file root cannot /);
     await assert.rejects(compat.rmtree(b, "a"), /file root cannot /);
     assert.throws(() => compat.link(b, "a", "../z"), /outside the sandbox/);

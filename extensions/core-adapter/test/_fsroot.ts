@@ -17,7 +17,7 @@ export function membersOn(r: Root, p: string): Record<string, () => unknown> {
   const all: Record<string, () => unknown> = {
     resolve: () => r.resolve(p), readFile: () => r.readFile(p), exists: () => r.exists(p), isDir: () => r.isDir!(p), lexists: () => r.lexists!(p), readlink: () => r.readlink!(p),
     statfs: () => r.statfs!(p), isExecutable: () => r.isExecutable!(p), readdir: () => r.readdir(p), realpath: () => r.realpath(p), realpathRaw: () => r.realpathRaw!(p), isFile: () => r.isFile(p),
-    mtime: () => r.mtime(p), mode: () => r.mode!(p), lstat: () => r.lstat(p), scandir: () => r.scandir(p), entryExists: () => r.entryExists(p),
+    mtime: () => r.mtime(p), mode: () => r.mode!(p), lstat: () => r.lstat(p), scandir: () => r.scandir(p), scanNames: () => r.scanNames(p), entryExists: () => r.entryExists(p),
     symlink: () => r.symlink!("plain", p), "symlink target": () => r.symlink!(p, "x"), writeFile: () => r.writeFile(p, "w"), remove: () => r.remove(p), "remove recursive": () => r.remove(p, { recursive: true }),
     "rename from": () => r.rename(p, "x"), "rename to": () => r.rename("plain", p), mkdir: () => r.mkdir(p), "mkdir not recursive": () => r.mkdir(p, { recursive: false }), rmdir: () => r.rmdir(p),
     "copyFile from": () => r.copyFile(p, "x"), "copyFile to": () => r.copyFile("plain", p), "move from": () => r.move(p, "x"), "move to": () => r.move("plain", p), utime: () => r.utime(p),
@@ -31,10 +31,10 @@ export function membersOn(r: Root, p: string): Record<string, () => unknown> {
   assert.deepEqual([...new Set(Object.keys(all).map((k) => k.split(" ")[0]))].sort(), members.sort(), "each member is in the table");
   return all;
 }
-export const LOOKS = ["resolve", "exists", "isDir", "lexists", "readlink", "statfs", "readdir", "realpath", "isFile", "mtime", "mode", "lstat", "scandir", "entryExists"];
+export const LOOKS = ["resolve", "exists", "isDir", "lexists", "readlink", "statfs", "readdir", "realpath", "isFile", "mtime", "mode", "lstat", "scandir", "scanNames", "entryExists"];
 
 /** Without the text of a new link: Windows folds a `..` in it before it follows anything, so `entry\..\plain` there is the file beside. */
-export const NO_TARGET = ["readFile", "writeFile", "remove", "rename from", "rename to", "lstat", "scandir", "unlink", "renameEntry from", "renameEntry to", "copyExclusive from", "copyExclusive to", "rmtree"];
+export const NO_TARGET = ["readFile", "writeFile", "remove", "rename from", "rename to", "lstat", "scandir", "scanNames", "unlink", "renameEntry from", "renameEntry to", "copyExclusive from", "copyExclusive to", "rmtree"];
 
 /** Each member refuses each path. `only` names the members to try where a wrong pass would act on a folder the test did not make. */
 export async function refusedOn(r: Root, paths: string[], only?: string[]): Promise<void> {

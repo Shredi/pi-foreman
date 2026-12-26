@@ -200,6 +200,21 @@ test("archive_workflow: folders nobody may read, and modes", { skip: noRights &&
   if (got) assert.deepEqual([(got[4] as any).files, (got[4] as any).leftOut, got[5], got[6]], [3, ["3 unreadable or special entries"], "unreadable", [".workflow/shut/"]]);
 });
 
+test("a folder that may be listed while its entries may not be looked at: names and kinds come from the listing", { skip: noRights && "permission bits stop nobody here" }, async (t) => {
+  const [files, nested, deep] = [".workflow/files", ".workflow/nested", ".workflow/deep"];
+  const got = await values(t, [
+    ...[files, nested, deep].map((p): Call => ["@chmod", p, 0o444]),
+    ...[files, nested, deep].map((p): Call => ["workflow_has_git", p]),
+    ...[files, nested, deep].flatMap((p): Call[] => [["offending_ignored", ".", `${p}/`, ["a", "sub/"], []], ["offending_ignored", ".", `${p}/`, ["none"], []]]),
+    ["archive_workflow", ".", "d"],
+    ...[files, nested, deep].map((p): Call => ["@chmod", p, 0o755]),
+  ], (cwd) => {
+    for (const p of ["files/a", "files/b", "nested/.git/x", "deep/sub/a"]) write(cwd, `.workflow/${p}`, "x");
+    fs.symlinkSync("sub", path.join(cwd, deep, "lnk"));
+  });
+  if (got) assert.deepEqual(got.slice(3, 11), [null, "nested", "unreadable", [".workflow/files/b"], got[7], [".workflow/nested/"], [".workflow/nested/"], [".workflow/deep/lnk"]]);
+});
+
 test("archive_before_remove: what it refuses, and the copy", async (t) => {
   // Its paths must be absolute for a copy, and those differ between the sides: the live cases of the operation have them.
   const names = ["w", "tracked", "none", "file"];
