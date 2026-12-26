@@ -1159,22 +1159,31 @@ def _clear_worktree_leftovers(target):
         if len(left) < 3 and path != target:
             left.append(clean_path(os.path.relpath(path, target).replace(os.sep, "/")))
 
+    def parent_matches(path):
+        # `target` was already resolved by check_worktree, so each expected parent is its own real path.
+        parent = os.path.dirname(path)
+        try:
+            return norm(os.path.realpath(parent, strict=True)) == norm(parent)
+        except OSError:
+            return False
+
     # An expanded directory can be removed only if none of its descendants were kept.
     pending = [(target, None)]
     while pending:
         path, before = pending.pop()
+        if before is not None and before != kept:
+            continue
+        if not parent_matches(path):
+            keep(path)
+            continue
         try:
-            if before is not None:
-                if before == kept:
-                    os.rmdir(path)
-                continue
             mode = os.lstat(path).st_mode
-            if is_link(path):
-                if path != target and os.path.isjunction(path):
-                    os.rmdir(path)
-                else:
-                    keep(path)
-            elif stat.S_ISDIR(mode):
+            link = is_link(path)
+            junction_to_unlink = link and before is None and path != target and os.path.isjunction(path)
+            if junction_to_unlink or (before is not None and not link and stat.S_ISDIR(mode)):
+                # A swap can still occur after the check; rmdir only removes an empty folder or the junction itself.
+                os.rmdir(path)
+            elif not link and stat.S_ISDIR(mode):
                 with os.scandir(path) as entries:
                     children = sorted((entry.path for entry in entries), reverse=True)
                 pending.append((path, kept))
@@ -1185,12 +1194,13 @@ def _clear_worktree_leftovers(target):
             pass  # the entry already went
         except OSError:
             keep(path)
-    try:
-        os.lstat(target)
-    except FileNotFoundError:
-        return None
-    except OSError:
-        pass  # unable to confirm removal
+    if not kept and parent_matches(target):
+        try:
+            os.lstat(target)
+        except FileNotFoundError:
+            return None
+        except OSError:
+            pass  # unable to confirm removal
     return left
 
 

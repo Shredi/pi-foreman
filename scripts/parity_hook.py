@@ -1869,6 +1869,7 @@ class ReplayRec(Rec):
         self.skip_reason = None
         self.stopped = False
         self.denied = []
+        self.projecting_git_remove = False
         self.fault_info = None
 
     # -- no budget, no fallback --
@@ -1952,14 +1953,19 @@ class ReplayRec(Rec):
         import shutil
         import stat
         try:
-            root = os.path.normcase(os.path.realpath(sandbox, strict=True))
-            target = os.path.join(os.path.realpath(parent, strict=True), name)
+            raw = os.path.join(parent, name)
+            root = os.path.normcase(os.path.abspath(sandbox))  # buildSandbox supplies the real path
+            target = os.path.abspath(raw)
             key = os.path.normcase(target)
-            if key == root or not inside_dir(key, root):
+            if key == root or not inside_dir(key, root) or os.path.normcase(os.path.realpath(raw, strict=True)) != key:
                 return
             st = os.lstat(target)
             if stat.S_ISDIR(st.st_mode) and not (getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
-                shutil.rmtree(target)  # 3.13 does not descend into directory symlinks or junctions; the audit guard stays on
+                self.projecting_git_remove = True
+                try:
+                    shutil.rmtree(target)  # 3.13 does not descend into directory symlinks or junctions; the audit guard stays on
+                finally:
+                    self.projecting_git_remove = False
         except (OSError, ValueError):
             pass  # leave anything that could not be removed for replay comparison
 
@@ -2161,6 +2167,13 @@ def _install_replay_audit(rec, allowed, exact):
         raise PermissionError(errno.EACCES, "parity replay refused " + event)
 
     def hook(event, a):
+        if rec.projecting_git_remove and event in ("shutil.rmtree", "os.scandir", "os.remove", "os.rmdir"):
+            p = a[0]
+            if isinstance(p, (str, bytes, os.PathLike)) and os.path.isabs(p):
+                # The path-based walk must not follow swapped links, even to another directory inside the sandbox.
+                anchor = os.path.dirname(p) if event in ("os.remove", "os.rmdir") else p
+                if os.path.normcase(os.path.realpath(anchor, strict=True)) != os.path.normcase(os.path.abspath(anchor)):
+                    refuse(event, os.fsdecode(p))
         if event in _START_EVENTS or event in _NET_EVENTS or event.startswith("ctypes."):  # ctypes: native code could do anything
             refuse(event)
         if event == "os.kill" or event == "os.killpg":

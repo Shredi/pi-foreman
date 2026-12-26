@@ -162,6 +162,99 @@ class PostGitLeftovers(LeftoverBase):
         self.assertFalse(clear.parent.exists())
 
 
+class LeftoverLinkSwaps(LeftoverBase):
+    def replace_with_link(self, folder, outside):
+        folder.rename(folder.with_name(folder.name + "-original"))
+        if os.name == "nt":
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(folder), str(outside)], check=True, capture_output=True)
+        else:
+            folder.symlink_to(outside, target_is_directory=True)
+
+    def swap_after_listing(self, folder, outside, children=()):
+        armed = False
+        scandir = os.scandir
+
+        def create():
+            nonlocal armed
+            folder.mkdir(parents=True)
+            for name in children:
+                (folder / name).mkdir()
+            armed = True
+
+        def scan(path):
+            nonlocal armed
+            if not armed or Path(path) != folder:
+                return scandir(path)
+            with scandir(path) as it:
+                entries = list(it)
+            armed = False
+            self.replace_with_link(folder, outside)
+            return contextlib.nullcontext(entries)
+
+        with self.leave_after_git(create), mock.patch.object(os, "scandir", side_effect=scan):
+            result = self.request()
+        self.assertFalse(armed, "the fixture never swapped the directory")
+        return result
+
+    def test_parent_swapped_after_git_remove_keeps_outside_worktree_and_its_empty_folders(self):
+        parent = self.tmp / "parent"
+        parent.mkdir()
+        moved = parent / self.wt.name
+        g(self.repo, "worktree", "move", str(self.wt), str(moved))
+        self.wt = moved
+        outside = self.tmp / "outside"
+        victim = outside / self.wt.name / "empty"
+        victim.mkdir(parents=True)
+
+        with self.leave_after_git(lambda: self.replace_with_link(parent, outside)):
+            result = self.request()
+        self.assertTrue(victim.is_dir())
+        self.assertEqual(result.get("error"), "worktree_remains", result)
+        self.assert_remaining(result["message"], self.wt.name)
+        self.assert_deregistered()
+
+    def test_listed_folder_swapped_for_link_does_not_visit_its_outside_children(self):
+        outside = self.tmp / "outside"
+        victim = outside / "empty"
+        victim.mkdir(parents=True)
+        result = self.swap_after_listing(self.wt / "sub", outside, [victim.name])
+        self.assertTrue(victim.is_dir())
+        self.assertEqual(result.get("error"), "worktree_remains", result)
+        self.assertIn("remaining: sub/empty", result["message"])
+        self.assert_deregistered()
+
+    def test_worktree_itself_swapped_for_link_does_not_visit_its_outside_children(self):
+        outside = self.tmp / "outside"
+        victim = outside / "empty"
+        victim.mkdir(parents=True)
+        result = self.swap_after_listing(self.wt, outside, [victim.name])
+        self.assertTrue(victim.is_dir())
+        self.assertTrue(safe_ops.is_link(self.wt))
+        self.assertEqual(result.get("error"), "worktree_remains", result)
+        self.assert_remaining(result["message"], self.wt.name)
+        self.assert_deregistered()
+
+    def test_listed_empty_folder_swapped_for_link_is_not_passed_to_final_rmdir(self):
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        folder = self.wt / "sub"
+        rmdir = os.rmdir
+        attempts = []
+
+        def remove(path, **kw):
+            if Path(path) == folder:
+                attempts.append(path)
+            return rmdir(path, **kw)
+
+        with mock.patch.object(os, "rmdir", side_effect=remove):
+            result = self.swap_after_listing(folder, outside)
+        self.assertEqual(attempts, [])
+        self.assertTrue(outside.is_dir())
+        self.assertTrue(safe_ops.is_link(folder))
+        self.assertEqual(result.get("error"), "worktree_remains", result)
+        self.assertIn("remaining: sub", result["message"])
+
+
 class LeftoverCallers(LeftoverBase):
     def test_selfclean_also_reports_long_path_and_removes_second_target(self):
         long_path = self.tmp / ("first-" + "x" * 85)

@@ -939,6 +939,48 @@ class Replay(Base):
                 self.assertTrue(link.is_symlink())
                 self.assertNotIn("denied", self.observed())
 
+    def test_git_worktree_remove_does_not_follow_a_redirected_parent_inside_the_sandbox(self):
+        keep = self.sbx / "keep"
+        target = keep / "worktree"
+        target.mkdir(parents=True)
+        link = self.sbx / "linked-parent"
+        link.symlink_to(keep, target_is_directory=True)
+        r = self.replay_git_worktree_remove(link / target.name, prefix=[])
+        self.assertEqual((r.returncode, r.stdout), (0, "0\n"), r.stderr)
+        self.assertTrue(target.is_dir())
+        self.assertTrue(link.is_symlink())
+        self.assertNotIn("denied", self.observed())
+
+    def test_git_worktree_remove_stops_a_path_based_walk_at_a_swapped_subfolder(self):
+        keep = self.sbx / "keep"
+        victim = keep / "empty"
+        victim.mkdir(parents=True)
+        link = self.sbx / "link"
+        link.symlink_to(keep, target_is_directory=True)
+        target = self.sbx / "worktree"
+        sub = target / "sub"
+        sub.mkdir(parents=True)
+        argv = ["git", "worktree", "remove", str(target)]
+        script = self.script("swap.py", (
+            "import os, shutil, subprocess\n"
+            "shutil._use_fd_functions = False  # exercise the Windows path-based walk on all hosts\n"
+            "scan = os.scandir\n"
+            "def swap(path):\n"
+            "    if path == %(sub)r:\n"
+            "        os.rename(path, path + '-original')\n"
+            "        os.rename(%(link)r, path)\n"
+            "    return scan(path)\n"
+            "os.scandir = swap\n"
+            "print(subprocess.run(%(argv)r).returncode)\n"
+        ) % {"sub": str(sub), "link": str(link), "argv": argv}, "pkg")
+        child = {"argv": argv, "cwd": None, "envDelta": {}, "stdin": None,
+                 "exit": 0, "stdout": None, "stderr": None, "output": "none"}
+        r = self.replay(script, self.manifest([child]))
+        self.assertEqual((r.returncode, r.stdout), (0, "0\n"), r.stderr)
+        self.assertTrue(victim.is_dir())
+        self.assertTrue(sub.is_symlink())
+        self.assertEqual(self.observed()["denied"][0]["event"], "os.scandir")
+
     def test_git_worktree_remove_unlinks_an_inner_link_without_touching_its_target(self):
         outside = self.sbx / "keep"
         outside.mkdir()
