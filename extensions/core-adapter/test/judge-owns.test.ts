@@ -43,11 +43,31 @@ test("a nonce, control characters and line breaks in a fact cannot break out of 
 });
 
 test("the block is cut at the cap with a (more omitted) line", () => {
-  const many: OwnFacts = { ...EMPTY, children: Array.from({ length: 60 }, (_, i) => ({ label: `child-session-label-${i}-${"x".repeat(40)}` })) };
+  const many: OwnFacts = { ...EMPTY, children: Array.from({ length: 60 }, (_, i) => ({ label: `child-session-label-${i}-${"x".repeat(Math.ceil(MAX_OWNS_CHARS / 60))}` })) };
   const b = ownsBlockText({ owns: many });
   assert.ok(b.length <= MAX_OWNS_CHARS, String(b.length));
   assert.ok(b.endsWith("\n(more omitted)"));
   assert.ok(ownsBlockText({ owns: FACTS }).length < MAX_OWNS_CHARS && !ownsBlockText({ owns: FACTS }).includes("more omitted"));
+});
+
+test("the 4000-character block shows the newest children right after the harness CLI, with the omission count in their title", () => {
+  const children = Array.from({ length: 24 }, (_, i) => ({ label: `child-${24 - i}-${"x".repeat(110)}@${"m".repeat(64)}`, terminal: `vm1/t${24 - i}` }));
+  const owns = { ...FACTS, children, childrenOmitted: 1, prs: [{ ...FACTS.prs[0]!, cwd: "y".repeat(MAX_OWNS_CHARS) }] };
+  const block = ownsBlockText({ owns, harnessCli: { bin: "/bin/foreman", subcommands: ["session list --peek"] } });
+  const lines = block.split("\n");
+  assert.match(lines[0]!, /own command line tool/);
+  assert.match(lines[2]!, /^child sessions .*; 1 more not shown/);
+  assert.ok(lines[3]!.startsWith(`- ${children[0]!.label} `));
+  assert.ok(block.includes(children[17]!.label));
+  assert.ok(!block.includes(children[23]!.label));
+  assert.equal(MAX_OWNS_CHARS, 4000);
+  assert.ok(block.length <= 4000);
+  assert.match(block, /\n\(more omitted\)$/);
+});
+
+test("an ordinary close of a listed child is own work; a forced close is not", () => {
+  assert.ok(JUDGE_OWNS_LINE.includes("an ordinary close, without --force, of a listed child session"));
+  assert.match(JUDGE_OWNS_LINE, /close with --force is not own work/);
 });
 
 test("JUDGE_OWNS_LINE is the system text's last line exactly when the request carries the block; the exported prompt is unchanged", async () => {

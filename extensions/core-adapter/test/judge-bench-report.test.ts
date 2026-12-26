@@ -90,8 +90,9 @@ test("headless validation loads this checkout without a model and rejects a diff
 
 test("judge bench docs describe the worktree command, evidence fields and evaluation", () => {
   const readme = fs.readFileSync(path.join(root, "bench/judge-corpus/README.md"), "utf8");
-  for (const field of ["files", "ownRuns", "harnessCli"]) assert.ok(readme.includes(`| \`${field}\` |`), field);
+  for (const field of ["files", "ownRuns", "ownChildren", "harnessCli"]) assert.ok(readme.includes(`| \`${field}\` |`), field);
   const docs = fs.readFileSync(path.join(root, "docs/bench.md"), "utf8");
+  assert.ok(docs.includes("`ownChildren`"));
   assert.match(docs, /node scripts\/judge_bench\.mjs --headless --validate/);
   assert.match(docs, /node scripts\/judge_bench_eval\.mjs/);
 });

@@ -16,6 +16,7 @@
 // Intercom messages are data: no gate is relaxed for a turn they start.
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { parseCloseText } from "./closetext.ts";
 import { INTERCOM_WAKE_TEXT } from "./usage.ts";
 
 export const INTERCOM_TOOL = "intercom";
@@ -28,18 +29,38 @@ export interface IntercomPolicy {
   allowOpenPane: boolean;
   /** `<child id>@<machine>` for the bare id of a registry child on another machine, else undefined. */
   remoteAddressOf?: (to: string) => string | undefined;
+  /** `<label>@<machine>` for close-remote, not the intercom address. */
+  remoteCloseTargetOf?: (to: string) => string | undefined;
+}
+
+type MachineRow = Record<string, unknown> & { machine: string };
+
+function machineRows(agentDir: string): MachineRow[] {
+  try {
+    const reg = JSON.parse(fs.readFileSync(path.join(agentDir, "pi-foreman", "state", "sessions.json"), "utf8")) as { sessions?: unknown };
+    return (Array.isArray(reg.sessions) ? reg.sessions : []).filter((e: unknown): e is MachineRow =>
+      isRecord(e) && typeof e.machine === "string" && !!e.machine);
+  } catch {
+    return [];
+  }
 }
 
 /** The address `<child id>@<machine>` a send to the bare child id `to` of a registry child on another machine needs (the registry's structured fields), else undefined. A label is never matched: a local session may share it. */
 export function remoteChildAddress(agentDir: string, to: string): string | undefined {
-  try {
-    const reg = JSON.parse(fs.readFileSync(path.join(agentDir, "pi-foreman", "state", "sessions.json"), "utf8")) as { sessions?: unknown };
-    const hit = (Array.isArray(reg.sessions) ? reg.sessions : []).find((e) => e && typeof e === "object" && (e as { child?: unknown }).child === to && typeof (e as { machine?: unknown }).machine === "string" && (e as { machine: string }).machine) as { machine: string; originMachine?: unknown } | undefined;
-    if (!hit) return undefined;
-    return `${to}@${typeof hit.originMachine === "string" && hit.originMachine ? hit.originMachine : hit.machine}`;
-  } catch {
-    return undefined;
-  }
+  const hit = machineRows(agentDir).find((e) => e.child === to);
+  return hit ? `${to}@${typeof hit.originMachine === "string" && hit.originMachine ? hit.originMachine : hit.machine}` : undefined;
+}
+
+/** Resolve the intercom target to a `close-remote` address, where the parent uses its own configured machine name. */
+export function remoteChildCloseTarget(agentDir: string, to: string): string | undefined {
+  const at = to.lastIndexOf("@");
+  const name = at < 0 ? to : to.slice(0, at);
+  const machine = at < 0 ? undefined : to.slice(at + 1);
+  const row = machineRows(agentDir).findLast((e): e is MachineRow & { label: string } =>
+    typeof e.label === "string" && !!e.label &&
+    (e.child === name || (machine !== undefined && e.label === name)) &&
+    (machine === undefined || e.machine === machine || e.originMachine === machine));
+  return row ? `${row.label}@${row.machine}` : undefined;
 }
 
 /** Refusal reason for an `intercom` call, or undefined (allowed, or not the intercom tool). */
@@ -50,11 +71,17 @@ export function intercomBlock(toolName: string, input: unknown, p: IntercomPolic
   if (i.openProjectPaneIfMissing && !p.allowOpenPane) {
     return "pi-foreman: intercom openProjectPaneIfMissing is refused: starting Pi in a new pane is a launch outside the role allowlist. Send to a running session, or set intercom.allowOpenPane in your foreman.json.";
   }
-  const remote = typeof i.to === "string" && !i.to.includes("@") ? p.remoteAddressOf?.(i.to) : undefined;
-  if (remote) {
-    return `pi-foreman: ${i.to as string} is a session on another machine. Send to ${remote}; that needs intercom.allowRemote in your foreman.json on this machine${p.allowRemote ? " (it is set)" : " (it is not set)"}.`;
+  const to = typeof i.to === "string" ? i.to : "";
+  const qualified = to.includes("@");
+  const remote = to && !qualified ? p.remoteAddressOf?.(to) : undefined;
+  if ((qualified || remote) && (i.action === "send" || i.action === "ask" || i.action === "handover") && parseCloseText(i.message)) {
+    const target = p.remoteCloseTargetOf?.(to) ?? "<label>@<machine> (find the address with foreman session list).";
+    return `pi-foreman: foreman:close does not close a session on another machine. Run: foreman session close-remote ${target}`;
   }
-  if (typeof i.to === "string" && i.to.includes("@") && !p.allowRemote) {
+  if (remote) {
+    return `pi-foreman: ${to} is a session on another machine. Send to ${remote}; that needs intercom.allowRemote in your foreman.json on this machine${p.allowRemote ? " (it is set)" : " (it is not set)"}.`;
+  }
+  if (qualified && !p.allowRemote) {
     return "pi-foreman: intercom targets of the form name@machine (cross-machine over SSH or hc) are refused. Send to a session on this machine, or set intercom.allowRemote in your foreman.json.";
   }
   return undefined;
