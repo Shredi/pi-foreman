@@ -5,7 +5,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import * as fs from "node:fs";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { CloseFlow } from "../close.ts";
@@ -533,6 +534,115 @@ for (const state of ["missing", "existing", "same", "unwritable", "linked"] as c
       }
     } finally {
       w.cleanup();
+    }
+  });
+}
+
+function remoteMergeRig(w: World, handoff: string) {
+  const r = rig(w, { disk: true, fake: true });
+  const warnings: string[] = [];
+  r.deps.remoteHandoff = handoff;
+  r.deps.exists = fs.existsSync;
+  r.deps.notify = (line, level) => { if (level === "warning") warnings.push(line); };
+  r.watches.start(K, snap(), null, false, true);
+  return { ...r, warnings };
+}
+
+const APPEND_WARNING = /could not append Merge cleanup to the remote handoff result/;
+
+for (const state of ["linked ancestor", "requested alias", "requested real path", "missing result", "missing requested alias"] as const) {
+  test(`remote merge cleanup resolves handoff aliases: ${state}`, async (t) => {
+    const w = world(true);
+    t.after(w.cleanup);
+    const alias = path.join(w.root, "handoffs-alias");
+    fs.symlinkSync(path.dirname(w.handoff), alias, process.platform === "win32" ? "junction" : "dir");
+    const aliasedHandoff = path.join(alias, path.basename(w.handoff));
+    const mirror = path.join(w.handoff, "result.md");
+    const aliasedMirror = path.join(aliasedHandoff, "result.md");
+    const separate = path.join(w.wt, ".workflow", "remote-result.md");
+    const file = state === "requested real path" ? mirror : state === "requested alias" || state === "missing requested alias" ? aliasedMirror : separate;
+    if (!state.startsWith("missing")) fs.writeFileSync(mirror, "earlier result\n");
+    const r = remoteMergeRig(w, state === "requested alias" || state === "missing requested alias" ? w.handoff : aliasedHandoff);
+    if (state === "missing requested alias") r.deps.writeStub = () => { throw new Error("stub unavailable"); };
+    let atNotice = "";
+    r.deps.remoteReply = (kind, arg) => {
+      r.remote.push([kind, arg]);
+      if (fs.existsSync(mirror)) atNotice = fs.readFileSync(mirror, "utf8");
+    };
+    await r.close({ source: "remote-parent", file });
+    assert.deepEqual(r.remote, [["closed", undefined]]);
+    assert.equal((atNotice.match(/^## Merge cleanup$/gm) ?? []).length, 1);
+    assert.deepEqual(r.warnings, []);
+    if (file !== separate) assert.equal(r.files.has(file), false, "only the guarded append writes the section");
+  });
+}
+
+for (const state of ["linked handoff directory", "linked result.md", "hard-linked result.md"] as const) {
+  test(`remote merge cleanup refuses ${state} without stopping close`, async (t) => {
+    const w = world(true);
+    t.after(w.cleanup);
+    const alias = path.join(w.root, "linked");
+    const handoffLink = state === "linked handoff directory";
+    fs.symlinkSync(handoffLink ? w.handoff : path.dirname(w.handoff), alias, process.platform === "win32" ? "junction" : "dir");
+    const handoff = handoffLink ? alias : path.join(alias, path.basename(w.handoff));
+    const file = path.join(w.handoff, "result.md");
+    const target = handoffLink ? file : path.join(w.root, "untouched.md");
+    fs.writeFileSync(target, "untouched\n");
+    if (state === "linked result.md") {
+      try { fs.symlinkSync(target, file, "file"); }
+      catch (err) {
+        if (process.platform !== "win32" || (err as NodeJS.ErrnoException).code !== "EPERM") throw err;
+        t.skip("file symlinks require Windows Developer Mode or administrator rights");
+        return;
+      }
+    }
+    if (state === "hard-linked result.md") fs.linkSync(target, file);
+    const r = remoteMergeRig(w, handoff);
+    await r.close({ source: "remote-parent", file });
+    assert.equal(fs.readFileSync(target, "utf8"), "untouched\n");
+    const warning = r.warnings.find((line) => APPEND_WARNING.test(line));
+    assert.match(warning ?? "", handoffLink ? /directory is linked/ : /result is not a plain file/);
+    assert.deepEqual(r.remote, [["closed", undefined]]);
+    assert.ok(r.log.includes("shutdown"));
+    assertSpawnedFor(w, r.spawned);
+  });
+}
+
+for (const state of ["directory replaced", "file replaced", "file created"] as const) {
+  test(`remote merge cleanup refuses a handoff race: ${state}`, async (t) => {
+    const w = world(true);
+    t.after(w.cleanup);
+    const mirror = path.join(w.handoff, "result.md");
+    if (state !== "file created") fs.writeFileSync(mirror, "untouched\n");
+    const open = fs.openSync;
+    let raced = false;
+    const patch = t.mock.method(fs, "openSync", (...args: Parameters<typeof open>) => {
+      if (!raced && args[0] === mirror) {
+        raced = true;
+        if (state === "directory replaced") {
+          const moved = `${w.handoff}-moved`;
+          fs.renameSync(w.handoff, moved);
+          fs.mkdirSync(w.handoff);
+          fs.renameSync(path.join(moved, "result.md"), mirror); // the file inode stays the same
+        } else {
+          if (state === "file replaced") fs.renameSync(mirror, `${mirror}.moved`);
+          fs.writeFileSync(mirror, "untouched\n");
+        }
+      }
+      return open(...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      const r = remoteMergeRig(w, w.handoff);
+      await r.close({ source: "remote-parent", file: path.join(w.wt, ".workflow", "remote-result.md") });
+      assert.equal(raced, true);
+      assert.equal(fs.readFileSync(mirror, "utf8"), "untouched\n");
+      assert.ok(r.warnings.some((line) => APPEND_WARNING.test(line)), r.warnings.join("\n"));
+      assert.deepEqual(r.remote, [["closed", undefined]]);
+      assert.ok(r.log.includes("shutdown"));
+    } finally {
+      patch.mock.restore();
+      syncBuiltinESMExports();
     }
   });
 }

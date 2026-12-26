@@ -38,6 +38,7 @@ import { realDeep, under } from "./triage.ts";
 import { intercomInbound } from "./intercomguard.ts";
 import { outboxSend, type OutboxOpts } from "./intercomoutbox.ts";
 import { INTERCOM_WAKE_TEXT } from "./usage.ts";
+import { appendRemoteResult } from "./closeremoteresult.ts";
 import { parseCloseText } from "./closetext.ts";
 
 export { CLOSE_TEXT, parseCloseText } from "./closetext.ts";
@@ -656,7 +657,8 @@ export class CloseFlow {
       this.d.trace({ event: "close", cause: req.source, decision: spawn ? "cleanup" : "no-cleanup" });
       const section = `\n## Merge cleanup\n\n${fin.lines.join("\n")}\n`;
       const remoteResult = req.source === "remote-parent" && this.d.remoteHandoff ? path.resolve(this.d.remoteHandoff, "result.md") : "";
-      if (!remoteResult || path.relative(remoteResult, req.file) !== "") {
+      // realDeep also resolves the parents of a result file that has not been created yet.
+      if (!remoteResult || path.relative(realDeep(remoteResult), realDeep(req.file)) !== "") {
         try {
           this.d.appendResult?.(req.file, section);
         } catch {
@@ -755,28 +757,6 @@ export function writeStubFile(file: string, text: string, cwd: string, platform:
   if (again && ("error" in again || again.path !== file)) throw new Error("the result path no longer resolves inside .workflow/");
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, text, { encoding: "utf8", flag: "wx" });
-}
-
-/** Append only to a plain handoff file, not through an existing link or a linked directory. */
-function appendRemoteResult(file: string, text: string): void {
-  const dir = path.dirname(file);
-  const plainDir = () => path.relative(dir, fs.realpathSync.native(dir)) === "";
-  const plainFile = (st: fs.BigIntStats) => st.isFile() && st.nlink === 1n;
-  if (!plainDir()) throw new Error("the handoff directory is linked");
-  const before = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
-  if (before && !plainFile(before)) throw new Error("the handoff result is not a plain file");
-  const { O_WRONLY, O_CREAT, O_APPEND, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
-  const fd = fs.openSync(file, O_WRONLY | O_CREAT | O_APPEND | (O_NOFOLLOW ?? 0) | (O_NONBLOCK ?? 0));
-  try {
-    const opened = fs.fstatSync(fd, { bigint: true });
-    const named = fs.lstatSync(file, { bigint: true });
-    if (!plainDir() || !plainFile(opened) || !plainFile(named) || opened.dev !== named.dev || opened.ino !== named.ino) {
-      throw new Error("the handoff result changed before the append");
-    }
-    fs.writeFileSync(fd, text, "utf8");
-  } finally {
-    fs.closeSync(fd);
-  }
 }
 
 export interface CloseSession {
