@@ -44,6 +44,8 @@ test("the shipped registry runs its targets (the ledger and guard functions) and
     "sanitize_key", "derive_key", "validate_schema", "layer_merge",
     "foreman_pressure_classify", "foreman_pressure_read_state", "foreman_pressure_argparse", "foreman_update_check_vkey", "foreman_update_check_argparse",
     "foreman_trust_read",
+    "safe_ops_redact", "safe_ops_range_re", "safe_ops_branch_re", "safe_ops_read_args", "safe_ops_arg_n", "safe_ops_read_text", "safe_ops_counts", "safe_ops_op_status", "safe_ops_git_env",
+    "safe_ops_disposable", "safe_ops_clean_path", "safe_ops_config_value", "safe_ops_gitfile_target", "safe_ops_is_inside",
   ]);
   const r = run(["--seeds", "5"]);
   assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);

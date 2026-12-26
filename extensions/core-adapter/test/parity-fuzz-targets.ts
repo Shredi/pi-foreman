@@ -128,6 +128,7 @@ const shlexText = (s: string): unknown => {
 
 import { deriveKey, deepMerge, projectApply, sanitizeKey, validateSchema, type ConfigCtx, type Issue, type V } from "../configcore.ts";
 import { CONFIG_PY, HELPERS_PY, SMALL_SCHEMAS } from "./_fuzz-py.ts";
+import { SAFE_OPS_TARGETS } from "./_fuzz-safeops.ts";
 
 const HELPERS = "stdlib (json, shlex, os.path)";
 const JSON_CLASSES = ["json", "quotes", "tab", "crlf", "wide", "control", "backslash", "digits", "nesting", "empty", "loneCr"] as const;
@@ -468,4 +469,5 @@ export const TARGETS: FuzzTarget[] = [
   { name: "foreman_update_check_vkey", file: UPDATE_CHECK, func: "vkey_text", py: UPDATE_CHECK_PY, ts: updateVkey },
   { name: "foreman_update_check_argparse", file: UPDATE_CHECK, func: "argparse_text", py: UPDATE_CHECK_PY, ts: updateArgparse },
   { name: "foreman_trust_read", file: "scripts/foreman_trust.py", func: "read_text", py: TRUST_PY, ts: trustRead, classes: JSON_CLASSES },
+  ...SAFE_OPS_TARGETS,
 ];

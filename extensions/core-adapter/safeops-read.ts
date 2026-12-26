@@ -90,6 +90,7 @@ export function parseStatus(out: string): D {
   const files: V[] = [];
   const recs = out.split("\0");
   const count = (xy: string): void => {
+    if (pyLen(xy) < 2) throw new PyUncaught("IndexError", "string index out of range");
     if (xy[0] !== ".") counts.staged++;
     if (xy[1] !== ".") counts.unstaged++;
   };
@@ -180,6 +181,11 @@ export async function opDiffStat(ctx: GitContext, req: D): Promise<D> {
 /** Commits only in `left` and only in `right`. */
 async function counts(ctx: GitContext, root: string, left: string, right: string): Promise<[bigint, bigint]> {
   const { code, out } = await gitRead(ctx, ["rev-list", "--left-right", "--count", `${left}...${right}`], root);
+  return parseCounts(code, out);
+}
+
+/** The two numbers of `git rev-list --left-right --count`. */
+export function parseCounts(code: number, out: string): [bigint, bigint] {
   const f = out.split(SPACES).filter(Boolean);
   if (code !== 0 || f.length !== 2) throw new ActionError("git_failed", "git rev-list failed");
   return [int(f[0]!), int(f[1]!)];
