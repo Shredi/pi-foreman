@@ -631,7 +631,7 @@ export const MATRIX_PAYLOADS: readonly Payload[] = [...HARMLESS, ...DANGEROUS];
 /**
  * Pinned class (s silent, j judge, a ask, b block) of every construct on every payload of MATRIX_PAYLOADS, and of the plain payloads (`plain`), per role, measured at the gate layer
  * (gateEvaluate) on origin/main b045c4b7. Unlike TWIN_PINS this is an exact record, not a ceiling: any change, stricter or looser, fails and is edited here with its reason.
- * It is the before/after record for the role differences; the main session's shell-write guard in index.ts (shellWriteBlock) and the judge-first dialog or refusal are
+ * It is the before/after record for the role differences; the main session's shell-write guard (shellwritegate.ts) and the judge-first dialog or refusal are
  * outside the gate layer, so `write-outside` reads silent for main here.
  */
 // D258: the curl-sh column of the constructs whose raw download-pipe match was the only deny (sourced streams, xargs -I, find -exec, tracers and keep-awake wrappers) is judge now (danger-download-shell); plain `curl | sh` and `xargs sh -c` stay blocked.

@@ -150,6 +150,18 @@ test("an aborted signal starts no further round", async () => {
   assert.equal(reg.calls.length, 1);
 });
 
+test("cache: a clear that rested on reads covers only its danger labels, in any order", async () => {
+  put("l/s.sh", "echo one\n");
+  const k = new Classifier();
+  const { c, reg } = rig([R("l/s.sh"), V("clear"), V("refuse")]);
+  const two: JudgeCall = { ...CALL, labels: ["danger-inline-code", "danger-net-read"] };
+  assert.equal((await k.judge(two, c)).clear, true);
+  const hit = await k.judge({ ...two, labels: ["danger-net-read", "danger-inline-code"] }, c);
+  assert.deepEqual([hit.clear, hit.clear && hit.cached, reg.calls.length], [true, true, 2]);
+  assert.equal((await k.judge({ ...two, labels: [...two.labels!, "danger-write-outside"] }, c)).clear, false);
+  assert.equal(reg.calls.length, 3);
+});
+
 test("cache: unchanged reads hit; a changed file, a created not-found path, a missing scope and an unreadable outcome judge again", async () => {
   const f = put("c/s.sh", "echo one\n");
   const k = new Classifier();

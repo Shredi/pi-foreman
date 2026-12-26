@@ -222,12 +222,13 @@ test("a reviewer's refusal names no folder the rig does not bind, and not the wo
   assert.doesNotMatch(reason, /your worktree/);
 });
 
-test("the main session's `echo x > $F` is still refused by the foreman's shell-write guard before any judge", async (t) => {
+test("the main session's `echo x > $F` is still refused by the foreman's shell-write guard when the judge does not clear it", async (t) => {
   const r = await rig(t, { child: false, judge: "unsure" });
   const res = await r.call("bash", { command: "echo x > $F" });
   assert.equal(res?.block, true);
   assert.doesNotMatch(String(res?.reason), /danger-write-outside/);
-  assert.equal(r.calls.length, 0, "no judge call");
+  assert.match(String(res?.reason), /shell write into project files refused/);
+  assert.equal(r.calls.length, 1, "one judge look: the guard cannot read the target");
   assert.equal(r.log().some((x) => x.layer === "rule" && x.rule === WO), false);
 });
 

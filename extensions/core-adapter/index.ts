@@ -46,7 +46,7 @@ import type { DialogCall, OwnerAnswer, OwnerDeps } from "./gatedialog.ts";
 import { JudgeLimit } from "./judgelimit.ts";
 import { parseShell } from "./shellast.ts";
 import { CHILD_ASK_TIMEOUT_TEXT, CHILD_CALL_ASK_TIMEOUT_TEXT, CHILD_GONE_TEXT, childAskOffText, NO_PANE_TEXT } from "./presencewait.ts";
-import { HANDOFF_CHILD_NAMES, PATH_TOOL_NAMES, readRootsOfGate, tmpRoots } from "./pathrules.ts";
+import { PATH_TOOL_NAMES, readRootsOfGate, tmpRoots } from "./pathrules.ts";
 import { longForm, nativeResolver } from "./pathnorm.ts";
 import { FileToolTargets, type FileCall, type FileSpellings } from "./filetoolpath.ts";
 import type { GateRoots } from "./pathrules.ts";
@@ -88,7 +88,8 @@ import { launchSkillKeys, launchSkillValue, roleSkillsDropped, skillAdviceLine, 
 import { compareRunEnd, launchRunCwds, noticeText, readonlyRoles, spawnGit, takeStartEntry, traceLines } from "./readonlystate.ts";
 import type { GitRunner, StartEntry } from "./readonlystate.ts";
 import { RUN_END_EVENTS, SUPERVISOR_TOOL, SupervisorWindow, roleToolsFrom } from "./supervisor.ts";
-import { branchMergedFact, branchMove, chainHint, runShellWriteGuard, shellWriteGuardPayload, shellWriteVerdict } from "./shellwriteguard.ts";
+import { branchMergedFact } from "./shellwriteguard.ts";
+import { ShellWriteGate, unreadableDanger, type CheckedShellWrite } from "./shellwritegate.ts";
 import { childRoleIds, roleLaunchBlock, roleModelBlock } from "./roles.ts";
 import { BRIDGE_PROVIDER, BridgeIsolation, IsolationLinkError, bridgeAuthNotice, bridgeConfigured, bridgeInstalled, bridgeSource, providersLine, isolationDir, isolationDoctor, isolationLinkFix, isolationReason, isolationWanted, loadOrderNotice, PROJECT_BRIDGE_FIX, PROJECT_CLAUDE_FIX, projectBridgeConfigRisks, projectClaudeRisks, type BridgeFs } from "./bridgeiso.ts";
 import { activeLimitLaunchNotice, activeLimitOf, applyActiveLimit, applyLaunchModels, applyLaunchTimeouts, childCallLimitSeconds, roleModelsOf, roleTimeoutMs, rowModelOf, splitLevel, STRENGTHS } from "./launchmodel.ts";
@@ -293,7 +294,7 @@ import { SteerReader } from "./steer.ts";
 import { HOLD_DESCRIPTION, HOLD_NEEDS_NOTE_TEXT, HOLD_NONE_TEXT, HOLD_NOTE_MAX, HOLD_OFF_TEXT, HOLD_SET_TEXT, HOLD_TOOL, holdPrWatchWarning } from "./hold.ts";
 import { FLOORS, floorOf, isRisk, RISKS, riskSet } from "./tierfloor.ts";
 import { foremanTriage, GATED_TOOLS, isTriaged, OUTWARD_TOOLS, SCOPED_LOWERING_RULE, SCOPE_MAX, triageAdvice, triageGateBlock, triageRefusals, TRIAGE_RULES, TRIAGE_TOOL, triageScope, trivialPathAdvice, type TriageFacts, type TriageRefusal } from "./triage.ts";
-import { allowedShellDirs, editModeAdvice, editModeBlock, editModeOf, projectChangeOf, scratchDirOf, scratchRoot as editScratchRoot } from "./editmode.ts";
+import { editModeAdvice, editModeBlock, editModeOf, projectChangeOf, scratchDirOf, scratchRoot as editScratchRoot } from "./editmode.ts";
 import type { EditMode } from "./editmode.ts";
 import { familyWarnings, modelGaps, splitSpec } from "./modelcheck.ts";
 import { ChildLadder, childMaxTurns, climbHint, contextCap, topClimbHint, hasStrongRung, LadderState, ledgerLines, onBottomRung, RANK_CAPPED_REASON, revisionClimb, strongAbove, strongOnRevision, type Climb } from "./ladder.ts";
@@ -3020,6 +3021,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   // ------------------------------------------------------------------ events
 
   pi.on("session_start", async (event, ctx) => {
+    shellWrites.clear(); // resume and fork may keep this extension instance: no clear passes from one session to the next
     markCoreStarted(core.claim); // from here on no other copy may take the claim over (registry.ts)
     toolUsage = new ToolUsageTracker();
     const folderStartEntries = ctx.sessionManager.getEntries?.().length ?? null;
@@ -3339,6 +3341,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   }
 
   pi.on("session_shutdown", async (event, ctx) => {
+    shellWrites.clear();
     const s = sessionFor(ctx);
     if (!s) return;
     clearInterval(s.outageScan);
@@ -3576,6 +3579,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     s?.questionCalls.clear();
     s?.runningCalls.clear();
     fileCalls.clear();
+    shellWrites.clear();
     fileReadStamps.clear();
   });
   pi.on("turn_end", async (event, ctx) => {
@@ -4810,6 +4814,14 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   // A handler failure blocks. The handlers below still run for what the gate lets through.
   // the deadlines of the child `test_run` calls in flight, by tool call id: started here, before the gate (testruntool.ts `callDeadlines`); `deadlineAt` bounds `execute`, `checksAt` every check before it
   const testRunDeadlines = new Map<string, { deadlineAt: number; checksAt: number }>();
+  const shellWrites = new ShellWriteGate<ExtensionContext>({
+    pkgRoot: PKG_ROOT, coreDir: CORE_DIR, platform, spawner,
+    facts: async (ctx) => {
+      const s = await ensureSession(ctx);
+      const { mode, scratchDir } = editModeOfSession(s);
+      return { isChild: s.isChild, markerDir: s.markerDir, mode, scratchDir, ownHandoff: ownChildHandoff(s), python: pyPath(s), payload: payloadCtx(s, ctx), workspace: workspaceOf(ctx.cwd).root, ownedDirs: s.isChild ? [] : literalOwnedDirs(s.owned.readWrite, s.owned.childScratchRoot), trace: (rec) => s.trace?.emit(rec), editRefused: () => onEditRefused(s, mode, "shell") };
+    },
+  });
   pi.on("tool_call", async (event, ctx) => {
     // D279: the input as it is when the gate starts (no await before this line); compared at the end, then locked (inputlock.ts)
     const snap = snapshotInput(event.toolName, event.input);
@@ -4824,12 +4836,14 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (decided) {
       testRunDeadlines.delete(event.toolCallId);
       fileCalls.discard(event.toolCallId);
+      shellWrites.forget(event.toolCallId);
       return decided;
     }
     const changed = changedField(snap);
     const unlocked = changed ?? (REWRITTEN_TOOLS.has(event.toolName) ? null : lockInput(event.toolName, event.input, snap));
     if (unlocked !== null) {
       fileCalls.discard(event.toolCallId);
+      shellWrites.forget(event.toolCallId);
       return { block: true as const, reason: changedText(unlocked) };
     }
     return undefined;
@@ -4937,18 +4951,29 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       if (stopped()) return userStop();
       const base = { kind, role, tool: gview.toolName, input: gview.input, payload, segments: out.segments, roots, allowed, denied, ...(checksAt !== undefined ? { deadlineAt: checksAt } : {}) };
       // a line nothing else names (`gate.unclassified: judge`) must not reach the judge, or the shell-write refusal, ahead of a later guard's own refusal: the payload check and the self-ruling guard are deterministic
-      if (out.danger?.name === "danger-unclassified") {
+      const guardsFirst = (): { block: true; reason: string } | undefined => {
         const bad = isShellTool(gview.toolName) ? guardPayloadBlock(gview.toolName, gview.input) : undefined;
         if (bad) return { block: true as const, reason: bad };
         const call = fileCalls.prepare(event.toolCallId, event.toolName, event.input, { cwd: ctx.cwd, home: os.homedir(), platform });
-        const rb = selfRulingBlock(event.toolName, gview, ctx, call?.spellings);
-        if (rb) return rb;
-      }
+        return selfRulingBlock(event.toolName, gview, ctx, call?.spellings);
+      };
+      const early = out.danger?.name === "danger-unclassified" ? guardsFirst() : undefined;
+      if (early) return early;
       // the foreman's shell-write refusal is deterministic: it comes before any dialog or classifier, so an owner is never asked about a write that is refused anyway
-      if (((r && "ask" in r) || out.danger) && (gview.toolName === "bash" || gview.toolName === "powershell" || gview.toolName === ADDON_BG_TOOL)) {
-        const shellWrite = await shellWriteBlock(ctx, gview.toolName === "powershell" ? "powershell" : "bash", gview.input as Record<string, unknown>);
-        if (shellWrite) return shellWrite;
+      // the exception: a line refused only for targets the guard cannot read, with no ask result, goes to the judge below (`unreadable`)
+      let unreadable: CheckedShellWrite | undefined;
+      if (!gs.isChild && (gview.toolName === "bash" || gview.toolName === "powershell" || gview.toolName === ADDON_BG_TOOL)) {
+        const checked = await shellWrites.check(ctx, event.toolCallId, gview);
         if (stopped()) return userStop();
+        if (checked.unreadable && !r) {
+          const first = guardsFirst();
+          if (first) return first;
+          unreadable = checked;
+        } else if (r || out.danger) {
+          const shellWrite = await checked.block();
+          if (shellWrite) return shellWrite;
+          if (stopped()) return userStop();
+        }
       }
       const onProviderError = ({ provider, modelId, message }: { provider: string; modelId: string; message: string }): void => {
         if (ctx.signal?.aborted) return; // the protected check does not pass its signal to the classifier
@@ -5009,7 +5034,15 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           },
         );
         if (stopped()) return userStop();
-        if (judged.clear) return allowed(danger.name, judged.cached ? "cache" : "classifier", `judge:${danger.name}${judged.sentence ? `:sentence:${judged.sentence}` : ""}`);
+        if (judged.clear) {
+          unreadable?.clear();
+          return allowed(danger.name, judged.cached ? "cache" : "classifier", `judge:${danger.name}${judged.sentence ? `:sentence:${judged.sentence}` : ""}`);
+        }
+        if (unreadable) {
+          // the later handler refuses this line without a clear, so an owner answer could not make it run: nobody is asked and nothing counts, whatever the cause or the other labels
+          const guard = await unreadable.block();
+          return denied(`judge:${danger.name}`, "classifier", `${guard ? `${guard.reason} ` : ""}${judgeRefusalText(judged.cause === "owner" ? "model" : judged.cause, judged.reason)}`);
+        }
         const writeLabel = (n: string): boolean => n === "danger-write-outside" || n === "danger-unknown-write-target";
         if (judged.cause === "owner") {
           if (gs.isChild && judged.class === "outside-write" && labels.every(writeLabel)) {
@@ -5103,6 +5136,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const cause = r.cause === "selfmod" ? `self-modification ${r.rule}: ${r.reason}` : `${r.rule}: ${r.reason}`;
         return await decideByDialog(gs, ctx, rt, resolved, { ...base, cause });
       }
+      if (unreadable) return await judgeDanger(...unreadableDanger(out.danger, out.dangers));
       const danger = out.danger;
       // nothing decided and nothing on the judge-first list: the call runs
       if (!danger) return allowed("no-rule", "mode", "mode:no-rule");
@@ -5308,6 +5342,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   };
 
   pi.on("tool_call", async (event, ctx) => {
+    const shellWriteBlock = shellWrites.take(event.toolCallId); // first: whatever ends this handler, no clear stays behind
     // D279: a handler between the gate and this one may have changed a tool this handler rewrites afterwards (the others are locked at the gate's end)
     const movedSince = changedField(gateSnapshotOf(event.input));
     if (movedSince !== null) {
@@ -5483,7 +5518,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     // the gate's view of the call (a test_run run call is the bash call it stands for)
     if (gv.toolName === "bash" || gv.toolName === "powershell" || gv.toolName === ADDON_BG_TOOL) {
       // the add-on's bg_run is checked as a bash call: the same script, the same verdicts.
-      const shellWrite = await shellWriteBlock(ctx, gv.toolName === "powershell" ? "powershell" : "bash", gv.input as Record<string, unknown>);
+      const shellWrite = await shellWriteBlock(ctx, gv);
       if (shellWrite) return shellWrite;
     }
     if (OUTWARD_TOOLS.has(event.toolName)) {
@@ -7434,38 +7469,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const env = (process.env.PI_FOREMAN_HANDOFF_DIR ?? "").trim();
     const dir = env || childHandoffDirs(handoffsRoot(s), intercomIdOf(process.env, s.agentDir, s.id))[0];
     return dir && (path.isAbsolute(dir) || path.win32.isAbsolute(dir)) ? dir : undefined;
-  }
-
-  /** Plan D3: the foreman's bash/powershell may not write project files, at any tier (subagent children are not checked here; their writes meet the gate's child floor; a session-level child runs it with its handoff dir). */
-  async function shellWriteBlock(ctx: ExtensionContext, toolName: "bash" | "powershell", input: Record<string, unknown>): Promise<{ block: true; reason: string } | undefined> {
-    try {
-      const s = await ensureSession(ctx);
-      if (s.isChild) return undefined;
-      const env = buildGuardEnv({ base: process.env, coreDir: CORE_DIR, sessionId: s.id, guard: "shell_write_guard", markerDir: s.markerDir });
-      const { mode, scratchDir } = editModeOfSession(s);
-      const ownHandoff = ownChildHandoff(s);
-      const payload = shellWriteGuardPayload(input, payloadCtx(s, ctx), workspaceOf(ctx.cwd).root, toolName, allowedShellDirs(mode, scratchDir, ctx.cwd, platform), s.isChild ? [] : literalOwnedDirs(s.owned.readWrite, s.owned.childScratchRoot), { ...(ownHandoff ? { handoffDir: ownHandoff } : {}) });
-      const v = shellWriteVerdict(await runShellWriteGuard({ python: pyPath(s), pkgRoot: PKG_ROOT, payload, env, cwd: ctx.cwd, spawner, onRetry: () => s.trace?.emit({ event: "guard_retry", guard: "shell_write_guard" }) }), pyPath(s));
-      if (v.decision === "allow") return undefined;
-      if (v.decision !== "refuse") return { block: true, reason: v.reason };
-      // r29: the foreman's branch-only git on a clean tree (a refusal names the precondition that failed)
-      const command = typeof input.command === "string" ? input.command : "";
-      const move = await branchMove(command, ctx.cwd, !s.isChild);
-      if (move?.allow) {
-        s.trace?.emit({ event: "shell_write_allow", reason: move.reason ?? "branch_move", cmd: command });
-        return undefined;
-      }
-      const precondition = move && "precondition" in move ? move.precondition : undefined;
-      const hint = move ? null : chainHint(command, !s.isChild);
-      const reason = precondition ? `${v.reason} branch move refused: ${precondition}.` : hint ? `${v.reason} ${hint}.` : v.reason;
-      s.trace?.emit({ event: "shell_write_refused", role: "foreman", kind: v.kind, mode, ...(precondition ? { precondition } : {}) });
-      // a refusal caused only by a parent-owned name in the own handoff dir, or only by a target the guard cannot resolve, is not traced and adds no plan-phase text (a shell refusal never changes the tier)
-      const more = v.handoffOnly || v.unresolvedOnly ? "" : onEditRefused(s, mode, "shell");
-      if (v.handoffOnly) return { block: true, reason: `${reason} pi-foreman: the handoff dir${ownHandoff ? ` ${ownHandoff}` : ""} takes only ${HANDOFF_CHILD_NAMES.filter((n) => !n.startsWith(".")).join(", ")}, ask-<n>.md and anything below work/; other names there belong to the parent.` };
-      return { block: true, reason: mode === "bounded" ? reason : `${reason} pi-foreman: ${editModeAdvice(mode, scratchDir)}.${more}` };
-    } catch (err) {
-      return { block: true, reason: `pi-foreman: adapter error in the shell write guard (${(err as Error).message}); the call is blocked. Run /foreman doctor.` };
-    }
   }
 
   /** D8: give a single-child launch its usage binding (role, launch id, kind) through extensionBindings. */
