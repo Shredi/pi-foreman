@@ -211,7 +211,7 @@ export function libMain(table: Table): (argv: string[], io: PortIo) => Promise<P
  * The random name of each side's sandbox. runLive replaces the roots in plain and in JSON text; the message of a Python OSError holds the `repr` of a path, and in
  * a JSON line its Windows backslashes are escaped twice.
  */
-const SANDBOX: VolatileField = { name: "sandbox", pattern: /pf-live-[A-Za-z0-9]{6}/, reason: "mkdtemp name" };
+export const SANDBOX: VolatileField = { name: "sandbox", pattern: /pf-live-[A-Za-z0-9]{6}/, reason: "mkdtemp name" };
 
 /** The first difference of each output and file with the text around it: the comparison cuts its texts at 300 characters. */
 function firstDifferences({ python, ts }: LiveResult): string {

@@ -11,8 +11,8 @@ import { boardIo } from "../board.ts";
 import { createFileRoot, encodeSurrogateEscapes, type FileRoot, fsdecode, hostPathEnv, type PortIo, type PortMain, type RecordRoots } from "../paritykit.ts";
 import { main as safeOps } from "../safe-ops.ts";
 import { defaultSpawner, type Spawner } from "../spawn.ts";
-import { needPython, runLive, type LiveCase, type LiveResult } from "./_parity.ts";
-import { SCRIPTS } from "./_pylib.ts";
+import { needPython, runLive, type LiveCase, type LiveResult, type VolatileField } from "./_parity.ts";
+import { SANDBOX, SCRIPTS } from "./_pylib.ts";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 
 export const SAFE_OPS_PY = path.join(SCRIPTS, "safe_ops.py");
@@ -189,6 +189,8 @@ export interface OpCase {
   patch?: Patch;
   /** The operation writes the index of git: its entries are compared, not its bytes. */
   index?: boolean;
+  /** The message of the exception is the interpreter's and changes with its version: only the type is compared (exit code and stdout as ever). */
+  interpreterText?: boolean;
   main?: PortMain;
 }
 
@@ -206,6 +208,8 @@ const masked = <T>(value: T, top: string): T => {
   const text = (s: string): string => forms.reduce((x, f) => x.replaceAll(f, "<top>"), s).replace(/pf-nohooks-[a-z0-9_]{8}/g, "pf-nohooks-<random>");
   return JSON.parse(JSON.stringify(value), (_k, v) => (typeof v === "string" ? text(v) : v)) as T;
 };
+
+const INTERPRETER_TEXT: VolatileField = { name: "text", pattern: /(?<=^[A-Za-z]+Error: ).+/gm, reason: "worded differently by Python 3.13 and later versions" };
 
 /** The live case of one request and the records of both sides; `folder` holds the wrapper and is the caller's to remove. */
 export function opCase(folder: string, c: OpCase): { live: LiveCase; records: () => { python: GitCall[]; ts: GitCall[]; ends: [Entry[], Entry[]] } } {
@@ -232,6 +236,7 @@ export function opCase(folder: string, c: OpCase): { live: LiveCase; records: ()
   const live: LiveCase = {
     python: { script: c.unwrapped ? SAFE_OPS_PY : script }, main, argv: c.unwrapped ? [] : [SCRIPTS, SAFE_OPS_PY, record, ...(c.index ? ["index"] : [])],
     stdin: typeof c.request === "string" ? c.request : JSON.stringify(c.request), env: { ...hostPathEnv(), ...c.env }, flagSets: [["-X", "utf8", "-E", "-s"]],
+    volatile: [SANDBOX, ...(c.interpreterText ? [INTERPRETER_TEXT] : [])], // SANDBOX: the message of an OSError holds a path as `repr`
     setup: (roots) => {
       tops.push(path.dirname(roots.cwd));
       setup(roots.cwd, roots);

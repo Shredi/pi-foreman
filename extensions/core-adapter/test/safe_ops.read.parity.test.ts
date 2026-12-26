@@ -99,9 +99,9 @@ cases("request", {
   "no op": { request: "{}", setup: none, check: refused("bad_request") },
   "op of another type": { request: { op: 1 }, setup: none, check: refused("bad_request") },
   "an op that names a member of Object": { request: { op: "constructor" }, setup: none, check: refused("bad_request") },
-  "a list as op": { request: { op: ["status"] }, setup: none, check: failedWith("TypeError") },
-  "an object as op": { request: { op: {} }, setup: none, check: failedWith("TypeError") },
-  "nesting over the limit": { request: "[".repeat(100_000), setup: none, check: failedWith("RecursionError") },
+  "a list as op": { request: { op: ["status"] }, setup: none, interpreterText: true, check: failedWith("TypeError") },
+  "an object as op": { request: { op: {} }, setup: none, interpreterText: true, check: failedWith("TypeError") },
+  "nesting over the limit": { request: "[".repeat(1_000_000), setup: none, interpreterText: true, check: failedWith("RecursionError") },
   "the last of two equal keys": { request: '{"op":"log","op":"status","cwd":"."}', check: ok },
 });
 
