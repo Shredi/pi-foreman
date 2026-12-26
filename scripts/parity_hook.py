@@ -1374,7 +1374,8 @@ def parse_until(path):
     return None
 
 
-def script_hash(script):
+def script_hash(script, tick):
+    """The hash of the script and of the package modules it loaded; `tick` runs before each file and raises at the time limit."""
     h = _sha256()
     with open(script, "rb") as f:
         h.update(f.read())
@@ -1383,11 +1384,13 @@ def script_hash(script):
     for m in list(sys.modules.values()):
         f = getattr(m, "__file__", None)
         if isinstance(f, str) and f.endswith(".py"):
+            tick()
             rp = os.path.realpath(f)
             n = os.path.normcase(rp)
             if n.startswith(root) and rp != os.path.realpath(HOOK_FILE) and rp != os.path.realpath(script):
                 seen[rp] = None
     for rp in sorted(seen):
+        tick()
         try:
             with open(rp, "rb") as f:
                 h.update(_sha256(f.read()).digest())
@@ -1441,7 +1444,7 @@ def build_record(rec, exit_code, started, t_run, extra_stderr=b"", envelope=Fals
         top = parent
     tmp = os.environ.get("TMPDIR") or os.environ.get("TEMP") or os.environ.get("TMP") or ("/tmp" if os.name != "nt" else r"C:\Windows\Temp")
     r = {
-        "v": FORMAT_VERSION, "module": rec.module, "scriptHash": script_hash(rec.script), "entry": rec.entry,
+        "v": FORMAT_VERSION, "module": rec.module, "scriptHash": script_hash(rec.script, rec._budget_tick), "entry": rec.entry,
         "flags": {n: getattr(sys.flags, n, None) for n in ("debug", "inspect", "interactive", "optimize", "dont_write_bytecode", "no_user_site", "no_site", "ignore_environment", "verbose", "bytes_warning", "quiet", "isolated", "dev_mode", "utf8_mode", "safe_path")},
         "python": sys.version.split()[0], "os": sys.platform,
         "argv": rec.masker.argv(rec.args), "stdin": stdin, "env": env_record(rec), "cwd": cwd,
@@ -1461,6 +1464,7 @@ def effect_contents(rec):
             continue
         p = e["path"]
         if p not in done:
+            rec._budget_tick()
             done[p] = rec.file_entry(p)
         d = done[p]
         if d is not None:
@@ -1503,6 +1507,9 @@ def write_record(rec, record):
             f.write(json.dumps({"id": rid, "count": 1}) + "\n")
         rec.kept = True
         for h, data in blobs.items():  # only a blob that is there can belong to the stored record: its output may differ from this call's
+            rec.inject_sleep()
+            if rec.check():
+                break  # the call is on record; a later one repairs the rest
             p = os.path.join(rec.dir, "blobs", h)
             if os.path.lexists(p):
                 rec.tally += rec.store(p, data)
@@ -1510,7 +1517,10 @@ def write_record(rec, record):
     new_today = 0
     try:
         with open(index, encoding="utf-8") as f:
-            new_today = sum(1 for line in f if '"new":true' in line.replace(" ", ""))
+            for i, line in enumerate(f):  # a line per call of the day
+                if not i & 1023 and rec.check():
+                    return False
+                new_today += '"new":true' in line.replace(" ", "")
     except OSError:
         pass
     if new_today >= DAY_CAP:

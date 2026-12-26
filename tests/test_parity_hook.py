@@ -1,4 +1,5 @@
 """scripts/parity_hook.py record mode: a recorded run behaves like a direct run, and failures of the hook never reach the script."""
+import contextlib
 import json
 import os
 import re
@@ -8,8 +9,10 @@ import time
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 HOOK = ROOT / "scripts" / "parity_hook.py"
@@ -854,6 +857,145 @@ class MaskCache(Counted):
         self.assertEqual(len(rec.pending_blobs), 5)
         self.assertFalse(rec.flags2["capped"])
         self.assertEqual(list(out.iterdir()), [])
+
+
+class LimitInLoops(Counted):
+    """Each loop of the hook that works on one file per turn stops at the time limit. The driver lets the time run out with the n-th file it touches, so no
+    test depends on the speed of the machine."""
+
+    DRIVER = Counted.DRIVER.replace("sys.exit(", (
+        "import os\n"
+        "part, left = os.environ.get('TEST_LATE_AT', 'none 0').rsplit(' ', 1)\n"
+        "left, recs = int(left), []\n"
+        "def touch(kind, path):\n"
+        "    global left\n"
+        "    if part in kind + ':' + str(path).replace(os.sep, '/'):\n"
+        "        note('touch ' + os.path.basename(path))\n"
+        "        left -= 1\n"
+        "        if left == 0:\n"
+        "            recs[0].spent += 1e6\n"
+        "start, write = h.Rec.start, h.write_atomic\n"
+        "def started(self):\n"
+        "    recs.append(self)\n"
+        "    return start(self)\n"
+        "def opened_late(path, *a, **k):\n"
+        "    touch('open', path)\n"
+        "    return opened(path, *a, **k)\n"
+        "def written(path, data):\n"
+        "    write(path, data)\n"
+        "    touch('write', path)\n"
+        "h.Rec.start, h.open, h.write_atomic = started, opened_late, written\n"
+        "sys.exit("))
+    END = "import sys\nprint('out')\nprint('err', file=sys.stderr)\nsys.exit(3)\n"
+
+    def run_same(self, script, *args, late="none 0"):
+        """A recorded run that must look like a direct one; returns the names of the files that count for `late`."""
+        plain = self.direct(script, *args)
+        r, _, _ = self.run_noted(script, *args, TEST_LATE_AT=late)
+        self.assertEqual((plain.returncode, plain.stdout, plain.stderr), (3, "out\n", "err\n"))
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (plain.returncode, plain.stdout, plain.stderr))
+        return [x[6:] for x in self.log.read_text(encoding="utf-8").splitlines() if x.startswith("touch ")]
+
+    def assert_lost(self, records):
+        self.assertEqual((len(self.records()), self.day()["lostCalls"], len(self.errors())), (records, 1, 1))
+        self.assertIn("time limit", self.errors()[0])
+
+    def test_the_repair_of_blobs_stops_and_a_later_call_repairs_the_rest(self):
+        p = self.reader(*[self.data_file("f%d.txt" % i, "a line of file %d\n" % i) for i in range(6)], then=self.END)
+        self.run_same(p)
+        blobs = [self.parity / "blobs" / e["blob"] for e in self.last()["reads"]]
+        good = [b.read_bytes() for b in blobs]
+        for b in blobs:
+            b.write_bytes(b"cut")
+        day_size, nearly = next((self.parity / "corpus").rglob("day-size")), importlib_util_load().DAY_BYTES - 1
+        lost_size = self.size()["bytes"] - self.stored()  # what the cut took: the counter does not know of it
+        for late, repaired in (("write:%s/blobs/ 2" % self.parity.as_posix(), 2), ("none 0", 6)):
+            with self.subTest(repaired=repaired):
+                # one byte below the size of the day: no blob is written while the files are masked, all of them are left to the record write
+                day_size.write_text(json.dumps({"bytes": nearly, "lostBytes": 0, "lostCalls": 0}), encoding="utf-8")
+                before = self.stored()
+                self.run_same(p, late=late)
+                self.assertEqual([b.read_bytes() for b in blobs].count(b"cut"), 6 - repaired)
+                self.assertEqual(len([1 for b, g in zip(blobs, good, strict=True) if b.read_bytes() == g]), repaired)
+                self.assertEqual(self.day(), {"bytes": nearly + self.stored() - before, "lostBytes": 0, "lostCalls": 0})
+                self.assertEqual(self.size(), {"bytes": self.stored() + lost_size, "records": 1})
+                self.assertEqual((len(self.records()), len(self.errors())), (1, 1))
+        index = next((self.parity / "corpus").rglob("index.jsonl")).read_text(encoding="utf-8").splitlines()
+        self.assertEqual([json.loads(x)["count"] for x in index], [1, 1, 1])
+
+    def test_reading_the_written_files_stops_and_a_later_call_records(self):
+        names = ["w%d.txt" % i for i in range(6)]
+        p = self.script("s.py", "for n in %r:\n    with open(n, 'w') as f:\n        f.write('text of ' + n)\n%s" % (names, self.END))
+        self.run_same(p, "cold")  # from here on every file comes from the mask cache, where no masking step looks at the clock
+        self.assertEqual(self.run_same(p, "warm", late="open:%s/w 2" % self.work.as_posix()), names[:2])
+        self.assert_lost(1)
+        self.assertEqual(self.run_same(p, "warm", late="open:%s/w 0" % self.work.as_posix()), names)
+        self.assertEqual(len(self.records()), 2)
+
+    def test_hashing_the_loaded_modules_stops_and_a_later_call_records(self):
+        scripts = self.work / "pkg" / "scripts"
+        scripts.mkdir(parents=True)
+        self.hook = scripts / "parity_hook.py"
+        shutil.copyfile(HOOK, self.hook)
+        names = ["mod%d.py" % i for i in range(6)]
+        for n in names:
+            (scripts / n).write_text("x = 1\n", encoding="utf-8")
+        p = self.script("s.py", "import %s\n%s" % (", ".join(n[:-3] for n in names), self.END), "pkg/scripts")
+        self.assertEqual(self.run_same(p, late="open:%s/mod 2" % scripts.as_posix()), names[:2])
+        self.assert_lost(0)
+        self.assertEqual(self.run_same(p, late="open:%s/mod 0" % scripts.as_posix()), names)
+        self.assertEqual(len(self.records()), 1)
+
+    def late_rec(self):
+        """The hook module and a live Rec with a limit no real run reaches; `spent` alone decides."""
+        h = importlib_util_load()
+        h.TIME_LIMIT_S = 600
+        rec = h.Rec(str(self.parity), "adapter", False, str(self.script("s.py", "")), [])
+        rec.pending_blobs = {}
+        rec.start()
+        return h, rec
+
+    def test_finding_the_loaded_modules_stops(self):
+        h, rec = self.late_rec()
+        fakes = {"late_mod%d" % i: str(ROOT / "scripts" / ("late_mod%d.py" % i)) for i in range(5)}
+        real, seen = os.path.realpath, []
+
+        def realpath(path, **k):
+            if path in fakes.values():
+                seen.append(path)
+                if len(seen) == 2:
+                    rec.spent += 1e6
+            return real(path, **k)
+        mods = {n: types.SimpleNamespace(__file__=f) for n, f in fakes.items()}
+        with mock.patch.dict(sys.modules, mods), mock.patch("os.path.realpath", realpath):
+            self.assertIsNone(rec.guarded(h.build_record, rec, 0, 0, 0))
+        self.assertEqual(len(seen), 2)
+        self.assertTrue(rec.off)
+
+    def count_index(self, late):
+        """A record write over a long index of the day; returns (written, lines read, rec)."""
+        h, rec = self.late_rec()
+        record, read = h.build_record(rec, 0, 0, 0), []
+        index = self.parity / "corpus" / "s" / "20200101" / "index.jsonl"
+        index.parent.mkdir(parents=True, exist_ok=True)
+        index.write_text('{"id": "x", "count": 1}\n' * 5000, encoding="utf-8")
+
+        def lines():
+            for line in index.read_text(encoding="utf-8").splitlines(True):
+                read.append(line)
+                if late and len(read) == 10:
+                    rec.spent += 1e6
+                yield line
+        h.open = lambda path, mode="r", **k: contextlib.nullcontext(lines()) if mode == "r" else open(path, mode, **k)
+        with mock.patch("time.strftime", lambda *a: "20200101"):
+            return rec.guarded(h.write_record, rec, record), len(read), rec
+
+    def test_counting_the_index_lines_stops_and_a_later_call_records(self):
+        written, read, rec = self.count_index(late=True)
+        self.assertLess(read, 2000)
+        self.assertEqual((written, rec.off, rec.kept, self.records()), (False, True, False, []))
+        written, read, rec = self.count_index(late=False)
+        self.assertEqual((written, read, rec.off, rec.kept, len(self.records())), (True, 5000, False, True, 1))
 
 
 class DayLimits(Counted):
