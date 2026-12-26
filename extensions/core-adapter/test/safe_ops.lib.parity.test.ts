@@ -131,9 +131,9 @@ test("git files: text, `gitdir:` lines and config values", async (t) => {
 
 test("nested checkouts, tree root and gitlinks of a real submodule rig", { timeout: 120_000 }, async (t) => {
   const tree = "super.worktrees/round";
-  const places = ["super", "super/libs/a", "super/b", tree, `${tree}/libs/a`, `${tree}/b`, `${tree}/libs/a/vendor/foreign`, `${tree}/forged`, `${tree}/stray`, `${tree}/stray/inner`, `${tree}/libs`, "src/a", ".", "nope", ...(win ? [] : ["link", "link/libs/a", "link/forged"])];
+  const places = ["super", "super/libs/a", "super/b", tree, `${tree}/libs/a`, `${tree}/b`, `${tree}/libs/a/vendor/foreign`, `${tree}/forged`, `${tree}/stray`, `${tree}/stray/inner`, `${tree}/libs`, `${tree}/broken`, "src/a", ".", "nope", ...(win ? [] : ["link", "link/libs/a", "link/forged"])];
   const got = await values(t, "safe_ops", TABLE, [
-    ...places.map((p): Call => ["nested_checkout", tree, p]), ...places.map((p): Call => ["nested_checkout", "super", p]), ["nested_checkout", "super/libs/a", `${tree}/libs/a`],
+    ...places.map((p): Call => ["nested_checkout", tree, p]), ...places.map((p): Call => ["nested_checkout", "super", p]), ["nested_checkout", "super/libs/a", `${tree}/libs/a`], ["nested_checkout", `${tree}/libs`, `${tree}/libs/a`],
     ...places.map((p): Call => ["git_dirs_above", p]), ...places.flatMap((p): Call[] => [["tree_root_of", p, null], ["tree_root_of", p, "."], ["tree_root_of", p, tree], ["tree_root_of", p, `${tree}/libs`]]),
     ...[tree, "super", "src/a", "nope-git"].map((p): Call => ["list_gitlinks", p]),
   ], {
@@ -141,6 +141,8 @@ test("nested checkouts, tree root and gitlinks of a real submodule rig", { timeo
     setup: ({ cwd }) => {
       buildSubmoduleRig(cwd);
       fs.mkdirSync(path.join(cwd, "nope-git"));
+      fs.mkdirSync(path.join(cwd, tree, "broken"));
+      fs.writeFileSync(path.join(cwd, tree, "broken", ".git"), "gitdir: nowhere\n");
       if (!win) fs.symlinkSync(path.join(cwd, tree), path.join(cwd, "link"));
     },
   });

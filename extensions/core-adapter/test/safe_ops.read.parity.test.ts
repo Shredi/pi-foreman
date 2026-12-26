@@ -295,3 +295,31 @@ cases("branch_state", {
 });
 
 cases("the script itself, no wrapper", Object.fromEntries(["status", "log", "diff_stat", "branch_state"].map((name) => [name, { request: op(name), setup: history, unwrapped: true, check: ok }])));
+
+const gitFailed = (text: RegExp): Check => ({ answer }) => {
+  assert.deepEqual([answer.ok, answer.error], [false, "git_failed"], JSON.stringify(answer));
+  assert.match(answer.message, text);
+};
+const brokenIndex = withRepo((cwd) => fs.writeFileSync(path.join(cwd, ".git", "index"), "no index"));
+/** The commit before the last one of `side` has no object: a walk over the history fails. */
+const brokenHistory = withRepo((cwd) => {
+  git(cwd, "checkout", "-q", "-b", "side");
+  commit(cwd, "f.txt", "a\n", "lost");
+  const lost = git(cwd, "rev-parse", "HEAD").trim();
+  commit(cwd, "f.txt", "b\n", "last");
+  fs.rmSync(path.join(cwd, ".git", "objects", lost.slice(0, 2), lost.slice(2)), { force: true });
+});
+cases("a damaged repository", {
+  status: { request: op("status"), setup: brokenIndex, check: gitFailed(/^git_failed: git status: ./) },
+  diff_stat: { request: op("diff_stat"), setup: brokenIndex, check: gitFailed(/^git_failed: git diff: ./) },
+  log: { request: op("log"), setup: brokenHistory, check: gitFailed(/^git_failed: git log: ./) },
+  branch_state: { request: op("branch_state", undefined, { config: { baseBranch: "main" } }), setup: brokenHistory, check: gitFailed(/^git_failed: git rev-list failed$/) },
+});
+
+test("a git whose interpreter is missing is `os_error`", { skip: win && "POSIX scripts" }, async (t) => {
+  const bin = mkTestTmp("pf-safeops-bin-");
+  t.after(() => rmTestTmp(bin));
+  fs.writeFileSync(path.join(bin, "git"), "#!/no/such/interpreter\n", { mode: 0o755 });
+  const run = await sameOp(t, { request: op("status"), env: { PATH: bin } });
+  if (run) assert.deepEqual([run.answer.ok, run.answer.error], [false, "os_error"]);
+});
