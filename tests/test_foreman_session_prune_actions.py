@@ -50,11 +50,11 @@ class PruneActions(unittest.TestCase):
                 self.fail("unexpected hc verb: " + verb)
             return subprocess.CompletedProcess(cmd, 0, b"", b"")
 
-        def fake_archive(chk, dest):
+        def fake_archive(chk, dest, **kw):
             self.calls.append(("archive", dest))
             if self.fail_archive:
                 raise safe_ops.Precondition("worktree_dirty", "test archive failed")
-            return archive(chk, dest)
+            return archive(chk, dest, **kw)
 
         for obj, name, args in (
             (fs, "hc_bin", {"return_value": "fake-hc"}),
@@ -305,6 +305,42 @@ class PruneActions(unittest.TestCase):
         with mock.patch.object(tempfile, "tempdir", str(tmp)), mock.patch.object(safe_ops, "_EMPTY_HOOKS", []):
             self.assertIn("would archive", self.preview())
         self.assertEqual(list(tmp.iterdir()), [])
+
+    def test_prune_reports_only_three_disposable_paths_and_the_exact_count(self):
+        wt, handoff = self.worktree()
+        for left, summary in (
+            ([], None),
+            ([".workflow/cache/a\nb"], "1 disposable paths not archived; go with the worktree: .workflow/cache/a?b"),
+            ([".workflow/cache/" + str(i) for i in range(5)],
+             "5 disposable paths not archived; go with the worktree: .workflow/cache/0, .workflow/cache/1, .workflow/cache/2"),
+        ):
+            with self.subTest(left=left):
+                self.seed(entry("child", "closed", cwd=str(wt), handoff=str(handoff), worktreePending=True, reaped=True))
+                result = {"dir": str(handoff / "workflow"), "files": 1, "leftOutDisposable": left[:3],
+                          "leftOutDisposableMore": max(0, len(left) - 3)}
+                with mock.patch.object(safe_ops, "archive_before_remove", return_value=result):
+                    text = self.prune()
+                lines = [line for line in text.splitlines() if "disposable paths not archived" in line]
+                self.assertEqual(lines, [] if summary is None else ["workflow archive: " + summary])
+                self.assertTrue(self.stored()["worktreeDone"])
+
+    def test_prune_passes_configured_patterns_to_archive(self):
+        wt, handoff = self.worktree()
+        cfg_file = self.adir / "foreman.json"
+        cfg = json.loads(cfg_file.read_text("utf-8"))
+        cfg["safety"] = {"ops": {"worktreeDisposable": ["package-cache/"]}}
+        cfg_file.write_text(json.dumps(cfg), "utf-8")
+        package = wt / ".workflow" / "package-cache" / "a"
+        package.parent.mkdir()
+        package.write_text("cache\n", "utf-8")
+        self.seed(entry("child", "closed", cwd=str(wt), handoff=str(handoff), worktreePending=True, reaped=True))
+        with mock.patch("foreman_trust.release"), mock.patch.object(safe_ops, "remove_worktree", self.real_remove_worktree), \
+                mock.patch.object(safe_ops, "SNAPSHOT_DISPOSABLE_CAP", 1, create=True):
+            text = self.prune()
+        self.assertIn("1 disposable paths not archived; go with the worktree: .workflow/package-cache/a", text)
+        self.assertFalse(wt.exists())
+        self.assertFalse((handoff / "workflow" / "package-cache" / "a").exists())
+        self.assertTrue((handoff / "workflow" / "notes.md").is_file())
 
     def test_default_worktree_root_preview_writes_no_temp_files(self):
         wt, handoff = self.worktree()

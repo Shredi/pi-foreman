@@ -13,12 +13,12 @@ import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 
 type Tool = { name: string; execute: (...a: unknown[]) => Promise<{ content: { text: string }[]; details: Record<string, unknown>; isError?: boolean }> };
 
-function rig(agentDir: string, cwd: string) {
+function rig(agentDir: string, cwd: string, archiveExtra: Record<string, unknown> = {}) {
   const tools = new Map<string, Tool>();
   const inputs: Record<string, unknown>[] = [];
   const spawner: Spawner = async (_c, _a, o) => {
     inputs.push(JSON.parse(o.input ?? "{}"));
-    return { code: 0, stdout: JSON.stringify({ ok: true, action: "worktree_remove", workflowArchive: { dir: "/x", files: 2 } }) + "\n", stderr: "", timedOut: false };
+    return { code: 0, stdout: JSON.stringify({ ok: true, action: "worktree_remove", workflowArchive: { dir: "/x", files: 2, ...archiveExtra } }) + "\n", stderr: "", timedOut: false };
   };
   registerSafeOps({ registerTool: (t: unknown) => void tools.set((t as Tool).name, t as Tool) } as never, {
     isChild: false,
@@ -51,6 +51,19 @@ test("a closed entry's handoff gives the archive folder", async () => {
     assert.equal(r.isError, undefined);
     assert.equal(h.inputs[0].workflowArchive, path.join(f.tmp, "h1", "workflow"));
     assert.match(r.content[0].text, /workflowArchive=\/x \(2 files\)/);
+  } finally {
+    rmTestTmp(f.tmp);
+  }
+});
+
+test("remove reports disposable omissions with a count and at most three clean paths", async () => {
+  const f = fixture();
+  try {
+    const text = async (archiveExtra?: Record<string, unknown>) => (await rig(f.agent, f.tmp, archiveExtra).call({ path: f.wt })).content[0].text;
+    const baseline = await text();
+    assert.equal(await text({ leftOutDisposable: [] }), baseline);
+    assert.equal(await text({ leftOutDisposable: [".workflow/cache/a\nb"] }), `${baseline}; 1 disposable paths not archived; go with the worktree: .workflow/cache/a?b`);
+    assert.equal(await text({ leftOutDisposable: ["a", "b", "c", "d"], leftOutDisposableMore: 14 }), `${baseline}; 18 disposable paths not archived; go with the worktree: a, b, c`);
   } finally {
     rmTestTmp(f.tmp);
   }

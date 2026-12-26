@@ -104,7 +104,7 @@ A removed entry is marked `removed: <ts>` in the manifest, so a second run of th
 `timeout`, `not sent`) under the CLOSE report. This never fails the parent's close. See
 [sessions](sessions.md#closing-the-children-with-the-parent).
 
-When a local child turns `closed` (it answered the close), its kept terminal is ended and removed: `hc rm` for a finished one, `hc kill` then `hc rm` for one a shell took over after a grace period, and only when the terminal still carries the child's name (another name is left alone). Never a tab or pane close. The close flow runs this once, bounded, and `foreman session list` or `prune` retries what is left. After the terminal is gone the child's worktree and local branch are removed the safe way (never `--force`; the worktree's top-level `.workflow/` is first copied to `<handoff>/workflow` (a fixed folder: a retry overwrites the same files, so it never grows) and only a complete copy lets it go with the worktree; an incomplete copy (a link, an unreadable entry, over the 16 MiB cap) keeps the worktree and names what was left out, and an entry with no handoff dir keeps it too; a branch that is not merged stays). An entry that `foreman session prune` closed (a crashed child that may be restarted) keeps its worktree and branch; its terminal is still removed.
+When a local child turns `closed` (it answered the close), its kept terminal is ended and removed: `hc rm` for a finished one, `hc kill` then `hc rm` for one a shell took over after a grace period, and only when the terminal still carries the child's name (another name is left alone). Never a tab or pane close. The close flow runs this once, bounded, and `foreman session list` or `prune` retries what is left. After the terminal is gone the child's worktree and local branch are removed the safe way (never `--force`; the worktree's top-level `.workflow/` is first copied to `<handoff>/workflow` (a fixed folder: a retry overwrites the same files, so it never grows) and only a complete copy of the required files lets it go with the worktree; a link outside the disposable paths, an unreadable entry, or a note over the 64 MiB cap keeps the worktree and names what was left out. Omitted disposable files and links are reported but do not keep the worktree. An entry with no handoff dir keeps its worktree too; a branch that is not merged stays). An entry that `foreman session prune` closed (a crashed child that may be restarted) keeps its worktree and branch; its terminal is still removed.
 
 For a child on another machine, run `foreman session close-remote <label>@<machine>`. The result wake names that address. The `intercom` tool refuses a cross-machine `foreman:close` request before sending, even with `intercom.allowRemote` set. Its refusal names the command and uses the registry's address when known. A local `foreman:close` from the child's parent works as before.
 
@@ -133,65 +133,76 @@ A child foreman session (`PI_FOREMAN_HANDOFF_DIR` set) never closes itself, and 
   the result file, the same checks and the detached cleanup as the last step. A refused close (for example a child run still active) leaves the memory for the next close.
   Without a handoff dir nothing changes. When the cleanup of a parent's close does not start, the
   parent gets the reason as its own reply, `PR #n merged, closing (cleanup: not started (<reason>); ...)` (for a PR the session did not open with `pr_create` or watch by number, a bare `pr_watch` that followed the branch's PR, the reply is `closing (cleanup: not started (<reason>); ...)`: the reason, no PR number), before the
-  `foreman:closed <file>[ CLOSE: x]` line (the ack is sent quiet, `noWake`; the reason line keeps waking), which never carries the reason; a remote parent's reply cannot carry a line, so the
-  reason is in the result file only. The result file of a parent's close sits in the worktree's `.workflow/` and the cleanup
-  removes it with the worktree. When the cleanup starts, the finished file (with `## Merge cleanup`) is first copied into the
+  `foreman:closed <file>[ CLOSE: x]` line (the ack is sent quiet, `noWake`; the reason line keeps waking), which never carries the reason. A multi-PR reply names the PRs and reports every worktree that stays, why, and what to do next; any such refusal also makes the pane notice a warning.
+  For a remote parent the child also appends `## Merge cleanup` to its handoff `result.md` before the `closed` notice sends it. It creates the file if missing. The handoff directory itself must not be a symlink or junction, but paths above it may use aliases. An existing `result.md` must be a regular file with one link. If the append fails, the child warns and closes anyway. The parent's watcher points to the section in the mirrored result when it received that section.
+  A result file under a worktree that will be removed is first copied, with the final `## Merge cleanup` section, into the
   handoff dir under a name that is not taken (its own file name, with a number added when that exists; `result.md` and other
   files there are never overwritten), and the `foreman:closed <path>` reply names the copy. A copy that fails does not stop the
   close or the cleanup: the reply keeps the original path and a notice says so; the archive below still holds the file as it was
-  before the section. When no cleanup starts, nothing is copied and the reply names the original file. Uncommitted files of another repository (a `sync.repos`
-  entry) show in the CLOSE report only for a session without a baseline file (see above); they are no cleanup precondition: only the round's own worktree is checked.
+  before the section if its refresh also fails. When the file is in a worktree that stays, nothing is copied and the reply names the original file. Uncommitted files of another repository (a `sync.repos`
+  entry) show in the CLOSE report only for a session without a baseline file (see above); they are no cleanup precondition.
 
+- **Which PRs.** The close checks merged PRs the session created, newest first, from its own repository only (host and repository must match the checkout's repository, ignoring case). The list survives a reload. A created PR of another or unknown repository is reported but not looked up by number. If there are no remembered created merges, the close uses the old single-PR pick: the latest merged PR it watched by number, else the latest merged watch. A watched-only PR does not add another target. Two PRs sharing a worktree cause one check. A PR with no worktree gets a line and no separate snapshot when there is another target.
 - **Target worktree.** The session cwd may be a subfolder: it is first resolved to its worktree root (the `git worktree list --porcelain` entry containing it, longest match, by real path) and that root is the worktree in every check and message. A cwd in no listed worktree refuses the cleanup with a line naming the cwd, removes nothing and prints no remove command; the cwd's `.workflow/` is still snapshotted. The adapter runs one `pr_status` first. When the session's cwd has the PR head ref checked out, that
-  worktree is the target. Otherwise (a round that worked in a second worktree while the session sits in the main checkout)
+  worktree is the target for that PR. Otherwise (a round that worked in a second worktree while the session sits in the main checkout)
   the target is the worktree of `git worktree list --porcelain` (run in the session cwd) that has `refs/heads/<head ref>`
   checked out; its path is compared by real path, separators and, on Windows, case. The main (first) worktree and a head ref
   equal to the PR base branch are never a target: the adapter refuses with a line naming the worktree and branch, and
   `selfclean` refuses with `main_worktree` or `default_branch` (the repository's base branch). A head branch checked out in
   no worktree gives `merged fact: not verified (PR #n head branch <b> is not checked out in a worktree of this repository)`
-  and `cleanup: not started; nothing is removed`; the cwd snapshot is still taken. The session records nothing for this.
+  and `cleanup: not started; nothing is removed` in a one-PR close; the cwd snapshot is still taken when there is no target. The session records nothing for this.
 - **Verified-merged fact.** A squash or rebase merge leaves the branch tip outside the base branch, so `not_merged` would
   refuse. The fact is passed only when the PR is `merged`, its head ref is the target's branch and its `headSha` equals the
   target's branch tip. The fact is a `--verified-merged <sha>` flag of
   `foreman_close.py selfclean`. With it `not_merged` does not apply and the local branch is deleted with `git update-ref -d`
   against `<sha>`, for exactly that branch, and only while the branch tip and `HEAD` still are `<sha>` when the removal runs (a
   moved tip keeps the branch). Without it the rules
-  of [Cleanup preconditions](#cleanup-preconditions) stay (`git branch -d`, merged into the base or its pushed upstream). The
+  of [Cleanup preconditions](#cleanup-preconditions) stay for the legacy single-PR fallback (`git branch -d`, merged into the base or its pushed upstream). Cleanup selected from created PRs requires each target's own verified fact. The
   `foreman_worktree_remove` tool asks the PR host for the same fact (a `pr_find` for the branch, then `pr_status`) and passes it as
   an adapter-only request key; a refusal, a missing PR or a failed lookup leaves the tool as it was.
 - **The remove tool and `.workflow/`.** A top-level `.workflow/` in the worktree blocks `foreman_worktree_remove` until it is
   copied: the adapter looks the worktree up in the session registry and passes the folder as an adapter-only request key
   `workflowArchive` (never taken from the model's arguments): the newest closed entry's `<handoff>/workflow`, else a fixed
   folder per worktree under the state dir (`workflow-archive/<name>-<hash of the real path>`; each `foreman close` run, not a dry run, deletes the folders there whose newest file is older than 30 days, a fixed age with no setting; a link there is unlinked, never followed; the count is `archivesPruned` in `close.json`. The `<handoff>/workflow` copies stay: they belong to that round's record). The copy runs after every
-  other check passed (including the verified-merge checks), uses the same rules and 16 MiB cap as the snapshot above, and
-  the folder goes with the worktree only when nothing was left out; else `worktree_dirty` names the reason and the copy
-  stays. Sockets and FIFOs under `.workflow/` hold no data: they are not copied and do not count as left out (the report line says how many). The same holds when the folder changes between the check and the copy: if it became tracked, a case variant of the name appeared, or a file was added or changed while it was copied, `worktree_dirty` says so and nothing is removed (the copy stays). The tool also refuses (`worktree_in_use`) a worktree that a local registry session uses: one that is open,
+  other check passed (including the verified-merge checks), uses the rules and caps below, and the folder goes with the
+  worktree only when nothing required was left out; else `worktree_dirty` names the reason and the copy stays. Unreadable
+  entries and devices block even in a disposable folder; sockets and FIFOs hold no data and do not block. If the folder
+  became tracked, a case variant of the name appeared, a file was added or changed, or a link path changed while it was
+  copied, `worktree_dirty` says so and nothing is removed (the copy stays). The tool also refuses (`worktree_in_use`) a worktree that a local registry session uses: one that is open,
   pending or closing, or that `prune` closed (it may be restarted there); the calling session's own registry entry (its intercom id or Pi session id) does not count, as the session close skips its own id; a session registry that exists but cannot be read is refused too (`registry_unreadable`). Untracked files of the user still block. `.pi-tmp/` and the replace rule of `safety.ops.worktreeDisposable` are in [safety.md](safety.md); a `.workflow/` with tracked files keeps the old rules (no archive, no exemption).
 - **`.workflow/` archive.** In the self-finish close (`foreman close selfclean`) the copy runs before the checks; in the remove tool it runs after every other check (see above). The target worktree's `.workflow/` is snapshotted into
-  `<handoff dir>/workflow/`; a session cwd that is another worktree gets `<handoff dir>/workflow-cwd/` by the same rule.
+  `<handoff dir>/workflow/` for the first target and `workflow-2/`, `workflow-3/`, … for the others. Only the first target also takes a `<handoff dir>/workflow-cwd/` snapshot if the session cwd is another worktree. After the cleanup text is appended, the archive of the worktree holding the result is refreshed.
   The snapshot keeps only what the session itself produced. The age rule (only files written since the pi process started;
   the session's bound ledger and its `.done.md` and `.log` siblings are always kept) applies to the `.workflow/` of the repository's main worktree, the folder shared
   by all rounds, whether it is reached as the target or as the session cwd (decided from `git worktree list`, by real path).
-  A linked worktree's own `.workflow/` belongs to its round: all its regular files are kept whatever their age (a file the
+  A linked worktree's own `.workflow/` belongs to its round: regular files are eligible whatever their age (a file the
   opener wrote before the session started does not block the cleanup). In both, never the top-level folders `closed/` and `archive/` (matched in any case; so a snapshot never contains a
-  snapshot), never a symlink or junction (links are not followed or copied), never the destination itself. The total is
-  capped at 16 MiB over both snapshots of one close (ledgers, plans and notes are kilobytes; the cap keeps a handoff dir cheap
-  to copy); a file that would cross the cap is skipped, smaller later ones still go in. There is no config key for it.
+  snapshot), never a symlink or junction (links are not followed or copied), never the destination itself. The bound ledger
+  and its `.done.md` and `.log` siblings go first and are never treated as disposable, even by a custom pattern. Other files go next, disposable files last. The cap is 64 MiB per target, shared by the first target and the `workflow-cwd/` snapshot;
+  disposable files can only use space within the first 16 MiB of that budget. A file that would cross its limit is skipped;
+  smaller later ones still go in. `safety.ops.worktreeDisposable` patterns match from the worktree root (`.workflow/<path>`),
+  so a top-level-only pattern like `.pi/tasks/` does not match inside `.workflow/`. There is no new config key.
   The line `workflow archive: <dir> (<n> files[, <k> sockets or pipes not copied])` goes into the report; a session cwd that is another worktree and has files
   in its snapshot adds `workflow archive (session cwd): <dir> (<n> files)` (the `workflow-cwd/` dir) for the second snapshot. When something was left out,
   `workflow archive left out: <what (why)>; ...` follows (`closed/ (other rounds)`, `archive/ (earlier snapshots)`, `N links`,
   `N unreadable or special entries` (unreadable folders, files that fail `stat`, devices; sockets and FIFOs are not listed, they hold no data and never block),
-  `N files older than the session` (main worktree only), `N files over the 16 MiB cap: a, b, ...`). Only when nothing of the target's `.workflow/` was
-  left out does the whole folder no longer count for `ignored_files`. Otherwise (the self-finish close only) an ignored `.workflow/` file that the archive copied and whose bytes still equal the copy does not count either, so the refusal `ignored_files` names only what was left out (for example a note over the cap) and any other ignored file; a file that changed after the copy, or that cannot be compared, still counts. An ignored socket or FIFO under `.workflow/` never counts. A completely archived `.workflow/` also stops
-  counting in its untracked form (a project that does not ignore `.workflow/`), as an exact top-level `?? .workflow/` record; it is refused when the folder holds a `.git` at any depth,
-  is too large to walk, or cannot be read, and an incomplete archive still refuses.
+  `N files older than the session` (main worktree only), `N files over the 64 MiB cap: a, b, ...`). The report separately
+  counts files and links left out under disposable paths and names up to three. Those omissions do not block removal:
+  the links themselves go with the worktree, never their targets. In self-clean this applies to both an ignored and an
+  untracked `.workflow/`. When nothing required was left out, the whole folder no longer counts for `ignored_files`.
+  Otherwise (self-clean only) an ignored `.workflow/` file that still matches its archive copy does not count, so
+  `ignored_files` names what was left out (for example a note over the cap) and any other ignored file. A file that changed
+  after the copy or cannot be compared still counts. The ignored-path check does not descend into disposable folders;
+  a Git removal error there is reported as `remove_failed`. An ignored socket or FIFO under `.workflow/` never counts.
+  For an exact top-level untracked `?? .workflow/` record, the archive must still contain all required files, and the
+  nested-repository scan still checks inside disposable folders: a `.git` at any depth, a read error or a scan over the
+  entry cap keeps the worktree.
   When the adapter refuses up front (the target is the main checkout, or the head ref is the PR base branch), the session
   cwd's `.workflow/` is still snapshotted by the same rule, with the same lines; nothing is removed. Every other precondition stays: clean tree, no stash entry referencing the branch, not locked, no other live
   session with its cwd inside.
 - **Checks before the exit.** The preconditions are checked in the session. A refusal (`worktree_dirty`, `stash_references_branch`,
   `ignored_files`, `not_merged`, `in_use (session X)`, ...) is written into `result.md` under `## Merge cleanup` and into the
-  message to the parent (`PR #n merged, closing (cleanup: not started (<reason>); ...)`, or `closing (...)` without the number for a PR the session neither opened nor watched by number; for `ignored_files` the reason names the first files: `ignored_files: a, b, c, +N more`, and the user copies or deletes them); nothing is spawned, and the worktree
-  and the branch stay. Each such line names the real worktree root (and the branch, where one is checked out) and what the user does:
+  message to the parent (`PR #n merged, closing (cleanup: not started (<reason>); ...)`, or `closing (...)` without the number for a PR the session neither opened nor watched by number; for `ignored_files` the reason names the first files: `ignored_files: a, b, c, +N more`, and the user copies or deletes them). The refused worktree and branch stay, without stopping any other target. Each such line names the real worktree root (and the branch, where one is checked out) and what the user does:
   the action for the reason (commit or discard changes, copy or delete the ignored files, wait for the merge), then the owner
   reads the cleanup preconditions here before removing anything. For any other reason (an unknown one, or a check that gave no
   answer) the line names the worktree and branch, the reason, and says the user reads the cleanup preconditions here before
@@ -209,10 +220,8 @@ A child foreman session (`PI_FOREMAN_HANDOFF_DIR` set) never closes itself, and 
   of the repository and for a linked worktree with no branch checked out (which also says the user checks out the round's
   branch in it first). No line tells the user to check out a branch named by the PR status.
 - **Detached cleanup.** The last step of the close spawns a detached process (`foreman_close.py selfclean --wait-pid`; node
-  `spawn` with `detached` and `unref`, no console window on Windows). It waits for the session's pi process to exit, checks
-  again, runs `git worktree remove` (never `--force`) and the branch delete, and writes `<handoff dir>/cleanup.json`:
-  `{"status": "removed" | "failed", "reason"?, "worktree", "branch", "branchDeleted"?, "ts"}`. It needs no parent adapter and
-  no closed notice, so it also works when the close was started by Herdr. It gives up after 10 minutes if the process does not exit.
+  `spawn` with `detached` and `unref`, no console window on Windows). One process waits for Pi to exit, then checks each target again immediately before `git worktree remove` (never `--force`) and branch deletion. It takes the extra targets as separate `--also` JSON arguments (no shell), works in order, and writes `<handoff dir>/cleanup.json` for the first target and `cleanup-2.json`, `cleanup-3.json`, … for the others that passed the initial checks:
+  `{"status": "removed" | "failed", "reason"?, "worktree", "branch", "branchDeleted"?, "ts"}`. Find these files on the child's machine. A recheck or git failure affects that target only. On Windows the close reports any targets it cannot fit into the detached command's argument limit. The process needs no parent adapter or closed notice, so it also works when Herdr starts the close. It gives up after 10 minutes if Pi does not exit.
 - **Remote branch.** Nothing is deleted on the remote and no guard is lifted. If the remote head branch still exists, the report
   lists `kept: remote branch <b> (enable delete head branch on merge)`. Turn on the host's setting *Automatically delete head
   branches* (GitHub: repository settings, General, Pull Requests) so merging the PR removes it.
@@ -252,6 +261,13 @@ Cleanup runs when `close.autoClean` is on and not `--dry-run`. Per manifest entr
   `refs/remotes/` or does not resolve; the adapter sends the refs only after a `not_merged` refusal. This is how a builder
   worktree whose commits are in the pushed round branch is removed. The sweep and `foreman close` cleanup use no such refs. Removal is `git worktree remove` without `--force`, then `git branch -d`
   (`-D` only with the verified-merged fact of a [self-finish](#self-finish-on-merge)). Cleanup of a manifest entry never uses `-D`.
+  After Git deregisters the worktree, cleanup unlinks any Windows junctions left inside it without following them and removes empty directories.
+  If the folder remains, `worktree_remains` names what needs manual cleanup and says if the local branch was not deleted.
+- Ignored settings: a top-level `.pi/settings.json` is allowed only if it is a regular file, not a link, no larger than
+  64 KiB, and parses to the fresh `setup --develop` shape: only a `packages` key, with `".."` first and at most one override
+  after it. The override must have exactly `source` (a string) and `extensions`, `skills`, `prompts`, `themes` (all empty
+  lists). An identical hand-written file also qualifies; other settings, nested copies, and untracked or tracked settings
+  keep their existing rules.
 - Scratch: a directory inside `.workflow/scratch/` or `<state>/scratch/`, not a symlink, no live session inside.
   Removal uses `trash` when available, else removes exactly that path and nothing else.
 - A failed precondition turns the entry into a handover with the reason (`worktree_dirty`, `ignored_files`,
@@ -266,7 +282,7 @@ Cleanup runs when `close.autoClean` is on and not `--dry-run`. Per manifest entr
 - `foreman close --drop PATH`: stop listing it; nothing is removed.
 - Untaken child handovers are re-listed on every run and keep the parent's report open.
 - `foreman close selfclean --ws <worktree> --branch <b> [--verified-merged <sha>] [--archive <dir>]`: the checks of a
-  [self-finish](#self-finish-on-merge) as one JSON object (`ok`, `reason`, `archived`, `archivedBytes`, `leftOut`, `archivedCwd`, `remoteBranch`; exit 0 ok, 3 refused; `--since <epoch s>` is the pi process start for the age rule of the main worktree's `.workflow/`; `--session-cwd <dir>` is a session cwd that is another worktree, snapshotted too).
+  [self-finish](#self-finish-on-merge) as one JSON object (`ok`, `reason`, `archived`, `archivedBytes`, `leftOut`, `leftOutDisposable` and `leftOutDisposableMore` for disposable omissions, `archivedCwd`, `remoteBranch`; exit 0 ok, 3 refused; `--since <epoch s>` is the pi process start for the age rule of the main worktree's `.workflow/`; `--session-cwd <dir>` is a session cwd that is another worktree, snapshotted too).
   With `--wait-pid <pid> --exempt-workflow --out <file>` it is the detached removal. An adapter-internal command, not a model tool.
 - `foreman worktree sweep [--cwd D] [--dry-run]`: removes every linked worktree of the repository that passes
   the same preconditions, listed in a manifest or not (`removed:`, `would remove:`, `skipped: <path> — <reason>`).

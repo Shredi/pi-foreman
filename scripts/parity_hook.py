@@ -1869,6 +1869,7 @@ class ReplayRec(Rec):
         self.skip_reason = None
         self.stopped = False
         self.denied = []
+        self.projecting_git_remove = False
         self.fault_info = None
 
     # -- no budget, no fallback --
@@ -1931,6 +1932,42 @@ class ReplayRec(Rec):
             raise LookupError("stream")
         with open(path, "rb") as f:
             return f.read()
+
+    def _replay_git_remove(self, argv, cwd):
+        """Project a successful Git child removal into the sandbox, not into the script's observed effects."""
+        if not argv or os.path.basename(argv[0]).lower() not in ("git", "git.exe"):
+            return
+        args = argv[1:]
+        # The leading options added by safe_ops.git. A plain Git invocation is also recorded by some scripts.
+        if (len(args) >= 6 and args[:5] == ["-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never", "-c"]
+                and args[5].startswith("core.hooksPath=")):
+            args = args[6:]
+        if len(args) != 3 or args[:2] != ["worktree", "remove"]:
+            return
+        sandbox = self.man.get("sandbox")
+        if not isinstance(sandbox, str) or not sandbox:
+            return
+        parent, name = os.path.split(os.path.join(cwd or os.getcwd(), args[2]))
+        if name in ("", ".", ".."):
+            return
+        import shutil
+        import stat
+        try:
+            raw = os.path.join(parent, name)
+            root = os.path.normcase(os.path.abspath(sandbox))  # buildSandbox supplies the real path
+            target = os.path.abspath(raw)
+            key = os.path.normcase(target)
+            if key == root or not inside_dir(key, root) or os.path.normcase(os.path.realpath(raw, strict=True)) != key:
+                return
+            st = os.lstat(target)
+            if stat.S_ISDIR(st.st_mode) and not (getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                self.projecting_git_remove = True
+                try:
+                    shutil.rmtree(target)  # 3.13 does not descend into directory symlinks or junctions; the audit guard stays on
+                finally:
+                    self.projecting_git_remove = False
+        except (OSError, ValueError):
+            pass  # leave anything that could not be removed for replay comparison
 
     # -- one child call --
     def answer_run(self, popenargs, kwargs):
@@ -1999,6 +2036,8 @@ class ReplayRec(Rec):
                     exc = subprocess.CalledProcessError(rc, args, output=out, stderr=err)
                 else:
                     result = subprocess.CompletedProcess(args, rc, out, err)
+                    if want.get("exit") == 0:
+                        self.guarded(self._replay_git_remove, argv, cwd)
             elif kind == "FileNotFoundError":
                 # CreateProcess reports WinError 2 (no filename, the system's message), not the C library's ENOENT text
                 exc = FileNotFoundError(errno.ENOENT, "The system cannot find the file specified", None, 2) if os.name == "nt" else FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), first)
@@ -2128,6 +2167,13 @@ def _install_replay_audit(rec, allowed, exact):
         raise PermissionError(errno.EACCES, "parity replay refused " + event)
 
     def hook(event, a):
+        if rec.projecting_git_remove and event in ("shutil.rmtree", "os.scandir", "os.remove", "os.rmdir"):
+            p = a[0]
+            if isinstance(p, (str, bytes, os.PathLike)) and os.path.isabs(p):
+                # The path-based walk must not follow swapped links, even to another directory inside the sandbox.
+                anchor = os.path.dirname(p) if event in ("os.remove", "os.rmdir") else p
+                if os.path.normcase(os.path.realpath(anchor, strict=True)) != os.path.normcase(os.path.abspath(anchor)):
+                    refuse(event, os.fsdecode(p))
         if event in _START_EVENTS or event in _NET_EVENTS or event.startswith("ctypes."):  # ctypes: native code could do anything
             refuse(event)
         if event == "os.kill" or event == "os.killpg":

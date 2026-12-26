@@ -93,6 +93,26 @@ test("more than three files give a count", async () => {
   }
 });
 
+test("close reports disposable omissions without affecting the removal decision", async () => {
+  const w = world();
+  try {
+    const check = (summary: Record<string, unknown> = {}) => selfFinish({ ...w.deps(), closeScript: async () => JSON.stringify({ ok: true, archived: 1, ...summary }) }, 7);
+    const baseline = (await check()).lines;
+    assert.deepEqual((await check({ leftOutDisposable: [] })).lines, baseline);
+    const short = await check({ leftOutDisposable: [".workflow/cache/a\nb"] });
+    assert.ok(short.spawn);
+    assert.ok(short.lines.includes("workflow archive: 1 disposable paths not archived; go with the worktree: .workflow/cache/a?b"));
+    const long = await check({ ok: false, reason: "worktree_dirty", leftOutDisposable: ["a", "b", "c", "d"], leftOutDisposableMore: 14 });
+    assert.equal(long.spawn, undefined);
+    assert.ok(long.lines.includes("workflow archive: 18 disposable paths not archived; stay in the worktree: a, b, c"));
+    const cwd = await check({ sessionCwdArchive: { leftOutDisposable: [".workflow/cache/other"] } });
+    assert.ok(cwd.spawn);
+    assert.ok(cwd.lines.includes("workflow archive (session cwd): 1 disposable paths not archived; stay in the worktree: .workflow/cache/other"));
+  } finally {
+    w.cleanup();
+  }
+});
+
 test("a lone surrogate in a name is printed as ?", async () => {
   const w = world();
   try {

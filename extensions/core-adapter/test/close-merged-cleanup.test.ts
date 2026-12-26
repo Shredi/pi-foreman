@@ -5,7 +5,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import * as fs from "node:fs";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { CloseFlow } from "../close.ts";
@@ -14,7 +15,7 @@ import { latestWatches, PrWatches, PRWATCH_ENTRY } from "../prwatch.ts";
 import type { Timers, WatchRecord, WatchSnapshot } from "../prwatch.ts";
 import type { PrKey } from "../prhost.ts";
 import type { SafeOpOutcome } from "../safeops.ts";
-import { samePath, selfFinish } from "../selffinish.ts";
+import { samePath, selfFinish, selfFinishForClose } from "../selffinish.ts";
 import { storeFromPoll } from "./_storefake.ts";
 import { GIT_HOUSEKEEPING_OFF } from "./_git-housekeeping.mjs";
 import { strRaw } from "../strof.ts";
@@ -224,7 +225,7 @@ function rig(w: World, o: RigOpts = {}) {
   };
   const setRuns = (n: number): void => void (runs = n);
   const setWaits = (x: typeof waits): void => void (waits = x);
-  return { log, files, spawned, remote, sent, merged, watches, flow: () => flow, ctx, merge, close, finish, idle, setRuns, setWaits };
+  return { log, files, spawned, remote, sent, merged, watches, flow: () => flow, ctx, merge, close, finish, idle, setRuns, setWaits, deps };
 }
 
 const parentClose = (w: World): CloseRequest => ({ source: "intercom-parent", file: path.join(w.wt, ".workflow", "result.md"), replyTo: "parent-1" });
@@ -453,6 +454,198 @@ test("a dirty repository outside the round (CLOSE: open) does not keep the workt
     other.cleanup();
   }
 });
+
+test("batch close: a dirty worktree stays, named with its next step in the reply and warning; its result is not kept elsewhere", async () => {
+  const w = world();
+  try {
+    const other = path.join(w.root, "repo.worktrees", "clean");
+    git(w.repo, "worktree", "add", "-qb", "clean", other);
+    git(other, "commit", "--allow-empty", "-qm", "second merge");
+    const tip = git(other, "rev-parse", "HEAD");
+    git(w.repo, "merge", "--ff-only", "clean");
+    fs.writeFileSync(path.join(w.wt, "dirty.txt"), "dirty\n");
+    const r = rig(w, { disk: true });
+    const notes: [string, string][] = [];
+    r.deps.notify = (line, level) => void notes.push([line, level]);
+    const first = { ...K, n: 8 };
+    r.watches.start(first, snap(), null, false, true);
+    r.watches.start(K, snap(), null, false, true);
+    r.deps.selfFinish = () => selfFinishForClose({
+      cwd: w.wt, handoff: w.handoff, sessionId: "child-1", stateDir: w.state, pid: 0, trusted: false,
+      status: async (n) => ran({ state: "merged", baseRef: "main", headRefName: n === 7 ? "feat" : "clean", headSha: n === 7 ? w.tip : tip }),
+      git: async (a, dir) => git(dir ?? w.wt, ...a), closeScript: py, spawnCleanup: (a) => void r.spawned.push(a),
+    }, 7, r.watches.mergedCreatedPrs(), async () => K);
+    const req = parentClose(w);
+    await r.close(req);
+    const reply = replies(r.log);
+    assert.match(reply[0], /^PRs #7, #8 merged, closing .*cleanup: not started \(worktree_dirty\)/);
+    assert.match(reply[0], /commits or discards the changes/);
+    assert.ok(reply[0].includes(w.wt.replace(/\\/g, "/")) || reply[0].includes(w.wt));
+    assert.equal(reply.at(-1), `foreman:closed ${req.file}`);
+    assert.ok(notes.some(([line, level]) => level === "warning" && line.includes("worktree_dirty") && line.includes("commits or discards")), JSON.stringify(notes));
+    assert.deepEqual(fs.readdirSync(w.handoff).filter((n) => n.endsWith(".md")), []);
+    assert.match(fs.readFileSync(path.join(w.handoff, "workflow", "result.md"), "utf8"), /## Merge cleanup/);
+    assert.equal(r.spawned.length, 1);
+    assert.equal(argOf(r.spawned[0], "--branch"), "clean");
+    await py(r.spawned[0]);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(w.handoff, "cleanup-2.json"), "utf8")).status, "removed");
+    assert.ok(fs.existsSync(w.wt));
+    assert.ok(!fs.existsSync(other));
+  } finally {
+    w.cleanup();
+  }
+});
+
+for (const state of ["missing", "existing", "same", "unwritable", "linked"] as const) {
+  test(`remote merge cleanup appends to the handoff before the closed notice (${state})`, async (t) => {
+    const w = world();
+    try {
+      const mirror = path.join(w.handoff, "result.md");
+      const victim = path.join(w.root, "not-the-result.md");
+      const result = state === "same" ? mirror : path.join(w.wt, ".workflow", "remote-result.md");
+      if (state === "existing" || state === "same") fs.writeFileSync(mirror, "earlier result\n");
+      if (state === "unwritable") fs.mkdirSync(mirror);
+      if (state === "linked") {
+        fs.writeFileSync(victim, "untouched\n");
+        try { fs.symlinkSync(victim, mirror); } catch { t.skip("symlinks unavailable"); return; }
+      }
+      const r = rig(w, { disk: true, report: { ready: true, removed: 0, handover: [], closeLine: "CLOSE: ready" } });
+      r.deps.remoteHandoff = w.handoff;
+      if (state === "same") r.deps.exists = fs.existsSync;
+      const warnings: string[] = [];
+      r.deps.notify = (line, level) => { if (level === "warning") warnings.push(line); };
+      let atNotice = "";
+      r.deps.remoteReply = (kind, arg) => {
+        r.remote.push([kind, arg]);
+        if (state !== "unwritable" && fs.existsSync(mirror)) atNotice = fs.readFileSync(mirror, "utf8");
+        assert.equal(r.spawned.length, 0, "the detached process starts after the notice");
+      };
+      r.watches.start(K, snap(), null, false, true);
+      await r.close({ source: "remote-parent", file: result });
+      assert.deepEqual(r.remote, [["closed", "ready"]]);
+      assertSpawnedFor(w, r.spawned);
+      if (state === "linked" || state === "unwritable") {
+        assert.ok(warnings.some((line) => /could not append.*[Rr]esult/.test(line)), warnings.join("\n"));
+        if (state === "linked") assert.equal(atNotice, "untouched\n");
+      } else {
+        assert.equal(atNotice.match(/^## Merge cleanup$/gm)?.length, 1);
+        assert.match(atNotice, /removed after this session exits .*cleanup\.json/);
+        if (state !== "missing") assert.ok(atNotice.startsWith("earlier result\n"));
+      }
+    } finally {
+      w.cleanup();
+    }
+  });
+}
+
+function remoteMergeRig(w: World, handoff: string) {
+  const r = rig(w, { disk: true, fake: true });
+  const warnings: string[] = [];
+  r.deps.remoteHandoff = handoff;
+  r.deps.exists = fs.existsSync;
+  r.deps.notify = (line, level) => { if (level === "warning") warnings.push(line); };
+  r.watches.start(K, snap(), null, false, true);
+  return { ...r, warnings };
+}
+
+const APPEND_WARNING = /could not append Merge cleanup to the remote handoff result/;
+
+for (const state of ["linked ancestor", "requested alias", "requested real path", "missing result", "missing requested alias"] as const) {
+  test(`remote merge cleanup resolves handoff aliases: ${state}`, async (t) => {
+    const w = world(true);
+    t.after(w.cleanup);
+    const alias = path.join(w.root, "handoffs-alias");
+    fs.symlinkSync(path.dirname(w.handoff), alias, process.platform === "win32" ? "junction" : "dir");
+    const aliasedHandoff = path.join(alias, path.basename(w.handoff));
+    const mirror = path.join(w.handoff, "result.md");
+    const aliasedMirror = path.join(aliasedHandoff, "result.md");
+    const separate = path.join(w.wt, ".workflow", "remote-result.md");
+    const file = state === "requested real path" ? mirror : state === "requested alias" || state === "missing requested alias" ? aliasedMirror : separate;
+    if (!state.startsWith("missing")) fs.writeFileSync(mirror, "earlier result\n");
+    const r = remoteMergeRig(w, state === "requested alias" || state === "missing requested alias" ? w.handoff : aliasedHandoff);
+    if (state === "missing requested alias") r.deps.writeStub = () => { throw new Error("stub unavailable"); };
+    let atNotice = "";
+    r.deps.remoteReply = (kind, arg) => {
+      r.remote.push([kind, arg]);
+      if (fs.existsSync(mirror)) atNotice = fs.readFileSync(mirror, "utf8");
+    };
+    await r.close({ source: "remote-parent", file });
+    assert.deepEqual(r.remote, [["closed", undefined]]);
+    assert.equal((atNotice.match(/^## Merge cleanup$/gm) ?? []).length, 1);
+    assert.deepEqual(r.warnings, []);
+    if (file !== separate) assert.equal(r.files.has(file), false, "only the guarded append writes the section");
+  });
+}
+
+for (const state of ["linked handoff directory", "linked result.md", "hard-linked result.md"] as const) {
+  test(`remote merge cleanup refuses ${state} without stopping close`, async (t) => {
+    const w = world(true);
+    t.after(w.cleanup);
+    const alias = path.join(w.root, "linked");
+    const handoffLink = state === "linked handoff directory";
+    fs.symlinkSync(handoffLink ? w.handoff : path.dirname(w.handoff), alias, process.platform === "win32" ? "junction" : "dir");
+    const handoff = handoffLink ? alias : path.join(alias, path.basename(w.handoff));
+    const file = path.join(w.handoff, "result.md");
+    const target = handoffLink ? file : path.join(w.root, "untouched.md");
+    fs.writeFileSync(target, "untouched\n");
+    if (state === "linked result.md") {
+      try { fs.symlinkSync(target, file, "file"); }
+      catch (err) {
+        if (process.platform !== "win32" || (err as NodeJS.ErrnoException).code !== "EPERM") throw err;
+        t.skip("file symlinks require Windows Developer Mode or administrator rights");
+        return;
+      }
+    }
+    if (state === "hard-linked result.md") fs.linkSync(target, file);
+    const r = remoteMergeRig(w, handoff);
+    await r.close({ source: "remote-parent", file });
+    assert.equal(fs.readFileSync(target, "utf8"), "untouched\n");
+    const warning = r.warnings.find((line) => APPEND_WARNING.test(line));
+    assert.match(warning ?? "", handoffLink ? /directory is linked/ : /result is not a plain file/);
+    assert.deepEqual(r.remote, [["closed", undefined]]);
+    assert.ok(r.log.includes("shutdown"));
+    assertSpawnedFor(w, r.spawned);
+  });
+}
+
+for (const state of ["directory replaced", "file replaced", "file created"] as const) {
+  test(`remote merge cleanup refuses a handoff race: ${state}`, async (t) => {
+    const w = world(true);
+    t.after(w.cleanup);
+    const mirror = path.join(w.handoff, "result.md");
+    if (state !== "file created") fs.writeFileSync(mirror, "untouched\n");
+    const open = fs.openSync;
+    let raced = false;
+    const patch = t.mock.method(fs, "openSync", (...args: Parameters<typeof open>) => {
+      if (!raced && args[0] === mirror) {
+        raced = true;
+        if (state === "directory replaced") {
+          const moved = `${w.handoff}-moved`;
+          fs.renameSync(w.handoff, moved);
+          fs.mkdirSync(w.handoff);
+          fs.renameSync(path.join(moved, "result.md"), mirror); // the file inode stays the same
+        } else {
+          if (state === "file replaced") fs.renameSync(mirror, `${mirror}.moved`);
+          fs.writeFileSync(mirror, "untouched\n");
+        }
+      }
+      return open(...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      const r = remoteMergeRig(w, w.handoff);
+      await r.close({ source: "remote-parent", file: path.join(w.wt, ".workflow", "remote-result.md") });
+      assert.equal(raced, true);
+      assert.equal(fs.readFileSync(mirror, "utf8"), "untouched\n");
+      assert.ok(r.warnings.some((line) => APPEND_WARNING.test(line)), r.warnings.join("\n"));
+      assert.deepEqual(r.remote, [["closed", undefined]]);
+      assert.ok(r.log.includes("shutdown"));
+    } finally {
+      patch.mock.restore();
+      syncBuiltinESMExports();
+    }
+  });
+}
 
 // ---------------------------------------------------------------- the refusals that protect work stay (item 5)
 
