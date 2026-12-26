@@ -986,7 +986,7 @@ class LimitInLoops(Counted):
                 if late and len(read) == 10:
                     rec.spent += 1e6
                 yield line
-        h.open = lambda path, mode="r", **k: contextlib.nullcontext(lines()) if mode == "r" else open(path, mode, **k)
+        h.open = lambda path, mode="r", **k: contextlib.nullcontext(lines()) if mode == "r" else open(path, mode, encoding=k.pop("encoding", None), **k)
         with mock.patch("time.strftime", lambda *a: "20200101"):
             return rec.guarded(h.write_record, rec, record), len(read), rec
 
