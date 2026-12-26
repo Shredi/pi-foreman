@@ -2,7 +2,8 @@
 // `npm run test:ci` holds the test queue once and runs the local CI steps in two lanes at once: node, then installer; and the other steps one after another.
 // The fresh-install job stays out (it needs the network). The timed summary follows in STEPS order, with the captured tail of each failure (replay: the runner's
 // whole failure report); exits 1 on failure.
-// `--only <step>` runs one step. FOREMAN_TEST_TIMEOUT applies to the whole queue run.
+// `--only <step>` runs one step; `--help` or `-h` prints the usage. Any other argument is refused (exit 2) before the queue is entered.
+// FOREMAN_TEST_TIMEOUT applies to the whole queue run.
 import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -245,11 +246,28 @@ export async function runSteps(only, steps = STEPS) {
   return 0;
 }
 
+const usage = () => `usage: node scripts/foreman_ci.mjs [--only <step>] | --help\nsteps: ${STEPS.map((st) => st.name).join(", ")}`;
+
+/** The step to run alone (`only`, null for all steps), `help`, or the `error` line of arguments that are refused. */
+function parseArgs(args) {
+  if (args.includes("--help") || args.includes("-h")) return { help: true };
+  if (args.length === 0) return { only: null };
+  const [option, only, ...rest] = args;
+  if (option !== "--only") return { error: `unknown argument ${option}\n${usage()}` };
+  if (only === undefined) return { error: `--only needs a step name\n${usage()}` };
+  if (!STEPS.some((st) => st.name === only)) return { error: `unknown step ${only}; one of ${STEPS.map((st) => st.name).join(", ")}` };
+  if (rest.length > 0) return { error: `unexpected argument ${rest[0]}\n${usage()}` };
+  return { only };
+}
+
 async function main(args) {
-  const argOnly = args.indexOf("--only");
-  const only = argOnly === -1 ? null : args[argOnly + 1];
-  if (only !== null && !STEPS.some((st) => st.name === only)) {
-    console.error(`unknown step ${only}; one of ${STEPS.map((st) => st.name).join(", ")}`);
+  const { help, error, only } = parseArgs(args);
+  if (help) {
+    console.log(usage());
+    return 0;
+  }
+  if (error) {
+    console.error(error);
     return 2;
   }
   if (!lockDisabled() && !outerHolds(process.env.FOREMAN_TEST_OUTER_RUN, process.env)) {

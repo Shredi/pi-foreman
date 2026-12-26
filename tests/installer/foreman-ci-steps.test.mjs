@@ -296,6 +296,39 @@ test("the queue owner re-runs once in the foreground even with DETACH=1, and ret
   assert.doesNotMatch(out, /detached; log/);
 });
 
+for (const args of [["--help"], ["-h"], ["--only", "node", "--help"]]) {
+  test(`${args.join(" ")} prints the usage with the step names and enters no queue`, (t) => {
+    const f = fixture(t);
+    const r = spawnSync(process.execPath, ["scripts/foreman_ci.mjs", ...args], { cwd: f.cwd, env: f.env, encoding: "utf8", timeout: 30_000 });
+    assert.ifError(r.error);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /^usage: /);
+    for (const { name } of STEPS) assert.ok(r.stdout.includes(name), `no step ${name} in the usage: ${r.stdout}`);
+    assert.equal(r.stderr, "");
+    assert.ok(!fs.existsSync(f.env.FOREMAN_TEST_LOCK_DIR), "a lock, a run record or a history line was written");
+  });
+}
+
+for (const [args, error] of [
+  [["--bogus"], "unknown argument --bogus"],
+  [["node"], "unknown argument node"],
+  [["--only"], "--only needs a step name"],
+  [["--only", "node", "extra"], "unexpected argument extra"],
+  [["--only", "node", "--only", "unit"], "unexpected argument --only"],
+]) {
+  test(`"${args.join(" ")}" is refused before the queue`, (t) => {
+    const f = fixture(t);
+    const r = spawnSync(process.execPath, ["scripts/foreman_ci.mjs", ...args], { cwd: f.cwd, env: f.env, encoding: "utf8", timeout: 30_000 });
+    assert.ifError(r.error);
+    assert.equal(r.status, 2, r.stdout + r.stderr);
+    assert.equal(r.stdout, "");
+    const [line, usage] = r.stderr.split("\n");
+    assert.equal(line, error);
+    assert.match(usage, /^usage: /);
+    assert.ok(!fs.existsSync(f.env.FOREMAN_TEST_LOCK_DIR), "a lock, a run record or a history line was written");
+  });
+}
+
 for (const [label, env] of [["lock off", { FOREMAN_TEST_LOCK: "0" }], ["CI", { CI: "true" }]]) {
   test(`${label} runs the only step directly without re-running`, (t) => {
     const { status, out } = runFixture(fixture(t), env);
