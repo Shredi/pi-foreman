@@ -13,7 +13,7 @@ import { rmTestTmp, waitQuiet } from "./_tmpbase.ts";
 import { useGit } from "./_gitask.ts";
 import { reportRigErrors, restoreRigEnv, rigTeardown, runRigCleanup } from "./_rig-teardown.ts";
 import { plansNamed, runClaimCheck } from "./_claimcheck-rig.ts";
-import { probeSpawner } from "./_probe-memo.ts";
+import { patientGit, patientSpawner } from "./_light-spawner.ts";
 import { writeFromReport, writeSpec, type RecSpec } from "./_verdict-rig.ts";
 import type { Spawner } from "../spawn.ts";
 import type { TestRunStopper } from "../testrunowner.ts";
@@ -42,8 +42,10 @@ export interface WorldOpts {
   headless?: boolean;
   /** More top-level keys of the agent's foreman.json (e.g. `gate: { childAsk: "deny" }`). */
   config?: Record<string, unknown>;
-  /** The adapter's spawner (default: the version-probe memo over the real one); a file whose cases do not test the python guards passes _light-spawner.ts. */
+  /** The adapter's spawner (default: `patientSpawner` of _light-spawner.ts, every limit at least 60 s); a file whose cases do not test the python guards passes _light-spawner.ts. */
   spawner?: Spawner;
+  /** Makes the calls of the default spawner; unused when `spawner` is given. */
+  baseSpawner?: Spawner;
   /** The session's cwd is this subdirectory of the project (made when the world is built), not the project root. */
   subdir?: string;
   /** Collects the custom messages the adapter sends (`pi.sendMessage`) with their options. */
@@ -62,6 +64,7 @@ function makeWorld(t: Parameters<typeof rigTeardown>[0], o: WorldOpts, teardown:
   const saved = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]));
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "pf-r46-")));
   const endGit = useGit(t, root, o.git ?? "none");
+  patientGit();
   const shutdowns: (() => Promise<unknown>)[] = [];
   teardown(t, saved, (restoreEnv) => [
     ...shutdowns,
@@ -145,7 +148,7 @@ function makeWorld(t: Parameters<typeof rigTeardown>[0], o: WorldOpts, teardown:
       setThinkingLevel: () => undefined,
       sendMessage: (message: { customType: string; content: string }, options?: unknown) => void o.sent?.push({ message, options }),
     };
-    coreAdapter(pi as never, { env: {}, pressureNow: () => Date.now(), pressureRun: async () => ({ ok: true, text: "" }), spawner: o.spawner ?? probeSpawner(), ...(o.realSnapshot ? {} : { worktreeSnapshot: async () => null }), ...(o.testRunStopper ? { testRunStopper: o.testRunStopper } : {}) });
+    coreAdapter(pi as never, { env: {}, pressureNow: () => Date.now(), pressureRun: async () => ({ ok: true, text: "" }), spawner: o.spawner ?? patientSpawner(undefined, o.baseSpawner), ...(o.realSnapshot ? {} : { worktreeSnapshot: async () => null }), ...(o.testRunStopper ? { testRunStopper: o.testRunStopper } : {}) });
     const ctx = {
       sessionManager: { getSessionId: () => sid, getSessionFile: () => file, getEntries: () => branch, getBranch: () => branch },
       cwd: o.subdir ? path.join(project, o.subdir) : project,

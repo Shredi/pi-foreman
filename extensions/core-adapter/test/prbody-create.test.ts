@@ -100,6 +100,20 @@ test("bodyFile: reads UTF-8 before merging Reviews and sends only the body to th
   assert.equal(Object.hasOwn(x.calls[0].args, "bodyFile"), false);
 });
 
+test("bodyFile: a link to a harmless file inside scratch is read", async (t) => {
+  const scratch = fs.mkdtempSync(path.join(repo, "drafts-"));
+  fs.writeFileSync(path.join(scratch, "real.md"), "text");
+  const file = path.join(scratch, "pr.md");
+  try {
+    fs.symlinkSync(path.join(scratch, "real.md"), file, "file");
+  } catch {
+    return t.skip("this system refuses file links");
+  }
+  const x = setup([], scratch);
+  await x.call({ bodyFile: file });
+  assert.equal(x.calls[0]?.args.body, "text");
+});
+
 test("bodyFile: exactly 65536 UTF-8 bytes are accepted", async () => {
   const scratch = fs.mkdtempSync(path.join(repo, "drafts-"));
   const file = path.join(scratch, "pr.md");

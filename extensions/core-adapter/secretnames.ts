@@ -1,0 +1,79 @@
+// The names the secret-path floor (`secretPath`, floors.ts) knows and the pure text helpers of its word forms. A leaf module: it imports nothing from the gate.
+
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+
+export const SECRET_DIRS = /(^|\/)(\.ssh|\.gnupg|\.aws|\.azure|\.config\/gcloud|\.config\/gh|\.kube\/config|\.docker\/config\.json|\.git-credentials|\.netrc|_netrc|\.npmrc|\.pypirc|\.password-store|\.anthropic|\.m2\/settings\.xml|Library\/Keychains|\.local\/share\/keyrings|Microsoft\/Credentials|Microsoft\/Protect|Library\/Cookies)(\/|$)/i;
+/** The key-file name globs (`config/secret-paths.json`, also read by scripts/foreman_sync.py); unreadable: the inline list, which fails closed. */
+export const SECRET_PATHS_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "config", "secret-paths.json");
+const SECRET_GLOBS_INLINE = ["*.pem", "*.key", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.kdbx", "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", "rclone.conf", ".boto", ".s3cfg", "cookies.sqlite"];
+function loadSecretGlobs(): string[] {
+  try {
+    const v = JSON.parse(fs.readFileSync(SECRET_PATHS_FILE, "utf8")) as unknown;
+    if (Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === "string" && x !== "")) return v as string[];
+  } catch {
+    // fall through to the inline list
+  }
+  return SECRET_GLOBS_INLINE;
+}
+export const SECRET_GLOBS: readonly string[] = loadSecretGlobs();
+export const SECRET_FILE = new RegExp(`(^|/)(${SECRET_GLOBS.map((g) => g.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*")).join("|")})$`, "i");
+
+/** A secret or key path (read or write), by the path alone. Bare names (no separator, no `~`) are not judged here. */
+export const SECRET_SYSTEM = /^\/+(?:private\/+)?etc\/+(?:shadow|gshadow|master\.passwd|security\/opasswd)-?$/i;
+const SECRET_REST = /(^|\/)(\.config\/hub|\.config\/glab-cli|\.pi\/extensions\/pi-permission-system|\.claude\/\.credentials\.json|credentials(\.[^/]*)?|(?:User Data|Application Support|\.config)\/(?:[^/]+\/){1,3}(?:Network\/)?Cookies(?:-journal)?)(\/|$)/i;
+export const SECRET_EXTRA = new RegExp(`${SECRET_SYSTEM.source}|${SECRET_REST.source}`, "i");
+/** Every literal name `SECRET_DIRS`, `SECRET_EXTRA`, `.git/config` and the auth file compare a segment with (the win32 8.3 short-name fold reads a short name as one of these). */
+export const SECRET_NAMES = [".ssh", ".gnupg", ".aws", ".azure", ".config", "gcloud", "gh", "hub", "glab-cli", ".kube", "config", ".docker", "config.json", ".git-credentials", ".netrc", "_netrc", ".npmrc", ".pypirc", ".git", "auth.json", ".claude", ".credentials.json", "credentials", ".pi", "agent", "extensions", "pi-permission-system", ".password-store", ".anthropic", ".m2", "settings.xml", "Library", "Keychains", ".local", "share", "keyrings", "Microsoft", "Credentials", "Protect", "Cookies", "User Data", "Application Support", "Network"];
+export const ENV_FILE = /(^|\/)([^/]*\.env|\.env\.[^/]+)$/i;
+/** A bare (separator-free) word is a secret only when it is a dotenv name itself, so `process.env` or `app.env` as an argument is not judged. `.envrc` is not a secret. */
+export const ENV_BARE = /^\.env(\.[^/]+)?$/i;
+export const GIT_CONFIG_FILE = /(^|\/)\.git\/config$/i;
+export const ENV_EXEMPT = /\.env\.(example|sample|template)$/i;
+
+/** The OpenSSH public key types (certificates included) a `*.pub` file may start with. */
+const SSH_PUB_TYPES = new Set(["ssh-rsa", "ssh-dss", "ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com",
+  "ssh-rsa-cert-v01@openssh.com", "ssh-ed25519-cert-v01@openssh.com", "ecdsa-sha2-nistp256-cert-v01@openssh.com", "ecdsa-sha2-nistp384-cert-v01@openssh.com", "ecdsa-sha2-nistp521-cert-v01@openssh.com",
+  "sk-ssh-ed25519-cert-v01@openssh.com", "sk-ecdsa-sha2-nistp256-cert-v01@openssh.com"]);
+const SSH_PUB_MAX = 16 * 1024;
+
+/** The file `file` is an SSH public key: its real path is a `*.pub` directly in the real `ssh` folder, and it is a regular file of at most 16 KiB whose every line starts with an OpenSSH public key type. Throws when it cannot be read. */
+export function sshPublicKeyFile(file: string, ssh: string, fold: boolean): boolean {
+  const real = fs.realpathSync(file);
+  const realSsh = fs.realpathSync(ssh);
+  if (!path.basename(real).endsWith(".pub") || (fold ? path.dirname(real).toLowerCase() !== realSsh.toLowerCase() : path.dirname(real) !== realSsh)) return false;
+  const fd = fs.openSync(real, "r");
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.size === 0 || st.size > SSH_PUB_MAX) return false;
+    const buf = Buffer.alloc(st.size);
+    if (fs.readSync(fd, buf, 0, st.size, 0) !== st.size) return false;
+    const lines = buf.toString("utf8").split(/\r?\n/).filter((l) => l.trim() !== "" && !l.trim().startsWith("#"));
+    return lines.length > 0 && lines.every((l) => SSH_PUB_TYPES.has(l.trim().split(/\s+/)[0]));
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** The files curl's `@file` forms name: `@.env`, `-d@.env`, `--data=@.env`, `f=@.env`, `name@.env` read the file after the first `@` (a prefix with a `/` is a path itself), `f=<.env` sends its content. */
+export function atFiles(w: string): string[] {
+  // and `-F` form values: `f=@.env;type=x`, `f=@.env\;filename=y` (the `;` parameters are no part of the file)
+  const at = /^([^@/\s]*)@(.+)$/.exec(w) ?? /^[^@/\s=]+=<(.+)$/.exec(w);
+  if (!at) return [];
+  const unq = (f: string): string => f.trim().replace(/[\\/]?;.*$/, "").trim().replace(/^(["'])(.*)\1$/, "$2");
+  // a `-F` value may list several files: `f=@a.json,.env` (only the form shape; `-d@a,b` is one name); split on `,` first, then strip each part's `;…` parameters
+  return /=[@<]/.test(w) ? at[at.length - 1].split(",").map(unq) : [unq(at[at.length - 1])];
+}
+
+/**
+ * How `secretPath` treats a link on the way: `follow` also judges the place the path leads to, `self` the place of the link itself (a plain `rm link` removes the link,
+ * not its target), `off` only the word (search data, paths inside a git object).
+ */
+export type LinkCheck = "follow" | "self" | "off";
+
+/** The paths a word may hold for the link check: the word itself, the file of an `@file` or form value, and the value of `--flag=path`, `NAME=path` and `-fpath`. */
+export function linkWords(w: string): string[] {
+  const value = /^(?:-{1,2}[\w-]+|[A-Za-z_]\w*)=(.+)$/.exec(w)?.[1] ?? /^-[A-Za-z](.+)$/.exec(w)?.[1];
+  return [w, ...atFiles(w).flatMap(linkWords), ...(value !== undefined ? [value] : [])];
+}

@@ -1,4 +1,4 @@
-// R27 item 3: occasion tags count only as standalone tokens (a mention in backticks, a fence or a harness line is not an occasion);
+// R27 item 3: occasion tags count only in the head run of the task (a mention in backticks, a fence, a harness line or later in the text is not an occasion);
 // the V refusal and the finish hint name the last counted PASS run; the reviewer's role_launch trace carries the occasion.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -14,10 +14,10 @@ test("occasionOf: the efc47f12 brief sentence mentions the tags in backticks: an
   assert.equal(occasionOf("review `[second-opinion]` wording"), "item");
 });
 
-test("occasionOf: a tag standing at the start of the task names its occasion", () => {
+test("occasionOf: a tag standing at the start of the task names its occasion; one after other text is a mention", () => {
   assert.equal(occasionOf("[second-opinion] review the diff"), "second-opinion");
-  assert.equal(occasionOf("review the branch\n[pre-pr] whole diff"), "pre-pr");
-  assert.equal(occasionOf("(see the plan) [plan-review] check it"), "plan-review");
+  assert.equal(occasionOf("review the branch\n[pre-pr] whole diff"), "item");
+  assert.equal(occasionOf("(see the plan) [plan-review] check it"), "item");
 });
 
 test("occasionOf: a tag in a fenced block or a [pi-foreman ...] harness line is not an occasion", () => {

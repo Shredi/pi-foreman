@@ -141,11 +141,25 @@ export function fsdecode(b: Buffer): string {
   return s;
 }
 
-/** The live Python process with its output as raw bytes (the repo spawner decodes UTF-8 and would lose invalid bytes). */
+/**
+ * The live Python process with its output as raw bytes (the repo spawner decodes UTF-8 and would lose invalid bytes). Its stdin is a regular file
+ * in a temp dir of its own (the snapshots do not see it): `input` would fill a pipe only after the start, and a script that reads what is ready
+ * at its first look (foreman_worktree_setup.py) can then find nothing.
+ */
 function runPythonRaw(exe: string, args: string[], o: { input: string; env: Record<string, string>; cwd: string; timeoutMs: number }): { code: number | null; stdout: Buffer; stderr: Buffer; error?: Error; timedOut: boolean } {
-  const r = spawnSync(exe, args, { input: o.input, env: o.env, cwd: o.cwd, timeout: o.timeoutMs, windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
-  const timedOut = (r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT";
-  return { code: r.status, stdout: r.stdout ?? Buffer.alloc(0), stderr: r.stderr ?? Buffer.alloc(0), ...(r.error ? { error: r.error } : {}), timedOut };
+  const dir = mkTestTmp("pf-live-stdin-");
+  let fd: number | undefined;
+  try {
+    const file = path.join(dir, "stdin");
+    fs.writeFileSync(file, Buffer.from(o.input, "utf8"));
+    fd = fs.openSync(file, "r");
+    const r = spawnSync(exe, args, { stdio: [fd, "pipe", "pipe"], env: o.env, cwd: o.cwd, timeout: o.timeoutMs, windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
+    const timedOut = (r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT";
+    return { code: r.status, stdout: r.stdout ?? Buffer.alloc(0), stderr: r.stderr ?? Buffer.alloc(0), ...(r.error ? { error: r.error } : {}), timedOut };
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+    rmTestTmp(dir);
+  }
 }
 
 function observedOfSnapshots(out: PortOutput, before: Map<string, Buffer>, after: Map<string, Buffer>, raw?: { stdout?: Buffer; stderr?: Buffer }): Observed {

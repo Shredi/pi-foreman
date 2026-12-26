@@ -249,7 +249,9 @@ const GIT_TIMEOUT_MS = 8000;
 export const MAX_DIFF = 12 * 1024 * 1024;
 
 /** A reviewer launch's `diffBase`: the full sha of a commit that is an ancestor of (or equal to) HEAD in `dir`, else the reason it is not. */
-export async function resolveDiffBase(dir: string, ref: unknown): Promise<{ sha: string } | { error: string }> {
+export async function resolveDiffBase(dir: string, value: unknown): Promise<{ sha: string } | { error: string }> {
+  // an all-digit short sha can arrive as a JSON number
+  const ref = typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? String(value) : value;
   if (typeof ref !== "string" || !ref.trim() || ref.startsWith("-")) return { error: "diffBase is a commit (sha, branch or tag), one line" };
   const sha = ((await git(dir, ["rev-parse", "--verify", "--quiet", `${ref.trim()}^{commit}`])) ?? "").trim();
   if (!sha) return { error: `diffBase ${JSON.stringify(ref)} is not a commit in this checkout` };

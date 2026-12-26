@@ -437,6 +437,143 @@ test("a failing TypeScript scenario exits 1 with its FAIL line and the failure t
   assert.match(r.stdout, /boom-marker/);
 });
 
+/** The part of the output that names the failed tests above the 80-line tail. */
+function blocksOf(stdout, module) {
+  const [, blocks] = stdout.split(`--- FAIL ${module}: failed tests before the last 80 lines ---`);
+  assert.ok(blocks !== undefined, `no section for the failed tests:\n${stdout}`);
+  return blocks.split(`--- FAIL ${module}: last 80 lines ---`)[0];
+}
+
+/** The first of two nested failures and a failed test with a TODO mark, all far above the 80-line tail. */
+const earlyFailTs = `import { describe, test } from "node:test";
+import assert from "node:assert/strict";
+
+describe("outer suite", () => {
+  test("group", async (t) => {
+    await t.test("early nested failure", () => assert.equal("actual-marker", "expected-marker", "early-boom"));
+  });
+  test("known gap", { todo: true }, () => assert.fail("todo-boom"));
+  for (let i = 0; i < 40; i += 1) test("passing " + i, () => {});
+  test("late failure", () => assert.fail("late-boom"));
+});
+`;
+
+test("a failed nested TypeScript test above the 80-line tail is reported with its error, code, values and stack", () => {
+  const r = runIn(makeDir("ts-early", { "test_early.test.ts": earlyFailTs }), []);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  const blocks = blocksOf(r.stdout, "test_early");
+  assert.match(blocks, /^ {8}not ok 1 - early nested failure$/m);
+  for (const part of [/error: [^]*early-boom/, /code: 'ERR_ASSERTION'/, /expected: 'expected-marker'/, /actual: 'actual-marker'/, /stack: [^]*test_early\.test\.ts:6:/]) {
+    assert.match(blocks, part);
+  }
+  assert.doesNotMatch(blocks, /todo-boom|passing 0|late-boom/);
+  assert.equal(r.stdout.split("not ok 43 - late failure").length, 2, "a failure inside the tail is not printed twice");
+});
+
+test("a failed Python test above the 80-line tail is reported with its traceback", () => {
+  const r = runIn(makeDir("py-early", { "test_early.py": `import unittest
+
+class T(unittest.TestCase):
+    def test_a(self):
+        self.assertEqual("actual-marker", "expected-marker", "early-boom")
+
+    def test_b(self):
+        self.fail("\\n".join("late line %03d" % i for i in range(120)))
+` }), []);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  const blocks = blocksOf(r.stdout, "test_early");
+  assert.match(blocks, /^FAIL: test_a /m);
+  assert.match(blocks, /^FAIL: test_b /m, "this one starts above the tail and ends in it");
+  assert.match(blocks, /test_early\.py", line 5, in test_a/);
+  assert.match(blocks, /'actual-marker' != 'expected-marker'[^]*early-boom/);
+});
+
+test("the report of failed tests is bounded and says what was cut", () => {
+  const r = runIn(makeDir("ts-many", { "test_many.test.ts": `import { test } from "node:test";
+
+for (let i = 0; i < 30; i += 1) {
+  test("failure " + i, () => {
+    throw new Error(Array.from({ length: 200 }, (_, k) => "test " + i + " line " + k).join("\\n"));
+  });
+}
+` }), []);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  const blocks = blocksOf(r.stdout, "test_many");
+  for (let i = 0; i < 29; i += 1) assert.match(blocks, new RegExp(`^not ok ${i + 1} - failure ${i}\\b`, "m"));
+  assert.match(blocks, /test 0 line 0$/m);
+  assert.match(blocks, /^\.\.\. \d+ lines cut \.\.\.$/m);
+  assert.match(blocks, /^not ok 29 - failure 28 \(\d+ lines cut\)$/m);
+  assert.ok(blocks.split("\n").length < 500, `${blocks.split("\n").length} lines`);
+});
+
+test("TAP lines quoted inside an error are not taken for failed tests", () => {
+  const r = runIn(makeDir("ts-quoted", { "test_quoted.test.ts": `import { test } from "node:test";
+
+test("many quoted", () => {
+  throw new Error(Array.from({ length: 500 }, (_, i) => "not ok " + (i + 1) + " - quoted").join("\\n"));
+});
+test("quoted block", () => {
+  throw new Error("first line\\nnot ok 1 - fake\\n  ---\\n  foo: bar");
+});
+test("known gap", { todo: true }, () => {
+  throw new Error("first line\\nnot ok 2 - quoted in a todo");
+});
+for (let i = 0; i < 40; i += 1) test("passing " + i, () => {});
+` }), []);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  const blocks = blocksOf(r.stdout, "test_quoted");
+  assert.deepEqual(blocks.match(/^not ok .*$/gm), ["not ok 1 - many quoted", "not ok 2 - quoted block"]);
+  assert.match(blocks, /^ {4}not ok 1 - fake\n {6}---\n {6}foo: bar$/m, "the quoted text stays in the block of its test");
+  assert.doesNotMatch(blocks, /passing|quoted in a todo|\(0 lines cut\)/);
+  assert.ok(blocks.split("\n").length < 120, `${blocks.split("\n").length} lines`);
+});
+
+/** The runner's report for a module that failed with this output. */
+async function reportFor(t, name, kind, lines) {
+  const { main } = await import(runnerUrl());
+  const log = t.mock.method(console, "log", () => {});
+  const file = kind === "typescript" ? `${name}.test.ts` : `${name}.py`;
+  const code = await main(["--dir", makeDir(name, { [file]: "" })], {
+    startScenario: async (_py, _dir, scenario) => ({ ...fakeResult(scenario, false), kind, out: lines.join("\n") }),
+  });
+  log.mock.restore();
+  assert.equal(code, 1);
+  return blocksOf(log.mock.calls.map((c) => c.arguments.join(" ")).join("\n"), name);
+}
+
+const passingTap = Array.from({ length: 100 }, (_, i) => [`# Subtest: passing ${i}`, `ok ${i + 3} - passing ${i}`]).flat();
+
+test("a TAP block without its end stops at the next line outside it", async (t) => {
+  const blocks = await reportFor(t, "test_cut", "typescript", [
+    "    not ok 1 - nested", "      ---", "      error: 'nested-boom'", "    ok 2 - nested sibling",
+    "not ok 1 - outer", "  ---", "  error: |-", "    outer-boom", ...passingTap,
+  ]);
+  assert.match(blocks, /nested-boom'\nnot ok 1 - outer\n {2}---\n {2}error: \|-\n {4}outer-boom\n/);
+  assert.doesNotMatch(blocks, /passing|sibling/);
+});
+
+test("failed tests without a block are never reported as cut", async (t) => {
+  const failures = Array.from({ length: 450 }, (_, i) => `not ok ${i + 1} - bare ${i}`);
+  const blocks = await reportFor(t, "test_bare", "typescript", [...failures, ...passingTap]);
+  assert.deepEqual(blocks.trim().split("\n"), failures);
+});
+
+test("a unittest header quoted inside a message is not taken for a failed test", async (t) => {
+  const double = "=".repeat(70);
+  const single = "-".repeat(70);
+  const quoted = Array.from({ length: 500 }, (_, i) => [double, `FAIL: quoted ${i}`]).flat();
+  const blocks = await reportFor(t, "test_quoted_py", "python", [
+    double, "ERROR: test_doc (m.T.test_doc)", "Its description", single, "Traceback", "RuntimeError: doc-boom", "",
+    double, "FAIL: test_sub (m.T.test_sub) [first", "second]", single, "Traceback", "AssertionError: sub-boom", "",
+    double, "FAIL: test_a (m.T.test_a)", single, "Traceback", "AssertionError: first line", ...quoted, "", single,
+    "Ran 3 tests in 0.1s", "", ...passingTap,
+  ]);
+  assert.match(blocks, /doc-boom[^]*sub-boom[^]*first line/);
+  assert.deepEqual(blocks.match(/^\.\.\. \d+ lines cut \.\.\.$/gm)?.length, 1, "one block, cut in its middle");
+  assert.doesNotMatch(blocks, /^FAIL: quoted \d+ \(\d+ lines cut\)$/m);
+  assert.ok(blocks.split("\n").length < 120, `${blocks.split("\n").length} lines`);
+});
+
 test("shards 1..n over Python and TypeScript stems are disjoint and their union is every module", () => {
   const all = [...MIXED_STEMS].sort();
   for (const n of [1, 2, 3, 4, 20]) {

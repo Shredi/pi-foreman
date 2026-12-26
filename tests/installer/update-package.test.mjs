@@ -230,7 +230,7 @@ test("the commands sessions, windows and gone, with the real state of a sandbox"
   const foreman = path.join(rig.base, "foreman");
   fs.writeFileSync(foreman, `#!/bin/sh\n[ "$*" = "session-ops state --json" ] && exec cat "${state.replaceAll("\\", "/")}"\nexit 1\n`, { mode: 0o755 });
   // the living one is this test, although the state's own list of living processes does not name it
-  const dead = spawnSync(process.execPath, ["-e", ""]).pid;
+  const dead = 2147483647; // a pid no system hands out; the pid of an ended process can be in use again
   const say = (sessions) => fs.writeFileSync(state, JSON.stringify(facts({ defaultAgentDir: false, sessions, alive: [] })));
   say([{ running: true, live: live(1) }, { running: true, live: live(2, { pid: process.pid }) }, { running: true, live: live(3, { pid: dead }) }]);
   const u = await rig.handOver({ foremanBin: foreman });

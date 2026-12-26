@@ -1,5 +1,5 @@
 // The review occasion of a reviewer launch comes from the launch field `occasion` or a tag at the head of the task (occasion.ts launchOccasion);
-// a tag only later in the text is refused, never guessed. The pure parts run directly; the wiring runs through the adapter's
+// a tag only later in the text is a mention. The pure parts run directly; the wiring runs through the adapter's
 // tool_call handler on the r11 rig with an injected Python spawner and the rig's default no-repository answers.
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -47,12 +47,10 @@ test("a [pre-pr] task that mentions an earlier [high-stakes] review is pre-pr (i
   assert.equal(of("[high-stakes] Review the change; the [pre-pr] review passed"), "high-stakes");
 });
 
-test("each tag only mid-text, with no field, is refused late and the fix line names the field and that kind", () => {
+test("each tag only mid-text, with no field, is a mention: item", () => {
   for (const kind of KINDS) {
     const r = launchOccasion({ agent: "reviewer", task: `Please review the branch. The kind is [${kind}] here.` }, undefined);
-    assert.ok("refused" in r, kind);
-    assert.equal(r.refused, "review_occasion_late");
-    assert.ok(r.text.includes(`set occasion: "${kind}" on the launch (or put [${kind}] first in the task)`), r.text);
+    assert.deepEqual(r, { occasion: "item", prepend: false }, kind);
   }
 });
 
@@ -219,8 +217,8 @@ test("wiring: the field alone marks the task; the field with the same head marke
   assert.equal(String(same.input.task).split("[pre-pr]").length - 1, 1, "one marker");
 
   const late = await one({ agent: "reviewer", task: "review the branch, the [pre-pr] kind" });
-  assert.match(late.res?.reason ?? "", /\[review_occasion_late\].*set occasion: "pre-pr" on the launch \(or put \[pre-pr\] first in the task\)/);
-  assert.equal(rig.events("review_occasion_late").length, 1);
+  assert.equal(late.res, undefined, late.res?.reason);
+  assert.equal(rig.events("role_launch").at(-1)?.occasion, "item");
 
   const clash = await one({ agent: "reviewer", task: "[pre-pr] review the branch", occasion: "high-stakes" });
   assert.match(clash.res?.reason ?? "", /\[review_occasion_ambiguous\]/);
@@ -257,12 +255,13 @@ test("wiring: a reviewer in a tasks or chain launch is refused (review_single_la
   assert.equal(String((mixed.tasks as Json[])[0].task).includes("[pre-pr] build"), false, "a builder task gets no marker");
 });
 
-test("wiring: a head run naming both tags is refused whatever the field says; a mid-text second-opinion with no source is refused late", async (t) => {
+test("wiring: a head run naming both tags is refused whatever the field says; a mid-text second-opinion with no source is an item review", async (t) => {
   const rig = await launchRig(t);
   const both: Json = { agent: "reviewer", task: "[pre-pr] [high-stakes] review", occasion: "pre-pr" };
   assert.match((await rig.launch(both)).res?.reason ?? "", /\[review_occasion_ambiguous\]/);
   const so: Json = { agent: "reviewer", task: "review again, as a [second-opinion] please" };
-  assert.match((await rig.launch(so)).res?.reason ?? "", /\[review_occasion_late\]/);
+  assert.equal((await rig.launch(so)).res, undefined);
+  assert.equal(rig.events("role_launch").at(-1)?.occasion, "item");
 });
 
 test("wiring: a subagent child session still takes the field and marks a field-only reviewer task", async (t) => {

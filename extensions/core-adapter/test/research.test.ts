@@ -2,7 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { applyLaunchModels } from "../launchmodel.ts";
 import { applyFactCriticalRungs, applyResearchFloor, entryTraces, factCriticalRung, floorMarker, markedEntries, researchMarkerOf, researchTraces } from "../research.ts";
+import { occasionOf } from "../occasion.ts";
 import { sanitizeTrace } from "../trace.ts";
+import { r11Rig, reviewAllowOpts } from "./_r11rig.ts";
 
 const ROLES = {
   explorer: { model: "p/m-haiku", strong: { model: "p/m-sonnet", thinking: "medium" } },
@@ -20,9 +22,51 @@ function launch(input: Record<string, unknown>, config: Record<string, unknown> 
 }
 
 test("markers: case-insensitive, fact-critical wins over research", () => {
-  assert.equal(researchMarkerOf("see [Research] now"), "research");
+  assert.equal(researchMarkerOf("[Research] see now"), "research");
   assert.equal(researchMarkerOf("[RESEARCH] [fact-critical]"), "fact-critical");
   assert.equal(researchMarkerOf("plain"), null);
+});
+
+test("a marker mid-sentence, in backticks or on a later line is a mention: no marker", () => {
+  for (const tag of ["[research]", "[Fact-Critical]"]) {
+    for (const task of [`see ${tag} now`, `\`${tag}\` is the tag to document`, `Fix the docs.\n${tag} is described there`, `Fix the docs.\n\`\`\`\n${tag}\n\`\`\`\n`]) assert.equal(researchMarkerOf(task), null, task);
+  }
+  assert.equal(researchMarkerOf("[research] the page on [fact-critical] tags"), "research", "a later mention does not raise the marker");
+});
+
+test("a mention marks no entry in any launch form; a head tag marks it in each", () => {
+  const forms = (task: string): Record<string, unknown>[] => [
+    { agent: "explorer", task },
+    { tasks: [{ agent: "explorer", task }] },
+    { chain: [{ agent: "explorer", task }] },
+    { chain: [{ parallel: [{ agent: "explorer", task }] }] },
+  ];
+  assert.deepEqual(forms("explain the [research] tag").map((i) => markedEntries(i).length), [0, 0, 0, 0]);
+  assert.deepEqual(forms("[research] look it up").map((i) => markedEntries(i).length), [1, 1, 1, 1]);
+});
+
+test("the marker stands beside other head tags in any order, after a harness line, and leaves the occasion as it is", () => {
+  for (const task of ["[research] [claim-check] check", "[claim-check] [research] check", "[[research]] check", "[pi-foreman note] a harness line\n[research] check"]) assert.equal(researchMarkerOf(task), "research", task);
+  for (const task of ["[research] [pre-pr] branch", "[pre-pr] [research] branch"]) {
+    assert.equal(researchMarkerOf(task), "research", task);
+    assert.equal(occasionOf(task), "pre-pr", task);
+  }
+  assert.equal(occasionOf("[research] [claim-check] check"), "item");
+});
+
+test("launch handler: a builder task that mentions [research] launches on its own model; the head tag is refused by the rank policy with the marker named", async (t) => {
+  const roles = { explorer: { model: "fake/explorer" }, reviewer: { model: "fake/reviewer" }, builder: { model: "fake/builder", strong: { model: "fake/foreman" } } };
+  const ranks = [{ match: "foreman", tier: 1 }, { match: "*", tier: 3 }];
+  const ctx = { ...reviewAllowOpts().ctx, model: { provider: "fake", id: "foreman" } };
+  const a = await r11Rig(t, { default: "standard" }, { ctx, config: { providers: { fake: { review: { model: "m" }, roles, ranks } } } });
+  const head = (await a.launch({ agent: "builder", task: "[research] document the tag" })).res;
+  assert.equal(head?.block, true);
+  assert.ok(head?.reason?.includes("[rank_policy:below]"), head?.reason);
+  assert.ok(head?.reason?.includes("The [research] marker raised this entry"), head?.reason);
+  const input: Record<string, unknown> = { agent: "builder", task: "document the [research] tag" };
+  const mention = (await a.launch(input)).res;
+  assert.notEqual(mention?.block, true, mention?.reason);
+  assert.match(String(input.model), /^fake\/builder(:|$)/);
 });
 
 test("[research] floor: the bottom rung becomes the strong rung, in every entry shape", () => {

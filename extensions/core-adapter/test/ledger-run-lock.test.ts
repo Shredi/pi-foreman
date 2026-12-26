@@ -130,12 +130,11 @@ test("a live holder older than the old 10 s limit keeps its lock", async () => {
 });
 
 test("a lock of a dead pid is taken over at once", async () => {
-  const { spawnSync } = await import("node:child_process");
   const { takeLedgerLock } = await import("../ledgerlockfs.ts");
   const dir = await lockDir();
   try {
     const file = path.join(dir, "L.md");
-    const dead = spawnSync(process.execPath, ["-e", ""]).pid; // spawned and reaped
+    const dead = 2147483647; // a pid no system hands out; the pid of an ended process can be in use again
     fs.writeFileSync(`${file}.lock`, `${dead} ${Date.now()} nonce\n`);
     const t0 = Date.now();
     const release = takeLedgerLock(file, 100);

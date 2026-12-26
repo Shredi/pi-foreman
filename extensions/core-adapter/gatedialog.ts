@@ -58,6 +58,35 @@ export const GATE_DENY_PREFIXES = [
 export const userDeny = (typed: string): string => (typed.trim() ? `pi-foreman: denied by the user: ${typed.trim()}` : "pi-foreman: denied by the user.");
 export const STOP_TEXT = "pi-foreman: denied by the user, who asked you to stop. Do not retry or work around this; stop and ask the user what to do next.";
 
+/** The sessions whose owner answered "deny and stop", until the next user prompt, and how often each did. */
+export class OwnerStops {
+  private readonly stopped = new Set<string>();
+  private readonly counts = new Map<string, number>();
+  stop(session: string): void {
+    this.stopped.add(session);
+    this.counts.set(session, (this.counts.get(session) ?? 0) + 1);
+  }
+  /** A new user prompt: later calls are decided as usual again; a call that waited while the stop came stays refused (its `watch`). */
+  prompt(session: string): void {
+    this.stopped.delete(session);
+  }
+  /** Taken when a call starts: tells whether that call must stop, because a stop was set at its start or came since, also when a new prompt followed it. */
+  watch(session: string | undefined): () => boolean {
+    if (session === undefined) return () => false;
+    if (this.stopped.has(session)) return () => true;
+    const before = this.counts.get(session);
+    return () => this.stopped.has(session) || this.counts.get(session) !== before;
+  }
+}
+
+/** Trace label for a core-guard ask, from the translated block reason (undefined = approved). */
+export function askOutcome(isChild: boolean, reason: string | undefined): string {
+  if (reason === undefined) return "approved";
+  if (isChild) return "child";
+  if (reason.startsWith("Denied by the user.")) return "denied";
+  return "no-ui";
+}
+
 // ------------------------------------------------------------------ the owner dialog
 
 export interface OwnerAsk {

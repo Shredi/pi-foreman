@@ -5,6 +5,7 @@
 //   [pre-pr]         the whole branch diff before a pull request,
 //   [second-opinion] optional advice on unchanged work (bound.ts dupReview exemption; never blocks),
 //   none             "item": the review of built ledger items.
+// Only the head run of a task names a kind; a tag later in the text is a mention and has no effect.
 // The occasion is taken at launch (tool_call, before the facts block is appended) and carried to
 // the run end by launch bookkeeping (tool call id, then run id), entry by entry in launch order.
 // Only primary results of an `item` or `pre-pr` review count for item marks, the review gate,
@@ -21,23 +22,28 @@ export const OCCASIONS: readonly Occasion[] = ["plan-review", "pre-pr", "second-
 type Json = Record<string, unknown>;
 const isObj = (v: unknown): v is Json => !!v && typeof v === "object" && !Array.isArray(v);
 
-/** The task text with fenced blocks, backtick code spans and `[pi-foreman ...]` harness lines removed: a tag there is a mention, not an occasion. */
+/** The task text with fenced blocks, backtick code spans and `[pi-foreman ...]` harness lines removed: a tag there is a mention, not part of the head run. */
 function prose(text: string): string {
   return text.replace(/(```|~~~)[\s\S]*?\1/g, " ").replace(/`[^`\n]*`/g, " ").replace(/^[ \t]*\[pi-foreman[^\n]*/gim, "");
 }
 
-/** A tag is standalone when the start of the text, whitespace or an opening bracket comes before it. */
-const tagIn = (text: string, tag: string): boolean => new RegExp(`(^|[\\s(\\[])\\[${tag}\\]`, "i").test(text);
+/** The head run of a task: the content of each leading bracket token of the prose, `[x]` or `[[x]]`. */
+export function headTokens(text: string): string[] {
+  const out: string[] = [];
+  let rest = prose(text);
+  for (;;) {
+    const m = /^\s*(?:\[\[([^[\]\n]*)\]\]|\[([^[\]\n]*)\])/.exec(rest);
+    if (!m) return out;
+    out.push(m[1] ?? m[2] ?? "");
+    rest = rest.slice(m[0].length);
+  }
+}
 
-/** The occasion a task text (or a launch's `reason`) names; `[second-opinion]` wins over the others, then plan-review, then high-stakes, then pre-pr. */
+/** The occasion the head run of a task text (or a launch's `reason`) names; `[second-opinion]` wins over the others, then plan-review, then high-stakes, then pre-pr. */
 export function occasionOf(text: unknown, reason?: unknown): Occasion {
   if (reason === "second-opinion") return "second-opinion";
-  const t = typeof text === "string" ? prose(text) : "";
-  if (tagIn(t, "second-opinion")) return "second-opinion";
-  if (tagIn(t, "plan-review")) return "plan-review";
-  if (tagIn(t, "high-stakes")) return "high-stakes";
-  if (tagIn(t, "pre-pr")) return "pre-pr";
-  return "item";
+  const tags = headTags(typeof text === "string" ? text : "");
+  return LAUNCH_OCCASIONS.find((t) => tags.has(t)) ?? "item";
 }
 
 /** The values of the launch field `occasion` (a reviewer entry's review kind), in the precedence order of `occasionOf`. */
@@ -45,17 +51,9 @@ export const LAUNCH_OCCASIONS = ["second-opinion", "plan-review", "high-stakes",
 export type LaunchOccasion = (typeof LAUNCH_OCCASIONS)[number];
 export const isLaunchOccasion = (v: unknown): v is LaunchOccasion => typeof v === "string" && (LAUNCH_OCCASIONS as readonly string[]).includes(v);
 
-/** The occasion tags of the head run: the leading bracket tokens of the prose, each `[x]` or `[[x]]`; other tokens (`[panel-shadow:m]`, `[[replay:id]]`, `[re-review items]`) are skipped. */
+/** The occasion tags of the head run; other tokens (`[panel-shadow:m]`, `[[replay:id]]`, `[re-review items]`) are skipped. */
 function headTags(task: string): Set<LaunchOccasion> {
-  const out = new Set<LaunchOccasion>();
-  let rest = prose(task);
-  for (;;) {
-    const m = /^\s*(?:\[\[([^[\]\n]*)\]\]|\[([^[\]\n]*)\])/.exec(rest);
-    if (!m) return out;
-    const name = (m[1] ?? m[2] ?? "").trim().toLowerCase();
-    if (isLaunchOccasion(name)) out.add(name);
-    rest = rest.slice(m[0].length);
-  }
+  return new Set(headTokens(task).map((t) => t.trim().toLowerCase()).filter(isLaunchOccasion));
 }
 
 /** The occasion the head run names with the precedence of `occasionOf`; "ambiguous" for `[pre-pr]` with `[high-stakes]` and neither `[second-opinion]` nor `[plan-review]`; null for none. */
@@ -64,13 +62,13 @@ function headOccasion(tags: ReadonlySet<LaunchOccasion>): LaunchOccasion | "ambi
   return first === "high-stakes" && tags.has("pre-pr") ? "ambiguous" : first;
 }
 
-export type OccasionRefusal = "review_occasion_ambiguous" | "review_occasion_late";
+export type OccasionRefusal = "review_occasion_ambiguous";
 export type LaunchOccasionResult = { occasion: Occasion; prepend: boolean } | { refused: OccasionRefusal; text: string };
 
 /**
  * The occasion of one launch entry. A non-reviewer entry is `item` without any text check. A reviewer entry takes it from its sources: the launch
  * field `taken` (the validated `occasion` value), `reason: "second-opinion"` (the entry's, else the launch's) and the head run of its task; all
- * present sources must agree. With none, a tag later in the text is refused (`review_occasion_late`); with a source, later tags are mentions.
+ * present sources must agree. With none it is `item`; tags later in the text are mentions.
  * `prepend` is true when the field names a kind the head run does not: the caller puts `[<kind>] ` in front of the task.
  */
 export function launchOccasion(entry: Json, taken: unknown, launchReason?: unknown): LaunchOccasionResult {
@@ -83,12 +81,7 @@ export function launchOccasion(entry: Json, taken: unknown, launchReason?: unkno
   if (isLaunchOccasion(taken)) sources.push([`occasion: "${taken}"`, taken]);
   if ((entry.reason ?? launchReason) === "second-opinion") sources.push(['reason: "second-opinion"', "second-opinion"]);
   if (head) sources.push([`[${head}] at the head of the task`, head]);
-  if (sources.length === 0) {
-    const t = prose(task);
-    const kind = LAUNCH_OCCASIONS.find((k) => tagIn(t, k));
-    if (!kind) return { occasion: "item", prepend: false };
-    return { refused: "review_occasion_late", text: `pi-foreman: launch refused [review_occasion_late]: the reviewer task names [${kind}] only later in the text, where it could be a mention. Fix: set occasion: "${kind}" on the launch (or put [${kind}] first in the task).` };
-  }
+  if (sources.length === 0) return { occasion: "item", prepend: false };
   if (new Set(sources.map((x) => x[1])).size > 1) return { refused: "review_occasion_ambiguous", text: `pi-foreman: launch refused [review_occasion_ambiguous]: the reviewer launch names different review kinds (${sources.map((x) => x[0]).join(", ")}); keep one.` };
   const occasion = sources[0][1];
   return { occasion, prepend: isLaunchOccasion(taken) && !tags.has(occasion) && typeof entry.task === "string" };
