@@ -1,5 +1,5 @@
-// R26 item 3: a reviewer launched after an open FAIL gets the re-review line first, naming the head that FAIL reviewed;
-// the first review, a `[pre-pr]` or `[second-opinion]` task and a task after an owner prompt get none.
+// R26 item 3: an item reviewer launched after an open FAIL gets the revision-diff line first, naming the head that FAIL reviewed;
+// the first review, a `[pre-pr]` or `[second-opinion]` task and a task after an owner prompt get no item re-review line.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -60,7 +60,7 @@ test("r26 re-review: the first review of the work gets no line", async (t) => {
   assert.doesNotMatch(r.task, /re-review\]/);
 });
 
-test("r26 re-review: a [pre-pr] task after a FAIL gets no line", async (t) => {
+test("r26 re-review: a [pre-pr] task after a FAIL gets no item revision-diff line", async (t) => {
   const a = await reviewed(t, "fail");
   const pre = { agent: "reviewer", task: "[pre-pr] review the whole branch" };
   const res = await a.launch(pre);

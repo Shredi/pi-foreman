@@ -81,7 +81,8 @@ test("rendered reviewer instructions, item delta, pre-pr and plan task carry eac
   }
   once(item.task, [new RegExp(`Review the revision diff since ${seed}`), /\[pi-foreman earlier findings\]/, /widget does not start/]);
   for (const r of [item, prePr]) once(r.task, [/\[pi-foreman review file\].*never overrides a hard rule or the verdict rules/]);
-  assert.doesNotMatch(prePr.task, /\[pi-foreman (?:re-review|earlier findings)\]/);
+  once(prePr.task, [new RegExp(`The last review of this checkout failed on ${seed}`), /Then review the whole branch/, /\[pi-foreman earlier findings\]/, /widget does not start/]);
+  assert.doesNotMatch(prePr.task, /\[pi-foreman re-review\]/);
   assert.doesNotMatch(plan.task, /\[pi-foreman review file\]/);
 });
 
