@@ -4,7 +4,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { lexUnder, longForm, memoLookup, nativeResolver, normPath, type Resolver } from "./pathnorm.ts";
+import { comparableFs, lexUnder, longForm, memoLookup, nativeResolver, normPath, type Resolver } from "./pathnorm.ts";
 import { readFieldOf, type ReadToolMap } from "./rulecall.ts";
 
 /** The roots of one session, resolved by index.ts at call time. All paths absolute. */
@@ -222,6 +222,63 @@ export function realSpelling(platform: string, abs: string, real: (p: string) =>
   const x = px(platform);
   const dir = x.dirname(abs);
   return dir === abs ? abs : x.join(longForm(platform, dir, real), x.basename(abs));
+}
+
+/** `word` without its outer quotes, a leading `~` or `$HOME` expanded; null when the home folder is not known. */
+function expandHome(word: string, env: { home?: string }, win: boolean, preserveParents: boolean): string | null {
+  const px = win ? path.win32 : path.posix;
+  const v = word.replace(/^(["'])(.*)\1$/, "$2");
+  const home = env.home ?? "";
+  if (v === "~" || v.startsWith("~/") || v.startsWith("~\\")) {
+    if (!home) return null;
+    return preserveParents ? home + v.slice(1) : px.join(home, v.slice(1));
+  }
+  if (v === "$HOME" || v.startsWith("$HOME/") || v === "${HOME}" || v.startsWith("${HOME}/")) {
+    if (!home) return null;
+    const tail = v.replace(/^\$\{?HOME\}?/, "");
+    return preserveParents ? home + tail : px.join(home, tail);
+  }
+  return v;
+}
+
+/** `word` with `~` and `$HOME` expanded and a glob or variable tail cut to its literal directory prefix; not yet made absolute. */
+export function expandWord(word: string, env: { home?: string; platform?: string }, win: boolean = (env.platform ?? process.platform) === "win32", keepGlob = false, preserveParents = false): string | null {
+  const v = expandHome(word, env, win, preserveParents);
+  if (v === null) return null;
+  // a glob or variable tail: judge the literal directory prefix
+  const cut = v.search(keepGlob ? /[$`{]/ : /[$`*?[{]/);
+  if (cut < 0) return v;
+  const pre = v.slice(0, cut);
+  if (pre === "") return null;
+  return pre.endsWith("/") || pre.endsWith("\\") ? pre : (win ? path.win32 : path.posix).dirname(pre);
+}
+
+/**
+ * The paths `word` may name, for the link check: every character as part of the name (a folder really called `[id]` or `$x`), the same with the home folder expanded, and
+ * the literal folder before a wildcard or a variable (`prefix`: the path only passes through it).
+ */
+export function wordPaths(word: string, env: { home?: string }, win: boolean): { path: string; prefix: boolean }[] {
+  const whole = [word.replace(/^(["'])(.*)\1$/, "$2"), expandHome(word, env, win, true)];
+  const cut = expandWord(word, env, win, false, true);
+  return [...[...new Set(whole)].map((p) => ({ path: p, prefix: false })), ...(whole.includes(cut) ? [] : [{ path: cut, prefix: true }])].filter((x): x is { path: string; prefix: boolean } => !!x.path);
+}
+
+/**
+ * The real path of the folder `at` when it lies in the session folder `cwd`, with the part below the session folder as written, so a link in that part shows; null: `at` lies outside.
+ * `at` may spell the session folder in any way (letter case, a system link, a short name, a link from elsewhere): its topmost ancestor that is really `cwd` or a folder below it counts.
+ */
+export function realPlace(platform: string, cwd: string, at: string, spell: (p: string) => string): string | null {
+  const x = px(platform);
+  const root = spell(cwd);
+  if (lexUnder(platform, cwd, at)) return x.resolve(root, x.relative(cwd, at));
+  const top = comparableFs(platform, root);
+  let found: string | null = null;
+  for (let a = at; ; a = x.dirname(a)) {
+    const real = spell(a);
+    const c = comparableFs(platform, real);
+    if (c === top || c.startsWith(top.endsWith("/") ? top : `${top}/`)) found = x.resolve(real, x.relative(a, at));
+    if (x.dirname(a) === a) return found;
+  }
 }
 
 /** The absolute form of a path word, or null (empty, `~`, NUL, a drive-relative `C:x`). */

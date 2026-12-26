@@ -169,12 +169,17 @@ test("a worktree below a git-named folder, given through a link or really: ordin
 });
 
 test("a worktree below a git-named folder: its own git folder and a link to it stay blocked as plain", { skip: posixOnly }, () => {
-  for (const root of [wtLink, wtReal]) for (const rel of [path.join(G, "hooks", "h"), path.join("gd", "hooks", "h"), path.join("gd", "config")]) {
+  // the real target of `gd/config` is the git folder's `config`, a secret path: that floor speaks first, for every role
+  const SECRET = "block floor-secret-path";
+  const rows: [string, Exp][] = [
+    [path.join(G, "hooks", "h"), [CWO, CWO, NONE]],
+    [path.join("gd", "hooks", "h"), [CWO, CWO, NONE]],
+    [path.join("gd", "config"), [SECRET, SECRET, SECRET]],
+  ];
+  for (const root of [wtLink, wtReal]) for (const [rel, exp] of rows) {
     for (const spelling of [rel, path.join(wtLink, rel), path.join(wtReal, rel)]) {
       if (root === wtReal && spelling.startsWith(wtLink)) continue;
-      assert.equal(gotAt(root, scr, "builder", "write", { path: spelling, content: "x" }), CWO, `${root} ${spelling}`);
-      assert.equal(gotAt(root, scr, "reviewer", "write", { path: spelling, content: "x" }), CWO, `${root} ${spelling}`);
-      assert.equal(gotAt(root, scr, "main", "write", { path: spelling, content: "x" }), NONE, `${root} ${spelling}`);
+      ROLES.forEach((role, i) => assert.equal(gotAt(root, scr, role, "write", { path: spelling, content: "x" }), exp[i], `${role} ${root} ${spelling}`));
     }
   }
 });

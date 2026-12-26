@@ -335,7 +335,6 @@ function nativeNames(cmd: string, cwd: string, forms: string[], inChild: (p: str
   // the native spelling of a parsed word: the word itself when it kept its backslashes (quoted), else the source word it came from
   const native = (w: string): string | undefined => (/[$`]/.test(w) ? undefined : w.includes("\\") ? w : raws.get(w));
   for (const s of parseShell(cmd, { cwd })) {
-    if (s.program === "") continue;
     const p = path.basename(s.program);
     const operands = s.argv.filter((a) => !a.startsWith("-"));
     // a copier's last operand is its destination; its other operands are reads (`mv` lists them as sources)
