@@ -1,0 +1,9 @@
+[
+  {
+    "id": "ledger-temp-copy",
+    "reason": "a save of the port copies the live and the done ledger to the temp file beside it, so the temp file has the ledger's mode (`writeTempLike`, ledgercore.ts); Python makes the temp file with mkstemp and chmod, which the record does not hold. The pattern covers the whole list of operations: at most these two copies, and no operation on Python's side",
+    "kind": "ops",
+    "expected": "^$",
+    "actual": "^copyfile (.+[\\\\/])LEDGER[^\\\\/\\n]*\\.md -> \\1<ledger-temp-name>(?:\\ncopyfile \\1LEDGER[^\\\\/\\n]*\\.md -> \\1<ledger-temp-name>)?$"
+  }
+]

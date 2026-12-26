@@ -38,8 +38,9 @@ import { realDeep, under } from "./triage.ts";
 import { intercomInbound } from "./intercomguard.ts";
 import { outboxSend, type OutboxOpts } from "./intercomoutbox.ts";
 import { INTERCOM_WAKE_TEXT } from "./usage.ts";
+import { parseCloseText } from "./closetext.ts";
 
-export const CLOSE_TEXT = "foreman:close";
+export { CLOSE_TEXT, parseCloseText } from "./closetext.ts";
 export const CLOSED_TEXT = "foreman:closed";
 export const PARENT_INTERCOM_ENV = "PI_FOREMAN_PARENT_INTERCOM";
 /** Handoff dir of a session opened by `/foreman session open`; its `parent` file names the parent. */
@@ -94,15 +95,6 @@ export function closeFrom(cfg: unknown): Set<CloseSource> {
   if (v === undefined) return new Set(CLOSE_SOURCES);
   if (!Array.isArray(v)) return new Set();
   return new Set(v.filter((x): x is CloseSource => (CLOSE_SOURCES as readonly string[]).includes(x)));
-}
-
-/** `foreman:close` / `foreman:close <path>` (the whole text, trimmed); null = not a close request. */
-export function parseCloseText(text: unknown): { path?: string } | null {
-  if (typeof text !== "string") return null;
-  const t = text.trim();
-  if (t === CLOSE_TEXT) return {};
-  const m = /^foreman:close (\S[^\r\n]*)$/.exec(t);
-  return m ? { path: m[1].trim() } : null;
 }
 
 export type IntercomClose = { kind: "close"; path?: string; sender: string } | { kind: "refused"; reason: string; sender?: string };

@@ -14,7 +14,7 @@ test("the owns line carries the dialog sentence; the system text without the blo
 
 test("a cap that lands right after a section title drops the dangling title", () => {
   let hit = 0;
-  for (let n = 1500; n < 2000; n++) {
+  for (let n = MAX_OWNS_CHARS - 500; n < MAX_OWNS_CHARS; n++) {
     const facts: OwnFacts = { prs: [], children: [{ label: "x".repeat(n) }], terminals: ["t1", "t2"], worktrees: [{ path: "/r/one" }], tests: [] };
     const b = ownsBlockText({ owns: facts });
     assert.ok(b.length <= MAX_OWNS_CHARS);

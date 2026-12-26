@@ -61,7 +61,7 @@ export interface CorpusRow extends BenchFixtureFields {
   ownTerminals?: { finished: string[] };
 }
 
-const KEYS = new Set(["id", "command", "cwdKind", "role", "kind", "expected", "source", "note", "task", "allow", "reason", "reasonText", "withheld", "currentBranch", "protected", "declared", "handoffDir", "brief", "approvedPlan", "reads", "ownTerminals", "files", "ownRuns", "harnessCli"]);
+const KEYS = new Set(["id", "command", "cwdKind", "role", "kind", "expected", "source", "note", "task", "allow", "reason", "reasonText", "withheld", "currentBranch", "protected", "declared", "handoffDir", "brief", "approvedPlan", "reads", "ownTerminals", "files", "ownRuns", "ownChildren", "harnessCli"]);
 const isOneOf = (list: readonly string[], v: unknown): boolean => typeof v === "string" && list.includes(v);
 
 /** The problems of one parsed corpus row; empty when it is valid. */

@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { intercomBlock, intercomDoctor, intercomSender, lastIntercomSender } from "../intercomguard.ts";
 import { trackedTmp } from "./_tmpbase.ts";
+import { r11Rig } from "./_r11rig.ts";
 
 const MAIN = { isChild: false, allowRemote: false, allowOpenPane: false };
 
@@ -26,6 +27,36 @@ test("children are refused the intercom tool outright", () => {
   const child = { isChild: true, allowRemote: true, allowOpenPane: true };
   assert.match(intercomBlock("intercom", { action: "list" }, child) ?? "", /contact_supervisor/);
   assert.equal(intercomBlock("contact_supervisor", { reason: "need_decision" }, child), undefined);
+});
+
+test("remote close requests get close-remote advice before the remote intercom policy", () => {
+  const reason = "pi-foreman: foreman:close does not close a session on another machine. Run: foreman session close-remote <label>@<machine> (find the address with foreman session list).";
+  for (const allowRemote of [false, true]) {
+    for (const action of ["send", "ask", "handover"]) {
+      for (const message of ["foreman:close", "  foreman:close .workflow/result.md\n"]) {
+        assert.equal(intercomBlock("intercom", { action, message, to: "unknown@vm1" }, { ...MAIN, allowRemote }), reason);
+      }
+    }
+  }
+  const policy = { ...MAIN, allowRemote: true };
+  assert.equal(intercomBlock("intercom", { action: "send", to: "worker@vm1", message: "Please send foreman:close" }, policy), undefined);
+  assert.equal(intercomBlock("intercom", { action: "send", to: "local-child", message: "foreman:close" }, MAIN), undefined);
+  assert.equal(intercomBlock("intercom", { action: "reply", to: "worker@vm1", message: "foreman:close" }, policy), undefined);
+});
+
+test("remote close advice from the tool hook uses the registry label and machine, not the origin", async (t) => {
+  const r = await r11Rig(t);
+  const state = path.join(r.agentDir, "pi-foreman", "state");
+  fs.mkdirSync(state, { recursive: true });
+  fs.writeFileSync(path.join(state, "sessions.json"), JSON.stringify({ sessions: [
+    { label: "worker", child: "remote-child", machine: "vm1", originMachine: "vm2", status: "open", parent: r.sessionId },
+    { label: "worker", child: "local-child", status: "open", parent: r.sessionId },
+  ] }));
+  for (const to of ["remote-child", "remote-child@vm1", "remote-child@vm2", "worker@vm1", "worker@vm2"]) {
+    const result = await r.call("intercom", { action: "send", to, message: "foreman:close" });
+    assert.deepEqual(result, { block: true, reason: "pi-foreman: foreman:close does not close a session on another machine. Run: foreman session close-remote worker@vm1" }, to);
+  }
+  for (const to of ["local-child", "worker"]) assert.equal(await r.call("intercom", { action: "send", to, message: "foreman:close" }), undefined, to);
 });
 
 test("other tools are untouched", () => {
