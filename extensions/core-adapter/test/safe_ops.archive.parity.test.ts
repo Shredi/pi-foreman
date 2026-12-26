@@ -28,13 +28,25 @@ const raising = async <T>(run: Promise<T>): Promise<T> => {
 };
 const withGit = <T>(io: PortIo, fn: (ctx: GitContext) => Promise<T>): Promise<T> => raising(withGitContext(realIo(io), {}, fn));
 
+/** Folders whose listing is made up, with the number of files it shows: to create that many takes minutes on Windows. */
+const crowds = new Map<string, number>();
+const crowdIo = (io: PortIo): PortIo => {
+  const real = realIo(io);
+  const scandir: NonNullable<typeof real.fs.scandir> = (p) => {
+    const n = crowds.get(path.resolve(io.cwd, p));
+    return n === undefined ? real.fs.scandir!(p) : Array.from({ length: n }, (_, i) => ({ name: String(i), kind: "file" as const, size: 0, mode: 0o644, mtimeNs: 0n }));
+  };
+  return { ...real, fs: { ...real.fs, scandir } };
+};
+
 const TABLE: Table = {
+  "@crowd": (io, dir, n) => void crowds.set(path.resolve(io.cwd, s(dir)), Number(n)),
   disposable: (_io, p, patterns) => disposable(s(p), list(patterns)),
   clean_path: (_io, p) => cleanPath(s(p)),
   disposable_link: (io, root, rec, patterns) => disposableLink(realIo(io), s(root), s(rec), list(patterns)),
   workflow_covered: (io, root, p, copied) => workflowCovered(realIo(io), s(root), s(p), copies(copied)),
-  offending_ignored: (io, root, rec, patterns, top, copied) => offendingIgnored(realIo(io), s(root), s(rec), list(patterns), list(top), copies(copied)),
-  workflow_has_git: (io, root) => workflowHasGit(realIo(io), s(root)),
+  offending_ignored: (io, root, rec, patterns, top, copied) => offendingIgnored(crowdIo(io), s(root), s(rec), list(patterns), list(top), copies(copied)),
+  workflow_has_git: (io, root) => workflowHasGit(crowdIo(io), s(root)),
   workflow_tracked: (io, target) => withGit(io, (ctx) => workflowTracked(ctx, s(target))),
   workflow_archivable: (io, target) => withGit(io, (ctx) => workflowArchivable(ctx, s(target))),
   workflow_entry_exists: (io, target) => workflowEntryExists(realIo(io), s(target)),
@@ -103,16 +115,18 @@ test("links and pipes in ignored folders are leaves", { skip: win && "links need
     fifo(path.join(cwd, ".workflow", "pipe"));
     fifo(path.join(cwd, "out", "pipe"));
   });
-  if (got) assert.deepEqual([got[0], got.at(-3), got.at(-1)], [["out/pipe", "out/other"], true, null]);
+  if (got) assert.deepEqual([[...got[0] as string[]].sort(), got.at(-3), got.at(-1)], [["out/other", "out/pipe"], true, null]); // the order is the file system's: the comparison with Python has it
 });
 
-test("workflow_has_git: a repository at any depth, a missing folder, more entries than the walk allows", { timeout: 300_000 }, async (t) => {
-  const got = await values(t, [...["clean", "deep", "file", "missing", "clean/a", "over/sub", "over"].map((p): Call => ["workflow_has_git", p]), ["offending_ignored", ".", "over/", [], []]], (cwd) => {
+test("workflow_has_git: a repository at any depth, a missing folder, more entries than the walk allows", async (t) => {
+  const got = await values(t, [
+    ["@crowd", "over/sub", 20_000], ...["clean", "deep", "file", "missing", "clean/a", "over/sub", "over"].map((p): Call => ["workflow_has_git", p]),
+    ["offending_ignored", ".", "over/sub/", ["*"], []], ["offending_ignored", ".", "over/", ["*"], []],
+  ], (cwd) => {
     for (const p of ["clean/a", "clean/b/c", "deep/x/y/.git/HEAD", "file/.git"]) write(cwd, p, "");
     fs.mkdirSync(path.join(cwd, "over/sub"), { recursive: true });
-    for (let i = 0; i < 20_000; i++) fs.writeFileSync(path.join(cwd, "over/sub", String(i)), "");
   });
-  if (got) assert.deepEqual(got, [null, "nested", "nested", "unreadable", "unreadable", null, "too_large", ["over/"]]);
+  if (got) assert.deepEqual(got, [null, null, "nested", "nested", "unreadable", "unreadable", null, "too_large", [], ["over/"]]);
 });
 
 const repo = (cwd: string, name: string): void => {

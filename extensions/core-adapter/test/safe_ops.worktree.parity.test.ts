@@ -136,7 +136,7 @@ cases("worktree_remove", {
   "an untracked file": { request: ask(), setup: wt(file("new.txt")), check: refused("worktree_dirty") },
   "an untracked folder": { request: ask(), setup: wt(file("new/a.txt"), file("dist/a.js")), check: all(refused("worktree_dirty"), there("wt/dist/a.js")) },
   "untracked litter that holds a repository": { request: ask(), setup: wt((cwd) => { fs.mkdirSync(path.join(wtOf(cwd), "dist")); initRepo(path.join(wtOf(cwd), "dist")); }), check: all(refused("worktree_dirty", /holds a nested repository: dist\//), there("wt/dist/.git")) },
-  "a broken .git file of the worktree": { request: ask(), setup: wt((cwd) => fs.writeFileSync(path.join(wtOf(cwd), ".git"), "gitdir: nowhere\n")), check: refused("worktree_dirty", /git status failed/) },
+  "a broken .git file of the worktree": { request: ask(), setup: wt((cwd) => { fs.rmSync(path.join(wtOf(cwd), ".git")); file(".git", "gitdir: nowhere\n")(cwd, {} as RecordRoots); }), check: refused("worktree_dirty", /git status failed/) },
   "an ignored file": { request: ask(), setup: wt(file("results.log"), file("junk/a"), file("junk/node_modules/b")), check: refused("ignored_files", /outside safety\.ops\.worktreeDisposable: (junk\/a|results\.log)\)/) },
   "an ignored file the config allows": { request: ask(config("*.log")), setup: wt(file("results.log")), check: removed() },
   "a whole config": { request: ask({ config: { safety: { ops: { worktreeDisposable: ["*.log"] } } } }), setup: wt(file("results.log")), check: removed() },
@@ -329,7 +329,7 @@ const fails = (py: string, members: readonly string[], rel: string): Patch => ({
 real_fail = os.${py}
 def failing(p, *a, **kw):
     if str(p).replace(os.sep, "/").endswith(${JSON.stringify(rel)}):
-        raise PermissionError(13, "Permission denied", p)
+        raise PermissionError(13, "Access is denied" if os.name == "nt" else "Permission denied", p, 5)  # the last one is the WinError, elsewhere ignored
     return real_fail(p, *a, **kw)
 os.${py} = failing`,
   port: (root) => Object.fromEntries(members.map((m) => [m, (p: string, ...a: unknown[]) => {
@@ -355,7 +355,7 @@ cases("worktree_remove, races and failures", {
   },
   "litter is gone after the check": { request: ask(), setup: wt(file("dist/a"), file(".DS_Store")), ...atGit("stash", 1, `os.unlink(os.path.join(top, "wt", "dist", "a")); os.rmdir(os.path.join(top, "wt", "dist"))`, (top) => fs.rmSync(path.join(top, "wt/dist"), { recursive: true })), check: removed() },
   "the branch gets a commit after the check: it stays": {
-    request: withSha(verified()), setup: wt(commit()), ...atGit("update-ref", 1, `open(os.path.join(here, ".git", "refs", "heads", "feat"), "w").write(open(os.path.join(here, ".git", "refs", "heads", "main")).read())`, (top) => fs.copyFileSync(path.join(top, "cwd/.git/refs/heads/main"), path.join(top, "cwd/.git/refs/heads/feat"))),
+    request: withSha(verified()), setup: wt(commit()), ...atGit("update-ref", 1, `open(os.path.join(here, ".git", "refs", "heads", "feat"), "wb").write(open(os.path.join(here, ".git", "refs", "heads", "main"), "rb").read())`, (top) => fs.copyFileSync(path.join(top, "cwd/.git/refs/heads/main"), path.join(top, "cwd/.git/refs/heads/feat"))),
     check: (run) => assert.deepEqual([run.answer.ok, run.answer.branchDeleted, typeof run.answer.branchMessage, subs(run).at(-1)], [true, false, "string", "update-ref"]),
   },
   "litter that cannot be deleted: the rest stays": { request: ask(), setup: wt(file("build/x"), file("dist/a"), file("target/z")), needs: "rights", patch: locked("dist", 0o555), check: all(failed("os_error", /Permission denied/), there("wt/dist/a", "wt/target/z", "wt/tracked.txt"), gone("wt/build")) },
@@ -372,8 +372,8 @@ shutil.copyfile = copyfile`,
     port: (root, cwd) => ({ writeFile: (p: string, data: Parameters<typeof root.writeFile>[1]) => { root.writeFile(p, data); const note = path.join(wtOf(cwd), ".workflow", path.basename(p)); if (fs.existsSync(note)) fs.appendFileSync(note, "more"); } }),
   }, check: refused2("worktree_dirty", /changed while it was archived; nothing was removed/) },
   "a note appears after the copy": { request: arch(), setup: wt(file(".workflow/a")), ...atGit("ls-files", 3, ...put("wt/.workflow/new")), check: removed() },
-  "the notes become tracked after the check": { request: arch(), setup: wt(file(".workflow/a")), ...atGit("ls-files", 2, `real(["git", "add", ".workflow/a"], cwd=os.path.join(top, "wt"))`, (top) => void git(path.join(top, "wt"), "add", ".workflow/a")), check: refused2("worktree_dirty", /changed after the check; nothing was removed/) },
-  "the notes become tracked after the copy": { request: arch(), setup: wt(file(".workflow/a")), ...atGit("ls-files", 3, `real(["git", "add", ".workflow/a"], cwd=os.path.join(top, "wt"))`, (top) => void git(path.join(top, "wt"), "add", ".workflow/a")), check: refused2("worktree_dirty", /changed while it was archived/) },
+  "the notes become tracked after the check": { request: arch(), setup: wt(file(".workflow/a")), ...atGit("ls-files", 2, `real(["git", "-c", "core.autocrlf=false", "add", ".workflow/a"], cwd=os.path.join(top, "wt"))`, (top) => void git(path.join(top, "wt"), "add", ".workflow/a")), check: refused2("worktree_dirty", /changed after the check; nothing was removed/) },
+  "the notes become tracked after the copy": { request: arch(), setup: wt(file(".workflow/a")), ...atGit("ls-files", 3, `real(["git", "-c", "core.autocrlf=false", "add", ".workflow/a"], cwd=os.path.join(top, "wt"))`, (top) => void git(path.join(top, "wt"), "add", ".workflow/a")), check: refused2("worktree_dirty", /changed while it was archived/) },
   "the notes are gone after the check": { request: arch(), setup: wt(file(".workflow/a")), ...atGit("stash", 1, `os.unlink(os.path.join(top, "wt", ".workflow", "a")); os.rmdir(os.path.join(top, "wt", ".workflow"))`, (top) => fs.rmSync(path.join(top, "wt/.workflow"), { recursive: true })), check: removed({ workflowArchive: undefined }) },
   "the notes become a file after the check": { request: arch(), setup: wt(file(".workflow/a")), ...atGit("stash", 1, `os.unlink(os.path.join(top, "wt", ".workflow", "a")); os.rmdir(os.path.join(top, "wt", ".workflow")); open(os.path.join(top, "wt", ".workflow"), "w").close()`, (top) => { fs.rmSync(path.join(top, "wt/.workflow"), { recursive: true }); fs.writeFileSync(path.join(top, "wt/.workflow"), ""); }), check: refused2("worktree_dirty", /needs a plain folder/) },
   "an entry with a repository name in the notes after the copy": { request: arch(), setup: wt(file(".workflow/a")), ...atGit("ls-files", 3, ...put("wt/.workflow/.git", "gitdir: x")), check: all(failed("untracked_nested_repo"), there("wt/.workflow/a", "arch/w/a")) },

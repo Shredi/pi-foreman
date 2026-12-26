@@ -25,6 +25,8 @@ interface Rig {
   has: (...parts: string[]) => boolean;
   text: (...parts: string[]) => string;
 }
+/** No global git config, as in the Python cases: that of a CI machine can switch git's own checks off (`safe.directory = *`). */
+const noConfig = (tmp: string): Record<string, string> => ({ GIT_CONFIG_GLOBAL: path.join(tmp, ".no-such-config"), GIT_CONFIG_NOSYSTEM: "1" });
 function rig(t: TestContext): Rig {
   const tmp = fs.realpathSync.native(mkTestTmp("pf-safeops-files-"));
   t.after(() => rmTestTmp(tmp));
@@ -35,7 +37,7 @@ function rig(t: TestContext): Rig {
     tmp, repo,
     op: async (op, src, dst, { env, spawner, args, ...more } = {}) => {
       const stdin = JSON.stringify({ op, args: { src, dst, ...(args as object | undefined) }, cwd: repo, config: {}, ...more });
-      const out = await main([], boardIo({ stdin, cwd: tmp, ...(spawner ? { spawner } : {}), ...(env ? { env: { ...process.env, ...env } } : {}) }));
+      const out = await main([], boardIo({ stdin, cwd: tmp, ...(spawner ? { spawner } : {}), env: { ...process.env, ...noConfig(tmp), ...env } }));
       assert.deepEqual([out.exit, out.stderr], [0, ""]);
       return JSON.parse(out.stdout);
     },
@@ -239,6 +241,8 @@ test("test_a_refused_owner_keeps_the_refusal", async (t) => {
   const cwd = inGitDir(r);
   write(r.repo, "a.txt", "x");
   const env = { GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" };
+  const asked = spawnSync("git", ["rev-parse", "--git-dir"], { cwd: r.repo, encoding: "utf8", env: { ...process.env, ...noConfig(r.tmp), ...env, LC_ALL: "C" } });
+  assert.match(asked.stderr, /dubious ownership/, "git itself refuses the owner here");
   failed(await r.op("move", "a.txt", "b.txt", { env }), "not_a_git_repo");
   failed(await r.op("copy", "hooks/sample", "hooks/pc-b", { cwd, env }), "not_a_git_repo");
   assert.ok(r.has("repo", "a.txt"));

@@ -5,6 +5,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { test, type TestContext } from "node:test";
 import { boardIo } from "../board.ts";
+import { isExecutable } from "../fsroot-compat.ts";
 import { isSandboxRefusal } from "../hookio.ts";
 import { createFileRoot, encodeSurrogateEscapes, type FileRoot, type PortIo } from "../paritykit.ts";
 import { main } from "../safe-ops.ts";
@@ -86,14 +87,20 @@ test("a path outside the file root rejects: it is never missing, and a root ther
   const r = rig(t);
   const outside = path.join(r.top, "outside");
   write(r.top, "outside/a.txt", "x");
-  const isExecutable = (p: string): boolean => createFileRoot(path.parse(p).root).isExecutable!(p); // git lies outside this root: only its lookup may go there
-  r.io = { ...r.io, env: { ...r.io.env, TMPDIR: r.cwd, TEMP: r.cwd, TMP: r.cwd }, fs: { ...createFileRoot(r.cwd), isExecutable } };
+  const lookup = r.io.fs; // git lies outside the narrow root: only its lookup may go there
+  r.io = { ...r.io, env: { ...r.io.env, TMPDIR: r.cwd, TEMP: r.cwd, TMP: r.cwd }, fs: { ...createFileRoot(r.cwd), isExecutable: (p) => isExecutable(lookup, p) } };
   const before = state(r);
+  /** The refusal is about that path and comes after these git calls: nothing else ended the operation. */
+  const refuses = async (calls: string[], ...[op, src, dst, more]: ["move" | "copy", string, string, object?]): Promise<void> => {
+    r.calls.length = 0;
+    await assert.rejects(run(r, op, src, dst, more), (e: Error) => isSandboxRefusal(e) && e.message.includes(outside));
+    assert.deepEqual(r.calls, calls);
+  };
   for (const op of ["move", "copy"] as const) {
-    await assert.rejects(run(r, op, path.join(outside, "a.txt"), "b"), isSandboxRefusal);
-    await assert.rejects(run(r, op, "tracked.txt", path.join(outside, "b")), isSandboxRefusal);
+    await refuses(["rev-parse"], op, path.join(outside, "a.txt"), "b");
+    await refuses(["rev-parse"], op, "tracked.txt", path.join(outside, "b"));
   }
-  for (const key of ["srcRoots", "dstRoots"]) await assert.rejects(run(r, "copy", "tracked.txt", "b", { [key]: [outside] }), isSandboxRefusal);
+  for (const key of ["srcRoots", "dstRoots"]) await refuses([], "copy", "tracked.txt", "b", { [key]: [outside] }); // the roots come first, as in Python
   assert.deepEqual(state(r), before);
 });
 

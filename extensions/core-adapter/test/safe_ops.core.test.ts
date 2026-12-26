@@ -254,3 +254,10 @@ test("a folder renamed into itself: Python on Windows gives the WinError of the 
   assert.match((pyFsError(e, ["a"], "linux") as Error).message, /^\[Errno 22\] Invalid argument: 'a'$/);
   assert.match((pyFsError({ ...e, syscall: "open" }, ["a"], "win32") as Error).message, /^\[Errno 22\] Invalid argument: 'a'$/);
 });
+
+test("a folder made below a missing folder or a file: Python on Windows gives the WinError of the path, for other calls that of the entry", () => {
+  const e = { code: "ENOENT", errno: -4058, syscall: "mkdir" };
+  assert.equal((pyFsError(e, ["f\\w"], "win32") as Error).message, "[WinError 3] The system cannot find the path specified: 'f\\\\w'");
+  assert.match((pyFsError({ ...e, syscall: "unlink" }, ["a"], "win32") as Error).message, /^\[WinError 2\] The system cannot find the file specified/);
+  assert.match((pyFsError(e, ["a"], "linux") as Error).message, /^\[Errno 2\] No such file or directory/);
+});

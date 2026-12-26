@@ -20,7 +20,7 @@ export type Call = [fn: string, ...args: unknown[]];
 /** The port's functions by their Python name; the arguments come in the value model of pyjson.ts. */
 export type Table = Record<string, (io: PortIo, ...args: PyValue[]) => unknown>;
 
-const DRIVER = String.raw`import importlib, json, os, re, stat, sys, time
+const DRIVER = String.raw`import contextlib, importlib, json, os, re, stat, sys, time
 sys.path.insert(0, sys.argv[1])
 module = importlib.import_module(sys.argv[2])
 
@@ -80,7 +80,24 @@ def fail(*ops):
         setattr(os, name, fn)
 
 
-ACTIONS = {"@env": env, "@fail": fail, "@tree": tree, "@age": age, "@chmod": lambda p, bits: os.chmod(p, bits), "@mkdir": lambda p: os.makedirs(p),
+class Shown:  # an entry of a listing that is made up
+    def __init__(self, folder, name):
+        self.name, self.path = name, os.path.join(folder, name)
+    def is_symlink(self):
+        return False
+    def is_dir(self, follow_symlinks=True):
+        return False
+
+
+def crowd(folder, n):  # from here on the folder lists n files that are not there
+    REAL.setdefault("scandir", os.scandir)
+    here = os.path.abspath(folder)
+    def scandir(p="."):
+        return contextlib.nullcontext(Shown(p, str(i)) for i in range(n)) if os.path.abspath(p) == here else REAL["scandir"](p)
+    os.scandir = scandir
+
+
+ACTIONS = {"@crowd": crowd, "@env": env, "@fail": fail, "@tree": tree, "@age": age, "@chmod": lambda p, bits: os.chmod(p, bits), "@mkdir": lambda p: os.makedirs(p),
            "@rmdir": lambda p: os.rmdir(p), "@show": show}
 MASK = re.compile(r"(\.(?:sessions|trust)-)[a-z0-9_]{8}(\.json)")
 

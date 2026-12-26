@@ -6,6 +6,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { test, type TestContext } from "node:test";
 import { boardIo } from "../board.ts";
+import { isExecutable } from "../fsroot-compat.ts";
 import { isSandboxRefusal } from "../hookio.ts";
 import { createFileRoot, type FileRoot, type PortIo } from "../paritykit.ts";
 import { main } from "../safe-ops.ts";
@@ -157,16 +158,17 @@ test("a name git cannot be given is refused before the archive and the first del
 });
 
 test("a worktree or a trust store outside the file root rejects before anything is removed", async (t) => {
-  const isExecutable = (p: string): boolean => createFileRoot(path.parse(p).root).isExecutable!(p); // git lies outside this root: only its lookup may go there
   for (const inside of ["cwd", "both"] as const) {
     const r = rig(t);
     const root = inside === "cwd" ? r.cwd : r.top;
-    const other = mkTestTmp("pf-safeops-other-");
+    const other = fs.realpathSync.native(mkTestTmp("pf-safeops-other-"));
+    const lookup = r.io.fs; // git lies outside the narrow root: only its lookup may go there
     t.after(() => rmTestTmp(other));
     const env = { ...r.io.env, TMPDIR: r.cwd, TEMP: r.cwd, TMP: r.cwd, ...(inside === "both" ? { PI_CODING_AGENT_DIR: other } : {}) };
-    r.io = { ...r.io, env, fs: { ...createFileRoot(root, { cwd: r.cwd }), isExecutable } };
+    r.io = { ...r.io, env, fs: { ...createFileRoot(root, { cwd: r.cwd }), isExecutable: (p) => isExecutable(lookup, p) } };
     const before = kept(r);
-    await assert.rejects(run(r), isSandboxRefusal);
+    await assert.rejects(run(r), (e: Error) => isSandboxRefusal(e) && (inside === "cwd" ? /[\\/]wt$/.test(e.message) : e.message.includes(other)), inside);
+    assert.equal(r.calls.at(-1), inside === "cwd" ? "rev-parse" : "ls-files", "git had answered up to the refusal");
     assert.ok(!r.calls.includes("worktree remove"));
     assert.deepEqual(kept(r), before);
   }
