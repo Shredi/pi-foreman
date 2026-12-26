@@ -95,6 +95,22 @@ class PruneReapTest(ReapBase):
                 self.assertIn("alpha", out)
                 self.assertIn("foreman worktree sweep", out)
 
+    def test_prune_reports_where_to_check_for_remote_worktrees(self):
+        self.write_config({"vm1": {}})
+        for expired in (False, True):
+            for cwd in (None, "/example/checkout"):
+                for flags in ((), ("--dry-run",)):
+                    with self.subTest(expired=expired, cwd=cwd, flags=flags):
+                        fields = {"closeTriedAt": 0} if expired else {}
+                        if cwd is not None:
+                            fields["cwd"] = cwd
+                        self.seed("open", "vm1/t9", machine="vm1", **fields)
+                        code, out, err = self.run_main("prune", *flags)
+                        self.assertEqual(code, 0, err)
+                        location = " in /example/checkout" if cwd is not None else ""
+                        note = "; no worktree was removed on vm1: run foreman worktree sweep%s there to check" % location
+                        self.assertIn(note + (")\n" if flags else "\n"), out)
+
     def test_open_finished_with_a_closed_label_remains_a_close_flow_closure(self):
         self.seed("open")
         self.set_terminal("alpha/t9", "finished")
@@ -311,6 +327,30 @@ class UnknownReapReportedTest(ReapBase):
         self.assertEqual(err.count("could not be removed"), 1)
         self.assertIn("demo, other", err)
         self.assertEqual([s["status"] for s in self.parent_registry()], ["closed", "closed"])
+
+    def test_prune_warns_separately_for_an_unconfigured_machine_and_an_hc_failure(self):
+        self.write_config({"vm2": {}})
+        path = self.padir / "pi-foreman" / "state" / "sessions.json"
+        for expired in (False, True):
+            with self.subTest(expired=expired):
+                fields = {"closeTriedAt": 0} if expired else {}
+                self.seed("open", "vm1/t9", label="unconfigured", machine="vm1", **fields)
+                reg = json.loads(path.read_text("utf-8"))
+                reg["sessions"].append(dict(reg["sessions"][0], label="unreadable", child="fm-unreadable-abc123",
+                                            machine="vm2", hc={"address": "vm2/t8"}))
+                path.write_text(json.dumps(reg), "utf-8")
+                before = len(self.hc_calls("get", "kill", "rm"))
+                code, out, err = self.run_main("prune", FAKE_HC_GET_FAIL="1")
+                self.assertEqual(code, 0, err)
+                self.assertEqual(self.hc_calls("get", "kill", "rm")[before:], [["get", "vm2/t8", "--json"]])
+                self.assertEqual([s["status"] for s in self.parent_registry()], ["open", "open"])
+                self.assertEqual(self.row(), reg["sessions"][0])
+                self.assertCountEqual(err.splitlines(), [
+                    "pi-foreman session: unconfigured@vm1: machine is not in sessions.machines; "
+                    "its state was not read and the entry stays open",
+                    "pi-foreman session: remote terminal could not be removed (hc get/rm failed) for unreadable; "
+                    "prune or close-remote --force retries",
+                ])
 
     def test_prune_warns_for_a_closing_entry_too(self):
         self.seed("closing")

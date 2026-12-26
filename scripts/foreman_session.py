@@ -3614,8 +3614,7 @@ def _settle_close_attempts(adir, out, explicit=False, owner=None, skipped=None, 
             continue
         prune_open = explicit and s.get("status") == "open"
         if prune_open and configured_machines is not None and s["machine"] not in configured_machines:
-            failed.append(label)
-            run_reap_actions([ReapAction("keep:", "remote machine no longer configured")], s, preview)
+            report_unconfigured_remote(s, preview)
             continue
         with open_prune_slot(adir, s, preview is not None) if prune_open else nullcontext(True) as current:
             if not current:
@@ -3671,8 +3670,9 @@ def remote_pruned_fields(entry, notice):
     if entry.get("status") != "open" or (notice_kind(notice) == "closed" and notice_seq(notice) is not None):
         return {}, ""
     cwd = entry.get("cwd")
-    worktree = "worktree %s" % strip_control(cwd) if cwd else "worktree"
-    return {"closedBy": "prune"}, "; %s stays on %s; run foreman worktree sweep there" % (worktree, strip_control(entry["machine"]))
+    location = " in %s" % strip_control(cwd) if cwd else ""
+    return {"closedBy": "prune"}, ("; no worktree was removed on %s: run foreman worktree sweep%s there to check"
+                                  % (strip_control(entry["machine"]), location))
 
 
 def decide_close_attempt(adir, s, info, now, hc, leftover, out, prune_open=False):
@@ -3762,6 +3762,15 @@ def decide_expiration(adir, s, now, out):
     return ReapAction("reopen" if status == "closing" else "clear expired close attempt", "its remote terminal is still live", expire)
 
 
+def report_unconfigured_remote(entry, preview):
+    if preview is not None:
+        run_reap_actions([ReapAction("keep:", "remote machine no longer configured")], entry, preview)
+    else:
+        sys.stderr.write("pi-foreman session: %s@%s: machine is not in sessions.machines; "
+                         "its state was not read and the entry stays open\n"
+                         % (strip_control(entry.get("label")), strip_control(entry["machine"])))
+
+
 def warn_unremoved(failed):
     if failed:
         sys.stderr.write("pi-foreman session: remote terminal could not be removed (hc get/rm failed) for %s; "
@@ -3834,8 +3843,7 @@ def _prune_remote_terminals(adir, out=None, owner=None, skipped=None, dry_run=Fa
         if prune_open and (not isinstance(s.get("child"), str) or not isinstance(s.get("machine"), str)):
             continue
         if prune_open and s["machine"] not in configured:
-            failed.append(str(s.get("label")))
-            run_reap_actions([ReapAction("keep:", "remote machine no longer configured")], s, preview)
+            report_unconfigured_remote(s, preview)
             continue
         with open_prune_slot(adir, s, dry_run) if prune_open else nullcontext(True) as current:
             if not current:
