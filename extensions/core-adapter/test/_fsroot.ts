@@ -52,10 +52,11 @@ export function notProven(t: TestContext, e: unknown): void {
 }
 
 /**
- * What the named paths show: `mounts` are links here, but `lstat` gives what lies behind them (their Dirent still has the mark); `lost` have no real path; `denied`,
- * `noStat` and `noLink` give that code to `lstat`, `stat` and `readlink`; `closed` cannot be listed. With `posix` the rest stays as the running OS has it.
+ * What the named paths show: `mounts` are links here, but `lstat` gives what lies behind them (their Dirent still has the mark); `lost` have no real path (`lostAs`: the
+ * code, ENOENT by default); `denied`, `noStat` and `noLink` give that code to `lstat`, `stat` and `readlink`; `closed` cannot be listed, `unlisted` is left out of the
+ * listing. With `posix` the rest stays as the running OS has it.
  */
-export interface Fake { mounts?: string[]; lost?: string[]; denied?: Record<string, string>; noStat?: Record<string, string>; noLink?: Record<string, string>; closed?: string[]; posix?: boolean }
+export interface Fake { mounts?: string[]; lost?: string[]; denied?: Record<string, string>; noStat?: Record<string, string>; noLink?: Record<string, string>; closed?: string[]; unlisted?: string[]; lostAs?: string; posix?: boolean }
 
 /** Runs `f` as on Windows. `listed` collects the folders that are listed. */
 export async function likeWindows(fake: Fake, f: (listed: string[]) => unknown): Promise<void> {
@@ -80,9 +81,12 @@ export async function likeWindows(fake: Fake, f: (listed: string[]) => unknown):
     statSync: failing(statSync as (...a: unknown[]) => unknown, fake.noStat),
     readlinkSync: failing(readlinkSync as (...a: unknown[]) => unknown, fake.noLink),
     opendirSync: list(opendirSync),
-    readdirSync: list(readdirSync as (...a: unknown[]) => unknown),
+    readdirSync: list((...a: unknown[]) => {
+      const all = (readdirSync as (...a: unknown[]) => unknown[])(...a);
+      return fake.unlisted ? all.filter((e) => !fake.unlisted!.includes(path.join(String(a[0]), (e as fs.Dirent).name ?? String(e)))) : all;
+    }),
   });
-  realpathSync.native = ((p: string) => (fake.lost?.some((l) => p === l || p.startsWith(l + path.sep)) ? fail("ENOENT", p) : native(p))) as typeof native;
+  realpathSync.native = ((p: string) => (fake.lost?.some((l) => p === l || p.startsWith(l + path.sep)) ? fail(fake.lostAs ?? "ENOENT", p) : native(p))) as typeof native;
   syncBuiltinESMExports();
   if (!fake.posix) Object.defineProperty(process, "platform", { ...platform, value: "win32" });
   try {

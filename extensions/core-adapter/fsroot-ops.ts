@@ -5,6 +5,7 @@
 //   *through* such a link throws. The older `lexists`, `rename` and `rmdir` check the target of the last link too and stay as they are for the other ports.
 // - Errors carry the errno code Python has. Where Node differs on Windows (fixtures/safeops-os-probe.win32.jsonl) the member acts as Python: a rename never replaces
 //   an existing entry, a read-only entry is not deleted, `rmdir` of a file link is ENOTDIR. "Access denied" stays libuv's EPERM (Python: EACCES): same text in pytext.ts.
+// - A path goes through a step only when the system says what the step is (`walkStat`): only "does not exist" means that no link is there.
 // - Windows: whether an entry is a link comes from the listing of its parent. Only a Dirent shows every reparse mark (link, junction, mounted volume, a mark of
 //   another program), and `lstat` fails with EACCES on a mark no driver handles.
 //
@@ -14,7 +15,8 @@
 // - Windows `rmtree`: a folder with a foreign mark is refused at the top and never entered inside (Python walks into it when a driver answers): less is removed.
 // - Windows `copyExclusive` and `writeTempExclusive`: any existing entry at the target is EEXIST; Python creates the missing target of a dangling link.
 // - Windows, an entry access is denied to: `lstat`, `scandir` and `rmtree` refuse with EACCES where Python takes the facts from the listing; it always counts as there.
-// - A path that leads through an entry nobody can look at (ClosedStep) is refused, where Python lets the system try.
+// - A path that leads through an entry `lstat` fails on (ClosedStep) is refused with a sandbox refusal, never with the errno: ports go on after an EACCES or EPERM of a
+//   call (worktree setup, trust, registry), and Python lets the system try.
 // - Copied times go through Node's float seconds: up to 2 microseconds off (`copyTimes`).
 import { randomInt } from "node:crypto";
 import * as fs from "node:fs";
@@ -86,14 +88,19 @@ const codeOf = (e: unknown): string | undefined => (e as NodeJS.ErrnoException |
 const errnoError = (code: string, syscall: string, p: string): Error => Object.assign(new Error(`${code}: ${syscall} '${p}'`), { code, syscall, path: p });
 const NAME_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789_";
 
-/** Nothing is there. A NUL in the name (ERR_INVALID_ARG_VALUE) is no answer of the system, but no call takes such a name either. */
-export const isAbsent = (e: unknown): boolean => /^(ENOENT|ENOTDIR|ERR_INVALID_ARG_VALUE)$/.test(codeOf(e) ?? "");
+/** An error of the system, not of Node. */
+export const errnoCode = (e: unknown): boolean => /^E[A-Z0-9]+$/.test(codeOf(e) ?? "");
+
+/** The system says that nothing is there. */
+const isMissing = (e: unknown): boolean => /^(ENOENT|ENOTDIR)$/.test(codeOf(e) ?? "");
+/** `isMissing`, or a NUL in the name: no entry can have such a name. */
+const isAbsent = (e: unknown): boolean => isMissing(e) || codeOf(e) === "ERR_INVALID_ARG_VALUE";
 
 /** A step below the root that cannot be looked at: it may be a link to any place, so nothing is done with the path. A sandbox refusal; `askPath` and `readPath` tell it from the others. */
-class ClosedStep extends Error {
+export class ClosedStep extends Error {
   readonly at: string;
   readonly errno: string;
-  constructor(at: string, errno: string) {
+  constructor(at: string, errno = "UNKNOWN") {
     super(`file access outside the sandbox: an entry that cannot be looked at: ${at}`);
     this.at = at;
     this.errno = errno;
@@ -102,8 +109,8 @@ class ClosedStep extends Error {
 
 /**
  * The path of a plain question (`exists`, `isFile` and the like), null behind a closed step: the answer is then false or null, and the system is not asked. That answer
- * cannot be used to act outside the root: it tells nothing of what lies there, and each member that acts walks the path again and refuses. A root that is a whole
- * drive needs it: it holds folders of other users.
+ * holds no path and nothing of what lies there, and it opens no way: no member takes it as leave to act, each judges its own path from the start. A root that is a
+ * whole drive needs it: it holds folders of other users.
  */
 export function askPath(place: () => string): string | null {
   try {
@@ -124,29 +131,26 @@ export function readPath(place: () => string): string {
 }
 
 /**
- * Whether a step of the POSIX walk is a link. An error is "no link" only where the calls on `raw`, the path as the caller wrote it, must fail as well:
- * - ENOENT, ENOTDIR: nothing is there.
- * - EACCES: a folder on the way may not be searched. The system goes through the same folders for `raw`.
- * - ELOOP: a loop before this step; the walk leaves only a loop unresolved.
- * - ENAMETOOLONG, when `raw` gives it too. The resolved spelling can be too long while a shorter one through links is not.
- * At or above the root (not `within`) no step is a link: the root is a real path.
+ * `lstat` of one step of the walks in paritykit.ts (`arg`: the step as Node takes it), undefined when nothing is there. Any other error stops the path, on every system
+ * and whatever its code: the step may be a link, and nobody can say where to. What a later call on the path would do is no reason to go on. At or above the root (not
+ * `within`) an error is null: these steps are the root's own real path, so none is a link.
  */
-export function isPosixLink(step: string, raw: string | Buffer, arg: string | Buffer, within: boolean): boolean {
+export function walkStat(step: string, arg: string | Buffer, within: boolean): fs.BigIntStats | null | undefined {
   try {
-    return fs.lstatSync(arg).isSymbolicLink();
+    return fs.lstatSync(arg, { bigint: true });
   } catch (e) {
-    const code = codeOf(e) ?? "";
-    if (!/^E[A-Z0-9]+$/.test(code)) throw e;
-    if (!within || /^(ENOENT|ENOTDIR|EACCES|ELOOP)$/.test(code) || (code === "ENAMETOOLONG" && tooLong(raw))) return false;
-    throw new ClosedStep(step, code);
+    if (isAbsent(e)) return undefined;
+    if (!within) return null;
+    throw new ClosedStep(step, codeOf(e));
   }
 }
-function tooLong(raw: string | Buffer): boolean {
+
+/** `walkStat` for Windows, where the real path and the listing may still tell of a way out: the error that stops the path comes back beside a null. */
+export function winLook(step: string, within: boolean): [st: ReturnType<typeof walkStat>, closed?: Error] {
   try {
-    fs.statSync(raw);
-    return false;
+    return [walkStat(step, step, within)];
   } catch (e) {
-    return codeOf(e) === "ENAMETOOLONG";
+    return [null, e as Error];
   }
 }
 
@@ -173,26 +177,25 @@ function winMark(abs: string, st: fs.BigIntStats | null): boolean | undefined {
 }
 
 /**
- * The real path of one step of the walk in paritykit.ts on Windows, for an entry `lstat` shows as no link or not at all (`st` null). It restores disk casing, expands
- * short names and follows a mounted volume; the caller checks the answer. Without an answer the spelling stays
+ * The real path of one step of the walk in paritykit.ts on Windows, for an entry `lstat` shows as no link, or fails on (`st` null: below the root the caller stops the path
+ * after this). It restores disk casing, expands short names and follows a mounted volume; the caller checks the answer. Without an answer the spelling stays
  * - at or above the root (not `within`): these steps are the root's own real path, and their folders are not ours to list;
  * - for an entry the listing shows without a link mark: it leads nowhere else;
- * - for one that `lstat` found and the listing lacks: it was deleted meanwhile and counts as missing.
- * With a link mark, or when the mark cannot be read, the step is refused.
+ * - for one the listing lacks, when the real path says too that nothing is there: it was deleted after `lstat` found it.
+ * With a link mark, or when neither tells what the entry is, the step is refused.
  */
 export function winRealStep(abs: string, st: fs.BigIntStats | null, within: boolean): string {
   try {
     return fs.realpathSync.native(abs);
-  } catch {
+  } catch (e) {
     if (!within) return abs;
-    let mark: boolean;
+    let mark: boolean | undefined;
     try {
-      mark = winMark(abs, st) ?? !st;
+      mark = winMark(abs, st);
     } catch {
-      if (!st) throw new ClosedStep(abs, "EACCES");
-      mark = true;
+      mark = st !== null; // null: nothing at all is known, the caller's stop says that
     }
-    if (mark) throw new Error(`file access outside the sandbox: a link without a known target: ${abs}`);
+    if (mark ?? (st === null || !isMissing(e))) throw new Error(`file access outside the sandbox: a link without a known target: ${abs}`);
     return abs;
   }
 }
@@ -240,7 +243,10 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
     if (!st && !link) throw errnoError("EACCES", "lstat", abs);
     return { st, link };
   };
-  /** Something is there, on Windows also when it cannot be looked at: the callers that act take a free name from this. On POSIX any error is false, as in Python; only `entryExists` asks there. */
+  /**
+   * Something is there, on Windows also when it cannot be looked at: the callers that act take a free name from this. On POSIX only `entryExists` asks, and any error is
+   * false, as in Python: the entry lies in the root, the walk has passed every step before it, and the members that act on an entry never follow it.
+   */
   const exists = (abs: string): boolean => {
     try {
       stat(abs);
@@ -290,7 +296,7 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
 
   /** A read-only folder, folder link or junction. Not a mounted volume: there `lstat` shows the mode of the volume's root, not of the entry. */
   const readOnlyFolder = (abs: string): boolean => {
-    if (!win || !exists(abs)) return false; // a missing entry: `rmdir` reports it
+    if (!win || !exists(abs)) return false; // a missing entry has no mark
     const st = stat(abs);
     if (!readOnly(st)) return false; // also for an entry access is denied to: `rmdir` takes the entry itself, never what lies behind it
     if (st.isDirectory()) return !look(abs).link;
@@ -298,7 +304,7 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
       fs.accessSync(abs, fs.constants.W_OK); // for a read-only entry this passes only when it is of the folder kind, which `lstat` does not tell of a link
       return true;
     } catch {
-      return false; // a file link, or unknown: `rmdir` takes the link itself or fails
+      return false; // a file link, or unknown: `rmdir` takes the entry itself, never what lies behind it
     }
   };
 

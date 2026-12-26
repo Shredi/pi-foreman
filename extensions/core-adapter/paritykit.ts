@@ -5,7 +5,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { askPath, createEntryOps, isAbsent, isPosixLink, readPath, winRealStep, type EntryOps } from "./fsroot-ops.ts";
+import { askPath, ClosedStep, createEntryOps, errnoCode, readPath, walkStat, winLook, winRealStep, type EntryOps } from "./fsroot-ops.ts";
 import { flagsArgv, isNullDeviceWrite, isObj, strOf } from "./parityhookjson.ts";
 import type { SpawnOptions, SpawnResult, Spawner } from "./spawn.ts";
 
@@ -25,8 +25,8 @@ export type Effect =
   | { op: "move"; from: string; to: string };
 
 /**
- * File access rooted in a directory: a path outside the root throws (symlinks out of it included). So does a path through an entry that cannot be looked at, except that
- * a question (`exists`, `isDir`, `lexists`, `readlink`, `statfs`, `isExecutable`, `isFile`, `mode`) answers false or null and `readFile`, `readdir`, `mtime` throw its errno.
+ * File access rooted in a directory: a path outside the root throws (symlinks out of it included). So does a path through an entry `lstat` fails on with any error but
+ * "does not exist"; only a question (`exists`, `isDir`, `lexists`, `readlink`, `statfs`, `isExecutable`, `isFile`, `mode`) answers false or null there, and content calls throw its errno.
  */
 export interface FileRoot extends Partial<EntryOps> {
   readonly root: string;
@@ -214,10 +214,11 @@ function readCheckedLink(p: string, rawLinkTargets = false): string {
   }
 }
 
+/** A link met again while it is being resolved. A cycle has no target: each of its links was read and leads to the next, and the walk found every one of them in the root. */
 class WinLinkLoop extends Error {}
 
 /** Win32 folds dot components before following reparse points, including in relative link targets. A step below `base` never leaves it, not even to a folder above it. */
-function walkWinRealpath(p: string, base: string, check: CheckPrefix, entry: boolean, hops: { n: number }): string {
+function walkWinRealpath(p: string, base: string, check: CheckPrefix, entry: boolean, hops: { n: number }, open: string[] = []): string {
   const volume = path.parse(p).root;
   const parts = p.slice(volume.length).split(path.sep).filter(Boolean);
   let at = volume;
@@ -227,17 +228,19 @@ function walkWinRealpath(p: string, base: string, check: CheckPrefix, entry: boo
     const inRoot = inside(base, next);
     check(next, last);
     if (last) return next;
-    let st: fs.BigIntStats | null | undefined; // null: not known, any error but "does not exist"; undefined: missing, its spelling is kept
-    try { st = fs.lstatSync(next, { bigint: true }); } catch (e) { if (!isAbsent(e)) st = null; }
+    const within = inRoot && next.toLowerCase() !== base.toLowerCase();
+    const [st, closed] = winLook(next, within);
     // A mounted volume is no link for lstat, and a link by volume name (`\??\Volume{...}`) has no path to walk: for both the system tells the place.
     const target = st?.isSymbolicLink() ? readCheckedLink(next) : "\\??\\";
     if (!target.startsWith("\\??\\")) {
-      // Windows allows up to 63 reparse points, not the POSIX 40-hop budget.
-      if (++hops.n > 63) throw new WinLinkLoop();
-      at = walkWinRealpath(path.resolve(at, target), base, check, false, hops);
+      if (open.includes(next)) throw new WinLinkLoop();
+      // Windows allows up to 63 reparse points, not the POSIX 40-hop budget. The end of a longer chain is not known.
+      if (++hops.n > 63) throw new ClosedStep(next, "ELOOP");
+      at = walkWinRealpath(path.resolve(at, target), base, check, false, hops, [...open, next]);
     } else {
-      at = st === undefined ? next : winRealStep(next, st, inRoot && next.toLowerCase() !== base.toLowerCase());
+      at = st === undefined ? next : winRealStep(next, st, within); // a missing step keeps its spelling
       check(at, inRoot);
+      if (closed) throw closed; // only now: a known way out is refused to a question too
     }
   }
   check(at, true);
@@ -249,20 +252,15 @@ function winRealpath(p: string, base: string, check: CheckPrefix, write: boolean
     return walkWinRealpath(p, base, check, entry, { n: 0 });
   } catch (e) {
     if (!(e instanceof WinLinkLoop)) throw e;
-    if (write) throw new Error(`file access outside the sandbox: too many links: ${p}`);
+    if (write || entry) throw new ClosedStep(p, "ELOOP");
     check(p, true);
     return p;
   }
 }
 
-const errnoCode = (e: unknown): boolean => {
-  const c = (e as NodeJS.ErrnoException | undefined)?.code;
-  return typeof c === "string" && /^E[A-Z0-9]+$/.test(c) && !c.startsWith("ERR_");
-};
-
 /**
  * Walk an absolute POSIX path as written (`..` after a symlink goes up from its target), checking each component. Missing components are kept, like Python's
- * non-strict realpath. A link we cannot read, or a step that may be one (isPosixLink), is refused rather than trusting its unresolved spelling.
+ * non-strict realpath. A link we cannot read, or a step `lstat` fails on (walkStat), is refused rather than trusting its unresolved spelling.
  */
 function posixRealpath(filename: string, base: string, check: CheckPrefix, entry: boolean, rawLinkTargets: boolean): string {
   const rest: (string | null)[] = filename.split("/").reverse();
@@ -285,12 +283,14 @@ function posixRealpath(filename: string, base: string, check: CheckPrefix, entry
     }
     const newpath = p === "/" ? `/${name}` : `${p}/${name}`;
     check(newpath, false);
-    if (newpath.includes("\0") || (entry && partCount === 0) || !isPosixLink(newpath, fsArg(filename), fsArg(newpath), !inside(newpath, base))) {
+    if (newpath.includes("\0") || (entry && partCount === 0) || !walkStat(newpath, fsArg(newpath), !inside(newpath, base))?.isSymbolicLink()) {
       p = newpath;
       continue;
     }
     if (seen.has(newpath)) {
-      p = seen.get(newpath) ?? newpath; // a link that is still being resolved is a loop: kept as it is
+      const real = seen.get(newpath);
+      if (!real && entry) throw new ClosedStep(newpath, "ELOOP"); // no entry lies behind a cycle
+      p = real ?? newpath; // a link that is still being resolved is a cycle (see WinLinkLoop): kept as it is
       continue;
     }
     const target = readCheckedLink(newpath, rawLinkTargets);
@@ -344,7 +344,7 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
   };
   const resolve = (p: string, write = true): string => checked(p, write).raw;
   const resolveEntry = (p: string, write = false): string => checked(p, write, true).raw;
-  // The questions below answer false or null on an error, like Python's. That is safe for the reason askPath gives: no content, and whoever acts walks the path again.
+  // The questions below answer false or null on an error, like Python's: safe for the reasons askPath gives.
   const asked = (p: string): string | null => askPath(() => resolve(p, false));
   const readable = (p: string): string => readPath(() => resolve(p, false));
   const isKind = (p: string, kind: "isFile" | "isDirectory"): boolean => {
@@ -535,7 +535,7 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
         try {
           return fs.statSync(p, { throwIfNoEntry: false });
         } catch {
-          return undefined; // both paths were checked above; the copy below meets the error itself
+          return undefined; // kind unknown: only the check for a pipe or socket falls away, and both paths were found inside the root above
         }
       });
       for (const [i, [, name]] of inputs.entries()) {

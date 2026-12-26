@@ -1,5 +1,5 @@
 // File root: a path step the system tells nothing about, or fails on. It may be a link to any place, so no member acts, reads or lists through it; a plain question
-// answers false or null. Each place in fsroot-ops.ts and paritykit.ts that turns an error of a look (lstat, stat, realpath, readlink, a listing) into an answer has its
+// answers false or null. Only "does not exist" (ENOENT, ENOTDIR) says that a step is no link; every other error stops, whatever its code. Each place in fsroot-ops.ts and paritykit.ts that turns an error of a look (lstat, stat, realpath, readlink, a listing) into an answer has its
 // case here, unless fsroot-ops.test.ts or parity-kit-fsroot.test.ts has it.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -63,7 +63,7 @@ test("like Windows: a closed link in a folder that cannot be listed: nothing is 
         assert.throws(() => r.writeFile("closed/dangling", "evil"), /outside the sandbox/);
         assert.throws(() => r.unlink("closed/junc/secret"), /outside the sandbox/);
         await assert.rejects(r.rmtree("closed/junc/sub"), /outside the sandbox/);
-        await closedOn(r, BEHIND);
+        await closedOn(r, BEHIND, code);
         await refusedOn(r, [DANGLING], FOLLOWING);
         for (const [name, no] of Object.entries(QUESTIONS).filter(([n]) => n !== "readlink")) assert.equal(membersOn(r, DANGLING)[name]!(), no, name);
         for (const act of [() => r.copyExclusive("plain", DANGLING), () => r.renameEntry("plain", DANGLING)]) assert.throws(act, { code: "EEXIST" });
@@ -77,7 +77,7 @@ test("like Windows: a closed link in a folder that cannot be listed: nothing is 
   });
 });
 
-test("like Windows: any error of lstat but `does not exist` leaves a step unknown, and its link mark decides", { skip: WIN }, async () => {
+test("like Windows: any error of lstat but `does not exist` stops the path, also for a folder the listing shows without a link mark", { skip: WIN }, async () => {
   await mountedFake((dir) => path.join(dir, "volume"), async (dir, at) => {
     fs.mkdirSync(at("folder"));
     fs.writeFileSync(at("folder", "file"), "f");
@@ -86,7 +86,7 @@ test("like Windows: any error of lstat but `does not exist` leaves a step unknow
       await likeWindows({ denied: { [at("mnt")]: code, [at("folder")]: code }, lost: [at("mnt"), at("folder")] }, async () => {
         const r = rootAt(at());
         await refusedOn(r, ["mnt/kept", "mnt/new"]);
-        assert.equal(r.readFile("folder/file").toString(), "f", "the listing shows that it is no link");
+        await closedOn(r, ["folder/file", "folder/new"], code);
       });
     }
     assert.deepEqual(tree(dir), before);
@@ -150,7 +150,7 @@ test("like Windows: a short name whose entry cannot be compared with the listing
   });
 });
 
-test("like Windows: a target that cannot be looked at is no free name; a name with a NUL is one, and no call takes it", { skip: WIN }, async () => {
+test("like Windows: a target that cannot be looked at is no free name; no entry can have a name with a NUL", { skip: WIN }, async () => {
   await mountedFake((dir) => path.join(dir, "volume"), async (dir, at) => {
     fs.symlinkSync(path.join(dir, "volume", "new"), at("dangling"), "file");
     const before = tree(dir);
@@ -193,7 +193,8 @@ test("POSIX: a step lstat fails on may be a link: nothing goes through it", { sk
   });
 });
 
-test("POSIX: a link whose resolved spelling is too long for lstat is not taken for a plain entry", { skip: WIN }, async () => {
+/** root with a link D in each folder that leads some 400 characters deeper: `last` (D/D/D) is short, its real path is longer than the system takes. */
+async function deepLinks(f: (o: { root: string; outside: string; last: string }) => Promise<void>): Promise<void> {
   await inTempAsync(async (tmp) => {
     const dir = fs.realpathSync.native(tmp);
     const root = path.join(dir, "root");
@@ -201,7 +202,6 @@ test("POSIX: a link whose resolved spelling is too long for lstat is not taken f
     for (const d of [root, outside]) fs.mkdirSync(d);
     fs.writeFileSync(path.join(outside, "secret"), "s");
     fs.writeFileSync(path.join(root, "plain"), "p");
-    // Each folder has a link D that leads some 400 characters deeper: D/D/D is short, its real path is longer than the system takes.
     const names = ["a".repeat(200), "b".repeat(200)];
     const depth = process.platform === "linux" ? 11 : 3;
     const short = (n: number): string => Array.from({ length: n }, () => "D").join("/");
@@ -215,35 +215,144 @@ test("POSIX: a link whose resolved spelling is too long for lstat is not taken f
       fs.symlinkSync(path.join(outside, "new"), path.join(root, last, "dangling"));
       assert.throws(() => fs.lstatSync(path.join(root, ...Array.from({ length: depth }, () => names).flat(), "out")), { code: "ENAMETOOLONG" });
       assert.equal(fs.readFileSync(path.join(root, last, "out", "secret"), "utf8"), "s", "the system follows the short spelling");
-      const r = rootAt(root);
-      await closedOn(r, [`${last}/out/secret`, `${last}/out/new`], "ENAMETOOLONG", true);
-      assert.throws(() => r.writeFile(`${last}/dangling`, "evil"), /outside the sandbox/);
-      // A name that is too long as written cannot be opened by any call: it is missing, as for Python.
-      const long = "n".repeat(300);
-      assert.deepEqual([r.exists(long), r.isFile(long), r.realpath(long)], [false, false, path.join(root, long)]);
-      assert.throws(() => r.writeFile(long, "w"), { code: "ENAMETOOLONG" });
-      assert.deepEqual(tree(outside), { secret: "file with s" });
+      await f({ root, outside, last });
     } finally {
       for (let i = depth - 1; i >= 0; i--) fs.rmSync(path.join(root, short(i), names[0]!), { recursive: true, force: true });
     }
   });
+}
+
+test("POSIX: a link whose resolved spelling is too long for lstat is not taken for a plain entry", { skip: WIN }, async () => {
+  await deepLinks(async ({ root, outside, last }) => {
+    const r = rootAt(root);
+    await closedOn(r, [`${last}/out/secret`, `${last}/out/new`], "ENAMETOOLONG", true);
+    assert.throws(() => r.writeFile(`${last}/dangling`, "evil"), /outside the sandbox/);
+    // A name that is too long as written stops too: the system does not say that nothing is there.
+    const long = "n".repeat(300);
+    assert.deepEqual([r.exists(long), r.isFile(long)], [false, false]);
+    for (const act of [() => r.realpath(long), () => r.writeFile(long, "w")]) assert.throws(act, /outside the sandbox/);
+    assert.deepEqual(tree(outside), { secret: "file with s" });
+  });
 });
 
-test("POSIX: below a folder that may not be searched every step counts as plain, because no call gets through that folder", { skip: WIN || isRoot }, async () => {
+test("POSIX: a long chain of links to an entry outside that is itself a link with a target too long to open: it is neither looked at nor deleted", { skip: WIN }, async () => {
+  await deepLinks(async ({ root, outside, last }) => {
+    const evil = path.join(outside, "evil");
+    fs.symlinkSync("x".repeat(256), evil);
+    assert.throws(() => fs.statSync(path.join(root, last, "out", "evil")), { code: "ENAMETOOLONG" }, "the short spelling fails with the same code");
+    const r = rootAt(root);
+    assert.throws(() => r.unlink(`${last}/out/evil`), /outside the sandbox/);
+    assert.equal(fs.lstatSync(evil).isSymbolicLink(), true);
+    await closedOn(r, [`${last}/out/evil`], "ENAMETOOLONG", true);
+    assert.deepEqual(tree(outside), { evil: "link", secret: "file with s" });
+  });
+});
+
+test("POSIX: nothing goes through a folder that may not be searched; its own entries keep the system's error", { skip: WIN || isRoot }, async () => {
   await closedFolder(async (dir, at) => {
     const before = tree(dir);
     fs.chmodSync(at("closed"), 0o000);
     try {
       const r = rootAt(at());
-      for (const p of [...BEHIND, DANGLING]) {
-        for (const [name, no] of Object.entries(QUESTIONS)) assert.equal(membersOn(r, p)[name]!(), no, `${name} ${p}`);
-        assert.equal(r.entryExists(p), false, "as Python's lexists");
-        for (const act of [() => r.writeFile(p, "evil"), () => r.readFile(p), () => r.unlink(p), () => r.lstat(p), () => r.copyExclusive("plain", p)]) assert.throws(act, { code: "EACCES" });
-        await assert.rejects(r.rmtree(p), { code: "EACCES" });
-      }
+      await closedOn(r, BEHIND, "EACCES", true);
+      await refusedOn(r, [DANGLING], FOLLOWING.filter((n) => n !== TEXT_ONLY));
+      assert.equal(r.entryExists(DANGLING), false, "as Python's lexists");
+      for (const act of [() => r.unlink(DANGLING), () => r.lstat(DANGLING), () => r.copyExclusive("plain", DANGLING)]) assert.throws(act, { code: "EACCES" });
     } finally {
       fs.chmodSync(at("closed"), 0o755);
     }
+    assert.deepEqual(tree(dir), before);
+  });
+});
+
+test("POSIX: a path through a loop stops; the loop itself stays an entry", { skip: WIN }, async () => {
+  await closedFolder(async (dir, at) => {
+    fs.symlinkSync("loop", at("loop"));
+    const before = tree(dir);
+    const r = rootAt(at());
+    assert.throws(() => fs.lstatSync(at("loop", "x")), { code: "ELOOP" });
+    await closedOn(r, ["loop/x", "loop/x/y"], "ELOOP", true);
+    assert.deepEqual([r.realpath("loop"), r.lstat("loop").kind, r.exists("loop")], [at("loop"), "link", false]);
+    assert.deepEqual(tree(dir), before);
+  });
+});
+
+test("macOS: a link whose access list denies its attributes: lstat fails, the system still follows it, and no member does", { skip: process.platform !== "darwin" }, async (t) => {
+  await closedFolder(async (dir, at) => {
+    const junc = at("closed", "junc");
+    const outside = path.join(dir, "beyond", "outside");
+    const before = tree(outside);
+    const chmod = (...args: string[]): string => {
+      const c = spawnSync("/bin/chmod", ["-h", ...args, junc], { encoding: "utf8" });
+      return `exit ${c.status} ${c.error?.message ?? c.stderr}`.trim();
+    };
+    const set = chmod("+a", "everyone deny readattr");
+    try {
+      const look = attempt(() => fs.lstatSync(junc)).code;
+      const through = attempt(() => fs.readFileSync(path.join(junc, "secret"))).code;
+      t.diagnostic(`access list: chmod ${set}; lstat of the link: ${look ?? "answers"}; read through it: ${through ?? "answers"}`);
+      assert.deepEqual([set, look, through], ["exit 0", "EACCES", null], "the setup took effect");
+      const r = rootAt(at());
+      assert.throws(() => r.writeFile("closed/junc/new", "evil"), /outside the sandbox/);
+      assert.throws(() => r.unlink("closed/junc/secret"), /outside the sandbox/);
+      await closedOn(r, BEHIND, "EACCES", true);
+    } finally {
+      t.diagnostic(`access list removed: ${chmod("-N")}`);
+    }
+    assert.deepEqual(tree(outside), before);
+  });
+});
+
+// EWHATEVER is a code nobody has listed: the rule is about the two that mean "nothing is there", not about a table of the others.
+for (const code of ["EACCES", "EPERM", "ELOOP", "ENAMETOOLONG", "EIO", "EINVAL", "ENOMEM", "EOVERFLOW", "EMFILE", "ENOSYS", "UNKNOWN", "EWHATEVER"]) {
+  test(`lstat fails on a step with ${code}: each member that acts refuses, content throws ${code}, a question answers no`, { skip: WIN }, async () => {
+    await mountedFake((dir) => path.join(dir, "volume"), async (dir, at) => {
+      fs.mkdirSync(at("folder"));
+      fs.writeFileSync(at("folder", "file"), "f");
+      const before = tree(dir);
+      const denied = { [at("mnt")]: code, [at("folder")]: code };
+      const paths = ["mnt/kept", "mnt/new", "folder/file", "folder/new"];
+      await likeWindows({ posix: true, denied }, () => closedOn(rootAt(at()), paths, code, true));
+      await likeWindows({ denied, lost: [at("mnt")], closed: [at()] }, () => closedOn(rootAt(at()), paths, code));
+      assert.deepEqual(tree(dir), before);
+    });
+  });
+}
+
+test("like Windows: an entry the listing lacks counts as deleted only when its real path says so too", { skip: WIN }, async () => {
+  await mountedFake((dir) => path.join(dir, "volume"), async (dir, at) => {
+    const before = tree(dir);
+    for (const lostAs of ["ENOENT", "ENOTDIR", "EACCES", "EPERM", "EIO", "EBUSY", "UNKNOWN"]) {
+      // The entry is a mounted volume outside the root: a wrong "deleted" would let the calls through.
+      await likeWindows({ mounts: [at("mnt")], lost: [at("mnt")], unlisted: [at("mnt")], lostAs }, async () => {
+        const r = rootAt(at());
+        if (lostAs.startsWith("ENO")) assert.equal(r.realpath("mnt/new"), at("mnt", "new"), lostAs);
+        else await refusedOn(r, ["mnt/kept", "mnt/new"]);
+      });
+    }
+    assert.deepEqual(tree(dir), before);
+  });
+});
+
+test("like Windows: 63 links in a row are followed, the end of a longer chain is unknown; a cycle keeps its path and takes no write", { skip: WIN }, async () => {
+  await inTempAsync(async (tmp) => {
+    const dir = fs.realpathSync.native(tmp);
+    const at = (...n: string[]): string => path.join(dir, ...n);
+    fs.mkdirSync(at("folder"));
+    fs.writeFileSync(at("folder", "file"), "f");
+    fs.writeFileSync(at("plain"), "p");
+    for (let i = 1; i <= 64; i++) fs.symlinkSync(i === 1 ? "folder" : `c${i - 1}`, at(`c${i}`));
+    for (const [from, to] of [["a", "b"], ["b", "a"], ["into", "a"]] as const) fs.symlinkSync(to, at(from));
+    const before = tree(dir);
+    await likeWindows({}, async () => {
+      const r = rootAt(dir);
+      assert.equal(r.realpath("c63/file"), at("folder", "file"));
+      await closedOn(r, ["c64/file", "c64/new"], "ELOOP");
+      for (const p of ["a/x", "into/x"]) {
+        assert.equal(r.realpath(p), at(p));
+        for (const act of [() => r.writeFile(p, "w"), () => r.unlink(p), () => r.lstat(p)]) assert.throws(act, /outside the sandbox/);
+      }
+    });
     assert.deepEqual(tree(dir), before);
   });
 });
