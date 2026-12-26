@@ -5,6 +5,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { test, type TestContext } from "node:test";
 import { boardIo } from "../board.ts";
+import { pyFsError, pyOpenError } from "../hookio.ts";
 import { guardedIo, type PortIo } from "../paritykit.ts";
 import { PyOSError } from "../pytext.ts";
 import { main } from "../safe-ops.ts";
@@ -235,4 +236,13 @@ test("`isProgram` of a real run tells an executable file from anything else, on 
   const file = path.join(gitFolder(dir, "g"), win ? "git.exe" : "git");
   fs.writeFileSync(path.join(dir, "text"), "", { mode: 0o644 });
   assert.deepEqual([file, path.relative(dir, file), path.dirname(file), path.join(dir, "missing"), path.join(dir, "text")].map(isProgram), [true, true, false, false, win]);
+});
+
+test("a file that cannot be opened: on Windows Python gives the errno of the C runtime, for other calls the WinError", () => {
+  const text = (code: string, platform: string): string => (pyOpenError({ code }, ["a"], platform) as Error).message;
+  assert.deepEqual(["ENOENT", "ENOTDIR", "EPERM", "EACCES", "EBUSY", "EISDIR", "EEXIST"].map((code) => text(code, "win32")), [
+    ...Array<string>(2).fill("[Errno 2] No such file or directory: 'a'"), ...Array<string>(4).fill("[Errno 13] Permission denied: 'a'"), "[Errno 17] File exists: 'a'",
+  ]);
+  assert.equal(text("EPERM", "linux"), "[Errno 1] Operation not permitted: 'a'");
+  assert.match((pyFsError({ code: "ENOENT" }, ["a"], "win32") as Error).message, /^\[WinError 2\]/);
 });

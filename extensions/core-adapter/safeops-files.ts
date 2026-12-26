@@ -4,7 +4,7 @@
 import { cmpCodePoints, type D, type V } from "./configvalue.ts";
 import { copyExclusive, copyStat, link, lstat, mkdirExclusive, renameEntry, rmdirEntry, scandir, unlink } from "./fsroot-compat.ts";
 import { type EntryStat, SizeCapError } from "./fsroot-ops.ts";
-import { pyFsError } from "./hookio.ts";
+import { pyFsError, pyOpenError } from "./hookio.ts";
 import { encodeSurrogateEscapes, LoneSurrogatePathError } from "./paritykit.ts";
 import { pyPathFor as pathText } from "./pynorm.ts";
 import { PyOSError, PyUncaught } from "./pytext.ts";
@@ -37,7 +37,8 @@ function copyFile(io: Io, src: string, dst: string, budget?: bigint, before?: st
   } catch (e) {
     if (e instanceof SizeCapError) throw new ActionError("size_cap", "the source grew past copyMaxBytes during the copy");
     if (before !== undefined && codeOf(e) === "EEXIST") throw appeared(before);
-    throw osError(e, ...named(e, src, dst));
+    const file = isOSError(e) && ["open", "read", "write", "close"].includes((e as NodeJS.ErrnoException).syscall ?? ""); // else a call for mode or times
+    throw file ? pyOpenError(e, named(e, src, dst), process.platform) : osError(e, ...named(e, src, dst));
   }
 }
 

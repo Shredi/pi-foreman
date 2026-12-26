@@ -4,7 +4,7 @@
 import { isDict, isList, isValueError, pathlibFor, type D, type V } from "./configvalue.ts";
 import { isDir, mkdirExclusive, unlink, writeTempExclusive } from "./fsroot-compat.ts";
 import { passwdHome } from "./guardfs.ts";
-import { envGet, isPyException, isSandboxRefusal, pyFsError, pyTextLines } from "./hookio.ts";
+import { envGet, isPyException, isSandboxRefusal, pyFsError, pyOpenError, pyTextLines } from "./hookio.ts";
 import type { PortIo } from "./paritykit.ts";
 import { dict, pyJsonDumps, pyJsonReadFile } from "./pyjson.ts";
 import { pyPathFor } from "./pypath.ts";
@@ -64,13 +64,10 @@ export function makeDirs(fs: PortIo["fs"], dir: string, platform: Platform, pare
   }
 }
 
-/** Python's error of mkstemp and of the file object: only the failed open names a file. On Windows both give the errno of the C runtime, never a WinError. */
+/** Python's error of mkstemp and of the file object: only the failed open names a file. */
 function tempError(e: unknown, platform: Platform): unknown {
-  const { code = "", path } = e as NodeJS.ErrnoException;
-  const names = path === undefined ? [] : [path];
-  if (platform !== "win32" || !code) return pyFsError(e, names, platform);
-  const crt = { EPERM: "EACCES", EBUSY: "EACCES", EISDIR: "EACCES", ENOTDIR: "ENOENT" }[code];
-  return pyFsError(crt ? { code: crt } : e, names, "linux");
+  const { path } = e as NodeJS.ErrnoException;
+  return pyOpenError(e, path === undefined ? [] : [path], platform);
 }
 
 /** Writes `text` to a new `<prefix>*.json` (mode 0600) beside `target`, then `os.replace`. After any failure the temp file goes and the first error is thrown. */
