@@ -76,12 +76,140 @@ class PruneReapTest(ReapBase):
         self.assertEqual(self.hc_calls("rm"), [])
         self.assertEqual(self.row()["status"], "closing")
 
-    def test_an_open_entry_is_not_touched(self):
+    def test_open_finished_or_gone_is_prune_closed_and_ends_the_attach(self):
+        for state in ("gone", "finished"):
+            with self.subTest(state=state):
+                self.seed("open", parent="mine", attach={"address": "t3"}, cwd="/example/worktree")
+                if state == "finished":
+                    self.set_terminal("alpha/t9", "finished")
+                before = len(self.hc_calls("rm"))
+                code, out, err = self.run_main("prune", "--parent-id", "mine")
+                self.assertEqual(code, 0, err)
+                self.assertEqual(self.row()["status"], "closed")
+                self.assertEqual(self.row()["closedBy"], "prune")
+                self.assertTrue(self.row()["reaped"])
+                self.assertEqual(self.hc_calls("rm")[before:], [["rm", "alpha/t9"]] if state == "finished" else [])
+                self.assertEqual(self.hc_calls("kill")[-1], ["kill", "t3"])
+                self.assertNotIn("alpha/t9", self.terminals())
+                self.assertIn("/example/worktree", out)
+                self.assertIn("alpha", out)
+                self.assertIn("foreman worktree sweep", out)
+
+    def test_open_finished_with_a_closed_label_remains_a_close_flow_closure(self):
         self.seed("open")
         self.set_terminal("alpha/t9", "finished")
-        self.assertEqual(self.run_main("prune")[0], 0)
-        self.assertEqual(self.hc_calls("rm"), [])
+        terms = self.terminals()
+        terms["alpha/t9"]["labels"]["fm.notice"] = "4:closed:-:0"
+        self.terminals_path().write_text(json.dumps(terms), "utf-8")
+        code, out, err = self.run_main("prune")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.row()["status"], "closed")
+        self.assertNotIn("closedBy", self.row())
+        self.assertIn("close flow", fsn.restart_refusal(self.row()))
+
+    def test_open_live_or_unreadable_is_probed_and_kept(self):
+        self.set_terminal("alpha/t9", "live")
+        for state in ("live", "unknown"):
+            with self.subTest(state=state):
+                self.seed("open")
+                before = len(self.hc_calls("get"))
+                code, out, err = self.run_main("prune", FAKE_HC_GET_FAIL="1" if state == "unknown" else "")
+                self.assertEqual(code, 0, err)
+                self.assertEqual(self.hc_calls("get")[before:], [["get", "alpha/t9", "--json"]])
+                self.assertEqual(self.row()["status"], "open")
+                self.assertNotIn("closedBy", self.row())
+        self.assertEqual(self.hc_calls("kill", "rm"), [])
+
+    def test_open_foreign_or_unconfigured_machine_row_is_kept_without_a_probe(self):
+        self.seed("open", parent="other")
+        code, out, err = self.run_main("prune", "--parent-id", "mine")
+        self.assertEqual(code, 0, err)
         self.assertEqual(self.row()["status"], "open")
+        self.assertIn("skipped", out)
+        self.write_config({"beta": {}})
+        code, out, err = self.run_main("prune", "--all")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.row()["status"], "open")
+        self.assertIn("demo", err)
+        self.assertEqual(self.hc_calls("get", "kill", "rm"), [])
+
+    def test_open_dry_run_plans_removal_without_writing_even_a_restart_lock(self):
+        self.seed("open", attach={"address": "t3"}, cwd="/example/worktree")
+        self.set_terminal("alpha/t9", "finished")
+
+        def snapshot():
+            return {p.relative_to(self.padir): p.read_bytes() if p.is_file() else None for p in self.padir.rglob("*")}
+
+        before = snapshot()
+        code, out, err = self.run_main("prune", "--dry-run")
+        self.assertEqual(code, 0, err)
+        for text in ("would remove terminal", "then close", "then kill attach terminal", "/example/worktree", "foreman worktree sweep"):
+            self.assertIn(text, out)
+        self.assertEqual(snapshot(), before)
+        self.assertEqual(self.terminals()["alpha/t9"]["state"], "finished")
+        self.assertEqual(self.hc_calls("kill", "rm"), [])
+
+    def test_open_with_a_held_restart_lock_is_not_probed(self):
+        self.seed("open")
+        self.set_terminal("alpha/t9", "finished")
+        with fsn.RestartLock(self.padir, self.row()["child"]):
+            self.assertEqual(self.run_main("prune")[0], 0)
+            self.assertEqual(self.hc_calls("get", "kill", "rm"), [])
+            self.assertEqual(self.row()["status"], "open")
+        self.assertEqual(self.run_main("prune")[0], 0)
+        self.assertEqual(self.row()["status"], "closed")
+
+    def test_open_holds_restart_lock_from_probe_through_removal_and_registry_write(self):
+        self.seed("open")
+        self.set_terminal("alpha/t9", "finished")
+        lock = self.padir / "pi-foreman" / "state" / "restart" / (self.row()["child"] + ".lock")
+        steps = []
+
+        def checked(name, run):
+            def call(*args, **kwargs):
+                with self.assertRaises(fsn.Refused), fsn.FileLock(lock, wait=0):
+                    pass
+                steps.append(name)
+                return run(*args, **kwargs)
+            return call
+
+        with mock.patch.object(fsn, "probe_remote_reap", side_effect=checked("get", fsn.probe_remote_reap)), \
+                mock.patch.object(fsn, "rm_remote_terminal", side_effect=checked("rm", fsn.rm_remote_terminal)), \
+                mock.patch.object(fsn, "write_registry", side_effect=checked("write", fsn.write_registry)):
+            self.assertEqual(self.run_main("prune")[0], 0)
+        self.assertEqual(steps, ["get", "rm", "write"])
+
+    def test_a_restart_that_finishes_before_prune_acquires_the_lock_wins(self):
+        self.seed("open")
+        self.set_terminal("alpha/t9", "finished")
+        restarted = dict(self.row(), hc={"address": "alpha/t10"}, restartedEpoch=42)
+        lock = fsn.RestartLock
+
+        def finish_restart(*args, **kwargs):
+            fsn.write_registry(self.padir, {"sessions": [restarted]})
+            return lock(*args, **kwargs)
+
+        with mock.patch.object(fsn, "RestartLock", side_effect=finish_restart) as mocked:
+            self.assertEqual(self.run_main("prune")[0], 0)
+        mocked.assert_called_once()
+        self.assertEqual(self.row(), restarted)
+        self.assertEqual(self.hc_calls("get", "kill", "rm"), [])
+
+    def test_open_snapshot_does_not_overwrite_a_concurrently_restarted_row(self):
+        for fields in ({"status": "closing"}, {"hc": {"address": "alpha/t10"}}, {"restartedEpoch": 42}):
+            with self.subTest(fields=fields):
+                self.seed("open", attach={"address": "t3"})
+                before = self.row()
+
+                def probe(*args, before=before, fields=fields):
+                    fsn.write_registry(self.padir, {"sessions": [dict(before, **fields)]})
+                    return {"state": "gone", "notice": None}
+
+                with mock.patch.object(fsn, "probe_remote_reap", side_effect=probe) as mocked:
+                    self.assertEqual(self.run_main("prune")[0], 0)
+                mocked.assert_called_once()
+                self.assertEqual(self.row(), dict(before, **fields))
+        self.assertEqual(self.hc_calls("kill", "rm"), [])
 
 
 class ForceTest(ReapBase):

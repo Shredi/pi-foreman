@@ -279,6 +279,51 @@ class RestartRemoteTest(LocalRestartBase):
         verbs = [json.loads(r["stdin"]) for r in self.exec_calls()]
         self.assertTrue(any("restart" in r["argv"] for r in self.exec_calls()), verbs)
 
+    def prune_for_restart(self, remote_status, closed_by=None, parent_status="open"):
+        parent = self.parent_registry()[0]
+        fsn.write_registry(self.padir, {"sessions": [dict(parent, status=parent_status)]})
+        remote = self.remote_registry()[0]
+        fsn.write_registry(self.radir, {"sessions": [dict(remote, status=remote_status, closedBy=closed_by)]})
+        terminals = self.terminals()
+        for address in {self.hc_before, remote["hc"]["address"]} & terminals.keys():
+            terminals[address]["state"] = "finished"
+        (self.hcstate / "terminals.json").write_text(json.dumps(terminals), "utf-8")
+        code, out, err = self.run_main("prune", "--all")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.parent_registry()[0]["status"], "closed", out)
+
+    def assert_restart_after_parent_prune(self, status, closed_by=None):
+        self.prune_for_restart(status, closed_by)
+        self.assertEqual(self.parent_registry()[0]["closedBy"], "prune")
+        code, out, err = self.restart("demo@alpha")
+        self.assertEqual(code, 0, out + err)
+        parent = self.parent_registry()[0]
+        self.assertEqual(parent["status"], "open")
+        self.assertNotIn("closedBy", parent)
+        self.assertNotIn("reaped", parent)
+
+    def test_restart_after_parent_prune_with_remote_open(self):
+        self.assert_restart_after_parent_prune("open")
+
+    def test_restart_after_parent_prune_with_remote_prune_closed(self):
+        self.assert_restart_after_parent_prune("closed", "prune")
+
+    def test_restart_after_parent_prune_is_refused_by_remote_close_flow(self):
+        self.prune_for_restart("closed")
+        code, out, err = self.restart("demo@alpha")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("closed by a close flow", out + err)
+        self.assertTrue(any("restart" in r["argv"] for r in self.exec_calls()), self.exec_calls())
+        self.assertEqual(self.parent_registry()[0]["status"], "closed")
+
+    def test_restart_is_refused_when_prune_settled_a_closing_row(self):
+        self.prune_for_restart("open", parent_status="closing")
+        self.assertNotIn("closedBy", self.parent_registry()[0])
+        code, out, err = self.restart("demo@alpha")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("closed by a close flow", out + err)
+        self.assertFalse(any("restart" in r["argv"] for r in self.exec_calls()), self.exec_calls())
+
     def test_older_remote_without_the_verb_is_refused_with_update(self):
         code, out, err = self.restart("demo@alpha", FAKE_REMOTE_VERBS=json.dumps(["probe", "open", "deliver", "close"]))
         self.assertEqual(code, 1)
