@@ -25,11 +25,13 @@ class ReapBase(rt.RemoteBase):
         p = self.terminals_path()
         return json.loads(p.read_text("utf-8")) if p.exists() else {}
 
-    def set_terminal(self, address, state):
+    def set_terminal(self, address, state, **terminal):
         t = self.terminals()
-        t[address] = {"address": address, "state": state, "labels": {}}
+        child = next((s.get("child") for s in self.parent_registry() if fsn.entry_terminal_address(s) == address), None)
+        name = fsn.hc_name(child) if isinstance(child, str) else None
+        t[address] = {"address": address, "state": state, "name": name, "labels": {}, **terminal}
         self.terminals_path().parent.mkdir(parents=True, exist_ok=True)
-        self.terminals_path().write_text(json.dumps(t), "utf-8")
+        self.terminals_path().write_text(json.dumps(t), encoding="utf-8")
 
     def seed(self, status, address="alpha/t9", label="demo", **extra):
         entry = {"label": label, "child": "fm-%s-abc123" % label, "status": status, "machine": "alpha",
@@ -44,6 +46,52 @@ class ReapBase(rt.RemoteBase):
 
 
 class PruneReapTest(ReapBase):
+    def test_prune_treats_an_unrelated_terminal_as_gone_for_every_leftover_status(self):
+        for name, state in (("user-build", "finished"), (None, "live")):
+            for status in ("open", "closing", "closed"):
+                with self.subTest(name=name, state=state, status=status):
+                    self.seed(status, attach={"address": "t3"})
+                    self.set_terminal("alpha/t9", state, name=name, labels={"fm.notice": "4:closed:-:0"})
+                    before = self.terminals()
+                    code, preview, err = self.run_main("prune", "--dry-run")
+                    self.assertEqual(code, 0, err)
+                    self.assertNotIn("remove terminal", preview)
+                    self.assertIn("terminal belongs to something else", preview)
+                    self.assertEqual(self.row()["status"], status)
+                    calls = len(self.hc_calls("kill"))
+                    code, out, err = self.run_main("prune")
+                    self.assertEqual(code, 0, err)
+                    self.assertEqual(self.terminals(), before)
+                    self.assertIn("terminal belongs to something else", out)
+                    row = self.row()
+                    self.assertEqual(row["status"], "closed")
+                    self.assertTrue(row["reaped"])
+                    self.assertEqual(row.get("closedBy"), "prune" if status == "open" else None)
+                    self.assertEqual(self.hc_calls("kill")[calls:], [["kill", "t3"]] if status == "open" else [])
+                    self.assertEqual(self.hc_calls("rm"), [])
+
+    def test_cleanup_does_not_kill_the_replacement_via_a_damaged_attach_address(self):
+        for command in ("prune", "list"):
+            with self.subTest(command=command):
+                fields = {"closeTriedAt": 1} if command == "list" else {}
+                self.seed("open", attach={"address": "alpha/t9"}, **fields)
+                self.set_terminal("alpha/t9", "finished", name="user-build")
+                self.assertEqual(self.run_main(command)[0], 0)
+                self.assertEqual(self.row()["closedBy"], "prune")
+                self.assertEqual(self.hc_calls("kill", "rm"), [])
+                self.assertIn("alpha/t9", self.terminals())
+
+    def test_prune_skips_damaged_remote_child_ids(self):
+        for status in ("open", "closing", "closed", "pending"):
+            with self.subTest(status=status):
+                self.seed(status, child=["damaged"], closeTriedAt=1, parent="mine")
+                self.set_terminal("alpha/t9", "finished", name="user-build")
+                before = self.row()
+                code, out, err = self.run_main("prune", "--parent-id", "mine")
+                self.assertEqual(code, 0, err)
+                self.assertEqual(self.row(), before)
+                self.assertEqual(self.hc_calls("get", "kill", "rm"), [])
+
     def test_closing_with_a_finished_terminal_is_removed_and_closed(self):
         self.seed("closing")
         self.set_terminal("alpha/t9", "finished")
@@ -124,10 +172,10 @@ class PruneReapTest(ReapBase):
         self.assertIn("close flow", fsn.restart_refusal(self.row()))
 
     def test_open_live_or_unreadable_is_probed_and_kept(self):
-        self.set_terminal("alpha/t9", "live")
         for state in ("live", "unknown"):
             with self.subTest(state=state):
                 self.seed("open")
+                self.set_terminal("alpha/t9", "live")
                 before = len(self.hc_calls("get"))
                 code, out, err = self.run_main("prune", FAKE_HC_GET_FAIL="1" if state == "unknown" else "")
                 self.assertEqual(code, 0, err)

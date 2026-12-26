@@ -46,10 +46,7 @@ class HBase(cp.PassBase):
             fsn.write_registry(self.padir, reg)
 
     def put(self, address, state, labels=None, foreground="pi"):
-        t = self.terminals()
-        t[address] = {"address": address, "state": state, "labels": labels or {}, "foreground": {"name": foreground}}
-        self.terminals_path().parent.mkdir(parents=True, exist_ok=True)
-        self.terminals_path().write_text(json.dumps(t), "utf-8")
+        self.set_terminal(address, state, labels=labels or {}, foreground={"name": foreground})
 
     def rows(self, *specs):
         """Write the registry: one machine entry per spec (label, status, address, extra fields)."""
@@ -531,7 +528,7 @@ class LeftoverTest(HBase):
         self.assertTrue(self.row()["reaped"])
         self.assertEqual(self.hc_calls("rm"), [["rm", "alpha/t9"]])
 
-    # What was checked (the residual risk is stated at `settle_live`): on one platform, by experiment, a process started
+    # What was checked (see `decide_close_attempt`): on one platform, by experiment, a process started
     # detached without stdio (as the closing child starts its cleanup) was not reported as the terminal's foreground program.
     # Windows was not checked (no machine name).
     def busy(self, status, seen_age, labels=None, **extra):
@@ -619,6 +616,65 @@ class LeftoverTest(HBase):
         self.put("alpha/t9", "finished", {"fm.notice": CLOSED})
         self.run_main("list")
         self.assertIn(["kill", "t3"], self.hc_calls("kill"))
+
+
+class ReusedTerminalTest(HBase):
+    def test_scoped_prune_keeps_another_child_at_the_same_address(self):
+        self.rows(("old", "open", "alpha/t9", {"parent": "mine"}), ("new", "open", "alpha/t9", {"parent": "other"}))
+        new = self.row_of("new")
+        self.set_terminal("alpha/t9", "finished", name=fsn.hc_name(new["child"]), labels={"fm.notice": CLOSED})
+        code, out, err = self.run_main("prune", "--parent-id", "mine")
+        self.assertEqual(code, 0, err)
+        self.assertIn("alpha/t9", self.terminals())
+        self.assertEqual(self.hc_calls("kill", "rm"), [])
+        self.assertEqual(self.row_of("new"), new)
+        self.assertEqual(self.row_of("old")["closedBy"], "prune")
+        self.assertIn("terminal belongs to something else", out)
+
+        self.assertEqual(self.run_main("prune", "--all")[0], 0)
+        self.assertEqual(self.hc_calls("rm"), [["rm", "alpha/t9"]])
+        self.assertIn("close flow", fsn.restart_refusal(self.row_of("new")))
+
+    def test_expiry_pass_treats_the_other_terminal_as_gone_without_recording_its_label(self):
+        for command in ("list", "prune"):
+            for status in ("open", "closing", "pending", "closed"):
+                for seen in ({}, {"closedSeenAt": time.time() - WAIT - 30, "closedSeenSeq": 4}):
+                    if command == "prune" and status == "closed":
+                        continue  # explicit prune's leftover pass is covered separately
+                    with self.subTest(command=command, status=status, seen=seen):
+                        self.seed(status, closeTriedAt=cp.old(), noticeSeq=4, attach={"address": "t3"}, **seen)
+                        self.set_terminal("alpha/t9", "live", name="user-build", labels={"fm.notice": CLOSED})
+                        before = self.terminals()
+                        code, out, err = self.run_main(command)
+                        self.assertEqual(code, 0, err)
+                        self.assertEqual(self.terminals(), before)
+                        self.assertEqual(self.hc_calls("kill", "rm"), [["kill", "t3"]])
+                        self.assertIn("terminal belongs to something else", err if command == "list" else out)
+                        row = self.row()
+                        self.assertEqual((row["status"], row["reaped"]), ("closed", True))
+                        self.assertEqual(row.get("closedBy"), "prune" if status == "open" else None)
+                        self.assertEqual(row.get("closedSeenAt"), seen.get("closedSeenAt"))
+                        self.assertIsNone(row.get("last"))
+
+    def test_after_ending_the_right_program_the_removal_poll_checks_the_name_again(self):
+        self.seed("open", closeTriedAt=cp.old(), closedSeenAt=time.time() - WAIT - 30, closedSeenSeq=4)
+        self.put("alpha/t9", "live", {"fm.notice": CLOSED})
+        real_run = subprocess.run
+
+        def replace_after_kill(cmd, *args, **kwargs):
+            result = real_run(cmd, *args, **kwargs)
+            if cmd[1:3] == ["kill", "alpha/t9"]:
+                self.set_terminal("alpha/t9", "finished", name="user-build", labels={"fm.notice": "9:closed:-:0"})
+            return result
+
+        with mock.patch.object(fsn.subprocess, "run", side_effect=replace_after_kill):
+            code, out, err = self.run_main("list")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.hc_calls("kill", "rm"), [["kill", "alpha/t9"]])
+        self.assertEqual(self.terminals()["alpha/t9"]["name"], "user-build")
+        self.assertIn("terminal belongs to something else", err)
+        self.assertEqual((self.row()["status"], self.row()["noticeSeq"]), ("closed", 4))
+        self.assertNotIn("closedBy", self.row())
 
 
 class RetryPauseTest(HBase):

@@ -190,8 +190,8 @@ class ExpiredAttemptTest(PassBase):
         self.seed("closing", closeTriedAt=old())
         real = fsn.hc_terminal_info
 
-        def info(binary, address, timeout=fsn.HC_TIMEOUT):
-            reply = real(binary, address, timeout)
+        def info(binary, address, timeout=fsn.HC_TIMEOUT, **kwargs):
+            reply = real(binary, address, timeout, **kwargs)
             reg = fsn.read_registry(self.padir)
             reg["sessions"][0]["status"] = "closed"
             fsn.write_registry(self.padir, reg)
@@ -645,6 +645,75 @@ class ScriptedHcTest(PassBase):
 
 
 class ListTest(PassBase):
+    def test_list_closes_an_expired_open_entry_but_only_its_own_closed_label_prevents_restart(self):
+        for state, notice in (("finished", None), ("finished", CLOSED), ("gone", None), ("finished", "junk")):
+            with self.subTest(state=state, notice=notice):
+                self.seed("open", closeTriedAt=old())
+                if state == "finished":
+                    self.set_terminal("alpha/t9", state, labels={"fm.notice": notice} if notice else {})
+                code, out, err = self.run_main("list", "--json")
+                self.assertEqual(code, 0, err)
+                row = json.loads(out)["sessions"][0]
+                self.assertEqual((row["status"], row["reaped"]), ("closed", True))
+                if notice == CLOSED:
+                    self.assertNotIn("closedBy", row)
+                    self.assertIn("close flow", fsn.restart_refusal(row))
+                else:
+                    self.assertEqual(row["closedBy"], "prune")
+                    self.assertIsNone(fsn.restart_refusal(row))
+                    self.assertIn("foreman worktree sweep", err)
+
+    def test_list_skips_expired_open_row_until_restart_lock_is_free_and_peek_never_acts(self):
+        self.seed("open", closeTriedAt=old())
+        self.set_terminal("alpha/t9", "finished")
+        before = self.registry_text()
+        with fsn.RestartLock(self.padir, self.row()["child"]):
+            self.assertEqual(self.run_main("list")[0], 0)
+            self.assertEqual(self.hc_calls("get", "kill", "rm"), [])
+            self.assertEqual(self.registry_text(), before)
+        self.assertEqual(self.run_main("list", "--peek")[0], 0)
+        self.assertEqual(self.hc_calls("get", "kill", "rm"), [])
+        self.assertEqual(self.registry_text(), before)
+        self.assertEqual(self.run_main("list")[0], 0)
+        self.assertEqual(self.hc_calls("get", "kill", "rm"), [["get", "alpha/t9", "--json"], ["rm", "alpha/t9"]])
+
+    def test_list_open_retry_pause_keeps_attempt_then_live_read_clears_it_even_without_machine_config(self):
+        self.write_config({"beta": {}})
+        tried = old()
+        self.seed("open", closeTriedAt=tried)
+        self.set_live()
+        with fsn.RestartLock(self.padir, self.row()["child"]):
+            self.assertEqual(self.run_main("list", FAKE_HC_GET_FAIL="1")[0], 0)
+        self.assertNotIn("passRetryAt", self.row())
+        self.assertEqual(self.run_main("list", FAKE_HC_GET_FAIL="1")[0], 0)
+        self.assertIsInstance(self.row()["passRetryAt"], float)
+        self.assertEqual(self.row()["closeTriedAt"], tried)
+        reads = len(self.hc_get_calls())
+        self.assertEqual(self.run_main("list")[0], 0)
+        self.assertEqual(len(self.hc_get_calls()), reads)
+        fsn.write_registry(self.padir, {"sessions": [dict(self.row(), passRetryAt=old())]})
+        code, out, err = self.run_main("list")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(self.hc_get_calls()), reads + 1)
+        self.assertEqual(self.row()["status"], "open")
+        self.assertIsNone(self.row()["closeTriedAt"])
+        self.assertIsInstance(self.row()["closeExpiredAt"], float)
+        self.assertNotIn("not in sessions.machines", err)
+        self.assertEqual(self.hc_calls("kill", "rm"), [])
+
+    def test_pending_rows_only_take_part_after_expiry_and_are_not_restartable(self):
+        self.seed("pending")
+        self.set_terminal("alpha/t9", "finished")
+        self.assertEqual(self.run_main("prune")[0], 0)
+        self.assertEqual(self.run_main("list")[0], 0)
+        self.assertEqual(self.hc_calls("get", "kill", "rm"), [])
+        self.assertIn("not open", fsn.restart_refusal(self.row()))
+        self.seed("pending", closeTriedAt=old())
+        with mock.patch.object(fsn, "RestartLock", side_effect=AssertionError("pending cannot restart")):
+            self.assertEqual(self.run_main("list")[0], 0)
+        self.assertIn("close flow", fsn.restart_refusal(self.row()))
+        self.assertNotIn("closedBy", self.row())
+
     def test_list_with_nothing_expired_makes_no_call_and_no_write(self):
         self.seed("closing", closeTriedAt=time.time() - 60)
         before = self.registry_text()
