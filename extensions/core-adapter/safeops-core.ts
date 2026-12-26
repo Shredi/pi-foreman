@@ -95,11 +95,17 @@ function placed<T>(p: string, answer: T | null): T {
   return answer;
 }
 
+/**
+ * Does the last name of `p` name a device of Windows (`nul`, `COM1.`)? Python hands such a path to the system, which opens the device: it is there, is no folder, and its
+ * full name lies in no folder either. Node goes past devices to a file of that name, so each question that decides asks here first. Whether the device is
+ * there is not asked, nor a name with an extension (`aux.c`): that depends on the version of Windows.
+ */
+export const isDevice = (p: string, platform: string = PLATFORM): boolean => platform === "win32" && /(?:^|[\\/:])(?:con|prn|aux|nul|com[1-9]|lpt[1-9])[ .]*$/i.test(p);
 export const abspath = (io: PathIo, p: string): string => pathText(PLATFORM).abspath(p, io.cwd);
-export const isDir = (io: PathIo, p: string): boolean => placed(p, isDirStrictP(io.fs, p));
+export const isDir = (io: PathIo, p: string): boolean => !isDevice(p) && placed(p, isDirStrictP(io.fs, p));
 export const isFile = (io: PathIo, p: string): boolean => placed(p, isFileStrictP(io.fs, p));
 export const exists = (io: PathIo, p: string): boolean => ask(io, p, (q) => io.fs.exists(q));
-export const lexists = (io: PathIo, p: string): boolean => ask(io, p, (q) => rootLexists(io.fs, q));
+export const lexists = (io: PathIo, p: string): boolean => isDevice(p) || ask(io, p, (q) => rootLexists(io.fs, q));
 
 /** `os.path.realpath(p)`. */
 export function realpath(io: PathIo, p: string): string {
@@ -148,7 +154,7 @@ export function commonpath(a: string, b: string, platform: string = PLATFORM): s
 
 export function isInside(io: Pick<PortIo, "cwd">, root: string, p: string, allowEqual = false, platform: string = PLATFORM): boolean {
   const [r, q] = [norm(io, root, platform), norm(io, p, platform)];
-  return r === q ? allowEqual : commonpath(r, q, platform) === r;
+  return r === q ? allowEqual : !isDevice(q, platform) && commonpath(r, q, platform) === r;
 }
 
 /** `os.path.relpath(p, start)`. */

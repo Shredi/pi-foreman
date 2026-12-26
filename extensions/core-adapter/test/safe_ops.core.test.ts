@@ -9,7 +9,7 @@ import { pyFsError, pyOpenError } from "../hookio.ts";
 import { guardedIo, type PortIo } from "../paritykit.ts";
 import { PyOSError } from "../pytext.ts";
 import { main } from "../safe-ops.ts";
-import { ActionError, GIT_MAX_OUTPUT, type GitContext, GitTimeout, Precondition, SafeOpsAbort, withGitContext } from "../safeops-core.ts";
+import { ActionError, GIT_MAX_OUTPUT, type GitContext, GitTimeout, isDevice, isInside, Precondition, SafeOpsAbort, withGitContext } from "../safeops-core.ts";
 import { ignoredInfo, ignoredText } from "../safeops-nested.ts";
 import { defaultSpawner, type SpawnOptions, type SpawnResult, type Spawner } from "../spawn.ts";
 import { git, initRepo } from "./_safeops.ts";
@@ -225,6 +225,18 @@ test("the lookup of git goes past a PATH entry outside the file root: another gi
   assert.equal(await started([bare, outside, inside]), inside);
   await assert.rejects(started([bare, outside]), missing);
   await assert.rejects(started([bare]), missing);
+});
+
+test("a path that ends in a device name of Windows is the device, in no folder; elsewhere the name is an ordinary one", () => {
+  const devices = ["nul", "con", "prn", "aux", ...[1, 2, 3, 4, 5, 6, 7, 8, 9].flatMap((n) => [`com${n}`, `lpt${n}`])];
+  const other = ["", "nul.txt", "aux.c", "nu", "null", "xnul", "nul x", "com", "com0", "com10", "lpt", "lpt0", " nul", ".nul", "nul/x", "nul\\x", "nul/", "c:/ws/nul/."];
+  const spelled = devices.flatMap((d) => [d, d.toUpperCase(), `${d}.`, `${d} `, `${d}. .`, `sub/${d}`, `C:\\ws\\${d}`, `C:${d}`]);
+  assert.deepEqual(spelled.filter((p) => !isDevice(p, "win32")), []);
+  assert.deepEqual(other.filter((p) => isDevice(p, "win32")), []);
+  for (const platform of ["linux", "darwin"]) assert.deepEqual([...spelled, ...other].filter((p) => isDevice(p, platform)), []);
+  const inside = (p: string, platform = "win32"): boolean => isInside({ cwd: "C:\\ws" }, platform === "win32" ? "C:\\ws" : "/ws", p, false, platform);
+  assert.deepEqual(["C:\\ws\\nul", "C:\\ws\\sub\\COM1.", "C:\\ws\\nul\\x", "C:\\ws\\aux.c", "C:\\ws\\x"].map((p) => inside(p)), [false, false, true, true, true]);
+  assert.equal(inside("/ws/nul", "linux"), true);
 });
 
 test("a file that cannot be opened: on Windows Python gives the errno of the C runtime, for other calls the WinError", () => {

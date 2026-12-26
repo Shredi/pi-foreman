@@ -13,7 +13,7 @@ const win = process.platform === "win32";
 const noRights = win || process.getuid?.() === 0;
 
 type Check = (run: OpRun) => void;
-type Skip = "posix" | "rights" | "raw names";
+type Skip = "posix" | "rights" | "raw names" | "windows";
 interface Named extends OpCase {
   check: Check;
   /** What the running system must have for the case. */
@@ -23,6 +23,7 @@ const missing: Record<Skip, string | false> = {
   "posix": win && "not on Windows: links need a privilege there, and it has no such entry",
   "rights": noRights && "permission bits stop nobody here",
   "raw names": process.platform !== "linux" && "the file system takes no such name",
+  "windows": !win && "only Windows has device names",
 };
 const cases = (group: string, table: Record<string, Named>): void => {
   for (const [name, c] of Object.entries(table)) {
@@ -393,6 +394,20 @@ cases("a target no file can have", {
   "a folder is copied": { request: copy("d", "x\ud800"), setup: withRepo(file("d/a")), needs: "posix", check: uncaught },
   "a folder is moved": { request: move("d", "x\ud800"), setup: withRepo(file("d/a")), needs: "posix", check: uncaught },
 });
+
+// `abspath` of a path that ends in a device name is the device (`\\\\.\\nul`), which lies in no workspace; Node would open a file of that name instead.
+const deviceRefusal = (what: "src" | "dst"): Check => both(refused("outside_workspace", new RegExp(`${what} resolves outside`)), gitCalls("rev-parse"));
+for (const [op, request] of [["move", move], ["copy", copy]] as const) {
+  cases(`${op}, a device name of Windows`, {
+    ...Object.fromEntries(["nul", "NUL", "nul.", "Nul . "].flatMap((name): [string, Named][] => [
+      [`onto ${JSON.stringify(name)}`, { request: request("a.txt", name), setup: withRepo(file("a.txt")), needs: "windows", check: both(deviceRefusal("dst"), there("a.txt"), gone("nul")) }],
+      [`from ${JSON.stringify(name)}`, { request: request(name, "b.txt"), needs: "windows", check: both(deviceRefusal("src"), gone("b.txt")) }],
+    ])),
+    "a folder onto it": { request: request("d", "nul"), setup: withRepo(file("d/a")), needs: "windows", check: both(deviceRefusal("dst"), there("d/a")) },
+    "as the folder of the target": { request: request("tracked.txt", "nul/b.txt"), needs: "windows", check: both(refused("dst_parent_missing"), gitCalls("rev-parse")) },
+    "as the folder of the source": { request: request("nul/a.txt", "b.txt"), needs: "windows", check: both(refused("src_missing"), gitCalls("rev-parse")) },
+  });
+}
 
 test("the patches of the cases reach Python", async (t) => {
   if (!(await needPython(t))) return;

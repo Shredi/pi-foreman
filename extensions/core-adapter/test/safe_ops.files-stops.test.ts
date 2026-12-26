@@ -97,6 +97,19 @@ test("a path outside the file root rejects: it is never missing, and a root ther
   assert.deepEqual(state(r), before);
 });
 
+test("a real file or folder with a device name, as Node can make one: Python sees the device there", { skip: !win && "only Windows has device names" }, async (t) => {
+  for (const [op, src, dst, name] of [["move", "tracked.txt", "nul/b", "dst_parent_missing"], ["copy", "tracked.txt", "nul/b", "dst_parent_missing"], ["move", "nul", "b", "outside_workspace"], ["copy", "nul", "b", "outside_workspace"], ["copy", "d", "e", "src_not_regular"]] as const) {
+    const r = rig(t);
+    fs.mkdirSync(path.join(r.cwd, "nul"));
+    write(r.cwd, "d/nul", "x");
+    const before = treeOf(r.top);
+    const a = await answer(run(r, op, src, dst));
+    assert.deepEqual([a.ok, a.precondition], [false, name], `${op} ${src} ${dst}`);
+    assert.deepEqual(r.calls, ["rev-parse"]);
+    assert.deepEqual(treeOf(r.top), before);
+  }
+});
+
 // ------------------------------------------------------------------ cancel
 
 for (const [n, name] of ["rev-parse", "ls-files", "status"].entries()) {

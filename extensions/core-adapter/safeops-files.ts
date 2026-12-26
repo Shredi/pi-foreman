@@ -8,7 +8,7 @@ import { pyFsError, pyOpenError } from "./hookio.ts";
 import { encodeSurrogateEscapes, LoneSurrogatePathError } from "./paritykit.ts";
 import { pyPathFor as pathText } from "./pynorm.ts";
 import { PyOSError, PyUncaught } from "./pytext.ts";
-import { ActionError, checkAbort, checkedPaths, clean, type GitContext, isDir, isFile, isLink, isOSError, join, lexists, opsConfig, type PathIo, type Paths, Precondition, realpath, tracked } from "./safeops-core.ts";
+import { ActionError, checkAbort, checkedPaths, clean, type GitContext, isDevice, isDir, isFile, isLink, isOSError, join, lexists, opsConfig, type PathIo, type Paths, Precondition, realpath, tracked } from "./safeops-core.ts";
 
 type Io = GitContext["io"];
 
@@ -132,7 +132,7 @@ async function scan(io: Io, top: string, cap: bigint, step: Step): Promise<Entry
     for (const name of names.sort(cmpCodePoints)) {
       await step();
       const r = join(rel, name);
-      const { kind, size } = facts.get(name) ?? lstatOf(io, join(top, r));
+      const { kind, size } = isDevice(name) ? { kind: "other", size: 0 } : facts.get(name) ?? lstatOf(io, join(top, r));
       if (kind === "link") throw new Precondition("src_symlink", `the source contains a symlink or junction: ${r}`);
       if (kind !== "dir" && kind !== "file") throw new Precondition("src_not_regular", `the source contains a special file: ${r}`);
       if (kind === "dir") stack.push(r);
