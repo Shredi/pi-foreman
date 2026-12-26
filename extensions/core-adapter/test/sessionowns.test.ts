@@ -82,7 +82,7 @@ test("children: open, pending and closing entries of this opener only; closed an
     { label: "d", child: "c4", parent: "ic-1", status: "closed" },
     { label: "e", child: "c5", parent: "ic-2", status: "open" },
   ]);
-  assert.deepEqual((await sessionOwns(input)).children.map((c) => c.label), ["a", "b", "c"]);
+  assert.deepEqual((await sessionOwns(input)).children.map((c) => c.label), ["c", "b", "a"]);
 });
 
 test("children: the hc terminal shows only when hc ls lists that exact address with state live", async () => {
@@ -92,7 +92,7 @@ test("children: the hc terminal shows only when hc ls lists that exact address w
   });
   registry(state, [kid("live", "c1", "t5"), kid("dead", "c2", "t6"), kid("gone", "c3", "t9"), kid("prefix", "c4", "t7"), kid("nonstr", "c5", 5), { label: "herdr", child: "c6", parent: "ic-1", status: "open", backend: "herdr", pane: "p1" }]);
   const f = await sessionOwns(input);
-  assert.deepEqual(f.children, [{ label: "live", terminal: "t5" }, { label: "dead" }, { label: "gone" }, { label: "prefix" }, { label: "nonstr" }, { label: "herdr" }]);
+  assert.deepEqual(f.children, [{ label: "herdr" }, { label: "nonstr" }, { label: "prefix" }, { label: "gone" }, { label: "dead" }, { label: "live", terminal: "t5" }]);
 });
 
 test("children: without a working hc ls no child terminal is shown", async () => {
@@ -100,6 +100,17 @@ test("children: without a working hc ls no child terminal is shown", async () =>
   registry(state, [{ label: "x", child: "c1", parent: "ic-1", status: "open", backend: "hc", hc: { address: "t5" } }]);
   assert.deepEqual((await sessionOwns(input)).children, [{ label: "x" }]);
 });
+
+for (const count of [9, 25]) {
+  test(`children: ${count} open entries show the newest first, with remote addresses and the child cap`, async () => {
+    const { input, state } = rig();
+    const kids = Array.from({ length: count }, (_, i) => ({ label: `kid-${i}`, child: `c${i}`, status: "open", parent: "ic-1" }));
+    registry(state, [...kids.slice(0, -1), { ...kids[count - 1], machine: "vm1", originMachine: "vm2" }]);
+    const facts = await sessionOwns(input);
+    assert.deepEqual(facts.children.map((c) => c.label), [`kid-${count - 1}@vm1`, ...kids.slice(-24, -1).reverse().map((c) => c.label)]);
+    assert.equal(facts.childrenOmitted ?? 0, Math.max(0, count - 24));
+  });
+}
 
 // ------------------------------------------------------------------ terminals
 test("terminals: HERDR_PANE_ID wins over HC_TERMINAL_ID as the own terminal", async () => {
@@ -221,6 +232,16 @@ test("tests: running and waiting runs of the own cwd and of a listed child's cwd
   const f = await sessionOwns(input);
   assert.deepEqual(f.tests.map((t) => `${t.id}:${t.pid}`).sort((a, b) => a.localeCompare(b)), ["kid-1:13", "own-1:11", "own-2:12"]);
   assert.ok(!JSON.stringify(f.tests).includes("SECRET"));
+});
+
+test("tests: a local child outside the display cap still contributes its cwd", async () => {
+  const { input, state, root } = rig();
+  const cwd = path.join(root, "kid");
+  registry(state, [{ label: "oldest", child: "old", parent: "ic-1", status: "open", cwd }, ...Array.from({ length: 24 }, (_, i) => ({ label: `kid-${i}`, child: `c${i}`, parent: "ic-1", status: "open" }))]);
+  record(state, "oldest-run", { cwd });
+  const f = await sessionOwns(input);
+  assert.ok(!f.children.some((c) => c.label === "oldest"));
+  assert.deepEqual(f.tests.map((r) => r.id), ["oldest-run"]);
 });
 
 test("tests: a dead pid, a pre-boot start, a bad id, a malformed record and a remote child's cwd give no fact", async () => {

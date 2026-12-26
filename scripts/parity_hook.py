@@ -21,6 +21,9 @@ RECORD_CAP = 2 * 1024 * 1024
 HASH_MAX = RECORD_CAP  # a file above this is not even hashed (size only)
 DAY_CAP = 2000
 TOTAL_CAP = 500 * 1024 * 1024
+DAY_BYTES = 5 * 1024 * 1024  # what one module may store in a UTC day; at it the hook leaves the module's calls alone until the next day
+LOST_BYTES = 1024 * 1024  # the same stop when the calls of the day that gave no record stored this much for the mask cache ...
+LOST_CALLS = 100  # ... or when this many calls ended without a record because of a fault or the time limit
 TIME_LIMIT_S = 0.2
 LIST_CAP = 2000
 FORMAT_VERSION = 1
@@ -32,8 +35,8 @@ ENV_ALLOW_PREFIX = ("PI_FOREMAN_", "FABLE_ORCH_", "LEDGER", "HERDR_", "HC_")
 WRITE_MODE_CHARS = set("wax+")
 
 def apply_test_caps(spec):
-    """Test only (PI_FOREMAN_TEST_AGENT_DIR set and the parity dir inside it): `blob=N,record=N,day=N,total=N` shrinks the caps."""
-    global BLOB_CAP, RECORD_CAP, DAY_CAP, TOTAL_CAP
+    """Test only (PI_FOREMAN_TEST_AGENT_DIR set and the parity dir inside it): `blob=N,record=N,day=N,total=N,daybytes=N,lostbytes=N,lostcalls=N` shrinks the caps."""
+    global BLOB_CAP, RECORD_CAP, DAY_CAP, TOTAL_CAP, DAY_BYTES, LOST_BYTES, LOST_CALLS
     for part in spec.split(","):
         k, _, v = part.partition("=")
         if v.isdigit():
@@ -45,6 +48,12 @@ def apply_test_caps(spec):
                 DAY_CAP = int(v)
             elif k == "total":
                 TOTAL_CAP = int(v)
+            elif k == "daybytes":
+                DAY_BYTES = int(v)
+            elif k == "lostbytes":
+                LOST_BYTES = int(v)
+            elif k == "lostcalls":
+                LOST_CALLS = int(v)
 
 
 def apply_test_time_limit(spec):
@@ -544,6 +553,27 @@ def write_atomic(path, data):
         raise
 
 
+def regular_size(path):
+    """The size of a regular file; None for anything else at `path`, or nothing there."""
+    import stat
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    return st.st_size if stat.S_ISREG(st.st_mode) else None
+
+
+def read_counts(path, names):
+    """The whole numbers `names` of a small JSON file; 0 for each one that is missing or unreadable."""
+    import json
+    try:
+        with open(path, encoding="utf-8") as f:
+            j = json.load(f)
+    except (OSError, ValueError):
+        j = None
+    return {n: j[n] if isinstance(j, dict) and isinstance(j.get(n), int) else 0 for n in names}
+
+
 def inside_git_tree(path):
     """True when the path, or its real path (symlinks resolved; the nearest existing parent's when the dir does not exist yet), lies in a git work tree."""
     for p in (os.path.abspath(path), os.path.realpath(path)):
@@ -630,7 +660,8 @@ class Rec:
         self.faults = []
         self.masker = Masker(os.path.join(parity_dir, "mask.key"))
         self.masker.tick = self._budget_tick
-        self.masker.set_roots(known_roots(parity_dir))
+        self.roots_known = known_roots(parity_dir)
+        self.masker.set_roots(self.roots_known)
         self.reads = []
         self.read_paths = set()
         self.write_paths = set()
@@ -644,6 +675,18 @@ class Rec:
         self.secret_paths = None
         self.env_secret_paths = set()
         self.prefixes = None
+        # Limits and mask cache belong to the recording run: `start` switches them on (`live`); in a replay they stay neutral.
+        self.live = False
+        self.over = False  # the total cap or the record cap is reached: the call keeps an envelope only
+        self.raw = set()  # sha256 of each content taken so far (in memory only) ...
+        self.raw_bytes = 0  # ... and their size in sum
+        self.named = {}  # blob hash -> size of each blob the record names, cache hits included
+        self.day_dir = None
+        self.day_bytes = self.total_bytes = 0  # stored before this call: by the module today, by all
+        self.tally = 0  # bytes this call stored
+        self.records = 0  # records this call stored
+        self.kept = False  # the call gave a record or an index line
+        self.cache_id = None
         self.test_agent = inside_dir(parity_dir, os.environ.get("PI_FOREMAN_TEST_AGENT_DIR"))
         self.fault_injection = os.environ.get("PI_FOREMAN_PARITY_TEST_FAULT") if self.test_agent else None
         self.sleep_ms = 0
@@ -654,6 +697,76 @@ class Rec:
                 self.sleep_ms = int(os.environ.get("PI_FOREMAN_PARITY_TEST_SLEEP_MS") or 0)
             except ValueError:
                 self.sleep_ms = 0
+
+    # -- limits of the recording run --
+    def start(self):
+        """Switch the limits on. False: the module reached a limit of the day, the hook leaves this call alone."""
+        import time
+        self.day_dir = os.path.join(self.dir, "corpus", self.module, time.strftime("%Y%m%d", time.gmtime()))
+        day = read_counts(os.path.join(self.day_dir, "day-size"), ("bytes", "lostBytes", "lostCalls"))
+        if day["bytes"] >= DAY_BYTES or day["lostBytes"] >= LOST_BYTES or day["lostCalls"] >= LOST_CALLS:
+            return False
+        self.day_bytes = day["bytes"]
+        self.total_bytes = read_counts(os.path.join(self.dir, "size.json"), ("bytes",))["bytes"]
+        self.live = True
+        if self.total_bytes >= TOTAL_CAP:
+            self.close()
+        return True
+
+    def close(self):
+        """A cap is reached: from here on the call keeps an envelope only."""
+        self.over = True
+        self.flags2["capped"] = True
+        self.pending_blobs.clear()
+
+    @property
+    def bare(self):
+        """True when the recording run can only give an envelope: no content is read or masked any more."""
+        return self.live and (self.over or self.flags2["network"])
+
+    def room(self, data):
+        """Count the raw bytes of a content before it is masked (equal contents once, as their blob). False: over the record cap, or bare already."""
+        if not self.live:
+            return True
+        if self.bare:
+            return False
+        h = _sha256(data).digest()
+        if h not in self.raw:
+            self.raw.add(h)
+            self.raw_bytes += len(data)
+        if self.raw_bytes > RECORD_CAP:
+            self.close()
+            return False
+        return True
+
+    def store(self, path, data):
+        """Write a blob; a regular file of its size stays, anything else (a file cut short by a crash or a full disk) is replaced. Returns the bytes added."""
+        old = regular_size(path)
+        if old == len(data):
+            return 0
+        try:
+            write_atomic(path, data)
+        except PermissionError:  # Windows: a parallel hook just wrote the same file and it is still in use
+            if regular_size(path) == len(data):
+                return 0
+            raise
+        return len(data) - (old or 0)
+
+    def flush_counts(self):
+        """End of the call, a stopped one included: add what it stored to the module's day counter and to size.json. Never raises."""
+        lost = self.off and not self.kept
+        for path, add in (
+            (os.path.join(self.day_dir or "", "day-size"), {"bytes": self.tally, "lostBytes": 0 if self.kept else self.tally, "lostCalls": int(lost)}),
+            (os.path.join(self.dir, "size.json"), {"bytes": self.tally, "records": self.records}),
+        ):
+            try:
+                if self.live and any(add.values()):
+                    import json
+                    now = read_counts(path, add)
+                    mkdirs700(os.path.dirname(path))
+                    write_atomic(path, json.dumps({k: now[k] + v for k, v in add.items()}).encode())
+            except BaseException:  # noqa: BLE001 - a lost counter update is accepted, a changed script run is not
+                pass
 
     # -- budget and faults --
     def fault(self, exc):
@@ -741,18 +854,68 @@ class Rec:
         """Content-addressed blob of already-masked bytes; returns {blob, size}."""
         h = _sha256(data).hexdigest()
         self.pending_blobs[h] = data
+        self.named[h] = len(data)
         return {"blob": h, "size": len(data)}
 
-    def content(self, data):
-        """Entry for a content of known bytes: masked blob, or hash only when capped; never read beyond the caps."""
+    def content(self, data, cache=False):
+        """Entry for a content of known bytes: masked blob, or hash only when capped; never read beyond the caps. None once the call is bare."""
+        if self.bare:
+            return None
         if len(data) > BLOB_CAP:
             self.flags2["capped"] = True
             return {"hash": _sha256(data).hexdigest(), "size": len(data), "capped": True}
-        return self.put_blob(self.masker.data(data))
+        if not self.room(data):
+            return None
+        return self.cached_blob(data) if cache and self.live else self.put_blob(self.masker.data(data))
+
+    def cached_blob(self, data):
+        """`put_blob(masker.data(data))` for a file, with the mask cache: `maskcache/<keyed hash>` names the masked blob of a content masked before.
+        The name covers everything `Masker.data` depends on; only the keyed hash and masked bytes reach the disk. A MAC over name and text ends the
+        entry: one that is damaged, or was not written for this content, is a miss."""
+        if self.cache_id is None:
+            with open(HOOK_FILE, "rb") as f:
+                rules = _sha256(f.read()).hexdigest()
+            # repr keeps the parts apart, so two different lists cannot give one text
+            parts = [rules, os.name, sys.version, self.roots_known, [r and os.path.realpath(r) for r in self.roots_known]]
+            self.cache_id = _sha256(repr(parts).encode("utf-8", "surrogateescape")).digest()
+        key = self.masker.key()
+        name = hmac_sha256(key, self.cache_id + _sha256(data).digest()).hex()
+
+        def mac(text):
+            return hmac_sha256(key, b"maskcache entry " + name.encode() + b" " + text).hex().encode()
+        entry = os.path.join(self.dir, "maskcache", name)
+        bdir = os.path.join(self.dir, "blobs")
+        try:
+            with open(entry, "rb") as f:
+                text, _, seal = f.read().rpartition(b" ")
+        except OSError:
+            text = seal = b""
+        if seal == mac(text):
+            h, size, hit = text.decode().split()
+            if regular_size(os.path.join(bdir, h)) == int(size):
+                self.masker.hits += int(hit)
+                self.named[h] = int(size)
+                return {"blob": h, "size": int(size)}
+        before = self.masker.hits
+        out = self.masker.data(data)
+        e = self.put_blob(out)
+        # Stored now, not with the record: a call that runs out of time leaves progress, so a later one finds its files masked.
+        if self.tally + len(out) + max(self.day_bytes - DAY_BYTES, self.total_bytes - TOTAL_CAP) <= 0:
+            mkdirs700(bdir)
+            self.tally += self.store(os.path.join(bdir, e["blob"]), out)
+            mkdirs700(os.path.dirname(entry))
+            text = ("%s %d %d" % (e["blob"], len(out), self.masker.hits > before)).encode()
+            try:
+                write_atomic(entry, text + b" " + mac(text))
+            except OSError:  # in use by a parallel hook (Windows), or a folder: the next call masks the file again
+                pass
+        return e
 
     def file_entry(self, apath):
         """What a file holds now; stat first, a regular file only, size checked before any read or hash."""
         import stat
+        if self.bare:
+            return None
         try:
             st = os.stat(apath)
         except FileNotFoundError:
@@ -781,7 +944,7 @@ class Rec:
             return e
         with open(apath, "rb") as f:
             data = f.read(BLOB_CAP + 1)
-        return self.content(data)
+        return self.content(data, cache=True)
 
     # -- audit events --
     def on_open(self, args):
@@ -869,7 +1032,7 @@ class Rec:
         self._eff("move", args[0], args[1])
 
     def on_popen(self, args):
-        if self.depth > 0:
+        if self.depth > 0 or self.bare:
             return
         argv = args[1]
         try:
@@ -880,6 +1043,8 @@ class Rec:
         self.flags2["partialIO"] = True
 
     def on_system(self, args):
+        if self.bare:
+            return
         self.children.append({"argv": [self.masker.text(os.fsdecode(args[0]))], "cwd": None, "output": "none"})
         self.flags2["partialIO"] = True
 
@@ -921,7 +1086,7 @@ class Rec:
     def on_exists(self, path, seen, gone, taken):
         """One `lists` entry per file or plain folder that was there before the run touched it (paths compared with normcase)."""
         import stat
-        if isinstance(path, int):  # exists and isdir take a file descriptor too
+        if self.bare or isinstance(path, int):  # exists and isdir take a file descriptor too
             return
         apath = os.path.abspath(os.fsdecode(path))
         n = os.path.normcase(apath)
@@ -1013,6 +1178,8 @@ class Rec:
         subprocess.run = run  # check_output calls run, so it is logged once too (the depth guard)
 
     def _child_begin(self, popenargs, kwargs):
+        if self.bare:
+            return None
         args = popenargs[0] if popenargs else kwargs.get("args")
         if isinstance(args, (list, tuple)):
             argv = [os.fsdecode(a) for a in args]
@@ -1207,7 +1374,8 @@ def parse_until(path):
     return None
 
 
-def script_hash(script):
+def script_hash(script, tick):
+    """The hash of the script and of the package modules it loaded; `tick` runs before each file and raises at the time limit."""
     h = _sha256()
     with open(script, "rb") as f:
         h.update(f.read())
@@ -1216,11 +1384,13 @@ def script_hash(script):
     for m in list(sys.modules.values()):
         f = getattr(m, "__file__", None)
         if isinstance(f, str) and f.endswith(".py"):
+            tick()
             rp = os.path.realpath(f)
             n = os.path.normcase(rp)
             if n.startswith(root) and rp != os.path.realpath(HOOK_FILE) and rp != os.path.realpath(script):
                 seen[rp] = None
     for rp in sorted(seen):
+        tick()
         try:
             with open(rp, "rb") as f:
                 h.update(_sha256(f.read()).digest())
@@ -1241,12 +1411,13 @@ def env_record(rec):
 
 
 def stream_entry(rec, tee, mask=True):
-    if tee is None:
+    if tee is None or rec.bare:
         return None
     if tee._size > BLOB_CAP:
         rec.flags2["capped"] = True
         return {"hash": tee._sha.hexdigest(), "size": tee._size, "capped": True}
-    return rec.put_blob(rec.masker.data(bytes(tee._data)))
+    data = bytes(tee._data)
+    return rec.put_blob(rec.masker.data(data)) if rec.room(data) else None
 
 
 def build_record(rec, exit_code, started, t_run, extra_stderr=b"", envelope=False):
@@ -1273,7 +1444,7 @@ def build_record(rec, exit_code, started, t_run, extra_stderr=b"", envelope=Fals
         top = parent
     tmp = os.environ.get("TMPDIR") or os.environ.get("TEMP") or os.environ.get("TMP") or ("/tmp" if os.name != "nt" else r"C:\Windows\Temp")
     r = {
-        "v": FORMAT_VERSION, "module": rec.module, "scriptHash": script_hash(rec.script), "entry": rec.entry,
+        "v": FORMAT_VERSION, "module": rec.module, "scriptHash": script_hash(rec.script, rec._budget_tick), "entry": rec.entry,
         "flags": {n: getattr(sys.flags, n, None) for n in ("debug", "inspect", "interactive", "optimize", "dont_write_bytecode", "no_user_site", "no_site", "ignore_environment", "verbose", "bytes_warning", "quiet", "isolated", "dev_mode", "utf8_mode", "safe_path")},
         "python": sys.version.split()[0], "os": sys.platform,
         "argv": rec.masker.argv(rec.args), "stdin": stdin, "env": env_record(rec), "cwd": cwd,
@@ -1293,6 +1464,7 @@ def effect_contents(rec):
             continue
         p = e["path"]
         if p not in done:
+            rec._budget_tick()
             done[p] = rec.file_entry(p)
         d = done[p]
         if d is not None:
@@ -1308,23 +1480,15 @@ def write_record(rec, record):
     started = time.time()
     day = time.strftime("%Y%m%d", time.gmtime(started))
     ddir = os.path.join(rec.dir, "corpus", rec.module, day)
-    size_path = os.path.join(rec.dir, "size.json")
-    size = {"bytes": 0, "records": 0}
-    try:
-        with open(size_path, encoding="utf-8") as f:
-            size.update(json.load(f))
-    except (OSError, ValueError):
-        pass
-    over_total = size["bytes"] >= TOTAL_CAP
     blobs = rec.pending_blobs
 
     def ident(r):
         keyed = [r["module"], r["scriptHash"], r["argv"], r["stdin"], r["env"], [(x.get("path"), x.get("blob") or x.get("hash") or ("absent" if x.get("absent") else x.get("size"))) for x in r["reads"]]]
         return _sha256(json.dumps(keyed, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
-    envelope = over_total or bool(rec.flags2["network"])  # a network connect keeps the envelope only
+    envelope = rec.bare  # over the total or the record cap, or a network connect
     if not envelope:
-        total = sum(len(v) for v in blobs.values()) + len(json.dumps(record, separators=(",", ":")))
+        total = sum(rec.named.values()) + len(json.dumps(record, separators=(",", ":")))
         if total > RECORD_CAP:
             envelope = True
             rec.flags2["capped"] = True
@@ -1341,36 +1505,42 @@ def write_record(rec, record):
     if os.path.exists(rpath):
         with open(index, "a", encoding="utf-8") as f:
             f.write(json.dumps({"id": rid, "count": 1}) + "\n")
+        rec.kept = True
+        for h, data in blobs.items():  # only a blob that is there can belong to the stored record: its output may differ from this call's
+            rec.inject_sleep()
+            if rec.check():
+                break  # the call is on record; a later one repairs the rest
+            p = os.path.join(rec.dir, "blobs", h)
+            if os.path.lexists(p):
+                rec.tally += rec.store(p, data)
         return True
     new_today = 0
     try:
         with open(index, encoding="utf-8") as f:
-            new_today = sum(1 for line in f if '"new":true' in line.replace(" ", ""))
+            for i, line in enumerate(f):  # a line per call of the day
+                if not i & 1023 and rec.check():
+                    return False
+                new_today += '"new":true' in line.replace(" ", "")
     except OSError:
         pass
     if new_today >= DAY_CAP:
         rec.flags2["capped"] = True
         return False
-    added = 0
     bdir = os.path.join(rec.dir, "blobs")
     if blobs:
         mkdirs700(bdir)
     for h, data in blobs.items():
-        p = os.path.join(bdir, h)
-        if not os.path.exists(p):
-            write_atomic(p, data)
-            added += len(data)
+        rec.tally += rec.store(os.path.join(bdir, h), data)
         rec.inject_sleep()
         if rec.check():
             return False
     body = json.dumps(record, sort_keys=True, separators=(",", ":")).encode("utf-8")
     write_atomic(rpath, body)
-    added += len(body)
+    rec.tally += len(body)
+    rec.records += 1
+    rec.kept = True
     with open(index, "a", encoding="utf-8") as f:
         f.write(json.dumps({"id": rid, "count": 1, "new": True}) + "\n")
-    size["bytes"] += added
-    size["records"] += 1
-    write_atomic(size_path, json.dumps(size).encode())
     return True
 
 
@@ -1530,8 +1700,11 @@ def record_main(argv):
             raise Budget("skip")
         rec = Rec(pdir, p["entry"], p["detached"], script, args)
         rec.pending_blobs = {}
-        if p["detached"]:
+        if rec.guarded(rec.start) is False:
+            rec = None  # a limit of the day is reached
+        elif p["detached"]:
             rec.guarded(write_envelope_only, rec)
+            rec.flush_counts()
             rec = None
         elif (sys.stdin is not None and sys.stdin.isatty()):
             rec = None  # interactive: never recorded
@@ -1580,6 +1753,7 @@ def record_main(argv):
     except BaseException as e:  # noqa: BLE001
         rec.fault(e)
     rec.guarded(finish_record, rec, code, started, t_run, extra)
+    rec.flush_counts()
     finish_exit(exc)
     return 0
 

@@ -22,10 +22,7 @@ OLD = time.time() - 3600  # an hour: past any lifetime of an attempt
 
 class FaultBase(rr.ReapBase):
     def set_live(self, address="alpha/t9", labels=None, foreground="pi"):
-        t = self.terminals()
-        t[address] = {"address": address, "state": "live", "labels": labels or {}, "foreground": {"name": foreground}}
-        self.terminals_path().parent.mkdir(parents=True, exist_ok=True)
-        self.terminals_path().write_text(json.dumps(t), "utf-8")
+        self.set_terminal(address, "live", labels=labels or {}, foreground={"name": foreground})
 
 
 class UndeliveredCloseTest(FaultBase):
