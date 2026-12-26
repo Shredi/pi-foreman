@@ -150,7 +150,8 @@ test("the lock: a held one is waited for, an old empty one is taken, an old one 
   const lock = "a/trust.json.lock";
   const calls: Call[] = [
     ["@mkdir", lock], ["grant", "a", "w"], ["revoke", "a", "w"], ["@tree", "a"],
-    ["@age", lock, 9], ["grant", "a", "w"],
+    // Below the 10 s after which a lock is stale, with room for a slow machine: each side ages and checks the lock by the real clock.
+    ["@age", lock, 5], ["grant", "a", "w"],
     ["@age", lock, 60], ["grant", "a", "w"], ["@tree", "a"],
     ["@mkdir", `${lock}/inner`], ["@age", lock, 60], ["revoke", "a", "w"], ["@tree", "a"],
   ];
