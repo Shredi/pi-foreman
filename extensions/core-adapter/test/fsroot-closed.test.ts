@@ -386,23 +386,25 @@ test("an error of stat after the walk: a question answers no, content and copies
   });
 });
 
-test("an entry that vanishes between the listing and the look is left out and not deleted; any other error stops", { skip: WIN }, async () => {
+test("a failed look is reported by the eager scan and does not erase the listed name; rmtree still unlinks a listed leaf", { skip: WIN }, async () => {
   await inTempAsync(async (tmp) => {
     const dir = fs.realpathSync.native(tmp);
     fs.mkdirSync(path.join(dir, "sub"));
     const file = path.join(dir, "sub", "file");
     fs.writeFileSync(file, "f");
     for (const posix of [true, false]) {
-      await likeWindows({ posix, denied: { [file]: "ENOENT" } }, async () => {
-        assert.deepEqual(rootAt(dir).scandir("sub"), []);
-        await assert.rejects(rootAt(dir).rmtree("sub"), { code: "ENOTEMPTY" });
+      await likeWindows({ posix, denied: { [file]: "ENOENT" } }, () => {
+        assert.throws(() => rootAt(dir).scandir("sub"), { code: "ENOENT" });
+        assert.deepEqual(rootAt(dir).scanNames("sub"), [{ name: "file", dir: false, file: true }]);
       });
       await likeWindows({ posix, denied: { [file]: "EIO" } }, async () => {
         assert.throws(() => rootAt(dir).scandir("sub"), { code: "EIO" });
-        await assert.rejects(rootAt(dir).rmtree("sub"), { code: "EIO" });
+        if (!posix) await assert.rejects(rootAt(dir).rmtree("sub"), { code: "EIO" });
       });
     }
     assert.equal(fs.readFileSync(file, "utf8"), "f");
+    await likeWindows({ posix: true, denied: { [file]: "EIO" } }, () => rootAt(dir).rmtree("sub"));
+    assert.equal(fs.existsSync(file), false);
   });
 });
 

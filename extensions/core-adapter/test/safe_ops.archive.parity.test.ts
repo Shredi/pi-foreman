@@ -32,11 +32,11 @@ const withGit = <T>(io: PortIo, fn: (ctx: GitContext) => Promise<T>): Promise<T>
 const crowds = new Map<string, number>();
 const crowdIo = (io: PortIo): PortIo => {
   const real = realIo(io);
-  const scandir: NonNullable<typeof real.fs.scandir> = (p) => {
+  const scanNames: NonNullable<typeof real.fs.scanNames> = (p) => {
     const n = crowds.get(path.resolve(io.cwd, p));
-    return n === undefined ? real.fs.scandir!(p) : Array.from({ length: n }, (_, i) => ({ name: String(i), kind: "file" as const, size: 0, mode: 0o644, mtimeNs: 0n }));
+    return n === undefined ? real.fs.scanNames!(p) : Array.from({ length: n }, (_, i) => ({ name: String(i), dir: false, file: true }));
   };
-  return { ...real, fs: { ...real.fs, scandir } };
+  return { ...real, fs: { ...real.fs, scanNames } };
 };
 
 const TABLE: Table = {

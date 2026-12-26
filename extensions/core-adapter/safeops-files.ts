@@ -2,7 +2,7 @@
 // entry exclusively and, on any failure, removes exactly what it created. A cancel is asked for before each git call and each file change and may arrive every 256 entries;
 // the rollback never asks. A cancel, a path outside the file root and a bug leave a failed copy as they are, never as `copy_failed`.
 import { cmpCodePoints, type D, type V } from "./configvalue.ts";
-import { copyExclusive, copyStat, link, lstat, mkdirExclusive, renameEntry, rmdirEntry, scandir, unlink } from "./fsroot-compat.ts";
+import { copyExclusive, copyStat, link, lstat, mkdirExclusive, renameEntry, rmdirEntry, unlink } from "./fsroot-compat.ts";
 import { type EntryStat, SizeCapError } from "./fsroot-ops.ts";
 import { pyFsError, pyOpenError } from "./hookio.ts";
 import { encodeSurrogateEscapes, LoneSurrogatePathError } from "./paritykit.ts";
@@ -111,17 +111,10 @@ async function scan(io: Io, top: string, cap: bigint, step: Step): Promise<Entry
     } catch (e) {
       throw osError(e, dir);
     }
-    // One listing with all facts (on Windows a single `lstat` lists the folder again). What it lacks is asked for by itself, which gives Python's error.
-    const facts = new Map<string, EntryStat>();
-    try {
-      for (const e of scandir(io.fs, dir)) facts.set(e.name, e);
-    } catch (e) {
-      if (!isOSError(e)) throw e;
-    }
     for (const name of names.sort(cmpCodePoints)) {
       await step();
       const r = join(rel, name);
-      const { kind, size } = isDevice(name) ? { kind: "other", size: 0 } : facts.get(name) ?? lstatOf(io, join(top, r));
+      const { kind, size } = isDevice(name) ? { kind: "other", size: 0 } : lstatOf(io, join(top, r));
       if (kind === "link") throw new Precondition("src_symlink", `the source contains a symlink or junction: ${r}`);
       if (kind !== "dir" && kind !== "file") throw new Precondition("src_not_regular", `the source contains a special file: ${r}`);
       if (kind === "dir") stack.push(r);

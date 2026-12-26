@@ -769,7 +769,7 @@ test("compat: with the members they are used; without them the older member with
     compat.copyStat(full, "a", "c");
     assert.equal(compat.lstat(full, "c").size, 1);
     assert.equal(compat.scandir(full, ".").length, 3);
-    assert.deepEqual(compat.scanNames(full, ".").sort((x, y) => (x.name < y.name ? -1 : 1)), ["a", "b", "c"].map((name) => ({ name, dir: false })));
+    assert.deepEqual(compat.scanNames(full, ".").sort((x, y) => (x.name < y.name ? -1 : 1)), ["a", "b", "c"].map((name) => ({ name, dir: false, file: true })));
     compat.writeTempExclusive(full, full.root, "t", "u", "");
     full.mkdir("tree");
     await compat.rmtree(full, "tree");

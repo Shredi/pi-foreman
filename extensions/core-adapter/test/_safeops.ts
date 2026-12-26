@@ -379,7 +379,7 @@ export function worktreeRig(t: TestContext, { ignore, detach = false }: { ignore
 export const withFs = (io: PortIo, over: Partial<FileRoot>): PortIo => ({ ...io, fs: { ...io.fs, ...over } });
 /** `dir` lists one file more than the walk allows, in place of the lowered IGNORED_WALK_CAP of the Python cases. */
 export const crowded = (io: PortIo, dir: string): PortIo => withFs(io, {
-  scandir: (p) => (path.resolve(p) !== dir ? io.fs.scandir!(p) : Array.from({ length: IGNORED_WALK_CAP + 1 }, (_, n) => ({ name: `f${n}.pyc`, kind: "file" as const, size: 0, mode: 0o644, mtimeNs: 0n }))),
+  scanNames: (p) => (path.resolve(p) !== dir ? io.fs.scanNames!(p) : Array.from({ length: IGNORED_WALK_CAP + 1 }, (_, n) => ({ name: `f${n}.pyc`, dir: false, file: true }))),
 });
 /** `dir` cannot be listed. */
 export const unreadable = (io: PortIo, dir: string): PortIo => {

@@ -39,10 +39,10 @@ export interface EntryStat {
 
 export interface EntryOps {
   lstat(p: string): EntryStat;
-  /** `os.scandir(p)` in the OS order with the `lstat` of each entry; one that vanished meanwhile is left out. */
+  /** `os.scandir(p)` in the OS order with the `lstat` of each entry; a failed look throws. */
   scandir(p: string): ({ name: string } & EntryStat)[];
-  /** `os.scandir(p)` in the OS order, from the listing alone: each name, and whether it is a folder and no link. For a folder whose entries may not be looked at. */
-  scanNames(p: string): { name: string; dir: boolean }[];
+  /** `os.scandir(p)` in the OS order. Keep the listed names and kinds, even if they can no longer be looked at. Null flags mean the kind is unknown. */
+  scanNames(p: string): { name: string; dir: boolean | null; file: boolean | null }[];
   /** `os.path.lexists(p)`. */
   entryExists(p: string): boolean;
   /** `os.link`: fails when the target exists. */
@@ -209,29 +209,21 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
   const { win } = c;
   const fsArg = (p: string): string | Buffer => c.fsArg(p);
 
-  /** Names in the OS order (`readdir` would sort them), on Windows with the link mark; `dir` is missing where the listing has no kinds. */
-  const list = (abs: string): { name: string; mark: boolean; dir?: boolean }[] => {
+  type ListedKind = "dir" | "file" | "other";
+  const listedKind = (e: fs.Dirent): ListedKind => e.isSymbolicLink() ? "other" : e.isDirectory() ? "dir" : e.isFile() ? "file" : "other";
+  /** Names in the OS order (`readdir` would sort them), on Windows with the link mark. */
+  const list = (abs: string): { name: string; mark: boolean; kind?: ListedKind }[] => {
     const dir = fs.opendirSync(fsArg(abs), { encoding: (win ? "utf8" : "buffer") as BufferEncoding });
     try {
       const out: ReturnType<typeof list> = [];
       for (let e = dir.readSync() as fs.Dirent | Buffer | null; e; e = dir.readSync()) {
         const name = (Buffer.isBuffer(e) ? e : e.name) as string | Buffer; // Bun gives the bare name for the buffer encoding
-        out.push({ name: Buffer.isBuffer(name) ? c.fsdecode(name) : name, mark: win && (e as fs.Dirent).isSymbolicLink(), ...(Buffer.isBuffer(e) ? {} : { dir: e.isDirectory() }) });
+        out.push({ name: Buffer.isBuffer(name) ? c.fsdecode(name) : name, mark: win && (e as fs.Dirent).isSymbolicLink(), kind: Buffer.isBuffer(e) ? undefined : listedKind(e) });
       }
       return out;
     } finally {
       dir.closeSync();
     }
-  };
-
-  /** `list` with the kind the listing has. Bun gives no kind beside raw names: there a second listing has it, and a name that is not UTF-8 is EACCES. */
-  const kinds = (abs: string): { name: string; dir: boolean }[] => {
-    const dirs = new Map<string, boolean>();
-    if (process.versions.bun) for (const e of fs.readdirSync(fsArg(abs) as string, { withFileTypes: true })) dirs.set(e.name, e.isDirectory());
-    return list(abs).map(({ name, dir = dirs.get(name) }) => {
-      if (dir === undefined) throw errnoError("EACCES", "lstat", path.join(abs, name));
-      return { name, dir };
-    });
   };
 
   const stat = (abs: string): fs.BigIntStats | null => {
@@ -241,6 +233,27 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
       if (win && (codeOf(e) === "EACCES" || codeOf(e) === "EPERM")) return null;
       throw e;
     }
+  };
+
+  /** Bun's raw listing has only names. Use its text listing for kinds; for a raw-only name use lstat, but keep the name if that look fails. */
+  const kinds = (abs: string): ReturnType<typeof list> => {
+    const text = new Map<string, ListedKind>();
+    if (process.versions.bun && !win) {
+      // Do not decode a raw folder path just to ask for its text listing.
+      if (!/[\udc80-\udcff]/.test(abs)) for (const e of fs.readdirSync(abs, { withFileTypes: true })) text.set(e.name, listedKind(e));
+    }
+    return list(abs).map((e) => {
+      if (e.kind !== undefined) return e;
+      const kind = text.get(e.name);
+      if (kind !== undefined) return { ...e, kind };
+      try {
+        const st = stat(path.join(abs, e.name));
+        return { ...e, kind: st?.isDirectory() ? "dir" : st?.isFile() ? "file" : "other" };
+      } catch (error) {
+        if (!errnoCode(error)) throw error;
+        return e;
+      }
+    });
   };
 
   /** `winMark`, not asked for the root: its parent lies outside. */
@@ -279,16 +292,25 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
     id: st && fileIdOf(st),
   });
 
-  const children = (abs: string): ({ name: string; path: string } & Look)[] => list(abs).flatMap(({ name, mark }) => {
+  const listedLook = (full: string, mark: boolean): Look => {
+    const st = stat(full);
+    if (!st && !mark) throw errnoError("EACCES", "lstat", full);
+    // The listed mark is not leave to rmdir a plain folder that has replaced a link. Mounted volumes need the live mark: their stat shows a folder.
+    return { st, link: Boolean(st?.isSymbolicLink()) || (mark && (!st || marked(full, st))) };
+  };
+
+  // On POSIX a listed leaf is unlinked without a stat. On Windows the look is for the read-only and link handling, not a reason to drop a missing leaf.
+  const children = (abs: string): ({ path: string; folder: boolean; seen: Look | null })[] => kinds(abs).map(({ name, mark, kind }) => {
     const full = path.join(abs, name);
+    const folder = kind === "dir" && !mark;
+    if (!win && !folder) return { path: full, folder, seen: null };
+    let seen: Look | null = null;
     try {
-      const st = stat(full);
-      if (!st && !mark) throw errnoError("EACCES", "lstat", full);
-      return [{ name, path: full, st, link: win ? mark : st!.isSymbolicLink() }];
+      seen = listedLook(full, mark);
     } catch (e) {
-      if (codeOf(e) === "ENOENT") return []; // vanished: nothing is done with it
-      throw e;
+      if (codeOf(e) !== "ENOENT") throw e;
     }
+    return { path: full, folder, seen };
   });
 
   /** The read-only mark of a Windows entry: libuv takes it off and deletes, Python's calls refuse. */
@@ -364,8 +386,8 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
 
   /** Python's order: on POSIX the files of a folder, then its folders from the last to the first; on Windows (`os.walk` bottom-up) its folders, then its files. */
   const removeTree = async (top: string, topSt: fs.BigIntStats, step: () => void | Promise<void>): Promise<void> => {
-    type Todo = { dir: string; st: fs.BigIntStats } | { rmdir: string } | { files: ReturnType<typeof children> };
-    const stack: Todo[] = [{ rmdir: top }, { dir: top, st: topSt }];
+    type Todo = { dir: string; seen: Look | null } | { rmdir: string } | { files: ReturnType<typeof children> };
+    const stack: Todo[] = [...(win ? [{ rmdir: top }] : []), { dir: top, seen: { st: topSt, link: false } }];
     for (let todo = stack.pop(); todo; todo = stack.pop()) {
       try {
         if ("rmdir" in todo) {
@@ -376,23 +398,23 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
         let files: ReturnType<typeof children>;
         if ("files" in todo) files = todo.files;
         else {
-          const { dir, st } = todo;
-          const now = stat(dir);
-          if (!now?.isDirectory() || now.ino !== st.ino || now.dev !== st.dev) throw topLink(); // swapped since it was seen
+          const { dir, seen } = todo;
+          const { st: now, link } = look(dir);
+          if (link || seen?.link || (seen?.st && (now?.ino !== seen.st.ino || now.dev !== seen.st.dev))) throw topLink(); // swapped since it was seen
+          if (!now?.isDirectory()) throw errnoError("ENOTDIR", "scandir", dir);
           const all = children(dir);
-          const folder = (e: Look): boolean => !e.link && e.st!.isDirectory();
-          const dirs = all.filter(folder);
-          files = all.filter((e) => !folder(e));
+          const dirs = all.filter((e) => e.folder);
+          files = all.filter((e) => !e.folder);
           if (win) {
-            stack.push({ files }, ...dirs.map((d) => ({ rmdir: d.path })).reverse(), ...dirs.map((d) => ({ dir: d.path, st: d.st! })).reverse());
+            stack.push({ files }, ...dirs.map((d) => ({ rmdir: d.path })).reverse(), ...dirs.map((d) => ({ dir: d.path, seen: d.seen })).reverse());
             continue;
           }
-          stack.push(...dirs.flatMap((d) => [{ rmdir: d.path }, { dir: d.path, st: d.st! }]));
+          stack.push({ rmdir: dir }, ...dirs.map((d) => ({ dir: d.path, seen: d.seen })));
         }
         for (const f of files) {
           await step();
           try {
-            unlinkAt(f.path, f);
+            unlinkAt(f.path, f.seen ?? (win ? look(f.path) : { st: null, link: false }));
           } catch (e) {
             gone(e);
           }
@@ -406,8 +428,11 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
 
   return {
     lstat: (p) => entryStat(look(c.resolveEntry(p, false))),
-    scandir: (p) => children(c.resolve(p, false)).map((e) => ({ name: e.name, ...entryStat(e) })),
-    scanNames: (p) => kinds(readPath(() => c.resolve(p, false))),
+    scandir(p) {
+      const abs = c.resolve(p, false);
+      return list(abs).map(({ name, mark }) => ({ name, ...entryStat(listedLook(path.join(abs, name), mark)) }));
+    },
+    scanNames: (p) => kinds(readPath(() => c.resolve(p, false))).map(({ name, kind }) => ({ name, dir: kind === undefined ? null : kind === "dir", file: kind === undefined ? null : kind === "file" })),
     entryExists: (p) => exists(c.resolveEntry(p, false)),
     // link(2) on macOS follows `from`, Linux takes the link itself: the target is checked everywhere. The recorder has no effect for a hard link (as for a symlink).
     link(from, to) {

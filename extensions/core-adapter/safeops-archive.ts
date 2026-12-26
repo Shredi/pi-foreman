@@ -2,8 +2,8 @@
 // paths that stop a removal, and the copy of `.workflow/` that `worktree_remove` takes first. The folder goes only when the copy holds every file of it and the folder
 // is the same before and after the copy. As in Python, the files of a copy that failed stay in the archive folder: a retry writes over them, and nothing was removed.
 import { cmpCodePoints } from "./configvalue.ts";
-import { ClosedStep, type EntryStat } from "./fsroot-ops.ts";
-import { lstat, mkdirExclusive, scandir, scanNames } from "./fsroot-compat.ts";
+import { lstat, mkdirExclusive, scanNames } from "./fsroot-compat.ts";
+import { ClosedStep } from "./fsroot-ops.ts";
 import { pyFsError, pyOpenError } from "./hookio.ts";
 import { fnmatch } from "./protectedmatch.ts";
 import { isCaseInsensitive, pyPathFor as pathText } from "./pynorm.ts";
@@ -95,17 +95,6 @@ export function workflowCovered(io: PathIo, root: string, p: string, copied: Cop
   }
 }
 
-interface Entry { name: string; dir: boolean; st: EntryStat | null }
-/** The entries of a folder. `st` is null when they may not be looked at: as in Python, the listing still has the names and which one is a folder. */
-function entriesOf(io: PathIo, dir: string): Entry[] {
-  try {
-    return scandir(io.fs, dir).map((e) => ({ name: e.name, dir: e.kind === "dir", st: e }));
-  } catch (e) {
-    if (!isOSError(e) && !(e instanceof ClosedStep)) throw e;
-    return scanNames(io.fs, dir).map((e) => ({ ...e, st: null }));
-  }
-}
-
 /** The ignored paths below the git status record `rec` that are not disposable. A folder that cannot be walked, or holds more than IGNORED_WALK_CAP entries, is named itself. */
 export async function offendingIgnored(io: Io, root: string, rec: string, patterns: readonly string[], topLevel: readonly string[], copied: Copies | null = null): Promise<string[]> {
   const judged = (p: string): boolean => disposable(p, patterns) || (p.includes("/") && topLevel.includes(p.split("/")[0]!)) || disposableLink(io, root, p, patterns);
@@ -117,9 +106,9 @@ export async function offendingIgnored(io: Io, root: string, rec: string, patter
   const stack = [rec];
   try {
     for (let cur = stack.pop(); cur !== undefined; cur = stack.pop()) {
-      for (const { name, dir } of entriesOf(io, below(root, cur))) {
+      for (const { name, dir } of scanNames(io.fs, below(root, cur))) {
         await step();
-        if (++seen > IGNORED_WALK_CAP) return [rec];
+        if (++seen > IGNORED_WALK_CAP || dir === null) return [rec];
         const p = cur + name;
         if (dir) {
           if (!judged(`${p}/`)) stack.push(`${p}/`);
@@ -140,11 +129,12 @@ export async function workflowHasGit(io: Io, root: string): Promise<"nested" | "
   const stack = [root];
   try {
     for (let cur = stack.pop(); cur !== undefined; cur = stack.pop()) {
-      for (const { name, dir } of entriesOf(io, cur)) {
+      for (const { name, dir } of scanNames(io.fs, cur)) {
         await step();
         seen++;
         if (name === ".git") return "nested";
         if (seen > IGNORED_WALK_CAP) return "too_large";
+        if (dir === null) return "unreadable";
         if (dir) stack.push(join(cur, name));
       }
     }
@@ -188,26 +178,39 @@ async function snapshotFiles(io: Io, src: string, skipAbs: string, left: Left): 
   const out: Found[] = [];
   const stack = [""];
   for (let rel = stack.pop(); rel !== undefined; rel = stack.pop()) {
-    let entries: Entry[];
+    let entries: ReturnType<typeof scanNames>;
     try {
-      entries = entriesOf(io, below(src, rel));
+      entries = scanNames(io.fs, below(src, rel));
     } catch (e) {
       if (!isOSError(e)) throw e;
       left.other++;
       continue;
     }
-    for (const { name, st } of entries) {
+    for (const { name, dir, file } of entries) {
       await step();
       const r = rel ? `${rel}/${name}` : name;
       const skip = rel ? undefined : SNAPSHOT_SKIP.get(name.toLowerCase());
-      if (skip !== undefined) left.skip.push(skip);
-      else if (!st) left.other++; // only the name can be read: Python cannot stat the file or list the folder either
-      else if (st.kind === "link") left.links++;
-      else if (norm(io, realpath(io, below(src, r))) === skipAbs) continue;
-      else if (st.kind === "dir") stack.push(r);
-      else if (st.kind === "file") out.push({ rel: r, size: st.size, mtime: Number(st.mtimeNs / 1_000_000_000n) + Number(st.mtimeNs % 1_000_000_000n) * 1e-9 });
-      else if (st.kind === "socket" || st.kind === "fifo") left.special++; // no data: counted, never a reason to keep the folder
-      else left.other++;
+      if (skip !== undefined) {
+        left.skip.push(skip);
+        continue;
+      }
+      const full = below(src, r);
+      try {
+        if (isLink(io, full)) left.links++;
+        else if (norm(io, realpath(io, full)) === skipAbs) continue;
+        else if (dir) stack.push(r);
+        else {
+          const st = lstat(io.fs, full);
+          // DirEntry.is_file uses the listing; DirEntry.stat supplies the size and time. Do not turn a listed file into a folder walk.
+          if (file) out.push({ rel: r, size: st.size, mtime: Number(st.mtimeNs / 1_000_000_000n) + Number(st.mtimeNs % 1_000_000_000n) * 1e-9 });
+          else if (st.kind === "socket" || st.kind === "fifo") left.special++; // no data: counted, never a reason to keep the folder
+          else left.other++;
+        }
+      } catch (e) {
+        // Python's non-strict realpath keeps the spelling of an unreadable entry. The root refuses to resolve it, so do not walk or copy it.
+        if (!isOSError(e) && !(e instanceof ClosedStep)) throw e;
+        left.other++;
+      }
     }
   }
   return out.sort((a, b) => cmpCodePoints(a.rel, b.rel));
