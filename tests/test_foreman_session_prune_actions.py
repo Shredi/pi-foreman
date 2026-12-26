@@ -72,7 +72,7 @@ class PruneActions(unittest.TestCase):
     def seed(self, row, state=None, **terminal):
         fs.write_registry(self.adir, {"sessions": [row]})
         if state:
-            self.addresses[row["hc"]["address"]] = dict(terminal, state=state)
+            self.addresses[row["hc"]["address"]] = {"name": fs.hc_name(row["child"]), **terminal, "state": state}
 
     def stored(self):
         return fs.read_registry(self.adir)["sessions"][0]
@@ -179,7 +179,7 @@ class PruneActions(unittest.TestCase):
         row = self.stored()
         addr = row["hc"]["address"]
         binary = fs.hc_bin()
-        info = fs.hc_terminal_info(binary, addr)
+        info = fs.hc_terminal_info(binary, addr, with_name=True)
         failed, out = [], io.StringIO()
         self.fail_kill = True
         fs.settle_live(self.adir, row, info, NOW, (binary, addr, fs.Deadline(30)), False, failed, out)
