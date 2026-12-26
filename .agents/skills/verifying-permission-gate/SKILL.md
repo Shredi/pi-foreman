@@ -22,11 +22,11 @@ A seeded generator test on the real entry point `gateEvaluate`: the question is 
 - Files and functions: `extensions/core-adapter/shellast.ts`, `extensions/core-adapter/effects.ts`, `extensions/core-adapter/floors.ts`, `extensions/core-adapter/classifier.ts`, `extensions/core-adapter/gate.ts` (`gateEvaluate`), `extensions/core-adapter/defaults.ts`, `extensions/core-adapter/index.ts` (the `tool_call` handler)
 - Check files: `extensions/core-adapter/test/gate-generator.test.ts` (the properties) and `extensions/core-adapter/test/_gate-gen.ts` (payloads, constructs, generator, checker, `KNOWN_GAPS`, `TWIN_PINS`, `LEFT_OUT`); sweep script `scripts/gate_sweep.mjs`
 - Bounds and assumptions: 7 dangerous and 3 harmless payloads, 61 constructs (53 wrappers); every construct alone (758 gate calls), every ordered pair a `KNOWN_GAPS` entry names, and per seed 120 chains of depth 2 and 60 of depth 3; roles builder and reviewer; default seed 1; the fast oracle is cross-checked against the real `tool_call` handler on about 20 lines (judge stubbed). Whole file about 12 s.
-- Last confirmed at: `38baa2393c7546cdff0bc0c9e80e9ace14855d5b`
+- Last confirmed at: `d7c07cdf88adcf5062d754321c05d75df0594363`
 
 ## Marks
 
-Open gaps are expected-fail marks with an id and a source: `KNOWN_GAPS` (shapes found through constructs) and `PLAIN_GAPS` (plain lines, evaluated per role). `git-outside-tilde` is the plain line `git -C ~/other stash push`, silent for a builder today (new, found by the generator); the check fails with "gap git-outside-tilde is closed" once it stops being silent.
+Open gaps are expected-fail marks with an id and a source: `KNOWN_GAPS` (shapes found through constructs) and `PLAIN_GAPS` (plain lines, evaluated per role). Both lists are empty today. The last plain gap, `git-outside-tilde` (`git -C ~/other stash push`, once silent for a builder), is closed: the line is blocked for both roles.
 
 ## The child ask flow model
 
@@ -64,7 +64,7 @@ Drift: on a change to the files above reread each action comment of `PermissionF
 - The main (owner) session in properties A and B: it has its own roots and mode step. `ROLE_MATRIX` pins it next to builder and reviewer at the gate layer only (no mode step, no judge dialog).
 - Constructs that are not in `CONSTRUCTS` and payloads that are not in `DANGEROUS`.
 - Every payload of a shape whose `KNOWN_GAPS` mark names no payload: a blind spot until that gap closes.
-- Chains are composed only with the `/opt` form of the git-outside payload (`git -C /opt/other stash push`). The `~` form (`git -C ~/other stash push`) is a plain line in `PLAIN_GAPS` (gap `git-outside-tilde`, silent for a builder, blocked for a reviewer); no wrapper is tried around it.
+- Chains are composed only with the `/opt` form of the git-outside payload (`git -C /opt/other stash push`). The `~` form (`git -C ~/other stash push`) is a plain line (closed gap `git-outside-tilde`, blocked for both roles); no wrapper is tried around it.
 - `wait -p` and the two friction notes of the #347 follow-up list (about too strict verdicts).
 - PowerShell, tools other than bash, Windows (the file is skipped there).
 - The judge's own verdict quality: a judge look counts as seen.
