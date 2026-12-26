@@ -4,9 +4,9 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Word } from "unbash";
-import { lexUnder, type Resolver } from "./pathnorm.ts";
+import { lexUnder, memoLookup, type Resolver } from "./pathnorm.ts";
 import { physicalTarget, realDefault, realPlace, realSpelling, wordPaths } from "./pathrules.ts";
-import { linkWords } from "./secretnames.ts";
+import { linkWords, wordFiles } from "./secretnames.ts";
 
 /** The most names one brace list gives; reaching it means the list is cut (`WordNames.cut`). */
 export const BRACE_LIMIT = 64;
@@ -39,8 +39,12 @@ export function braceVariants(word: string): string[] {
   return out.length ? out : [word];
 }
 
-/** The most folders a line may name before the check of its short names is left to the judge. */
+/** The most folders a line may lead to before the check of its short names is left to the judge. */
 const FOLDER_LIMIT = 16;
+/** The most folder changes of a line the gate follows; what stands behind them is left to the judge. */
+const CHANGE_LIMIT = 256;
+/** The most paths one text may hold (`@a,b,c`) before its check is left to the judge. */
+const PATH_LIMIT = 64;
 /** The longest file name every supported file system takes. */
 const NAME_BYTES = 255;
 
@@ -121,7 +125,21 @@ function piecesOf(parts: readonly any[], inBrace = false): Piece[] {
   });
 }
 
-/** The pieces with each brace list as one node. A brace pair without a comma is a range (it stays open) or plain text; so is a brace without its partner. */
+/** The text of `nodes`, without the lists in it. */
+function plainText(nodes: Node[]): string {
+  const todo = [...nodes].reverse();
+  let text = "";
+  for (let n = todo.pop(); n; n = todo.pop()) {
+    if (!("alts" in n)) text += n.text;
+    else if (n.alts.length === 1) for (let i = n.alts[0].length - 1; i >= 0; i--) todo.push(n.alts[0][i]);
+  }
+  return text;
+}
+
+/**
+ * The pieces with each brace list as one node. A brace pair without a comma is a range (it stays open) or plain text; so is a brace without its partner. What stands in plain braces
+ * is a node with one entry: copied into the level above, each piece would move once per level.
+ */
 function braceTree(pieces: Piece[]): Node[] {
   const stack: Node[][][] = [[[]]];
   const last = (): Node[] => stack[stack.length - 1].at(-1)!;
@@ -132,15 +150,16 @@ function braceTree(pieces: Piece[]): Node[] {
     else if (p.text === ",") stack[stack.length - 1].push([]);
     else {
       const alts = stack.pop()!;
-      const src = alts[0].map((n) => ("alts" in n ? "" : n.text)).join("");
+      // plain braces in it hold no `..`, or they would be a range
+      const src = alts[0].map((n) => (!("alts" in n) ? n.text : n.alts.length === 1 ? "{}" : "")).join("");
       if (alts.length > 1) last().push({ alts });
-      else if (src.includes("..")) last().push({ text: `{${src}}`, open: "other" });
-      else last().push({ text: "{" }, ...alts[0], { text: "}" });
+      else if (src.includes("..")) last().push({ text: `{${plainText(alts[0])}}`, open: "other" });
+      else last().push({ text: "{" }, { alts }, { text: "}" });
     }
   }
   while (stack.length > 1) {
     const alts = stack.pop()!;
-    last().push({ text: "{" }, ...alts.flatMap((a, i) => (i ? [{ text: "," }, ...a] : a)));
+    last().push({ text: "{" }, { alts: [alts.flatMap((a, i): Node[] => (i ? [{ text: "," }, { alts: [a] }] : [{ alts: [a] }]))] });
   }
   return stack[0][0];
 }
@@ -217,11 +236,15 @@ export interface NamedWord {
   names?: WordNames;
 }
 
-/** A folder the line changes to: the word, the folder it starts from (null: not known); `again`: a later `-C` of one `env`, whose first one the walker follows. */
+/**
+ * A folder the line changes to: the word, the folder it starts from (null: not known); `again`: a later `-C` of one `env`, whose first one the walker follows.
+ * `unsure`: this change or one before it can put a known folder in doubt (a word with `..`, a later `-C`).
+ */
 interface Folder {
   from: string | null;
   text: string;
   again: boolean;
+  unsure: boolean;
 }
 export type Folders = Folder[];
 
@@ -256,7 +279,7 @@ const homeOpen = (text: string, o: Open, start: number): boolean => o.at === sta
 export function recordFolder(folders: Folders | undefined, from: string | null, w: NamedWord | undefined, again = false): void {
   if (!folders || !w) return;
   const names = w.value !== null ? [{ text: w.value, opens: [] }] : (w.names?.list ?? []).filter((n) => n.opens.every((o) => o.glob || homeOpen(n.text, o, 0)));
-  for (const n of names) folders.push({ from, text: n.text, again });
+  for (const n of names) folders.push({ from, text: n.text, again, unsure: again || n.text.includes("..") || !!folders.at(-1)?.unsure });
 }
 
 /** Records the operands of a `cd` or `pushd`; a `cd` with none, or with options only, goes home. */
@@ -339,6 +362,15 @@ function foldFolders(folders: Folder[], d: Disk): { list: string[]; cut: boolean
   return { list, cut, doubt };
 }
 
+/** `foldFolders`, once per gate call: a line with many commands asks for the same folders each time. The last change names the list, because it is recorded behind the same ones in every copy. */
+function foldOnce(folders: Folder[], env: DiskEnv, d: Disk): ReturnType<typeof foldFolders> {
+  const done = memoLookup(`folders:${d.plat}:${env.home}`, () => new Map<Folder, ReturnType<typeof foldFolders>>());
+  const last = folders[folders.length - 1];
+  const known = done.get(last) ?? foldFolders(folders, d);
+  done.set(last, known);
+  return known;
+}
+
 /** The folders a segment may run in besides its known one. `outside`: really outside the session folder. */
 interface Places {
   list: { dir: string; outside: boolean }[];
@@ -347,41 +379,76 @@ interface Places {
 
 function placesOf(argv: readonly string[], cwd: string | null, env: DiskEnv, d: Disk): Places {
   const f = factsOf.get(argv);
-  const counted = !f?.folders ? [] : f.late ? f.folders : f.folders.slice(0, f.count);
+  const count = !f?.folders ? 0 : f.late ? f.folders.length : f.count ?? 0;
   const outside = (dir: string): boolean => !lexUnder(d.plat, env.cwd, dir) && realPlace(d.plat, env.cwd, dir, d.spell) === null;
   const known = cwd !== null && outside(cwd) ? [{ dir: cwd, outside: true }] : [];
   // only a word with `..` or a later `-C` can put a known folder in doubt
   const unsure = cwd === null || !!f?.late;
-  if (counted.length === 0 || !(unsure || counted.some((x) => x.again || x.text.includes("..")))) return { list: known, cut: false };
-  const { list, cut, doubt } = foldFolders(counted, d);
-  if (!unsure && !doubt) return { list: known, cut: false };
+  if (!f?.folders || count === 0 || !(unsure || f.folders[count - 1].unsure)) return { list: known, cut: false };
+  const { list, cut: full, doubt } = foldOnce(f.folders.slice(0, Math.min(count, CHANGE_LIMIT)), env, d);
+  const cut = full || count > CHANGE_LIMIT;
+  if (!unsure && !doubt) return { list: known, cut };
   return { list: [...known, ...list.filter((dir) => dir !== cwd).map((dir) => ({ dir, outside: outside(dir) }))], cut };
 }
 
-/** Whether the text-like word `n` names a file: `open` when a part the shell replaces hides the folder that would tell. */
-function namesFile(n: WordName, bases: string[], d: Disk): "file" | "text" | "open" {
+/** Whether a part the shell replaces lies in the first `len` characters of `p`, wherever `p` stands in the text of `n`. Both lists run forward once, so the work is one pass over the word. */
+function hidden(n: WordName, p: string, len: number): boolean {
+  let k = 0;
+  for (let s = n.text.indexOf(p); s >= 0 && k < n.opens.length; s = n.text.indexOf(p, s + 1)) {
+    while (k < n.opens.length && n.opens[k].end <= s) k++;
+    // a home word at its start hides nothing, a second part behind it does
+    const o = n.opens[k] && homeOpen(n.text, n.opens[k], s) ? n.opens[k + 1] : n.opens[k];
+    if (o && o.at < s + len) return true;
+  }
+  return false;
+}
+
+/** The paths the text `w` may hold (`linkWords`), or null when they are more than the limit. Each one is shorter than the text it is read from, and an empty one names no file. */
+function pathsIn(w: string): Set<string> | null {
+  const out = new Set([w]);
+  for (const x of out) {
+    for (const p of wordFiles(x)) if (p !== "") out.add(p);
+    if (out.size > PATH_LIMIT) return null;
+  }
+  return out;
+}
+
+/** A text to check as a path. `unsure`: it may as well be text. */
+interface Found {
+  text: string;
+  unsure: boolean;
+}
+
+/** What the text-like word `n` names: itself, when the disk says that it is a file or a part the shell replaces hides that, and the files behind an `@` in it. Null: more than the gate checks. */
+function filesIn(n: WordName, bases: string[], d: Disk): Found[] | null {
+  const paths = pathsIn(n.text);
+  if (paths === null) return null;
+  const there = (p: string): boolean => d.spellings(p).some((q) => (d.px.isAbsolute(q) ? d.exists(q) : d.relative(q) && bases.some((b) => d.exists(d.join(b, q)))));
   let open = false;
-  for (const p of new Set(linkWords(n.text))) {
+  const files: Found[] = [];
+  for (const p of paths) {
     const cuts = [...p.matchAll(d.plat === "win32" ? /[\\/]/g : /\//g)].map((m) => m.index);
     const bounds = [-1, ...cuts, p.length];
     let k = bounds.length - 2;
     while (k >= 0 && !/[\s|()]/.test(p.slice(bounds[k] + 1, bounds[k + 1]))) k--;
+    if (k < 0) {
+      // nothing in `p` reads like text (`@sub/f; x`): it counts by itself, the text around it does not
+      const unsure = hidden(n, p, p.length);
+      if (unsure || there(p)) files.push({ text: p, unsure });
+      continue;
+    }
     // the path up to its last component that looks like text
-    const part = k < 0 ? "" : p.slice(0, bounds[k + 1]);
-    const starts: number[] = [];
-    for (let i = n.text.indexOf(p); i >= 0; i = n.text.indexOf(p, i + 1)) starts.push(i);
-    if (n.opens.some((o) => (starts.length ? starts : [0]).some((s) => o.at < s + part.length && o.end > s && !homeOpen(n.text, o, s)))) {
+    const part = p.slice(0, bounds[k + 1]);
+    if (hidden(n, p, part.length)) {
       open = true;
       continue;
     }
     const leaf = part.slice(bounds[k] + 1);
     // a new file: its folder is enough, unless no file can have such a name
     const parent = k === bounds.length - 2 && k > 0 && !/[\r\n\0]/.test(leaf) && Buffer.byteLength(leaf) <= NAME_BYTES ? p.slice(0, bounds[k] + 1) : null;
-    for (const want of parent === null ? [part] : [part, parent]) {
-      if (d.spellings(want).some((q) => (d.px.isAbsolute(q) ? d.exists(q) : d.relative(q) && bases.some((b) => d.exists(d.join(b, q)))))) return "file";
-    }
+    if (there(part) || (parent !== null && there(parent))) return [{ text: n.text, unsure: false }];
   }
-  return open ? "open" : "text";
+  return open ? [{ text: n.text, unsure: true }, ...files] : files;
 }
 
 /** One path the secret-path floor checks for a word, from the folder `cwd`. `whole`: the path is the whole word; `unsure`: the word may as well be text. */
@@ -415,30 +482,35 @@ export function operandChecks(seg: { argv: string[]; cwd: string | null }, env: 
   return (w, i, target) => {
     const at = seg.cwd ?? null;
     const own = target ? target.names : names?.[i];
-    // the shell opens a redirect in its own folder, not in the one of `git -C`
+    // the shell opens a redirect in its own folder, not in the one of `env -C` or `git -C`; the look from the folder of the segment stays beside it
     const place = placesAt(target?.cwd === undefined ? at : target.cwd);
     const bases = [...new Set([...(at === null ? [] : [at]), ...place.list.map((x) => x.dir)])];
     const checks: OperandCheck[] = [];
+    let many = false;
     const add = (c: OperandCheck): void => {
       if (!checks.some((x) => x.word === c.word && x.cwd === c.cwd && x.unsure === c.unsure)) checks.push(c);
     };
     const written: WordName = { text: w, opens: [], tilde: false };
     for (const n of [written, ...(own?.list ?? [])]) {
       // a word that is not literal keeps its quotes in `w`: only its names say whether it is a file
-      const kind = target || !dataWord(n.text) || FORM_LIST.test(n.text) ? "file" : n === written && own ? "text" : namesFile(n, bases, d);
-      if (kind === "text") continue;
-      const unsure = kind === "open";
-      add({ word: n.text, cwd: at, whole: true, unsure });
-      for (const x of place.list) add({ word: n.text, cwd: x.dir, whole: true, unsure });
-      if (target?.dup) continue;
-      for (const { dir } of place.list.filter((x) => x.outside)) {
-        linkWords(n.text).forEach((p, k) => {
-          if (p === "" || !d.relative(p) || d.spellings(p).length !== 1) return;
-          const abs = d.join(dir, p);
-          if (d.exists(abs) || (target && !target.read && n.opens.length === 0 && !(n === written && own))) add({ word: abs, cwd: dir, whole: k === 0, unsure });
-        });
+      const isFile = target || !dataWord(n.text) || FORM_LIST.test(n.text);
+      const found = isFile ? [{ text: n.text, unsure: false }] : n === written && own ? [] : filesIn(n, bases, d);
+      if (found === null) many = true;
+      for (const { text, unsure } of found ?? []) {
+        const whole = text === n.text;
+        add({ word: text, cwd: at, whole, unsure });
+        if (target?.cwd) add({ word: text, cwd: target.cwd, whole, unsure });
+        for (const x of place.list) add({ word: text, cwd: x.dir, whole, unsure });
+        if (target?.dup) continue;
+        for (const { dir } of place.list.filter((x) => x.outside)) {
+          linkWords(text).forEach((p, k) => {
+            if (p === "" || !d.relative(p) || d.spellings(p).length !== 1) return;
+            const abs = d.join(dir, p);
+            if (d.exists(abs) || (target && !target.read && n.opens.length === 0 && !(n === written && own))) add({ word: abs, cwd: dir, whole: whole && k === 0, unsure });
+          });
+        }
       }
     }
-    return { checks, cut: !target?.dup && (place.cut || !!own?.cut) };
+    return { checks, cut: !target?.dup && (place.cut || many || !!own?.cut) };
   };
 }

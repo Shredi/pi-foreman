@@ -72,8 +72,16 @@ export function atFiles(w: string): string[] {
  */
 export type LinkCheck = "follow" | "self" | "off";
 
+/** The value of `--flag=path`, `NAME=path` and `-fpath`, as a list of one or none. */
+function flagValue(w: string): string[] {
+  const value = /^(?:-{1,2}[\w-]+|[A-Za-z_]\w*)=(.+)$/.exec(w)?.[1] ?? /^-[A-Za-z](.+)$/.exec(w)?.[1];
+  return value !== undefined ? [value] : [];
+}
+
+/** The paths directly inside a word: the files of its `@file` or form value, and its flag value. */
+export const wordFiles = (w: string): string[] => [...atFiles(w), ...flagValue(w)];
+
 /** The paths a word may hold for the link check: the word itself, the file of an `@file` or form value, and the value of `--flag=path`, `NAME=path` and `-fpath`. */
 export function linkWords(w: string): string[] {
-  const value = /^(?:-{1,2}[\w-]+|[A-Za-z_]\w*)=(.+)$/.exec(w)?.[1] ?? /^-[A-Za-z](.+)$/.exec(w)?.[1];
-  return [w, ...atFiles(w).flatMap(linkWords), ...(value !== undefined ? [value] : [])];
+  return [w, ...atFiles(w).flatMap(linkWords), ...flagValue(w)];
 }
