@@ -681,9 +681,13 @@ export async function acquireLock(
           } catch {}
         }, heartbeatMs);
         beat.unref();
+        let released = false;
         return () => {
+          if (released) return; // the file may be a later lock of this process by now
+          released = true;
           clearInterval(beat);
-          if (readLock(f)?.pid === process.pid) fs.rmSync(f, { force: true });
+          const now = readLock(f);
+          if (now?.pid === process.pid && now.id === id) fs.rmSync(f, { force: true });
         };
       }
       const stale = files.filter((f) => staleReason(f, heartbeatStaleMs, legacyMaxMs));
@@ -2248,12 +2252,13 @@ async function main(rawArgv, env = process.env) {
   const stopRequested = () => fs.existsSync(stopFile);
   const stoppedLine = `foreman_test_run: run ${id} stopped on request\n`;
   process.stderr.write(`foreman_test_run: run ${id} (pid ${process.pid}, cwd ${process.cwd()}); stop it with: ${generic ? "foreman test-run" : "node scripts/foreman_test_run.mjs"} --stop ${id} (agents: the test_run tool, action stop)${generic ? "; stop all own runs with: foreman test-run --stop-own" : ""}\n`);
-  // generic foreground run: the output is tee'd to one log per run
-  let teeLog;
+  // generic foreground run: the output is tee'd to one log per run. The file is made here, so a path that cannot be written shows before the wait; superviseCommand opens the stream.
+  let teeFile;
   if (logFile && !detachedRun) {
     try {
       fs.mkdirSync(path.dirname(logFile), { recursive: true });
-      teeLog = fs.createWriteStream(logFile, { flags: "a" });
+      fs.closeSync(fs.openSync(logFile, "a"));
+      teeFile = logFile;
       process.stderr.write(`foreman_test_run: log ${logFile}\n`);
     } catch (e) {
       process.stderr.write(`foreman_test_run: no log file (${e.message})\n`);
@@ -2352,7 +2357,7 @@ async function main(rawArgv, env = process.env) {
   }
   return superviseCommand({
     cmd, args, runEnv, countDir, keepKeys: sessionPaths ? SESSION_PATH_KEYS : [], name: `run ${id}`,
-    started, skewMs, limitMs, limitLine, orphaned, orphanLine, stopRequested, stoppedLine, release, teeLog, signals, outcome,
+    started, skewMs, limitMs, limitLine, orphaned, orphanLine, stopRequested, stoppedLine, release, teeFile, signals, outcome,
     // On Windows Git Bash cannot write to an inherited append-only log handle (exit 1, empty log); a write handle works.
     // Pipe to the detached worker, whose stdout and stderr already write synchronously to the log.
     pipeOutput: detachedRun && process.platform === "win32",
@@ -2367,9 +2372,9 @@ async function main(rawArgv, env = process.env) {
  */
 async function superviseCommand({
   cmd, args, runEnv, countDir, keepKeys, name, started, skewMs = 0, limitMs, limitLine, orphaned, orphanLine,
-  stopRequested, stoppedLine, release, teeLog, pipeOutput, capMs, capLine, signals, outcome = {},
+  stopRequested, stoppedLine, release, teeFile, pipeOutput, capMs, capLine, signals, outcome = {},
 }) {
-  const pipedOutput = Boolean(teeLog) || pipeOutput;
+  const pipedOutput = Boolean(teeFile) || pipeOutput;
   const endUnstarted = (line, exit) => {
     release?.();
     process.stderr.write(line);
@@ -2392,6 +2397,16 @@ async function superviseCommand({
   const idleHandler = signals.handler;
   let signalExit; // 128+signo of the signal that stopped the run, or ORPHAN_EXIT
   const code = await new Promise((resolve) => {
+    let teeLog;
+    if (teeFile && child.pid !== undefined) {
+      teeLog = fs.createWriteStream(teeFile, { flags: "a" });
+      // A log that fails costs the log, never the run or its exit code.
+      teeLog.on("error", (e) => {
+        process.stderr.write(`foreman_test_run: the log file cannot be written (${e.message})\n`);
+        teeLog = undefined;
+        if (finished) void done(finalExit);
+      });
+    }
     if (pipedOutput) {
       for (const [src, dst] of [[child.stdout, process.stdout], [child.stderr, process.stderr]]) {
         src.on("data", (d) => {
@@ -2415,6 +2430,7 @@ async function superviseCommand({
       outcome.stopped = why === "stop";
       process.stderr.write(line);
       if (ended) return; // a signal after the end: nothing is left to kill, and the pid may belong to another process
+      if (child.pid === undefined) return; // the command never started: its error event ends the run
       killing = killTree(child.pid);
       // A detached descendant may hold the pipes open: end the run after the kill step.
       if (pipedOutput) void killing.then(() => drainThenFinish(1), () => drainThenFinish(1));
@@ -2427,10 +2443,12 @@ async function superviseCommand({
       clearInterval(stopPoll);
     };
     let finished = false;
+    let finalExit; // the exit code finish() got
     let drainTimer;
     const finish = (exit) => {
       if (finished) return;
       finished = true;
+      finalExit = exit;
       commandEnded();
       clearTimeout(drainTimer);
       for (const s of [child.stdout, child.stderr]) s?.destroy();
@@ -2449,7 +2467,10 @@ async function superviseCommand({
         stopRun("orphan", orphanLine());
       }
     }, STOP_POLL_MS);
+    let doneCalled = false; // the end of the log and an error at that end both call done
     const done = async (code) => {
+      if (doneCalled) return;
+      doneCalled = true;
       if (killing) await killing;
       release?.();
       signals.handler = idleHandler;
