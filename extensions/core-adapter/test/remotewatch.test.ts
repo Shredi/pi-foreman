@@ -291,6 +291,49 @@ test("watcher: closed without a result (-:0) fetches nothing; fm.close=open is r
   assert.deepEqual(r.wakes, ["child demo: closed"]);
 });
 
+for (const timing of ["before", "with", "after"] as const) {
+  test(`watcher: the mirrored cleanup pointer survives the path cut (close label ${timing} the notice)`, async () => {
+    const r = rig();
+    const notes: string[] = [];
+    (r.w as unknown as { d: { notify?: (s: string) => void } }).d.notify = (s) => void notes.push(s);
+    const reg = readRegistry(r.dir);
+    const mirror = path.join(r.dir, "m", "long".repeat(40), "path".repeat(40));
+    reg.sessions[0].mirror = mirror;
+    writeRegistry(r.dir, reg);
+    const content = "result\r\n\r\n## Merge cleanup\r\n\r\ncleanup.json\r\n";
+    r.put("result.md", content);
+    r.w.start();
+    await r.w.idle();
+    const close = { "fm.close": "ready" };
+    const notice = { "fm.notice": label(1, "closed", content) };
+    if (timing === "before") await r.send(lab(close));
+    await r.send(lab(timing === "with" ? { ...close, ...notice } : notice));
+    if (timing === "after") await r.send(lab(close));
+    assert.equal(r.reg().close, "ready");
+    const file = path.join(mirror, "result.md");
+    assert.equal(fs.readFileSync(file, "utf8"), content);
+    const pointer = " (cleanup: see Merge cleanup there)";
+    const expected = file.slice(0, 300 - pointer.length).trimEnd() + pointer;
+    assert.deepEqual(r.wakes, [`child demo: closed ${expected}`]);
+    assert.ok(notes.includes(`pi-foreman session demo@alpha: closed ${expected}`));
+    r.w.stop();
+  });
+}
+
+test("watcher: a closed notice without a mirror does not point to the cleanup section", async () => {
+  const r = rig();
+  const reg = readRegistry(r.dir);
+  delete reg.sessions[0].mirror;
+  writeRegistry(r.dir, reg);
+  const content = "## Merge cleanup\n";
+  r.put("result.md", content);
+  r.w.start();
+  await r.send(ev(label(1, "closed", content)));
+  assert.deepEqual(r.wakes, ["child demo: closed"]);
+  assert.equal(r.reg().result, undefined);
+  r.w.stop();
+});
+
 test("watcher: a hash mismatch is fetched twice, then pending; the identical label later retriggers", async () => {
   const r = rig();
   r.w.start();

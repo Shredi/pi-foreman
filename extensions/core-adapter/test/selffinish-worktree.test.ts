@@ -1,12 +1,12 @@
 // Self-finish of a round that worked in a second worktree: the session's cwd is the main checkout, the PR head branch lives in another worktree.
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn, type SpawnOptions } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { SafeOpOutcome } from "../safeops.ts";
-import { isInside, parseWorktrees, samePath, selfFinish } from "../selffinish.ts";
+import { isInside, parseWorktrees, samePath, selfFinish, selfFinishForClose, spawnDetached } from "../selffinish.ts";
 import type { SelfFinishDeps } from "../selffinish.ts";
 import { GIT_HOUSEKEEPING_OFF } from "./_git-housekeeping.mjs";
 
@@ -122,6 +122,147 @@ test("a round in a second worktree is verified and cleaned; the main checkout st
     assert.equal(git(w.repo, "branch", "--show-current"), "main");
     assert.equal(fs.readFileSync(path.join(w.repo, "README"), "utf8"), "x\n");
     assert.ok(fs.existsSync(path.join(w.handoff, "workflow", "LEDGER-x.md")), "the archive survives");
+  } finally {
+    w.cleanup();
+  }
+});
+
+function secondWorktree(w: ReturnType<typeof world>) {
+  const wt = path.join(w.root, "repo.worktrees", "second space");
+  git(w.repo, "worktree", "add", "-q", "-b", "second", wt);
+  fs.writeFileSync(path.join(wt, "second.txt"), "feature two\n");
+  git(wt, "add", "second.txt");
+  git(wt, "commit", "-qm", "second feature");
+  const tip = git(wt, "rev-parse", "HEAD");
+  git(w.repo, "merge", "--squash", "second");
+  git(w.repo, "commit", "-qm", "second feature (squash)");
+  git(w.repo, "push", "-q", "origin", "main");
+  const result = path.join(wt, ".workflow", "second-result.md");
+  fs.mkdirSync(path.dirname(result));
+  fs.writeFileSync(result, "second result\n");
+  const status = async (n: number) => ran({ state: "merged", baseRef: "main", headRefName: n === 7 ? "feat" : "second", headSha: n === 7 ? w.tip : tip });
+  return { wt, tip, result, status };
+}
+
+for (const late of ["none", "dirty first", "stale second"]) {
+  test(`batch: one detached process waits, then rechecks each linked worktree (${late})`, async () => {
+    const w = world();
+    const pi = spawn(process.execPath, ["-e", "process.stdin.resume()"], { stdio: ["pipe", "ignore", "ignore"] });
+    const ended = new Promise((resolve) => pi.once("exit", resolve));
+    try {
+      const other = secondWorktree(w);
+      fs.mkdirSync(path.join(w.repo, ".workflow"));
+      fs.writeFileSync(path.join(w.repo, ".workflow", "cwd-note.md"), "session cwd\n");
+      let launches = 0;
+      const cleanup = path.join(w.handoff, "cleanup.json");
+      const cleanup2 = path.join(w.handoff, "cleanup-2.json");
+      const args: string[][] = [];
+      const r = await selfFinish(w.deps({
+        pid: pi.pid, status: other.status,
+        closeScript: async (a) => (args.push(a), (await py(a)).out),
+        spawnCleanup: (a) => {
+          launches++;
+          const spawnInFixture = (cmd: string, argv: readonly string[], opts: SpawnOptions) => spawn(cmd, argv, { ...opts, env: { ...cleanEnv(), GIT_CONFIG_GLOBAL: EMPTY_GITCONFIG } });
+          spawnDetached(PY, ["-E", "-s", SCRIPT, ...a], w.handoff, spawnInFixture as typeof spawn);
+        },
+      }), [7, 8]);
+      assert.ok(r.spawn, r.lines.join("\n"));
+      assert.deepEqual(args.map((a) => a.includes("--session-cwd")), [true, false]);
+      assert.ok(fs.existsSync(path.join(w.handoff, "workflow", "LEDGER-x.md")));
+      assert.ok(fs.existsSync(path.join(w.handoff, "workflow-2", "second-result.md")));
+      assert.deepEqual(fs.readdirSync(path.join(w.handoff, "workflow-cwd")), ["cwd-note.md"]);
+      fs.appendFileSync(other.result, "## Merge cleanup\n");
+      r.refreshArchive?.(other.result);
+      assert.match(fs.readFileSync(path.join(w.handoff, "workflow-2", "second-result.md"), "utf8"), /## Merge cleanup/);
+      const kept = r.keepResult?.(other.result);
+      assert.equal(kept, path.join(w.handoff, "second-result.md"));
+      assert.match(fs.readFileSync(kept!, "utf8"), /## Merge cleanup/);
+      r.spawn();
+      assert.equal(launches, 1);
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      assert.ok(fs.existsSync(w.wt) && fs.existsSync(other.wt) && !fs.existsSync(cleanup));
+      if (late === "dirty first") fs.writeFileSync(path.join(w.wt, "late.txt"), "late");
+      if (late === "stale second") git(other.wt, "commit", "--allow-empty", "-qm", "tip moved");
+      pi.stdin!.end();
+      await ended;
+      for (let i = 0; i < 150 && !fs.existsSync(cleanup2); i++) await new Promise((resolve) => setTimeout(resolve, 100));
+      const first = JSON.parse(fs.readFileSync(cleanup, "utf8"));
+      const second = JSON.parse(fs.readFileSync(cleanup2, "utf8"));
+      assert.deepEqual([first.status, second.status], [late === "dirty first" ? "failed" : "removed", late === "stale second" ? "failed" : "removed"]);
+      assert.deepEqual([first.reason, second.reason], [late === "dirty first" ? "worktree_dirty" : undefined, late === "stale second" ? "verified_merged_stale" : undefined]);
+      assert.deepEqual([fs.existsSync(w.wt), fs.existsSync(other.wt)], [late === "dirty first", late === "stale second"]);
+      assert.equal(git(w.repo, "branch", "--show-current"), "main");
+    } finally {
+      pi.stdin!.end();
+      await ended;
+      w.cleanup();
+    }
+  });
+}
+
+test("created cleanup requires a fresh merge fact even when only one PR matches the repository", async () => {
+  const w = world();
+  try {
+    git(w.repo, "merge", "--no-ff", "-m", "merge feat", "feat");
+    const deps = w.deps({ status: async () => ran({ state: "merged", baseRef: "main", headRefName: "feat", headSha: git(w.repo, "rev-parse", "HEAD") }) });
+    const repo = { host: "git.example.invalid", repo: "example/own" };
+    const fin = await selfFinishForClose(deps, 7, [{ ...repo, n: 7 }, { ...repo, repo: "example/other", n: 7 }], async () => repo);
+    assert.equal(fin.spawn, undefined);
+    assert.match(fin.lines.join("\n"), /no verified merge for this worktree/);
+    assert.ok((await selfFinishForClose(deps, 7, [], async () => assert.fail("fallback needs no repository"))).spawn);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("batch: an unusable first check answer does not stop the next worktree", async () => {
+  const w = world();
+  try {
+    const other = secondWorktree(w);
+    const r = await selfFinish(w.deps({ status: other.status, closeScript: async (a) => a[a.indexOf("--branch") + 1] === "feat" ? "null" : (await py(a)).out }), [7, 8]);
+    assert.ok(r.spawn);
+    assert.equal(r.kept, true);
+    assert.match(r.lines.join("\n"), /the check did not answer.*and branch feat stay/);
+    r.spawn();
+    assert.equal(w.spawned.length, 1);
+    assert.equal(w.spawned[0][w.spawned[0].indexOf("--branch") + 1], "second");
+    assert.ok(!w.spawned[0].includes("--also"));
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("batch: refresh follows the result in a snapshotted main checkout that stays", async () => {
+  const w = world();
+  try {
+    const result = path.join(w.repo, ".workflow", "result.md");
+    fs.mkdirSync(path.dirname(result));
+    fs.writeFileSync(result, "before\n");
+    const fin = await selfFinish(w.deps({ status: async (n) => ran(n === 8
+      ? { state: "merged", baseRef: "main", headRefName: "main" }
+      : { state: "merged", baseRef: "main", headRefName: "feat", headSha: w.tip }) }), [8, 7]);
+    assert.ok(fin.spawn);
+    fs.appendFileSync(result, "after\n");
+    fin.refreshArchive?.(result);
+    assert.equal(fs.readFileSync(path.join(w.handoff, "workflow", "result.md"), "utf8"), "before\nafter\n");
+    assert.equal(fin.keepResult?.(result), result);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("batch: duplicate and missing worktrees get one line each, without extra snapshots", async () => {
+  const w = world();
+  try {
+    const r = await selfFinish(w.deps({ status: async (n) => ran({ state: "merged", headRefName: n === 9 ? "absent" : "feat", baseRef: "main", headSha: w.tip }) }), [9, 8, 7]);
+    assert.ok(r.spawn, r.lines.join("\n"));
+    assert.equal(w.calls(), 1);
+    assert.equal(r.lines.filter((l) => l.includes("#9")).length, 1);
+    assert.match(r.lines.find((l) => l.includes("#9"))!, /absent.*not checked out/);
+    assert.match(r.lines.find((l) => l.includes("#7"))!, /already checked/);
+    r.spawn();
+    assert.ok(!w.spawned[0].includes("--also"));
+    assert.ok(fs.existsSync(path.join(w.handoff, "workflow", "LEDGER-x.md")));
   } finally {
     w.cleanup();
   }

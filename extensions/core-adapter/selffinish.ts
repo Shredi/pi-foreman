@@ -1,20 +1,16 @@
 // Self-finish of a child foreman session whose watched PR was merged (docs/close.md#self-finish-on-merge).
 //
-// The close sequence (close.ts, any source, after a remembered merge) calls selfFinish() after the result file and the report: one pr_status
-// decides the verified-merged fact (MERGED, head ref == the target worktree's branch, head commit == the local tip). The target
-// is the session's worktree when its branch is the PR head ref, else the worktree of `git worktree list` that has the head ref
-// checked out (never the main worktree, never the base branch). `.workflow/` is archived into `<handoff>/workflow/`, and
-// scripts/foreman_close.py `selfclean` checks every worktree precondition in this
-// session (a refusal is a line for result.md and the parent, nothing is spawned). Only when all pass, the close flow's very
-// last step runs the returned `spawn`: a detached python process that waits for this pi process to exit, then removes the
-// worktree and the local branch and writes `<handoff>/cleanup.json`. No remote delete: a remote head branch that still
-// exists is only listed (`kept:`).
+// Each PR gets its own verified-merge fact (MERGED, head ref == the target branch, head commit == the local tip).
+// selfclean checks and archives each distinct worktree. A refusal keeps that worktree, not the others.
+// One detached process waits for Pi to exit, rechecks and removes the passing targets in order, and writes their outcomes.
+// No remote branch deletion.
 import { spawn as nodeSpawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { cleanArchivePath, disposableArchiveSummary } from "./archive-report.ts";
 import type { SelfFinish } from "./close.ts";
 import type { SafeOpOutcome } from "./safeops.ts";
+import type { PrKey } from "./prhost.ts";
 
 export const CLEANUP_FILE = "cleanup.json";
 export const ARCHIVE_DIR = "workflow";
@@ -141,6 +137,7 @@ const ACTIONS: Record<string, string> = {
   worktree_dirty: "the user commits or discards the changes in it",
   ignored_files: "the user copies or deletes the ignored files named here",
   not_merged: "the user waits until the PR is merged",
+  "no verified merge for this worktree": "the user checks that the PR was merged and its head ref and commit match this worktree",
 };
 
 /** Reasons for which the worktree and the branch are never removed: nothing for the owner to do. */
@@ -184,17 +181,107 @@ function archiveLines(out: CheckOut, archive: string, removing = false): string[
   return lines;
 }
 
-/** The self-finish of a close after a merge: report lines and, when every precondition holds, the detached cleanup. */
-export async function selfFinish(d: SelfFinishDeps, n: number): Promise<SelfFinish> {
-  const status = await d.status(n);
-  const pr = status.kind === "ran" ? status.result : null;
+interface Removal { worktree: string; branch: string; sha: string | null; out: string }
+interface TargetFinish {
+  lines: string[];
+  checked?: Worktree;
+  archive?: string;
+  args?: string[];
+  duplicate?: boolean;
+}
+
+const removalLine = (r: Removal): string => `cleanup: worktree ${r.worktree} and branch ${r.branch} are removed after this session exits (result: ${r.out})`;
+
+function removalArgs(d: SelfFinishDeps, r: Removal): string[] {
+  return ["selfclean", "--ws", r.worktree, "--branch", r.branch, "--state", d.stateDir, "--session", d.sessionId, ...(r.sha ? ["--verified-merged", r.sha] : []), ...(d.trusted ? ["--trusted-project"] : []), "--exempt-workflow", "--wait-pid", String(d.pid), "--out", r.out];
+}
+
+/** A keyed PR may be looked up by number only in its own repository. An unknown repository matches none. */
+export function mergeCleanupPrs(created: readonly PrKey[], fallback: number, repo: Pick<PrKey, "host" | "repo"> | null): { numbers: number[]; skipped: PrKey[] } {
+  if (!created.length) return { numbers: [fallback], skipped: [] };
+  const numbers: number[] = [];
+  const skipped: PrKey[] = [];
+  for (const k of created) {
+    if (repo && k.host.toLowerCase() === repo.host.toLowerCase() && k.repo.toLowerCase() === repo.repo.toLowerCase()) numbers.push(k.n);
+    else skipped.push(k);
+  }
+  return { numbers, skipped };
+}
+
+/** Resolve the close's own repository only for keyed PRs, never for the legacy number-only fallback. */
+export async function selfFinishForClose(d: SelfFinishDeps, fallback: number, created: readonly PrKey[], repoFor: () => Promise<Pick<PrKey, "host" | "repo"> | null>): Promise<SelfFinish> {
+  const repo = created.length ? await repoFor() : null;
+  const { numbers, skipped } = mergeCleanupPrs(created, fallback, repo);
+  const fin = await selfFinish(d, created.length ? numbers : fallback);
+  if (skipped.length) {
+    fin.kept = true;
+    fin.prs = numbers;
+    for (const k of skipped) fin.lines.push(`PR ${k.host}/${k.repo}#${k.n}: worktree not checked (${repo ? "another repository" : "this session's repository could not be verified"}); the user checks in the PR's repository and ${PRECONDITIONS}`);
+  }
+  return fin;
+}
+
+/** Report each target, then start a single detached cleanup for the ones that passed. */
+export async function selfFinish(d: SelfFinishDeps, pr: number | readonly number[]): Promise<SelfFinish> {
+  const keyed = typeof pr !== "number";
+  const numbers = keyed ? pr : [pr];
+  if (!numbers.length) return { lines: [] };
+  const batch = numbers.length > 1;
+  const checked = new Map<string, { target: Worktree; archive?: string; removing: boolean }>();
+  const lines: string[] = [];
+  let args: string[] = [];
+  let kept = false;
+  for (const n of numbers) {
+    const result = await checkTarget(d, n, args, keyed, batch ? checked : undefined);
+    const { checked: target, archive, duplicate } = result;
+    if (result.args) args = result.args;
+    if (target) checked.set(pathKey(target.path), { target, archive, removing: !!result.args });
+    if (!result.args && !duplicate) kept = true;
+    if (batch && result.lines.length > 1) lines.push(`PR #${n}:`, ...result.lines);
+    else if (batch && result.lines.length) lines.push(`PR #${n}: ${result.lines[0]}`);
+    else lines.push(...result.lines);
+  }
+  if (batch && !checked.size) {
+    // No target needs an archive slot, but still save the round's own notes as in a one-PR close.
+    const wts = parseWorktrees(await d.git(["worktree", "list", "--porcelain"]));
+    const root = worktreeRoot(d.cwd, wts) ?? d.cwd;
+    const branch = await d.git(["symbolic-ref", "--short", "-q", "HEAD"]);
+    lines.push(...(await snapshotOnly(d, root, branch ?? "HEAD")).lines);
+  }
+  const archives = [...checked.values()].map(({ target }) => target);
+  const resultTarget = (file: string) => {
+    const root = worktreeRoot(file, archives);
+    return root ? checked.get(pathKey(root)) : undefined;
+  };
+  return {
+    lines,
+    ...(batch ? { prs: [...numbers], kept } : {}),
+    ...(args.length ? { spawn: () => d.spawnCleanup(args), keepResult: (file: string) => {
+      const hit = resultTarget(file);
+      return hit?.removing ? keepResult(file, hit.target.path, d.handoff) : file;
+    } } : {}),
+    ...(keyed || args.length ? { refreshArchive: (file: string) => {
+      const hit = resultTarget(file);
+      if (hit?.archive) refreshArchive(file, hit.target.path, hit.archive);
+    } } : {}),
+  };
+}
+
+async function checkTarget(d: SelfFinishDeps, n: number, previous: string[], keyed: boolean, checked?: ReadonlyMap<string, unknown>): Promise<TargetFinish> {
+  const batch = checked !== undefined;
+  const status = await d.status(n).catch((err: unknown) => {
+    if (!batch) throw err;
+    return null;
+  });
+  const pr = status?.kind === "ran" ? status.result : null;
   const headRef = typeof pr?.headRefName === "string" && pr.headRefName ? pr.headRefName : null;
   const baseRef = typeof pr?.baseRef === "string" && pr.baseRef ? pr.baseRef : null;
   const cwdBranch = await d.git(["symbolic-ref", "--short", "-q", "HEAD"]);
   const wts = parseWorktrees(await d.git(["worktree", "list", "--porcelain"]));
   const root = worktreeRoot(d.cwd, wts);
+  if (batch && !headRef) return { lines: [`cleanup: not started (could not determine the PR head branch); the user checks the PR and ${PRECONDITIONS}`] };
   if (!root) {
-    const snap = (await snapshotOnly(d, d.cwd, cwdBranch ?? headRef ?? "HEAD")).lines;
+    const snap = batch ? [] : (await snapshotOnly(d, d.cwd, cwdBranch ?? headRef ?? "HEAD")).lines;
     return { lines: [...snap, `cleanup: not started (the session cwd ${d.cwd} is in no worktree of this repository); nothing is removed; the user ${PRECONDITIONS}`] };
   }
   let target = root;
@@ -203,6 +290,7 @@ export async function selfFinish(d: SelfFinishDeps, n: number): Promise<SelfFini
     const w = wts.find((x) => x.branch === headRef);
     branch = headRef;
     if (!w) {
+      if (batch) return { lines: [`head branch ${headRef} is not checked out in a worktree of this repository; nothing is removed; the user checks the branch location before removing anything`] };
       const lines = [`merged fact: not verified (PR #${n} head branch ${headRef} is not checked out in a worktree of this repository)`];
       const snap = await snapshotOnly(d, root, cwdBranch ?? headRef);
       // the check's reason describes the branch checked out in root; with a detached root there is none
@@ -217,6 +305,10 @@ export async function selfFinish(d: SelfFinishDeps, n: number): Promise<SelfFini
     }
     target = w.path;
   }
+  if (checked?.has(pathKey(target))) return { lines: [`worktree ${target} was already checked for another merged PR`], duplicate: true };
+  const found: Worktree = { path: target, branch };
+  const slot = (checked?.size ?? 0) + 1;
+  const archive = path.join(d.handoff, slot === 1 ? ARCHIVE_DIR : `workflow-${slot}`);
   const isMain = samePath(target, wts[0].path);
   if (!branch) {
     if (isMain) {
@@ -231,31 +323,36 @@ export async function selfFinish(d: SelfFinishDeps, n: number): Promise<SelfFini
     const kept = isMain
       ? `worktree ${target} is the main checkout and is never removed; branch ${branch} stays while it is checked out there; there is nothing for the user to do with them`
       : `worktree ${target} stays and branch ${branch} is the PR base branch and is kept; there is nothing for the user to do with the branch`;
-    const snap = (await snapshotOnly(d, root, branch)).lines;
-    return { lines: [...snap, `cleanup: not started (${why}); nothing is removed: ${kept}`] };
+    const snap = await snapshotOnly(d, batch ? target : root, branch, archive, batch && slot === 1 ? root : undefined);
+    return { lines: [...snap.lines, `cleanup: not started (${why}); nothing is removed: ${kept}`], checked: found, ...(snap.archived && (batch || samePath(target, root)) ? { archive } : {}) };
   }
   const tip = await d.git(["rev-parse", "--verify", "HEAD"], samePath(target, root) ? undefined : target);
-  if (!tip) return { lines: [`cleanup: not started (the worktree ${target} has no commit checked out); nothing is removed: worktree ${target} and branch ${branch} stay; the user commits the round's work in it; a later close then checks it again`] };
-  const fact = await verifyMerged(async () => status, n, branch, tip);
-  if ("why" in fact) lines.push(`merged fact: not verified (${fact.why}); only a branch merged into the base is removed`);
-  const archive = path.join(d.handoff, ARCHIVE_DIR);
+  if (!tip) return { lines: [`cleanup: not started (the worktree ${target} has no commit checked out); nothing is removed: worktree ${target} and branch ${branch} stay; the user commits the round's work in it; a later close then checks it again`], checked: found };
+  const fact = status ? await verifyMerged(async () => status, n, branch, tip) : { why: "pr_status failed" };
+  if ("why" in fact) lines.push(`merged fact: not verified (${fact.why})${keyed ? "" : "; only a branch merged into the base is removed"}`);
   const common = ["selfclean", "--ws", target, "--branch", branch, "--state", d.stateDir, "--session", d.sessionId, ...("sha" in fact ? ["--verified-merged", fact.sha] : []), ...(d.trusted ? ["--trusted-project"] : [])];
   let out: CheckOut = {};
   try {
-    out = JSON.parse(await d.closeScript([...common, "--archive", archive, "--session-cwd", root, ...since(d)])) as CheckOut;
+    out = (JSON.parse(await d.closeScript([...common, "--archive", archive, ...(slot === 1 ? ["--session-cwd", root] : []), ...since(d)])) as CheckOut | null) ?? { reason: "the check did not answer" };
   } catch {
     out = { reason: "the check did not answer" };
   }
-  lines.push(...archiveLines(out, archive, out.ok === true));
-  if (out.ok !== true) {
-    const reason = typeof out.reason === "string" ? out.reason : "refused";
+  const outFile = path.join(d.handoff, slot === 1 ? CLEANUP_FILE : `cleanup-${slot}.json`);
+  const removal: Removal = { worktree: target, branch, sha: "sha" in fact ? fact.sha : null, out: outFile };
+  const args = previous.length ? [...previous, "--also", JSON.stringify(removal)] : removalArgs(d, removal);
+  // Allow for libuv doubling quotes/backslashes in the structured arguments, plus the runner's prefix,
+  // within CreateProcessW's 32767 UTF-16 units. Don't promise to remove a target we cannot pass to it.
+  const tooLong = batch && process.platform === "win32" && args.reduce((len, a) => len + 2 * a.length + 3, 0) > 24_000;
+  const reason = out.ok !== true ? (typeof out.reason === "string" && out.reason ? out.reason : "refused")
+    : keyed && !removal.sha ? "no verified merge for this worktree"
+    : tooLong ? "the detached command would exceed the Windows argument limit" : "";
+  lines.push(...archiveLines(out, archive, !reason));
+  if (reason) {
     lines.push(stays(target, branch, reason, namedFiles(out)));
-    return { lines };
+    return { lines, checked: found, ...(typeof out.archived === "number" && out.archived > 0 ? { archive } : {}) };
   }
   if (typeof out.remoteBranch === "string") lines.push(`kept: remote branch ${branch} (enable delete head branch on merge)`);
-  const cleanup = path.join(d.handoff, CLEANUP_FILE);
-  lines.push(`cleanup: worktree ${target} and branch ${branch} are removed after this session exits (result: ${cleanup})`);
-  return { lines, spawn: () => d.spawnCleanup([...common, "--exempt-workflow", "--wait-pid", String(d.pid), "--out", cleanup]), keepResult: (file) => keepResult(file, target, d.handoff), refreshArchive: (file) => refreshArchive(file, target, archive) };
+  return { lines: [...lines, removalLine(removal)], checked: found, archive, args };
 }
 
 /**
@@ -266,11 +363,11 @@ export function refreshArchive(file: string, target: string, archive: string): v
   const wf = path.join(target, ".workflow");
   if (!isInside(pathKey(file), pathKey(wf)) || pathKey(file) === pathKey(wf)) return;
   if (!fs.lstatSync(file).isFile()) return;
-  const dest = path.join(archive, path.relative(pathKey(wf), pathKey(file)));
-  try {
-    if (fs.lstatSync(dest).isSymbolicLink()) return;
-  } catch {
-    // no copy yet
+  const root = path.resolve(archive);
+  const dest = path.join(root, path.relative(pathKey(wf), pathKey(file)));
+  for (let p = dest; ; p = path.dirname(p)) {
+    if (fs.lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()) return;
+    if (p === root) break;
   }
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   fs.copyFileSync(file, dest);
@@ -299,11 +396,10 @@ export function keepResult(file: string, target: string, handoff: string): strin
 const since = (d: SelfFinishDeps): string[] => (d.sinceMs === undefined ? [] : ["--since", String(d.sinceMs / 1000)]);
 
 /** The snapshot of the session's own cwd when no worktree is a target or the cleanup is refused up front (the answer's ok is ignored: nothing is removed). */
-async function snapshotOnly(d: SelfFinishDeps, ws: string, branch: string): Promise<{ lines: string[]; reason?: string }> {
-  const archive = path.join(d.handoff, ARCHIVE_DIR);
+async function snapshotOnly(d: SelfFinishDeps, ws: string, branch: string, archive = path.join(d.handoff, ARCHIVE_DIR), cwd?: string): Promise<{ lines: string[]; reason?: string; archived?: boolean }> {
   try {
-    const out = JSON.parse(await d.closeScript(["selfclean", "--ws", ws, "--branch", branch, "--state", d.stateDir, "--session", d.sessionId, ...(d.trusted ? ["--trusted-project"] : []), "--archive", archive, ...since(d)])) as CheckOut;
-    return { lines: archiveLines(out, archive), reason: typeof out.reason === "string" ? out.reason : undefined };
+    const out = JSON.parse(await d.closeScript(["selfclean", "--ws", ws, "--branch", branch, "--state", d.stateDir, "--session", d.sessionId, ...(d.trusted ? ["--trusted-project"] : []), "--archive", archive, ...(cwd ? ["--session-cwd", cwd] : []), ...since(d)])) as CheckOut;
+    return { lines: archiveLines(out, archive), reason: typeof out.reason === "string" ? out.reason : undefined, archived: typeof out.archived === "number" && out.archived > 0 };
   } catch {
     return { lines: [] };
   }

@@ -1076,8 +1076,8 @@ export class RemoteWatcher {
         .catch(() => undefined);
     }
     const done = wake as { kind: string; path: string };
-    // a result names the close command (the address form); the path part is cut first so the line survives the 300-character cut of `foreman_wait`
-    const text = done.kind === "result" ? `${done.path.slice(0, Math.max(0, 300 - CLOSE_LINE(w).length)).trimEnd()}${CLOSE_LINE(w)}` : done.kind === "plan" || done.kind === "ask" ? `${done.path.slice(0, Math.max(0, 300 - ATTACH_LINE(w).length)).trimEnd()}${ATTACH_LINE(w)}` : done.path;
+    const hint = done.kind === "result" ? CLOSE_LINE(w) : done.kind === "plan" || done.kind === "ask" ? ATTACH_LINE(w) : done.kind === "closed" && done.path && buf && /^## Merge cleanup\r?$/m.test(buf.toString("utf8")) ? " (cleanup: see Merge cleanup there)" : "";
+    const text = hint ? `${done.path.slice(0, Math.max(0, 300 - hint.length)).trimEnd()}${hint}` : done.path;
     this.d.notify?.(`pi-foreman session ${w.label}@${w.machine}: ${done.kind}${text ? ` ${text}` : ""}`, "info");
     this.d.wake(w.label, done.kind, text, w.machine);
     if (a.kind === "result" || a.kind === "update" || a.kind === "closed") await this.fetchReports(w);

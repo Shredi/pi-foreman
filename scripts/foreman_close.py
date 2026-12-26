@@ -8,7 +8,7 @@
     foreman close --take PATH | --drop PATH [--session S] [--state D]
     foreman close merged --ws D --ref REF [--base B]    (prints {"merged": true|false}; needs no session)
     foreman close selfclean --ws D --branch B [--verified-merged SHA] [--archive DIR] [--session S] [--state D]
-                  [--wait-pid N --exempt-workflow --out PATH]
+                  [--wait-pid N --exempt-workflow --out PATH [--also JSON]...]
         a child whose PR was merged removes its own worktree and local branch (docs/close.md). Without --wait-pid:
         the checks (archive `.workflow/` to DIR and exempt it from ignored_files; --verified-merged lifts not_merged
         for a squash merge while the tip is still SHA) as one JSON object; exit 0 ok, 3 refused. With --wait-pid:
@@ -905,31 +905,75 @@ def selfclean_check(ws, branch, state, sid, ops_cfg, verified=None, exempt_workf
     return None, chk
 
 
-def selfclean_run(a, state, ops_cfg):
-    """The detached step: wait for the pi pid to exit, check again, remove worktree and branch, write `--out`."""
+def selfclean_config(ws, state, trusted):
+    res = fc.load_config(os.path.dirname(os.path.dirname(state)), ws, trusted)
+    if res["errors"]:
+        raise fc.ConfigError("config errors: " + "; ".join(res["errors"]))
+    return safe_ops.ops_config(res["config"])
+
+
+def selfclean_remove(ws, branch, sha, state, a, timed_out):
+    out = {"v": 1, "ts": now(), "worktree": os.path.abspath(ws), "branch": branch, "status": "failed"}
+    if timed_out:
+        out["reason"] = "the session did not exit within %d s" % WAIT_PID_MAX
+        return out
+    if not os.path.isdir(ws):
+        out["reason"] = "worktree_missing"
+        return out
+    ws = os.path.realpath(ws)
+    try:
+        ops_cfg = selfclean_config(ws, state, a.trusted_project)
+    except (fc.ConfigError, OSError) as exc:
+        out["reason"] = "check_failed (%s)" % str(exc)[:80]
+        return out
+    info = {}
+    reason, chk = selfclean_check(ws, branch, state, a.session, ops_cfg, sha, a.exempt_workflow, info)
+    out.update(info)
+    if reason is not None:
+        out["reason"] = reason
+        return out
+    try:
+        res = safe_ops.remove_worktree(chk, force_branch=bool(sha), verified_sha=sha or None)
+        out.update(status="removed", branchDeleted=res["branchDeleted"])
+        if res.get("branchMessage"):
+            out["branchMessage"] = res["branchMessage"][:200]
+    except (safe_ops.ActionError, subprocess.SubprocessError, OSError) as exc:
+        out["reason"] = "remove_failed (%s)" % str(exc)[:120]
+    return out
+
+
+def selfclean_run(a, state):
+    """Wait once, then check and remove each target in turn and write its result."""
     deadline = time.time() + WAIT_PID_MAX
     while pid_alive(a.wait_pid) and time.time() < deadline:
         time.sleep(0.5)
-    out = {"v": 1, "ts": now(), "worktree": os.path.abspath(a.ws), "branch": a.branch, "status": "failed"}
-    if pid_alive(a.wait_pid):
-        out["reason"] = "the session did not exit within %d s" % WAIT_PID_MAX
-    else:
-        info = {}
-        reason, chk = selfclean_check(a.ws, a.branch, state, a.session, ops_cfg, a.verified_merged, a.exempt_workflow, info)
-        out.update(info)
-        if reason is None:
+    timed_out = pid_alive(a.wait_pid)
+    ok = True
+    for target in [{"worktree": a.ws, "branch": a.branch, "sha": a.verified_merged, "out": a.out}, *a.also]:
+        out = selfclean_remove(target["worktree"], target["branch"], target["sha"], state, a, timed_out)
+        ok = ok and out["status"] == "removed"
+        if target["out"]:
             try:
-                res = safe_ops.remove_worktree(chk, force_branch=bool(a.verified_merged), verified_sha=a.verified_merged or None)
-                out.update(status="removed", branchDeleted=res["branchDeleted"])
-                if res.get("branchMessage"):
-                    out["branchMessage"] = res["branchMessage"][:200]
-            except (safe_ops.ActionError, subprocess.SubprocessError, OSError) as exc:
-                out["reason"] = "remove_failed (%s)" % str(exc)[:120]
-        else:
-            out["reason"] = reason
-    if a.out:
-        write_json(a.out, out)
-    return out
+                write_json(target["out"], out)
+            except OSError as exc:
+                print("foreman close selfclean: could not write %s: %s" % (target["out"], exc), file=sys.stderr)
+                ok = False
+    return 0 if ok else 3
+
+
+def also_target(raw):
+    def text(v):
+        return isinstance(v, str) and bool(v) and "\0" not in v
+
+    try:
+        target = json.loads(raw)
+    except ValueError:
+        target = None
+    if (not isinstance(target, dict) or set(target) != {"worktree", "branch", "sha", "out"}
+            or not all(text(target[k]) for k in ("worktree", "branch", "out"))
+            or not (target["sha"] is None or text(target["sha"]))):
+        raise argparse.ArgumentTypeError("expected a JSON object with worktree, branch, sha (or null) and out")
+    return target
 
 
 # ------------------------------------------------------------------ cli
@@ -951,9 +995,13 @@ def parse(argv):
         p.add_argument("--exempt-workflow", action="store_true")
         p.add_argument("--wait-pid", type=int, help="run the removal after this pid exits (the detached step)")
         p.add_argument("--out", help="write the removal result (cleanup.json) here")
+        p.add_argument("--also", action="append", type=also_target, default=[], metavar="JSON",
+                       help="one additional checked and archived worktree to remove after the first (repeatable)")
         p.add_argument("--trusted-project", action="store_true")
         common(p)
         a = p.parse_args(argv[1:])
+        if a.also and (a.wait_pid is None or not a.exempt_workflow):
+            p.error("--also requires --wait-pid and --exempt-workflow")
         a.cmd = "selfclean"
         return a
     if argv and argv[0] == "merged":
@@ -994,24 +1042,19 @@ def parse(argv):
 
 def main_selfclean(a):
     """`selfclean`: check (default; prints one JSON object, exit 0 ok, 3 refused) or, with --wait-pid, the detached removal."""
+    a.session = safe_sid(a.session or os.environ.get(SESSION_ENV, ""))
+    state = os.path.abspath(os.path.expanduser(a.state or default_state()))
+    if a.wait_pid is not None:
+        return selfclean_run(a, state)
     if not os.path.isdir(a.ws):
         print("foreman close selfclean: --ws must be a directory", file=sys.stderr)
         return 2
     ws = os.path.realpath(a.ws)
-    a.ws = ws
-    a.session = safe_sid(a.session or os.environ.get(SESSION_ENV, ""))
-    state = os.path.abspath(os.path.expanduser(a.state or default_state()))
     try:
-        res = fc.load_config(os.path.dirname(os.path.dirname(state)), ws, a.trusted_project)
+        ops_cfg = selfclean_config(ws, state, a.trusted_project)
     except fc.ConfigError as exc:
         print("foreman close selfclean: %s" % exc, file=sys.stderr)
         return 2
-    if res["errors"]:
-        print("foreman close selfclean: config errors: %s" % "; ".join(res["errors"]), file=sys.stderr)
-        return 2
-    ops_cfg = safe_ops.ops_config(res["config"])
-    if a.wait_pid is not None:
-        return 0 if selfclean_run(a, state, ops_cfg)["status"] == "removed" else 3
     out = {"ok": False, "archived": 0, "archivedBytes": 0, "leftOut": []}
     exempt = a.exempt_workflow
     copied = None

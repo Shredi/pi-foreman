@@ -227,6 +227,7 @@ export interface CloseDeps {
   mergedPr?: () => number | null;
   /** Whether the merged PR `n` was opened by this session or watched by its number; only the refused-cleanup reply names the PR then. Absent: not own. */
   mergedOwn?: (n: number) => boolean;
+  remoteHandoff?: string; // its result.md is sent by the closed notice
   /** Append `text` to the result file. */
   appendResult?: (file: string, text: string) => void;
   /** The review-round lines of this session's reviews (reviewrounds.ts closeLines), appended to the result after the `## Close` section. May throw; never fails the close. */
@@ -236,10 +237,13 @@ export interface CloseDeps {
 /** What the self-finish checks found: report lines, and the detached cleanup to start as the very last step (absent: none). */
 export interface SelfFinish {
   lines: string[];
+  prs?: number[]; // the PRs a multi-PR reply names
+  /** At least one target stayed or was not checked, possibly alongside a successful check. */
+  kept?: boolean;
   spawn?: () => void;
   /** With `spawn`: the path to name instead of `file` after the cleanup removes the worktree (a copy kept outside it); throws when the copy fails. */
   keepResult?: (file: string) => string;
-  /** With `spawn`: copies the result file into the `.workflow/` archive again after the cleanup text was appended, so the archive holds its final form. */
+  /** Refreshes the result worktree's `.workflow/` archive after the cleanup text was appended. */
   refreshArchive?: (file: string) => void;
 }
 
@@ -650,17 +654,29 @@ export class CloseFlow {
       }
       spawn = fin.spawn;
       this.d.trace({ event: "close", cause: req.source, decision: spawn ? "cleanup" : "no-cleanup" });
-      try {
-        this.d.appendResult?.(req.file, `\n## Merge cleanup\n\n${fin.lines.join("\n")}\n`);
-      } catch {
-        // the lines still go to the parent
+      const section = `\n## Merge cleanup\n\n${fin.lines.join("\n")}\n`;
+      const remoteResult = req.source === "remote-parent" && this.d.remoteHandoff ? path.resolve(this.d.remoteHandoff, "result.md") : "";
+      if (!remoteResult || path.relative(remoteResult, req.file) !== "") {
+        try {
+          this.d.appendResult?.(req.file, section);
+        } catch {
+          // the lines still go to the parent
+        }
+      }
+      if (remoteResult) {
+        try {
+          appendRemoteResult(remoteResult, section);
+        } catch (e) {
+          this.d.notify(`pi-foreman: could not append Merge cleanup to the remote handoff result: ${(e as Error).message}`, "warning");
+        }
       }
       try {
         fin.refreshArchive?.(req.file); // the archive was taken before the append above
       } catch {
         // best effort: the archive keeps the earlier copy
       }
-      this.d.notify(fin.lines.join("\n"), spawn ? "info" : "warning");
+      const kept = fin.kept || !spawn;
+      this.d.notify(fin.lines.join("\n"), kept ? "warning" : "info");
       if (spawn && fin.keepResult) {
         try {
           shown = fin.keepResult(req.file);
@@ -673,11 +689,14 @@ export class CloseFlow {
       } catch {
         // the marker times out (childblocked.ts PENDING_RESULT_MS)
       }
-      const tail = spawn || fin.lines.length === 0 ? "" : ` (${fin.lines.join("; ")})`; // a refusal goes to the parent too
+      const batch = fin.prs && fin.prs.length > 1 ? fin.prs : null;
+      const tail = (kept || batch) && fin.lines.length ? ` (${fin.lines.join("; ")})` : "";
       if (req.replyTo && tail) {
-        // a close from the parent after the merge: the reason is its own reply, before the `foreman:closed` line (that line is parsed)
+        // A separate reply before the `foreman:closed` line (that line is parsed).
+        const one = fin.prs?.[0] ?? (fin.prs === undefined && this.d.mergedOwn?.(selfReq.pr.n) ? selfReq.pr.n : undefined);
+        const heading = batch ? `PRs ${batch.map((n) => `#${n}`).join(", ")} merged, closing` : one === undefined ? "closing" : `PR #${one} merged, closing`;
         try {
-          await this.d.reply(req.replyTo, `${this.d.mergedOwn?.(selfReq.pr.n) ? `PR #${selfReq.pr.n} merged, closing` : "closing"}${tail}`.replace(/[\r\n]+/g, " "));
+          await this.d.reply(req.replyTo, `${heading}${tail}`.replace(/[\r\n]+/g, " "));
         } catch {
           // best effort, as the ack
         }
@@ -736,6 +755,28 @@ export function writeStubFile(file: string, text: string, cwd: string, platform:
   if (again && ("error" in again || again.path !== file)) throw new Error("the result path no longer resolves inside .workflow/");
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, text, { encoding: "utf8", flag: "wx" });
+}
+
+/** Append only to a plain handoff file, not through an existing link or a linked directory. */
+function appendRemoteResult(file: string, text: string): void {
+  const dir = path.dirname(file);
+  const plainDir = () => path.relative(dir, fs.realpathSync.native(dir)) === "";
+  const plainFile = (st: fs.BigIntStats) => st.isFile() && st.nlink === 1n;
+  if (!plainDir()) throw new Error("the handoff directory is linked");
+  const before = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  if (before && !plainFile(before)) throw new Error("the handoff result is not a plain file");
+  const { O_WRONLY, O_CREAT, O_APPEND, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
+  const fd = fs.openSync(file, O_WRONLY | O_CREAT | O_APPEND | (O_NOFOLLOW ?? 0) | (O_NONBLOCK ?? 0));
+  try {
+    const opened = fs.fstatSync(fd, { bigint: true });
+    const named = fs.lstatSync(file, { bigint: true });
+    if (!plainDir() || !plainFile(opened) || !plainFile(named) || opened.dev !== named.dev || opened.ino !== named.ino) {
+      throw new Error("the handoff result changed before the append");
+    }
+    fs.writeFileSync(fd, text, "utf8");
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 export interface CloseSession {
@@ -806,6 +847,7 @@ export function registerClose(
       mergedOwn: s.mergedOwn,
       reviewRounds: s.reviewRounds,
       appendResult: (file, text) => fs.appendFileSync(file, text, "utf8"),
+      remoteHandoff: process.env[HANDOFF_DIR_ENV]?.trim(),
       pushNotice: s.pushNotice ? () => s.pushNotice!(holder.ctx) : undefined,
       closeChildren: s.closeChildren ? () => s.closeChildren!((to, text) => outboxSend(pi.events, to, text, "close", SEND_WAIT_MS)) : undefined,
       retro: () => (get(s.config(), "sync.runRetro") === false ? s.retro(holder.ctx) : Promise.resolve("")),
