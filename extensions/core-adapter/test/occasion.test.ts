@@ -16,8 +16,8 @@ const pending = (id: string, over: Partial<PendingView> = {}): PendingView => ({
 const ok = (agent: string, output: string, model?: string) => ({ agent, status: "completed", success: true, output, ...(model ? { model } : {}) });
 
 test("occasionOf: markers select the occasion; second-opinion wins; none is item", () => {
-  assert.equal(occasionOf("check it [plan-review]"), "plan-review");
-  assert.equal(occasionOf("whole branch [PRE-PR]"), "pre-pr");
+  assert.equal(occasionOf("[plan-review] check it"), "plan-review");
+  assert.equal(occasionOf("[PRE-PR] whole branch"), "pre-pr");
   assert.equal(occasionOf("[pre-pr] [second-opinion]"), "second-opinion");
   assert.equal(occasionOf("review items 1-3", "second-opinion"), "second-opinion");
   assert.equal(occasionOf("review items 1-3"), "item");
@@ -36,16 +36,16 @@ test("second-opinion and shadow verdicts do not count: no item marks, gate verdi
     const results = reviewResultsOfRunEnd(data, launch, recordFrom(spec));
     return { data, results };
   };
-  const primary = endOf({ agent: "reviewer", task: "branch [pre-pr]", model: "p/m-haiku" }, new Map(), PASS_SPEC, "p/m-haiku");
+  const primary = endOf({ agent: "reviewer", task: "[pre-pr] branch", model: "p/m-haiku" }, new Map(), PASS_SPEC, "p/m-haiku");
   assert.deepEqual(primary.results.map((r) => [r.primary, r.counts, r.occasion, r.shadow, r.verdict]), [[true, true, "pre-pr", null, "pass"]]);
   assert.deepEqual(reviewVerdictsOfRunEnd(primary.results), ["pass"]);
   assert.equal(reviewsWithOutput(primary.data, primary.results).length, 1);
-  const shadow: Record<string, unknown> = { agent: "reviewer", task: "branch [pre-pr]", model: "p/m-a:medium" };
+  const shadow: Record<string, unknown> = { agent: "reviewer", task: "[pre-pr] branch", model: "p/m-a:medium" };
   const shadowEnd = endOf(shadow, new Map([[shadow, "p/m-a:high"]]), FAIL_SPEC);
   assert.deepEqual(shadowEnd.results.map((r) => [r.primary, r.counts, r.occasion, r.shadow]), [[false, false, "pre-pr", "p/m-a:high"]]);
   assert.deepEqual(reviewVerdictsOfRunEnd(shadowEnd.results), [], "a shadow's verdict reaches no gate");
   // a second-opinion run: nothing is left for the gate consumers
-  const so = endOf({ agent: "reviewer", task: "again [second-opinion]" }, new Map(), PASS_SPEC);
+  const so = endOf({ agent: "reviewer", task: "[second-opinion] again" }, new Map(), PASS_SPEC);
   assert.deepEqual(so.results.map((r) => [r.counts, r.occasion]), [[false, "second-opinion"]]);
   assert.deepEqual(reviewVerdictsOfRunEnd(so.results), []);
   // one record belongs to a run end of one result: with more results it reads as no verdict
@@ -108,11 +108,11 @@ test("composePanelBlock: primary first, shadows by model, dedupe within 3 lines 
 });
 
 test("primary panel: the gate reviewer stays one launch; expected shadows drop the primary's and the foreman's base; off without shadows or gate", () => {
-  const input: Record<string, unknown> = { agent: "reviewer", task: "branch [pre-pr]", model: "p/m-haiku" };
+  const input: Record<string, unknown> = { agent: "reviewer", task: "[pre-pr] branch", model: "p/m-haiku" };
   const cfg = { ladder: { reviewPanel: { shadows: ["p/m-a:high", "p/m-haiku", "p/m-opus", "p/m-b"], gates: ["pre-pr"] } } };
-  assert.deepEqual(primaryPanel(input, entryOccasions(input), cfg, "p/m-opus"), { panel: { gate: "pre-pr", primary: "p/m-haiku", shadows: ["p/m-a", "p/m-b"] }, task: "branch [pre-pr]" });
-  assert.deepEqual(input, { agent: "reviewer", task: "branch [pre-pr]", model: "p/m-haiku" });
-  for (const [config, task] of [[{ ladder: { reviewPanel: { shadows: [], gates: ["pre-pr"] } } }, "x [pre-pr]"], [PANEL, "items 1-3"], [PANEL, "x [second-opinion]"]] as const) {
+  assert.deepEqual(primaryPanel(input, entryOccasions(input), cfg, "p/m-opus"), { panel: { gate: "pre-pr", primary: "p/m-haiku", shadows: ["p/m-a", "p/m-b"] }, task: "[pre-pr] branch" });
+  assert.deepEqual(input, { agent: "reviewer", task: "[pre-pr] branch", model: "p/m-haiku" });
+  for (const [config, task] of [[{ ladder: { reviewPanel: { shadows: [], gates: ["pre-pr"] } } }, "[pre-pr] x"], [PANEL, "items 1-3"], [PANEL, "[second-opinion] x"]] as const) {
     const e: Record<string, unknown> = { agent: "reviewer", task, model: "p/m-haiku" };
     assert.equal(primaryPanel(e, entryOccasions(e), config as Record<string, unknown>, "p/m-opus"), null);
   }

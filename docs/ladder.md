@@ -158,14 +158,14 @@ overlay config only (a project or session value is ignored) and unset by default
 
 ## Research markers
 
-A launch entry (single, `tasks`, `chain` or `parallel`) whose task text carries a marker (case-insensitive) is routed on its own role:
+A launch entry (single, `tasks`, `chain` or `parallel`) whose task starts with a marker (case-insensitive) is routed on its own role. The marker may stand beside other tags at the head of the task, in any order; one later in the text or in backticks is a mention and has no effect.
 
 | Marker | Rung |
 |---|---|
 | `[research]` | At least the role's strong rung: an entry on a weaker model (by `providers.<p>.ranks`, or any model without ranks) is moved to it, one already as strong or stronger stays. Written before the rank check, so `ladder.childPolicy` still applies. With no strong rung mapped the model stays. |
 | `[fact-critical]` | Implies `[research]` and wins over it. The rung is the first of `ladder.research.factCriticalRung` (default unset; user or overlay config only), the role's strong rung. Written after the rank check, with its thinking level capped by `maxThinking` and `childMaxThinking`. |
 
-Use `[research]` on an explorer launch that reads the web or PDFs; add `[fact-critical]` only when a wrong fact is costly. Code search needs no tag. In the claude-bridge presets this moves the explorer from its bottom to its strong model. Neither marker changes the reviewer pick.
+Put `[research]` at the start of the task of an explorer launch that reads the web or PDFs; add `[fact-critical]` only when a wrong fact is costly. Code search needs no tag. In the claude-bridge presets this moves the explorer from its bottom to its strong model. Neither marker changes the reviewer pick.
 
 ## Launch sizing
 

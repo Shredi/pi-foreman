@@ -9,7 +9,7 @@
 import { get, type Json } from "./config.ts";
 import { launchEntries } from "./ladder.ts";
 import { cappedRung, splitLevel } from "./launchmodel.ts";
-import { OCCASIONS, occasionOf, type Occasion, type ReviewLaunch } from "./occasion.ts";
+import { headTokens, OCCASIONS, occasionOf, type Occasion, type ReviewLaunch } from "./occasion.ts";
 import { strRaw } from "./strof.ts";
 
 const baseOf = (m: string): string => splitLevel(m).base;
@@ -60,12 +60,15 @@ export function primaryPanel(input: Json, occasions: Map<Json, Occasion>, config
   return null;
 }
 
-const MARKER = /\[panel-shadow:([^\]\s]+)\]/i;
+const MARKER = /^panel-shadow:([^\]\s]+)$/i;
 
-/** The model a `[panel-shadow:<model>]` marker names, or null. */
+/** The model a `[panel-shadow:<model>]` marker in the head run names, or null. */
 export function parseShadowMarker(text: unknown): string | null {
-  const m = typeof text === "string" ? MARKER.exec(text) : null;
-  return m ? m[1] : null;
+  for (const token of typeof text === "string" ? headTokens(text) : []) {
+    const m = MARKER.exec(token);
+    if (m) return m[1];
+  }
+  return null;
 }
 
 /** A pending panel as the shadow check sees it (PendingPanels keeps the rest). */
@@ -110,7 +113,7 @@ export interface ShadowOptions {
 }
 
 /**
- * A launch carrying `[panel-shadow:<model>]` (anywhere in its task texts): refused with a reason, or
+ * A launch carrying `[panel-shadow:<model>]` in the head run of one of its task texts: refused with a reason, or
  * bound to the newest open pending panel of its gate that expects the model and has not launched it.
  * A launch gets the configured model clamped (cappedRung) and the primary's task behind the marker.
  */
