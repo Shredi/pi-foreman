@@ -10,6 +10,7 @@ import { ledgerCliTargets, toolFailed } from "../ledger-bind.ts";
 import { createFileRoot } from "../paritykit.ts";
 import { classify, parsePressureArgs, readState } from "../foreman-pressure.ts";
 import { ArgExit } from "../ledgerargs.ts";
+import { readStore } from "../foreman-trust.ts";
 import { parseUpdateArgs, vkey } from "../foreman-update-check.ts";
 import { runSpawnGuard } from "../ledger-guard-spawn.ts";
 import { runStopGuard } from "../ledger-guard-stop.ts";
@@ -397,6 +398,42 @@ def argparse_text(s):
             return {'ok': False, 'exit': e.code, 'stdout': out.getvalue(), 'stderr': stderr}
 `;
 
+// step 09, foreman_trust._read: the input as the bytes of a store in six forms, picked by its hash: the text, the text after a byte order mark, UTF-16 bytes
+// (mostly not UTF-8), the text as a value, and the text as a key beside a value that counts or does not.
+const T_VALUES = ["true", "false", "null", "0", "1", "0.0", "1.0", "1e0", "-0.0", "2", "[]", '"true"', "NaN", "1e400", "10000000000000000000000", "{}"];
+function trustRead(s: string): string {
+  const h = pHash(s);
+  const value = T_VALUES[(h >>> 4) & 15]!;
+  const forms = [s, `\ufeff${s}`, Buffer.from(s, "utf16le"), `{"k": ${s}}`, `{"z": true, ${pyJsonDumps(s)}: ${value}, "a": 1.0}`, `{${pyJsonDumps(s)}: ${value}}`];
+  const raw = Buffer.from(forms[h % 6]! as string, "utf8");
+  const io = { fs: { readFile: () => raw } as unknown as ReturnType<typeof createFileRoot> };
+  return asText(() => pyJsonDumps(readStore(io, "trust.json")));
+}
+const TRUST_PY = String.raw`import json
+import os
+import sys
+import tempfile
+sys.path.insert(0, ${JSON.stringify(path.join(REPO, "scripts"))})
+import foreman_trust as trust
+
+VALUES = json.loads(${JSON.stringify(JSON.stringify(T_VALUES))})
+
+def read_text(s):
+    h = 0
+    for c in s:
+        h = (h * 31 + ord(c)) & 0xFFFFFFFF
+    utf16 = s.encode('utf-16-le', 'surrogatepass')
+    text = utf16.decode('utf-16-le', 'replace')
+    value = VALUES[(h >> 4) & 15]
+    forms = [text, '\ufeff' + text, utf16, '{"k": ' + text + '}', '{"z": true, ' + json.dumps(s) + ': ' + value + ', "a": 1.0}', '{' + json.dumps(s) + ': ' + value + '}']
+    raw = forms[h % 6]
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, 'trust.json')
+        with open(p, 'wb') as f:
+            f.write(raw if isinstance(raw, bytes) else raw.encode('utf-8'))
+        return json.dumps(trust._read(p))
+`;
+
 export const TARGETS: FuzzTarget[] = [
   { name: "ledger_guard_stop._outside_fences", file: "core/scripts/ledger_guard_stop.py", func: "_outside_fences", ts: outsideFences },
   { name: "ledger_guard_write._is_live_ledger_name", file: "core/scripts/ledger_guard_write.py", func: "_is_live_ledger_name", ts: isLiveLedgerName },
@@ -430,4 +467,5 @@ export const TARGETS: FuzzTarget[] = [
   { name: "foreman_pressure_argparse", file: PRESSURE, func: "argparse_text", py: PRESSURE_PY, ts: pressureArgparse },
   { name: "foreman_update_check_vkey", file: UPDATE_CHECK, func: "vkey_text", py: UPDATE_CHECK_PY, ts: updateVkey },
   { name: "foreman_update_check_argparse", file: UPDATE_CHECK, func: "argparse_text", py: UPDATE_CHECK_PY, ts: updateArgparse },
+  { name: "foreman_trust_read", file: "scripts/foreman_trust.py", func: "read_text", py: TRUST_PY, ts: trustRead, classes: JSON_CLASSES },
 ];

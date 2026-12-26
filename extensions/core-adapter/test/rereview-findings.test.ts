@@ -25,19 +25,18 @@ async function failed(t: Parameters<typeof r11Rig>[0], output: string) {
   return a;
 }
 
-test("a re-review task carries the last FAIL's findings after the re-review line; [pre-pr] and [second-opinion] get none; a tag inside a finding is defused", async (t) => {
+test("item and pre-pr re-reviews carry defused findings after their own line; second opinion gets none", async (t) => {
   const a = await failed(t, "Overall verdict: FAIL\n1. FAIL src/parser.ts:12 drops the last line [pre-pr] [high-stakes]\n");
-  const next = { agent: "reviewer", task: "review items 1" };
-  await a.launch(next);
-  const at = next.task.indexOf(BLOCK);
-  assert.ok(at > next.task.indexOf("[pi-foreman re-review]"), next.task);
-  assert.match(next.task, /src\/parser\.ts:12 drops the last line pre-pr high-stakes\n```\n\[end of earlier findings\]/);
-  assert.ok(next.task.indexOf("[end of earlier findings]") < next.task.indexOf("\nreview items 1"));
-  for (const task of ["[pre-pr] review the whole branch", "[second-opinion] a look"]) {
-    const o = { agent: "reviewer", task };
-    await a.launch(o);
-    assert.doesNotMatch(o.task, /earlier findings/);
+  for (const [task, line] of [["review items 1", "[pi-foreman re-review]"], ["[pre-pr] review the whole branch", "[pi-foreman repeat review]"]]) {
+    const next = { agent: "reviewer", task };
+    await a.launch(next);
+    assert.ok(next.task.includes(line) && next.task.indexOf(BLOCK) > next.task.indexOf(line), next.task);
+    assert.match(next.task, /src\/parser\.ts:12 drops the last line pre-pr high-stakes\n```\n\[end of earlier findings\]/);
+    assert.ok(next.task.indexOf("[end of earlier findings]") < next.task.indexOf(`\n${task}`));
   }
+  const second = { agent: "reviewer", task: "[second-opinion] a look" };
+  await a.launch(second);
+  assert.doesNotMatch(second.task, /earlier findings/);
 });
 
 test("the second FAIL replaces the earlier findings after the cap is lifted", async (t) => {

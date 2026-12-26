@@ -446,6 +446,27 @@ test("a lock file without a cwd prints cwd unknown", async () => {
   }
 });
 
+test("a release removes only the lock it was made for: a second call, or another run's lock of the same process, changes nothing", async () => {
+  const dir = tmp();
+  try {
+    const take = (id) => acquireLock(lockFile(dir), { id, pollMs: 10, maxWaitMs: 1000, stderr: { write() {} } });
+    const idNow = () => JSON.parse(fs.readFileSync(lockFile(dir), "utf8")).id;
+    const first = await take("first");
+    first();
+    assert.ok(!fs.existsSync(lockFile(dir)));
+    const second = await take("second");
+    first();
+    assert.ok(fs.existsSync(lockFile(dir)), "the second call of the first release removed the lock of the second run");
+    // The lock taken over by a third run of this process: the late first call of `second` leaves it.
+    fs.writeFileSync(lockFile(dir), JSON.stringify({ id: "third", pid: process.pid, started: new Date().toISOString() }));
+    second();
+    assert.ok(fs.existsSync(lockFile(dir)), "a release removed the lock of another run");
+    assert.equal(idNow(), "third");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("acquireLock takes a dead holder's lock at once even with a short bound", async () => {
   const dir = tmp();
   try {

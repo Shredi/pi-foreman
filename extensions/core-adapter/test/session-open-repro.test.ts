@@ -29,10 +29,10 @@ test("defect 2: a cancelled call leaves no dialog whose late answer opens a sess
   try {
     const ac = new AbortController();
     const call = r.call({}, ac.signal);
-    await sleep(20);
+    for (const end = Date.now() + RETURNS_MS; r.dialogs.length === 0 && Date.now() < end; ) await sleep(5);
     assert.equal(r.dialogs.length, 1);
     ac.abort();
-    await settlesWithin(call, 500);
+    assert.equal(await settlesWithin(call, RETURNS_MS), "returned", "the cancelled call still waits for its dialog");
     r.dialogs[0].answer(true);
     await sleep(100);
     assert.equal(r.spawned.length, 0, "the late Yes of a cancelled call opened a session");

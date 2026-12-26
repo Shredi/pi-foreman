@@ -119,6 +119,11 @@ export function reReviewLine(sha: string | null): string {
   return `[pi-foreman re-review] Review the revision diff since ${sha ?? "the reviewed head"} and run the tests the fix touches and the tests a CI failure named; run the full suites again only when the task asks, when the repository's CI does not test pull requests, or when you cannot tell.\n`;
 }
 
+/** A repeat pre-PR starts with the repair but still covers the whole branch. */
+export function prePrRepeatLine(sha: string | null): string {
+  return `[pi-foreman repeat review] The last review of this checkout failed on ${sha ?? "an earlier head"}. First check each earlier finding and the diff since then, with the callers of changed symbols, shared state and error paths. Then review the whole branch as if no review had run: the earlier review may have missed faults.\n`;
+}
+
 const REVIEW_TAGS = /\[(high-stakes|pre-pr|second-opinion|plan-review)\]/gi;
 /** Strip the brackets of every review tag until none is left, so `[[pre-pr]]` does not become `[pre-pr]`. */
 function defuseTags(text: string): string {

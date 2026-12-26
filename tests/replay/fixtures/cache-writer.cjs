@@ -5,7 +5,7 @@ const { getCompileCacheDir, flushCompileCache } = require("node:module");
 const script = path.basename(process.argv[1] ?? "");
 function waitForRelease(gate) {
   const release = path.join(gate, "release");
-  const expires = Date.now() + 15_000;
+  const expires = Date.now() + 120_000; // Only ends a process whose test died: it must outlast the 15 s wait of Rig.close, else it ends on its own under load.
   const delay = new Int32Array(new SharedArrayBuffer(4));
   while (!fs.existsSync(release) && Date.now() < expires) Atomics.wait(delay, 0, 0, 10);
 }

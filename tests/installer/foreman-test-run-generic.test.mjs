@@ -96,6 +96,68 @@ test("--wait from another or no FOREMAN_OUT collects the log of a finished foreg
   }
 });
 
+test("a log file that cannot be made leaves the run and its exit code alone", { skip: (process.platform === "win32" || process.getuid() === 0) && "needs a folder without write permission" }, () => {
+  const out = tmp();
+  const logs = path.join(out, "test-runs");
+  fs.mkdirSync(logs, { mode: 0o555 });
+  try {
+    const r = foreman(["--light", "--", process.execPath, "-e", "console.log('ran'); process.exit(4)"], env(tmp(), out), tmp());
+    assert.equal(r.status, 4, r.stderr);
+    assert.match(r.stdout, /ran/);
+    assert.match(r.stderr, /foreman_test_run: no log file \(EACCES/);
+  } finally {
+    fs.chmodSync(logs, 0o755);
+  }
+});
+
+/** A foreground generic run (light lane, one slot) that waits for its slot; its log file exists. `free()` gives it the slot. */
+async function waitingRun(args, extra = {}) {
+  const lock = tmp();
+  const out = tmp();
+  const slot = path.join(lock, "test-light-slot-0");
+  fs.writeFileSync(slot, JSON.stringify({ id: "held", pid: process.pid, started: new Date().toISOString(), command: "held" }));
+  const child = spawn(process.execPath, [SCRIPT, "--generic", "--light", ...args], { env: env(lock, out, { FOREMAN_TEST_LIGHT_SLOTS: "1", ...extra }), cwd: tmp(), stdio: ["ignore", "pipe", "pipe"] });
+  const run = { out: "", err: "", log: undefined, free: () => fs.rmSync(slot, { force: true }), closed: new Promise((resolve) => child.once("close", resolve)) };
+  child.stdout.setEncoding("utf8").on("data", (d) => { run.out += d; });
+  child.stderr.setEncoding("utf8").on("data", (d) => { run.err += d; });
+  for (const end = Date.now() + 10_000; !/waiting for .*slot/.test(run.err); await new Promise((r) => setTimeout(r, 20))) {
+    if (Date.now() > end) {
+      child.kill();
+      assert.fail(`no wait line\n${run.err}`);
+    }
+  }
+  run.log = /foreman_test_run: log (.+\.log)/.exec(run.err)?.[1];
+  return run;
+}
+
+test("a log file that cannot be opened when the command starts leaves the run and its exit code alone", async () => {
+  const run = await waitingRun(["--", process.execPath, "-e", "console.log('ran'); setTimeout(() => { console.log('later'); process.exit(4); }, 200)"]);
+  fs.rmSync(run.log);
+  fs.mkdirSync(run.log);
+  run.free();
+  assert.equal(await run.closed, 4, run.err);
+  assert.match(run.out, /ran\n(.*\n)*later/);
+  assert.match(run.err, /foreman_test_run: the log file cannot be written/);
+});
+
+test("a log file that fails at its end leaves the run and its exit code alone", () => {
+  const preload = path.join(tmp(), "failing-end.cjs");
+  fs.writeFileSync(preload, `const fs = require("node:fs");
+const real = fs.createWriteStream;
+fs.createWriteStream = (...a) => Object.assign(real(...a), { _final: (cb) => cb(new Error("disk full")) });
+require("node:module").syncBuiltinESMExports();
+`);
+  const r = foreman(["--light", "--", process.execPath, "-e", "console.log('ran'); process.exit(4)"], env(tmp(), tmp(), { NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --require "${preload.replace(/\\/g, "/")}"`.trim() }), tmp());
+  assert.equal(r.status, 4, r.stderr);
+  assert.match(r.stderr, /foreman_test_run: the log file cannot be written \(disk full\)/);
+});
+
+test("a run that ends in the queue leaves its log file", async () => {
+  const run = await waitingRun(["--timeout", "2", "--", process.execPath, "-e", "0"]);
+  assert.equal(await run.closed, 124, run.err);
+  assert.equal(fs.readFileSync(run.log, "utf8"), "");
+});
+
 test("without FOREMAN_OUT the log goes to the temp dir", () => {
   const lock = tmp();
   const e = env(lock, "");
@@ -115,17 +177,24 @@ test("--detach returns at once with the log path; --wait collects it", () => {
   const lock = tmp();
   const out = tmp();
   const e = env(lock, out);
-  const t0 = Date.now();
-  const r = foreman(["--detach", "--", process.execPath, "-e", "setTimeout(()=>console.log('late done'),1500)"], e, tmp());
-  assert.equal(r.status, 0, r.stderr);
-  assert.ok(Date.now() - t0 < 1400, "detach did not return at once");
-  const m = /run (\S+) detached; log (\S+\.log); collect with: foreman test-run --wait (\S+)/.exec(r.stdout);
-  assert.ok(m, r.stdout);
-  assert.ok(m[2].startsWith(path.join(out, "test-runs")));
-  const w = foreman(["--wait", m[1], "--max", "30"], e, tmp());
-  assert.equal(w.status, 0, w.stdout + w.stderr);
-  assert.match(w.stdout, /late done/);
-  assert.match(w.stdout, /run \S+ done, exit 0/);
+  // The command ends only after this test made the gate, so a detach call that waits for it comes back with a finished run (exit 9 after 40 s, below the limit of `foreman()`).
+  const gate = path.join(tmp(), "gate");
+  const command = `const fs = require("node:fs"); const end = Date.now() + 40_000; setInterval(() => { if (fs.existsSync(process.argv[1])) { console.log("late done"); process.exit(0); } if (Date.now() > end) process.exit(9); }, 20)`;
+  try {
+    const r = foreman(["--detach", "--", process.execPath, "-e", command, gate], e, tmp());
+    assert.equal(r.status, 0, r.stderr);
+    const m = /run (\S+) detached; log (\S+\.log); collect with: foreman test-run --wait (\S+)/.exec(r.stdout);
+    assert.ok(m, r.stdout);
+    assert.ok(!fs.existsSync(path.join(lock, "test-history", `${m[1]}.done.json`)), "detach returned only after the run ended");
+    assert.ok(m[2].startsWith(path.join(out, "test-runs")));
+    fs.writeFileSync(gate, "");
+    const w = foreman(["--wait", m[1], "--max", "30"], e, tmp());
+    assert.equal(w.status, 0, w.stdout + w.stderr);
+    assert.match(w.stdout, /late done/);
+    assert.match(w.stdout, /run \S+ done, exit 0/);
+  } finally {
+    fs.writeFileSync(gate, "");
+  }
 });
 
 test("--stop finds a detached generic run by id", () => {

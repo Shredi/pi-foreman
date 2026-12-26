@@ -52,6 +52,8 @@ export const MAX_REVIEWS = 50;
 /** Finding keys kept per record. */
 const MAX_SIG = 100;
 const HEAD_TIMEOUT_MS = 2000;
+/** `headOf` only: an unread HEAD looks like a change and lets a repeated review through. The limit of the worktree snapshot taken beside it (commentonly.ts). */
+const HEAD_READ_TIMEOUT_MS = 10_000;
 
 /**
  * The review results of a run end that carry a verdict (from the verdict record, occasion.ts ReviewResult), each with the path of the
@@ -103,13 +105,13 @@ export function lastHeadLine(text: string): string | null {
 
 /** `git rev-parse HEAD` in `cwd`; null on any failure. */
 export function headOf(cwd: string): Promise<string | null> {
-  return commitOf(cwd, "HEAD");
+  return commitOf(cwd, "HEAD", HEAD_READ_TIMEOUT_MS);
 }
 
 /** The commit `ref` names in `cwd`; null when it does not resolve (or looks like an option). */
-export async function commitOf(cwd: string, ref: string): Promise<string | null> {
+export async function commitOf(cwd: string, ref: string, timeout = HEAD_TIMEOUT_MS): Promise<string | null> {
   if (!ref || ref.startsWith("-")) return null;
-  const answer = await commit(cwd, HEAD_TIMEOUT_MS, ref);
+  const answer = await commit(cwd, timeout, ref);
   const sha = answer.ok ? answer.out.trim().toLowerCase() : "";
   return /^[0-9a-f]{40,64}$/.test(sha) ? sha : null;
 }
@@ -436,7 +438,7 @@ async function siblingRefusal(session: string, dir: string, records: readonly Re
   const mine = records.filter((r) => r.cwd === top);
   const heads = passHeads(mine);
   if (heads.length === 0) return refuse("cwd_unreviewed", `no reviewer PASS is recorded for the checkout ${top}${rejected?.(top) ? ` (${rejected(top)})` : ""}. Run a reviewer with cwd ${top} on its head, then retry pr_create {cwd}`);
-  const cur = await commitOf(top, "HEAD");
+  const cur = await headOf(top);
   if (!cur || !heads.includes(cur)) return refuse("cwd_stale", `the recorded reviewer PASS for ${top} is for another commit than its HEAD (PASS ${heads[heads.length - 1]}, HEAD ${cur ?? "unreadable"}). Run a reviewer with cwd ${top} on the current head, then retry pr_create {cwd}`);
   return (await prToolRefusal(top, heads, input)) ?? (hs ? hs(top, [...new Set([cur, ...(await prHeads(top, input))])]) : null);
 }

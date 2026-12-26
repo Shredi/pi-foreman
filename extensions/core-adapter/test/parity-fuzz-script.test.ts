@@ -43,6 +43,7 @@ test("the shipped registry runs its targets (the ledger and guard functions) and
     "norm", "norm_nt", "path_ops_posix", "path_ops_nt", "json_loads", "json_loads_quoted", "json_dumps", "json_dumps_str", "shlex_split",
     "sanitize_key", "derive_key", "validate_schema", "layer_merge",
     "foreman_pressure_classify", "foreman_pressure_read_state", "foreman_pressure_argparse", "foreman_update_check_vkey", "foreman_update_check_argparse",
+    "foreman_trust_read",
   ]);
   const r = run(["--seeds", "5"]);
   assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);

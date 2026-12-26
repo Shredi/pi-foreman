@@ -7,6 +7,8 @@
 //   isFile(fs, p)     `os.path.isfile(p)`: false for a missing path, a directory, or any error
 //   isDir(fs, p)      `os.path.isdir(p)`
 //   lexists(fs, p)    `os.path.lexists(p)`; the fallback (no member) is `exists`, which misses a broken symlink
+// The members of fsroot-ops.ts (entries themselves, never the target of a link) have a wrapper of the same name: without the member it uses the older one with
+// the same meaning (`lexists`, `rename`, `remove`, `rmdir`, `mkdir`), else it refuses with the name of the operation.
 // A path outside the root throws (the kit's rule), also in the fallbacks: they all go through `fs.resolve(p)` first.
 //
 // The realpath fallback walks the path with `FileRoot.readlink` (no node:fs import any more): the walk starts at the root of the file root (a real path), so a
@@ -15,6 +17,7 @@
 // A link target that is not valid UTF-8 throws, like a path outside the root (step 05's FileRoot.realpath does the same). The readlink member decodes the
 // bytes as UTF-8, so a bad byte arrives as U+FFFD: a target holding U+FFFD is refused, which also refuses a target that really holds that character.
 import * as path from "node:path";
+import type { EntryOps, EntryStat } from "./fsroot-ops.ts";
 import type { FileRoot } from "./paritykit.ts";
 import { ntpath } from "./pynorm.ts";
 
@@ -75,6 +78,28 @@ export function symlink(fs: CompatRoot, target: string, p: string): void {
   if (fs.symlink) return fs.symlink(target, p);
   fs.resolve(p);
   throw new Error("file root cannot copy symlinks");
+}
+
+function refuse(fs: CompatRoot, p: string, what: string): never {
+  fs.resolve(p);
+  throw new Error(`file root cannot ${what}`);
+}
+
+export const entryExists = (fs: CompatRoot, p: string): boolean => (fs.entryExists ? fs.entryExists(p) : lexists(fs, p));
+export const renameEntry = (fs: CompatRoot, from: string, to: string): void => (fs.renameEntry ? fs.renameEntry(from, to) : fs.rename(from, to));
+export const unlink = (fs: CompatRoot, p: string): void => (fs.unlink ? fs.unlink(p) : fs.remove(p));
+export const rmdirEntry = (fs: CompatRoot, p: string): void => (fs.rmdirEntry ? fs.rmdirEntry(p) : fs.rmdir(p));
+export const mkdirExclusive = (fs: CompatRoot, p: string, bits?: number): void => (fs.mkdirExclusive ? fs.mkdirExclusive(p, bits) : fs.mkdir(p, { recursive: false }));
+export const lstat = (fs: CompatRoot, p: string): EntryStat => (fs.lstat ? fs.lstat(p) : refuse(fs, p, "look at an entry"));
+export const scandir = (fs: CompatRoot, p: string): ReturnType<EntryOps["scandir"]> => (fs.scandir ? fs.scandir(p) : refuse(fs, p, "list entries"));
+export const link = (fs: CompatRoot, from: string, to: string): void => (fs.link ? fs.link(from, to) : refuse(fs, to, "create a hard link"));
+export const copyExclusive = (fs: CompatRoot, from: string, to: string, budget?: number): number =>
+  (fs.copyExclusive ? fs.copyExclusive(from, to, budget) : refuse(fs, to, "copy to a free name"));
+export const copyStat = (fs: CompatRoot, from: string, to: string): void => (fs.copyStat ? fs.copyStat(from, to) : refuse(fs, to, "copy mode and times"));
+export const writeTempExclusive = (fs: CompatRoot, dir: string, prefix: string, suffix: string, data: string | Uint8Array): string =>
+  (fs.writeTempExclusive ? fs.writeTempExclusive(dir, prefix, suffix, data) : refuse(fs, dir, "create a temp file"));
+export async function rmtree(fs: CompatRoot, p: string, step?: () => void | Promise<void>): Promise<void> {
+  return fs.rmtree ? fs.rmtree(p, step) : refuse(fs, p, "remove a folder tree");
 }
 
 /** True for a Windows-shaped file root (a drive letter or a leading backslash): the walk then uses `\`, drive roots and case-insensitive spelling. */
