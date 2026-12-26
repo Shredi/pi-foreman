@@ -8,7 +8,7 @@ import { pyFsError, pyOpenError } from "./hookio.ts";
 import { encodeSurrogateEscapes, LoneSurrogatePathError } from "./paritykit.ts";
 import { pyPathFor as pathText } from "./pynorm.ts";
 import { PyOSError, PyUncaught } from "./pytext.ts";
-import { ActionError, checkAbort, checkedPaths, clean, type GitContext, isDevice, isDir, isFile, isLink, isOSError, join, lexists, opsConfig, type PathIo, type Paths, Precondition, realpath, tracked } from "./safeops-core.ts";
+import { ActionError, checkAbort, checkedPaths, clean, type GitContext, isDevice, isDir, isFile, isLink, isOSError, join, lexists, opsConfig, type PathIo, type Paths, Precondition, realpath, type Step, stepper, tracked } from "./safeops-core.ts";
 
 type Io = GitContext["io"];
 
@@ -86,17 +86,6 @@ export async function opMove(ctx: GitContext, req: D): Promise<D> {
   if (lexists(io, p.dst)) throw appeared("move");
   change(io, () => renameEntry(io.fs, p.src, p.dst), p.src, p.dst);
   return answerOf(isDir(io, p.dst) && !isLink(io, p.dst) ? "rename_dir" : "rename_link", p);
-}
-
-type Step = () => Promise<void>;
-
-/** Called before each entry: every 256 entries the event loop runs, so that a cancel can arrive. */
-function stepper(io: Io): Step {
-  let n = 0;
-  return async () => {
-    if (++n % 256 === 0) await new Promise((done) => setImmediate(done));
-    checkAbort(io);
-  };
 }
 
 interface Entry { rel: string; dir: boolean }

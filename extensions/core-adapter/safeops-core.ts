@@ -81,6 +81,17 @@ export function checkAbort(io: Pick<PortIo, "signal">): void {
   if (io.signal?.aborted) throw new SafeOpsAbort("aborted");
 }
 
+export type Step = () => Promise<void>;
+
+/** Called before each entry of a long loop: every 256 entries the event loop runs, so that a cancel can arrive. */
+export function stepper(io: Pick<PortIo, "signal">): Step {
+  let n = 0;
+  return async () => {
+    if (++n % 256 === 0) await new Promise((done) => setImmediate(done));
+    checkAbort(io);
+  };
+}
+
 // ------------------------------------------------------------------ paths
 
 export type PathIo = Pick<PortIo, "fs" | "cwd">;
@@ -212,6 +223,9 @@ function checkArg(arg: string): void {
   if (/[\ud800-\udfff]/u.test(arg)) throw rawName();
 }
 const rawName = (): ActionError => new ActionError("raw_name", "a name that is not valid UTF-8 cannot be given to git");
+
+/** Refuses before a change what a later git call would refuse after it. */
+export const checkRawNames = (...names: (string | null)[]): void => names.forEach((name) => name !== null && checkArg(name));
 
 const NAME_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789_";
 
