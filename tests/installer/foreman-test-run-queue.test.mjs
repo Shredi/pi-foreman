@@ -122,6 +122,29 @@ test("waiters: a live holder past its cap (plus the heartbeat grace) still ends 
   }
 });
 
+test("a run stopped in the queue records its start tree key and no end key, since its command never ran", async () => {
+  const dir = tmp();
+  const work = tmp();
+  try {
+    for (const a of [["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "one"]]) assert.equal(spawnSync("git", a, { cwd: work }).status, 0);
+    liveLock(dir);
+    const child = spawn(process.execPath, [SCRIPT, "--exec", "--", process.execPath, "-e", "0"], { cwd: work, env: env(dir), stdio: ["ignore", "pipe", "pipe"] });
+    const done = finish(child);
+    const records = () => (fs.existsSync(runsDir(dir)) ? fs.readdirSync(runsDir(dir)).filter((n) => /^[a-z0-9-]+\.json$/.test(n)) : []);
+    await until(() => records().length === 1 && tickets(dir).length === 1);
+    fs.writeFileSync(path.join(runsDir(dir), records()[0].replace(/json$/, "stop")), "");
+    const r = await done;
+    assert.equal(r.code, 130, r.err);
+    const row = JSON.parse(fs.readFileSync(path.join(histDir(dir), "history.jsonl"), "utf8"));
+    assert.equal(row.acquired, null);
+    assert.match(row.treeStart, /^[0-9a-f]{40}$/);
+    assert.equal(row.tree, "");
+    assert.equal(row.envKey, "");
+  } finally {
+    cleanup(dir);
+  }
+});
+
 test("detach: the same command started again while the first waits returns that run with the queued line and keeps one ticket", async () => {
   const dir = tmp();
   try {

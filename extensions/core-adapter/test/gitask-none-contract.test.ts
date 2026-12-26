@@ -33,7 +33,7 @@ const questions = {
   tracked: (cwd) => ask.tracked(cwd, MS, "file.txt"),
   ignored: (cwd) => ask.ignored(cwd, MS, "file.txt"),
   pushConfig: (cwd) => ask.pushConfig(cwd, MS),
-} satisfies Record<Exclude<keyof typeof ask, "setGitAnswerForTest">, (cwd: string) => ask.GitAnswer | Promise<ask.GitAnswer>>;
+} satisfies Record<Exclude<keyof typeof ask, "setGitAnswerForTest" | "setGitMinTimeoutForTest">, (cwd: string) => ask.GitAnswer | Promise<ask.GitAnswer>>;
 
 test('every "none" answer matches real git outside a repository, including in a missing cwd', async (t) => {
   const root = fs.realpathSync.native(mkTestTmp("pf-gitask-none-"));

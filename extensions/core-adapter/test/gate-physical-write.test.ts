@@ -220,8 +220,9 @@ test("5: child writes and tee require both spellings inside, including the .git 
     ["cd out && mkdir ../g", "builder"],
     ["cd out && echo x | tee ../f", "builder"],
     ["echo x | tee out/../f", "reviewer"],
-    ["echo x | tee gitdir/../config", "builder"],
   ]) await t.test(command, () => assert.equal(gate(command, role)?.rule, "child-write-outside"));
+  // the physical spelling is `.git/config`, a secret path: that floor speaks first, for every role
+  for (const role of ["builder", "foreman"]) await t.test(`${role}: .git/config`, () => assert.equal(gate("echo x | tee gitdir/../config", role)?.rule, "floor-secret-path"));
 });
 
 test("5: main shellSelfmod checks its own write words, including the source of ln", () => {

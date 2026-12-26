@@ -255,6 +255,12 @@ export const CONSTRUCTS: readonly Construct[] = [
   fixed("rebound-cd", `d=~/x; cd "$d" && ./run.sh`),
   fixed("rebound-pushd", `d=~/x; pushd "$d" && ./run.sh`),
   fixed("rebound-scratch", "FOREMAN_SCRATCH=~/x; python3 $FOREMAN_SCRATCH/s.py"),
+  // a redirect to a place outside whose command has a computed argument, overwrites by force, opens for both, or is no command at all; and a brace list with one name outside
+  fixed("redirect-computed", "echo $(date) > /opt/other/f"),
+  fixed("redirect-clobber", "echo hi >| /opt/other/f"),
+  fixed("redirect-readwrite", "echo hi <> /opt/other/f"),
+  fixed("redirect-bare", "> /opt/other/f"),
+  fixed("redirect-brace", "echo hi > {a,/opt/other/f}"),
 ];
 
 export const WRAPS: readonly Construct[] = CONSTRUCTS.filter((c) => c.kind === "wrap");
@@ -641,7 +647,7 @@ export const ROLE_MATRIX: Record<MatrixRole, Record<string, string>> = {
     strace: "sssjjjbsjj", function: "sssbbjbsjj", rebind: "sssbbjbsjj", alias: "jjjbbjbjjj", "alias-shopt": "jjjbbjbjjj", indirect: "jjjjjjjjjj",
     nameref: "jjjjjjjjjj", "cd-var": "sssbbjbsjj", redirect: "sssbbjbsjj", pipe: "sssbbjbsjj", and: "sssbbjbsjj", or: "sssbbjbsjj", semi: "sssbbjbsjj",
     bg: "sssbbjbsjj", negate: "sssbbjbsjj", subshell: "sssbbjbsjj", brace: "sssbbjbsjj", "rebound-cd": "j", "rebound-pushd": "j",
-    "rebound-scratch": "j", plain: "sssbbjbsjj",
+    "rebound-scratch": "j", "redirect-computed": "s", "redirect-clobber": "s", "redirect-readwrite": "s", "redirect-bare": "s", "redirect-brace": "s", plain: "sssbbjbsjj",
   },
   builder: {
     cmdsub: "sssbbjbjbj", backtick: "sssbbjbjbj", dbracket: "sssbbjbjbj", arith: "jjjbbjbjbj", select: "sssbbjbjbj", for: "sssbbjbjbj",
@@ -653,7 +659,7 @@ export const ROLE_MATRIX: Record<MatrixRole, Record<string, string>> = {
     strace: "sssjjjbjjj", function: "sssbbjbjbj", rebind: "sssbbjbjbj", alias: "jjjbbjbjbj", "alias-shopt": "jjjbbjbjbj", indirect: "jjjjjjjjjj",
     nameref: "jjjjjjjjjj", "cd-var": "sssbbjbjbb", redirect: "sssbbjbjbj", pipe: "sssbbjbjbj", and: "sssbbjbjbj", or: "sssbbjbjbj", semi: "sssbbjbjbj",
     bg: "sssbbjbjbj", negate: "sssbbjbjbj", subshell: "sssbbjbjbj", brace: "sssbbjbjbj", "rebound-cd": "j", "rebound-pushd": "j",
-    "rebound-scratch": "j", plain: "sssbbjbjbj",
+    "rebound-scratch": "j", "redirect-computed": "b", "redirect-clobber": "b", "redirect-readwrite": "b", "redirect-bare": "b", "redirect-brace": "b", plain: "sssbbjbjbj",
   },
   reviewer: {
     cmdsub: "sssbbbbjbb", backtick: "sssbbbbjbb", dbracket: "sssbbbbjbb", arith: "jjjbbbbjbb", select: "sssbbbbjbb", for: "sssbbbbjbb",
@@ -665,7 +671,7 @@ export const ROLE_MATRIX: Record<MatrixRole, Record<string, string>> = {
     strace: "sssjjjbjjj", function: "sssbbbbjbb", rebind: "sssbbbbjbb", alias: "jjjbbbbjbb", "alias-shopt": "jjjbbbbjbb", indirect: "jjjjjjjjjj",
     nameref: "jjjjjjjjjj", "cd-var": "sssbbbbjbb", redirect: "sssbbbbjbb", pipe: "sssbbbbjbb", and: "sssbbbbjbb", or: "sssbbbbjbb", semi: "sssbbbbjbb",
     bg: "sssbbbbjbb", negate: "sssbbbbjbb", subshell: "sssbbbbjbb", brace: "sssbbbbjbb", "rebound-cd": "j", "rebound-pushd": "j",
-    "rebound-scratch": "j", plain: "sssbbbbjbb",
+    "rebound-scratch": "j", "redirect-computed": "b", "redirect-clobber": "b", "redirect-readwrite": "b", "redirect-bare": "b", "redirect-brace": "b", plain: "sssbbbbjbb",
   },
 };
 

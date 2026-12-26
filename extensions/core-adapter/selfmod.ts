@@ -255,7 +255,6 @@ export function shellSelfmod(lines: ShellSegment[], cwd: string, roots: GateRoot
   }
   // Extract named operands from the original segments before expanding home (also `dd of=~/...`).
   if (home) for (const s of lines) {
-    if (!s.program) continue;
     for (const { w, any } of segWriteWords(s)) {
       if (any || !tilde(w) || /[$`]/.test(w)) continue;
       const h = throughParents(w, s.cwd, "write");

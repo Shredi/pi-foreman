@@ -6,12 +6,15 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { MAX_DEPTH, parseErrorCuts, carryFacts, blankComments, blankHeredocBodies, parseShell, shellReadsStdin, type ShellSegment } from "./shellast.ts";
-import { comparableFs, sameOrUnder, shortNameSpellings, tildeWord, type Resolver } from "./pathnorm.ts";
+import { comparableFs, lexUnder, sameOrUnder, shortNameSpellings, tildeWord, type Resolver } from "./pathnorm.ts";
 import { globMatch, globSegMatch, wildcardRegExp } from "./glob.ts";
-import { foldFor, formsOf, inOwnTemp, insideRoot, insideWriteRoots, physicalTarget, realDeep, slash } from "./pathrules.ts";
+import { linkOperand } from "./linkoperand.ts";
+import { expandWord, foldFor, formsOf, inOwnTemp, insideRoot, insideWriteRoots, physicalTarget, realDeep, realDefault, realPlace, realSpelling, slash, wordPaths } from "./pathrules.ts";
 import type { PhysicalPsWord } from "./pswords.ts";
 import { FIND_BAD, GIT_READ, READ_CLASS, READ_PROGS, RUNNERS, WRITE_FLAGS, gitReadWrites } from "./effects.ts";
 import { nonPathArgs } from "./patternargs.ts";
+import { atFiles, ENV_BARE, ENV_EXEMPT, ENV_FILE, GIT_CONFIG_FILE, linkWords, SECRET_DIRS, SECRET_EXTRA, SECRET_FILE, SECRET_NAMES, SECRET_SYSTEM, sshPublicKeyFile, type LinkCheck } from "./secretnames.ts";
+export { SECRET_GLOBS, SECRET_PATHS_FILE } from "./secretnames.ts";
 import { SSH_ARG } from "./protected.ts";
 import { webOutputWords } from "./weboutput.ts";
 import { protectedMatch } from "./protectedmatch.ts";
@@ -61,7 +64,7 @@ export interface FloorEnv {
   child?: boolean;
   /** A read-only child in a round (reviewer, explorer): read only by `scratchGitConfigRead`, which lets it read the `.git/config` of a copy in its own scratch dir. */
   readOnlyChild?: boolean;
-  /** The effective directory of the segment being judged (null: unknown); read only by `scratchGitConfigRead`, set on a copy at the segment call site. `cwd` stays the session cwd. */
+  /** The effective directory of the segment being judged (null: unknown; absent: `cwd`); read by `scratchGitConfigRead` and the link check of `secretPath`, set on a copy at the segment call site. `cwd` stays the session cwd. */
   segCwd?: string | null;
   /** The child is a builder from a single launch (launch binding role `builder`); fail-closed: unset means a child that never pushes. */
   builder?: boolean;
@@ -393,10 +396,10 @@ function gitFloors(seg: ShellSegment, env: FloorEnv): FloorHit | null {
   if (call.sub === "push" && env.child && !env.builder) return hit("git-push-child", PUSH_CHILD_TEXT);
   // every other push reads no option: the judge decides it (JUDGE_FIRST `danger-git-push`, defaults.ts)
   if (call.sub === "push") return soft;
-  // `<rev>:<path>` and `:<path>` print the file out of the object store: the path part is judged as any path
+  // `<rev>:<path>` and `:<path>` print the file out of the object store: the path part is judged by its name; git never follows a link there (it prints the link's target text)
   for (const w of revWords(call)) {
     const i = w.indexOf(":");
-    const s = i >= 0 ? secretPath(w.slice(i + 1), { ...env, segCwd: call.cwd }, true) : null;
+    const s = i >= 0 ? secretPath(w.slice(i + 1), { ...env, segCwd: call.cwd }, true, "off") : null;
     if (s) return { ...s, fragment: undefined };
   }
   // `-e <pattern>` reads as "keep this", and a pattern that matches nothing deletes the whole tree: judge-first, as every `git clean`
@@ -453,30 +456,6 @@ function resolveWord(word: string, cwd: string | null, env: FloorEnv, keepGlob =
 }
 
 const px_ = (win: boolean): typeof path.posix => (win ? path.win32 : path.posix);
-
-/** `word` with `~` and `$HOME` expanded and a glob or variable tail cut to its literal directory prefix; not yet made absolute. */
-function expandWord(word: string, env: FloorEnv, win: boolean = (env.platform ?? process.platform) === "win32", keepGlob = false, preserveParents = false): string | null {
-  const px = win ? path.win32 : path.posix;
-  const w = word.replace(/^(["'])(.*)\1$/, "$2");
-  const home = env.home ?? "";
-  let v = w;
-  if (v === "~" || v.startsWith("~/") || v.startsWith("~\\")) {
-    if (!home) return null;
-    v = preserveParents ? home + v.slice(1) : px.join(home, v.slice(1));
-  } else if (v === "$HOME" || v.startsWith("$HOME/") || v === "${HOME}" || v.startsWith("${HOME}/")) {
-    if (!home) return null;
-    const tail = v.replace(/^\$\{?HOME\}?/, "");
-    v = preserveParents ? home + tail : px.join(home, tail);
-  }
-  // a glob or variable tail: judge the literal directory prefix
-  const cut = v.search(keepGlob ? /[$`{]/ : /[$`*?[{]/);
-  if (cut >= 0) {
-    const pre = v.slice(0, cut);
-    v = pre.endsWith("/") || pre.endsWith("\\") ? pre : px.dirname(pre === "" ? "." : pre);
-    if (pre === "") return null;
-  }
-  return v;
-}
 
 /** The second spelling of a shell floor operand, after the usual home and literal-prefix handling. */
 function physicalFloorWord(word: string, cwd: string | null, env: FloorEnv): string | null {
@@ -658,10 +637,13 @@ function segmentDenyOf(seg: ShellSegment, env: FloorEnv, line: ShellSegment[], s
   for (const [i, w] of words.entries()) {
     if ((dataWord(w) && !FORM_LIST.test(w)) || payload.includes(w) || patterns.has(i)) continue;
     const senv = { ...env, segCwd: seg.cwd ?? null };
-    const s = secretPath(w, senv, i < seg.argv.length ? reads.argv(w) : seg.redirects[i - seg.argv.length].op === "<");
+    const redirect = i < seg.argv.length ? null : seg.redirects[i - seg.argv.length];
+    // a plain delete removes the link itself; the target of an fd duplication (`2>&1`) is no file
+    const links: LinkCheck = redirect ? (redirect.op === "dup" ? "off" : "follow") : linkOperand(prog, seg.argv, w) ? "self" : "follow";
+    const s = secretPath(w, senv, redirect ? redirect.op === "<" : reads.argv(w), links);
     if (!s) continue;
     // the login file as a plain word of a program that is no reader, writer or copier of it (`curl --netrc-file ~/.netrc URL`): the judge decides; a deny found on a later word wins
-    const login = i < seg.argv.length ? loginFileHit(seg, prog, senv, w, reads.argv(w)) : null;
+    const login = redirect ? null : loginFileHit(seg, prog, senv, w, reads.argv(w));
     if (!login) return s;
     keep(login);
   }
@@ -675,10 +657,13 @@ const LOGIN_WORD = /^(?:[^-@=<][^@=<]*)?[\\/](?:\.netrc|_netrc)$/i;
  * The judge-first hit for the stored-login file named as an argument (`secretPath` is a hit for it): only when the word is exactly that path (no other secret
  * place in it) and nothing on the segment shows that the file is read, written, copied or sent: not a read program's operand, a redirect target, an argument of a
  * known writer, an output file of curl or wget (`webOutputWords`) or a copy source. The judge refuses reading, copying, sending or changing the file.
+ * A link counts by both ends: every secret place it leads to must be a login file outside any other secret place too, so a `.netrc` that links to a private key stays refused.
  */
 function loginFileHit(seg: ShellSegment, prog: string, env: FloorEnv, w: string, reads: boolean): FloorHit | null {
   if (!LOGIN_WORD.test(w) || reads || knownWriter(prog) || cleanReadSegment(seg, env) || webOutputWords(seg).has(w) || copySourceWords(seg, prog).has(w)) return null;
-  if (secretPath(w.replace(/(?:\.netrc|_netrc)$/i, "x"), env) !== null) return null;
+  const elsewhere = (p: string): string => p.replace(/(?:\.netrc|_netrc)$/i, "x");
+  if (secretPath(elsewhere(w), env) !== null) return null;
+  if (secretTargets(w, env, false, "follow").some((t) => !LOGIN_WORD.test(t.judged) || secretName(elsewhere(t.judged), env) !== null)) return null;
   return judgeHit("login-file", `\`${prog}\` is given the login file '${w.slice(0, 120)}'. A tool that reads it by itself for a plain download is fine; reading, printing, copying, sending or changing it is not.`, w);
 }
 
@@ -967,40 +952,6 @@ function publishFloor(prog: string, a: string[]): string | null {
   return null;
 }
 
-const SECRET_DIRS = /(^|\/)(\.ssh|\.gnupg|\.aws|\.azure|\.config\/gcloud|\.config\/gh|\.kube\/config|\.docker\/config\.json|\.git-credentials|\.netrc|_netrc|\.npmrc|\.pypirc|\.password-store|\.anthropic|\.m2\/settings\.xml|Library\/Keychains|\.local\/share\/keyrings|Microsoft\/Credentials|Microsoft\/Protect|Library\/Cookies)(\/|$)/i;
-/** The key-file name globs (`config/secret-paths.json`, also read by scripts/foreman_sync.py); unreadable: the inline list, which fails closed. */
-export const SECRET_PATHS_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "config", "secret-paths.json");
-const SECRET_GLOBS_INLINE = ["*.pem", "*.key", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.kdbx", "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", "rclone.conf", ".boto", ".s3cfg", "cookies.sqlite"];
-function loadSecretGlobs(): string[] {
-  try {
-    const v = JSON.parse(fs.readFileSync(SECRET_PATHS_FILE, "utf8")) as unknown;
-    if (Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === "string" && x !== "")) return v as string[];
-  } catch {
-    // fall through to the inline list
-  }
-  return SECRET_GLOBS_INLINE;
-}
-export const SECRET_GLOBS: readonly string[] = loadSecretGlobs();
-const SECRET_FILE = new RegExp(`(^|/)(${SECRET_GLOBS.map((g) => g.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*")).join("|")})$`, "i");
-
-/** A secret or key path (read or write), by the path alone. Bare names (no separator, no `~`) are not judged here. */
-const SECRET_SYSTEM = /^\/+(?:private\/+)?etc\/+(?:shadow|gshadow|master\.passwd|security\/opasswd)-?$/i;
-const SECRET_REST = /(^|\/)(\.config\/hub|\.config\/glab-cli|\.pi\/extensions\/pi-permission-system|\.claude\/\.credentials\.json|credentials(\.[^/]*)?|(?:User Data|Application Support|\.config)\/(?:[^/]+\/){1,3}(?:Network\/)?Cookies(?:-journal)?)(\/|$)/i;
-const SECRET_EXTRA = new RegExp(`${SECRET_SYSTEM.source}|${SECRET_REST.source}`, "i");
-/** Every literal name `SECRET_DIRS`, `SECRET_EXTRA`, `.git/config` and the auth file compare a segment with (the win32 8.3 short-name fold reads a short name as one of these). */
-const SECRET_NAMES = [".ssh", ".gnupg", ".aws", ".azure", ".config", "gcloud", "gh", "hub", "glab-cli", ".kube", "config", ".docker", "config.json", ".git-credentials", ".netrc", "_netrc", ".npmrc", ".pypirc", ".git", "auth.json", ".claude", ".credentials.json", "credentials", ".pi", "agent", "extensions", "pi-permission-system", ".password-store", ".anthropic", ".m2", "settings.xml", "Library", "Keychains", ".local", "share", "keyrings", "Microsoft", "Credentials", "Protect", "Cookies", "User Data", "Application Support", "Network"];
-const ENV_FILE = /(^|\/)([^/]*\.env|\.env\.[^/]+)$/i;
-/** A bare (separator-free) word is a secret only when it is a dotenv name itself, so `process.env` or `app.env` as an argument is not judged. `.envrc` is not a secret. */
-const ENV_BARE = /^\.env(\.[^/]+)?$/i;
-const GIT_CONFIG_FILE = /(^|\/)\.git\/config$/i;
-const ENV_EXEMPT = /\.env\.(example|sample|template)$/i;
-
-/** The OpenSSH public key types (certificates included) a `*.pub` file may start with. */
-const SSH_PUB_TYPES = new Set(["ssh-rsa", "ssh-dss", "ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com",
-  "ssh-rsa-cert-v01@openssh.com", "ssh-ed25519-cert-v01@openssh.com", "ecdsa-sha2-nistp256-cert-v01@openssh.com", "ecdsa-sha2-nistp384-cert-v01@openssh.com", "ecdsa-sha2-nistp521-cert-v01@openssh.com",
-  "sk-ssh-ed25519-cert-v01@openssh.com", "sk-ecdsa-sha2-nistp256-cert-v01@openssh.com"]);
-const SSH_PUB_MAX = 16 * 1024;
-
 /**
  * Whether `word` names an SSH public key directly in `<home>/.ssh/`: lexically (parent is exactly `<home>/.ssh`), after symlinks (the real file is a `*.pub`
  * directly in the real `~/.ssh`) and by content (a regular file of at most 16 KiB whose every line starts with an OpenSSH public key type). Anything
@@ -1019,21 +970,7 @@ export function sshPublicKey(word: string, env: FloorEnv): boolean {
     const key = (p: string): string => (foldFor(env) ? slash(p).toLowerCase() : slash(p));
     const ssh = px.join(env.home, ".ssh");
     if (!px.basename(abs).endsWith(".pub") || px.basename(abs) === ".pub" || key(px.dirname(abs)) !== key(ssh)) return false;
-    const file = slash(abs);
-    const real = fs.realpathSync(file);
-    const realSsh = fs.realpathSync(slash(ssh));
-    if (!path.basename(real).endsWith(".pub") || (foldFor(env) ? path.dirname(real).toLowerCase() !== realSsh.toLowerCase() : path.dirname(real) !== realSsh)) return false;
-    const fd = fs.openSync(real, "r");
-    try {
-      const st = fs.fstatSync(fd);
-      if (!st.isFile() || st.size === 0 || st.size > SSH_PUB_MAX) return false;
-      const buf = Buffer.alloc(st.size);
-      if (fs.readSync(fd, buf, 0, st.size, 0) !== st.size) return false;
-      const lines = buf.toString("utf8").split(/\r?\n/).filter((l) => l.trim() !== "" && !l.trim().startsWith("#"));
-      return lines.length > 0 && lines.every((l) => SSH_PUB_TYPES.has(l.trim().split(/\s+/)[0]));
-    } finally {
-      fs.closeSync(fd);
-    }
+    return sshPublicKeyFile(slash(abs), slash(ssh), foldFor(env));
   } catch {
     return false;
   }
@@ -1067,19 +1004,57 @@ export function scratchGitConfigRead(word: string, env: FloorEnv): boolean {
   }
 }
 
+const secretHit = (x: string, word: string): FloorHit => hit("secret-path", `'${x}' is a secret or key path (SSH, GnuPG, cloud or registry credentials, private keys, Pi's auth file). Never read or write it; ask the user for the value you need.`, word);
+
 /** `read`: the word is only read (a read tool's path, a read-only program's operand, a `<` redirect); then an SSH public key in `~/.ssh` is no secret. */
-export function secretPath(word: string, env: FloorEnv, read = false): FloorHit | null {
-  const w = slash(word.replace(/^(["'])(.*)\1$/, "$2"));
-  // curl's `@file` forms: `@.env`, `-d@.env`, `--data=@.env`, `f=@.env`, `name@.env` read the file after the first `@` (a prefix with a `/` is a path itself)
-  // and `-F` form values: `f=@.env;type=x`, `f=@.env\;filename=y` (the `;` parameters are no part of the file), `f=<.env` (the file's content as the value)
-  const at = /^([^@/\s]*)@(.+)$/.exec(w) ?? /^[^@/\s=]+=<(.+)$/.exec(w);
-  if (at) {
-    const unq = (f: string): string => f.trim().replace(/[\\/]?;.*$/, "").trim().replace(/^(["'])(.*)\1$/, "$2");
-    // a `-F` value may list several files: `f=@a.json,.env` (only the form shape; `-d@a,b` is one name); split on `,` first, then strip each part's `;…` parameters
-    for (const f of /=[@<]/.test(w) ? at[at.length - 1].split(",").map(unq) : [unq(at[at.length - 1])]) {
-      const h = secretPath(f, env, read);
-      if (h) return h;
+export function secretPath(word: string, env: FloorEnv, read = false, links: LinkCheck = "follow"): FloorHit | null {
+  const named = secretName(word, env, read);
+  const t = named ? undefined : secretTargets(word, env, read, links)[0];
+  const h = t ? secretHit(slash(t.word), word) : null;
+  return !h ? named : { ...h, reason: `${h.reason} The path reaches it through a link.` };
+}
+
+/**
+ * The secret places a word reaches through a link: `word` is the path as written, `judged` the real path the name tests hit. A path that passes no link gives none, so the
+ * verdict of its name stands: a relative word is compared with the real folder it is written in (in the session folder, however `cd` spells it: `realPlace`, so a link below it counts),
+ * an absolute one with itself. Below a session folder that itself has a secret name (a project called `credentials`) only the part below that folder is judged.
+ */
+function secretTargets(word: string, env: FloorEnv, read: boolean, links: LinkCheck): { word: string; judged: string }[] {
+  if (links === "off") return [];
+  const plat = env.platform ?? process.platform;
+  const px = px_(plat === "win32");
+  const real: Resolver = env.resolver ?? (plat === process.platform ? realDefault : () => null);
+  const spell = (p: string, link = false): string => realSpelling(plat, p, real, link);
+  const key = (p: string): string => (foldFor(env) ? slash(p).toLowerCase() : slash(p));
+  const at = env.segCwd === undefined ? env.cwd : env.segCwd;
+  const root = spell(env.cwd);
+  const inSession = at !== null && lexUnder(plat, env.cwd, at);
+  const place = at === null ? null : realPlace(plat, env.cwd, at, spell) ?? spell(at);
+  const out: { word: string; judged: string }[] = [];
+  for (const p of linkWords(word.replace(/^(["'])(.*)\1$/, "$2"))) for (const { path: v, prefix } of wordPaths(p, env, plat === "win32")) {
+    if ((place === null && !px.isAbsolute(v)) || (read && p.endsWith(".pub") && sshPublicKey(p, env))) continue;
+    // the literal folder before a wildcard or a variable is passed through, so it is never the deleted link itself
+    const self = links === "self" && !prefix;
+    const lex = px.resolve(at ?? env.cwd, v);
+    const plain = px.isAbsolute(v) ? lex : px.resolve(place as string, v);
+    const physical = physicalTarget(plat, at, v, real);
+    for (const target of new Set([lex, ...(physical === null ? [] : [physical])].map((x) => spell(x, self)))) {
+      if (key(target) === key(plain) && (px.isAbsolute(v) || inSession || secretName(lex, env) !== null)) continue;
+      // a public key stays readable, also when the home folder or `.ssh` itself is behind a link
+      if (read && env.home && target.endsWith(".pub") && sshPublicKey(target, { ...env, home: px.dirname(spell(px.join(env.home, ".ssh"))) })) continue;
+      const judged = lexUnder(plat, root, target) && secretName(root, env) !== null ? `./${slash(px.relative(root, target))}` : target;
+      if (secretName(judged, env, read)) out.push({ word: p, judged });
     }
+  }
+  return out;
+}
+
+/** The name tests of `secretPath` on one spelling: no link is followed. */
+function secretName(word: string, env: FloorEnv, read = false): FloorHit | null {
+  const w = slash(word.replace(/^(["'])(.*)\1$/, "$2"));
+  for (const f of atFiles(w)) {
+    const h = secretName(f, env, read);
+    if (h) return h;
   }
   const m = /^-{1,2}[\w-]+=(.+)$/.exec(w);
   const x = m ? m[1] : w;
@@ -1105,7 +1080,7 @@ export function secretPath(word: string, env: FloorEnv, read = false): FloorHit 
     }
   }
   if (!bad) return null;
-  return hit("secret-path", `'${x}' is a secret or key path (SSH, GnuPG, cloud or registry credentials, private keys, Pi's auth file). Never read or write it; ask the user for the value you need.`, word);
+  return secretHit(x, word);
 }
 
 // ------------------------------------------------------------------ PowerShell units, deletes with an unknown target (plan PR B, O4)
@@ -2078,7 +2053,8 @@ export function pathFloors(input: Record<string, unknown>, env: FloorEnv, tool?:
   for (const k of keys) {
     const v = input[k];
     if (typeof v === "string" && v) {
-      const h = secretPath(v, env, read);
+      // `glob` and `pattern` are search data: only their text is judged
+      const h = secretPath(v, env, read, k === "glob" || k === "pattern" ? "off" : "follow");
       if (h) return h;
     }
   }

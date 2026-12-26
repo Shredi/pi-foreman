@@ -304,6 +304,23 @@ test("a sync timeout has no git exit status", () => {
   assert.deepEqual(ask.pushConfig(cwd, 1), { ok: false, status: null });
 });
 
+test("a test minimum raises a shorter limit, lowers none, and null restores the caller's own limit", async (t) => {
+  const cwd = fs.mkdtempSync(path.join(root, "min-timeout-"));
+  git(cwd, "init", "-q", "--template=");
+  fs.appendFileSync(path.join(cwd, ".git", "config"), `[padding]\n${"key = abcdefghijklmnop\n".repeat(200_000)}[branch "main"]\nmerge = refs/heads/main\npushRemote = origin\n`);
+  t.after(() => ask.setGitMinTimeoutForTest(null));
+  const both = async (ms: number) => [await ask.branchMerge(cwd, ms, "main"), ask.pushConfig(cwd, ms)];
+  const answers = [{ ok: true, out: "refs/heads/main\n" }, { ok: true, out: "branch.main.pushremote origin\n" }];
+  const timeouts = [{ ok: false, status: null }, { ok: false, status: null }];
+  assert.deepEqual(await both(1), timeouts, "the default is the caller's own limit");
+  ask.setGitMinTimeoutForTest(MS);
+  assert.deepEqual(await both(1), answers);
+  ask.setGitMinTimeoutForTest(1);
+  assert.deepEqual(await both(MS), answers, "a longer limit of the caller stays");
+  ask.setGitMinTimeoutForTest(null);
+  assert.deepEqual(await both(1), timeouts);
+});
+
 test("a sync buffer error is a failure even if git exits zero", () => {
   const cwd = fs.mkdtempSync(path.join(root, "sync-buffer-"));
   git(cwd, "init", "-q", "--template=");

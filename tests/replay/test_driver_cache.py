@@ -36,11 +36,19 @@ class TestRigCache(ReplayCase):
             return {p.relative_to(jiti) for p in jiti.rglob("*") if p.is_file()}
 
         subprocess.run([sys.executable, str(Path(__file__).with_name("driver.py")), "warm"], check=True)
+        # rpiv-ask-user-question loads its views from a timer 2 s after its start, so how many of them a boot caches depends on when
+        # it is closed. The second start leaves that package out and its files leave the cache here: any that return are a failure.
+        delayed = [f for f in jiti_files() if f.name.startswith("rpiv-")]
+        self.assertTrue(delayed, "the package with the delayed load has no rpiv- files: did jiti rename them?")
+        for f in delayed:
+            (jiti / f).unlink()
         first = jiti_files()
         self.assertTrue(first, "empty jiti cache after boot: did jiti rename its cache folder?")
         self.assertTrue(any(p.is_file() for p in (self.cache / "node").rglob("*")), "warm-up did not fill Node's cache")
 
-        rig = Rig("py-cache-reuse", {})
+        packages = [{"source": str(driver.REPO), "extensions": [
+            "!node_modules/pi-intercom/**", "!node_modules/pi-background-tasks/**", "!node_modules/@juicesharp/**"]}]
+        rig = Rig("py-cache-reuse", {}, settings={"packages": packages})
         try:
             env = rig.env()
             self.assertEqual(env.get("NODE_COMPILE_CACHE"), str(self.cache / "node"))
@@ -174,12 +182,12 @@ class TestCloseDiagnostics(unittest.TestCase):
         try:
             with patch.object(rig, "pi_args", return_value=["node", str(fixture), str(gate)]):
                 p = rig.start()
-            wait_until(pid_file.is_file, timeout=10, interval=0.02)
+            wait_until(pid_file.is_file, interval=0.02)
             p.close(timeout=0.1)
             self.assertNotEqual(p.proc.returncode, 0)
             with patch.object(driver, "_pid_alive", probe):
                 rig.close()
-            self.assertTrue(probed, "Rig.close never waited for the synchronous child")
+            self.assertTrue(probed, "Rig.close never waited for the synchronous child; " + rig.close_diagnostics)
             self.assertFalse(rig.root.exists(), rig.close_diagnostics)
         finally:
             release.touch()

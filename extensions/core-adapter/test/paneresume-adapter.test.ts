@@ -8,7 +8,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { reconcileAsyncRun } from "../../../node_modules/pi-subagents/src/runs/background/stale-run-reconciler.js";
 import { ASYNC_DIR, resolveTempScopeId } from "../../../node_modules/pi-subagents/src/shared/types.js";
-import { spawnSync } from "node:child_process";
 import { stepsOfRunEnd } from "../bound.ts";
 import { LiveState, liveDir } from "../livestate.ts";
 import { NOTE_MAX_AGE_MS, hcGet, notePath, panesDir, readNoteRaw, writeNote } from "../paneresume-core.ts";
@@ -377,7 +376,7 @@ test("D12: the package fails a dead pid's run (a failed result no gate counts); 
   const mod = await fresh();
   const base = fs.realpathSync(mkTestTmp("pf-d12-"));
   t.after(() => rmTestTmp(base));
-  const dead = spawnSync(process.execPath, ["-e", ""]).pid as number; // exited: its pid is dead
+  const dead = 2147483647; // a pid no system hands out; the pid of an ended process can be in use again
   const boot = Date.now() - 3_600_000;
   const runs = path.join(base, "runs");
   const results = path.join(base, "results");
