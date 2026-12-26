@@ -224,7 +224,7 @@ import { forcedProjection, replayable, subagentNoticeWrap } from "./warmreplay.t
 import { IDLE_ENTRY, IdleModel, ownerAnswered } from "./idlemodel.ts";
 import { coldAt as coldAtTouch } from "./warmcompact.ts";
 import { KeepaliveLog, type KeepaliveResult } from "./keepalive.ts";
-import { applyLedgerItems, criticOf, earlierFindingsBlock, failFindingsText, reReviewLine } from "./ledgerblock.ts";
+import { applyLedgerItems, criticOf, earlierFindingsBlock, failFindingsText, prePrRepeatLine, reReviewLine } from "./ledgerblock.ts";
 import { readLedgerPair, taskLedger } from "./ledgerpath.ts";
 import { rewriteLocked, rewriteLockedTarget, sameStamp, stampOf, type FileStamp } from "./ledgerfile.ts";
 import { donePathOf, logPathOf } from "./ledgerrules.ts";
@@ -6557,33 +6557,33 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         await resolveCheckouts();
         if (agentEntries.some((e) => s.mem.failOpen(checkoutOfEntry(e)))) await s.reviewSync;
         const reReviews = new Map<Record<string, unknown>, { sha: string | null; findings?: string }>();
-        const prePrFindings = new Map<Record<string, unknown>, string>();
-        for (const e of agentEntries) {
+        if (actionOf(input) === null) for (const e of agentEntries) {
           const root = checkoutOfEntry(e);
           const occasion = occasions.get(e);
-          if (shadow.kind !== "launch" && (occasion === "item" || occasion === "pre-pr") && Object.keys(s.cap.capLast).length) {
+          const prePr = occasion === "pre-pr" && reviewRole !== null && shadow.kind !== "launch";
+          if (occasion !== "item" && !prePr) continue;
+          if (shadow.kind !== "launch" && Object.keys(s.cap.capLast).length) {
             const cwd = hsDirOf(ctx, input, e);
             const lifted = s.cap.capLast[await rootOf(cwd) ?? cwd];
             if (lifted) {
-              const findings = capEarlierFindings(lifted);
               // Without structured item citations, the launch hint reads the original task, not the findings.
               if (!hsCited.has(event.toolCallId)) capSet(hsCited, event.toolCallId, citedItems(callerTask));
-              if (occasion === "item") reReviews.set(e, { sha: lifted.head, findings });
-              else prePrFindings.set(e, findings);
+              reReviews.set(e, { sha: lifted.head, findings: capEarlierFindings(lifted) });
               continue;
             }
           }
           if (!s.mem.failOpen(root)) continue;
+          if (prePr && !hsCited.has(event.toolCallId)) capSet(hsCited, event.toolCallId, citedItems(callerTask));
           const findings = s.mem.findings(root);
           reReviews.set(e, { sha: s.mem.failHead(root), ...(findings ? { findings } : {}) });
         }
         for (const r of applyLedgerItems(input, lg, new Set(climbs.filter((c) => c.handoff).map((c) => c.entry)), lf, criticOf(get(s.config.config, "review.critic")), (e) => reReviews.get(e) ?? null, pickLedger, occasions, (e) => allowedItems(verdictItems.get(e), hsLaunch !== null), (e) => givenItems.get(e) ?? [])) s.trace?.emit(r);
         // Pre-PR findings are a checklist, not a delta instruction or a source for ledger selection and scope.
-        for (const [e, findings] of prePrFindings) if (typeof e.task === "string") e.task = earlierFindingsBlock(findings) + e.task;
+        for (const [e, { sha, findings }] of reReviews) if (occasions.get(e) === "pre-pr" && typeof e.task === "string") e.task = prePrRepeatLine(sha) + earlierFindingsBlock(findings ?? "") + e.task;
         // The re-review line tells a reviewer to check the revision diff; numbered items of its `items` beyond the failed set get one sentence: check them against the whole change.
         for (const [e, ids] of givenItems) {
           const re = reReviews.get(e);
-          if (!re) continue;
+          if (!re || occasions.get(e) !== "item") continue;
           const line = reReviewLine(re.sha);
           const extra = wholeChangeSentence(s.mem.failItems(checkoutOfEntry(e)), ids);
           if (extra && typeof e.task === "string" && e.task.startsWith(line)) e.task = line + extra + e.task.slice(line.length);
