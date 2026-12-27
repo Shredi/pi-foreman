@@ -221,7 +221,7 @@ function checkTrustPlace(ctx: GitContext): void {
   ctx.io.fs.resolve(store);
 }
 
-/** Git has deregistered the worktree. Only empty directories may go: Node exposes reparse marks, not the tags needed to prove an entry is a junction. */
+/** After Git deregisters the worktree, remove empty directories and Windows drive-letter links strictly below its root. Never follow a link. */
 function clearWorktreeLeftovers(io: PathIo, target: string): string[] | null {
   const left: string[] = [];
   let kept = 0;
@@ -252,7 +252,12 @@ function clearWorktreeLeftovers(io: PathIo, target: string): string[] | null {
     try {
       const { kind } = lstat(io.fs, path);
       const link = kind === "link" || isLink(io, path);
-      if (before !== undefined && !link && kind === "dir") {
+      // libuv normally strips the NT prefix from drive-letter junctions. Accept either namespace spelling only with a rooted drive;
+      // UNC and volume targets stay. rmdir also takes an absolute directory symlink as a leaf, since Node can't tell it from a junction.
+      if (PLATFORM === "win32" && before === undefined && path !== target && kind === "link" &&
+          /^(?:\\\\\?\\|\\\?\?\\)?[a-z]:[\\/]/i.test(io.fs.readlink?.(path) ?? "")) {
+        rmdirEntry(io.fs, path, true);
+      } else if (before !== undefined && !link && kind === "dir") {
         rmdirEntry(io.fs, path, true);
       } else if (!link && kind === "dir") {
         const children = scanNames(io.fs, path).map(({ name }) => join(path, name)).sort((a, b) => cmpCodePoints(b, a));

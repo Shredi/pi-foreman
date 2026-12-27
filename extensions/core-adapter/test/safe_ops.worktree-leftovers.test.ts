@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
+import { ActionError, withGitContext } from "../safeops-core.ts";
 import { git, withFs, worktreeRig, write, type WorktreeRig } from "./_safeops.ts";
 
 const win = process.platform === "win32";
@@ -91,7 +92,7 @@ test("test_replacement_worktree_link_is_not_touched", async (t) => {
   const r = worktreeRig(t);
   const outside = path.join(r.tmp, "outside");
   mkdir(path.join(outside, "empty"));
-  // Python does not clear a junction at the root itself; only leftover junctions below it differ.
+  // Neither implementation clears a junction at the worktree root itself.
   afterRemove(r, () => fs.symlinkSync(outside, r.wt, win ? "junction" : "dir"));
   await remains(r, /folder remains: .*wt;/);
   assert.ok(fs.lstatSync(r.wt).isSymbolicLink());
@@ -201,3 +202,132 @@ async function ignoredJunctions(r: WorktreeRig, rels: string[]): Promise<void> {
 
 test("test_op_remove_clears_top_level_ignored_node_modules_junction", junctions, (t) => ignoredJunctions(worktreeRig(t), ["pkg"]));
 test("test_op_remove_clears_two_junctions_across_nested_levels", junctions, (t) => ignoredJunctions(worktreeRig(t), ["pkg/first", "pkg/deeper/second"]));
+
+// Reload just the walk's module (its PLATFORM is captured at import). Keep native Git, paths in the rest of the port, and a real fixture FileRoot.
+type WorktreeModule = typeof import("../safeops-worktree.ts");
+async function walkAs(platform: NodeJS.Platform): Promise<WorktreeModule> {
+  const descriptor = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { ...descriptor, value: platform });
+  try {
+    return await import(`../safeops-worktree.ts?leftovers=${platform}`) as WorktreeModule;
+  } finally {
+    Object.defineProperty(process, "platform", descriptor);
+  }
+}
+
+const errno = (code: string): Error => Object.assign(new Error(code), { code });
+const drivePath = (p: string): string => win ? p : `C:${p.replaceAll("/", "\\")}`;
+interface LinkCase {
+  read?: (drive: string) => string | null;
+  shape?: "root" | "dir" | "swapped" | "redirected parent";
+  rmdirError?: string;
+  gitFails?: boolean;
+  posix?: boolean;
+  reads?: number;
+  attempts?: number;
+  gone?: boolean;
+}
+const linkCases: Record<string, LinkCase> = {
+  "drive-letter link goes, only by checked rmdir": { gone: true, attempts: 1 },
+  "drive-letter link with an extended path prefix goes": { read: (p) => `\\\\?\\${p}`, gone: true, attempts: 1 },
+  "drive-letter link with an NT prefix goes": { read: (p) => `\\??\\${p}`, gone: true, attempts: 1 },
+  "relative link stays": { read: () => "../deps" },
+  "drive-relative link stays": { read: (p) => `${p.slice(0, 2)}deps` },
+  "rooted link with no drive stays": { read: (p) => p.slice(2) },
+  "UNC link stays": { read: () => "\\\\server\\share\\deps" },
+  "extended UNC link stays": { read: () => "\\\\?\\UNC\\server\\share\\deps" },
+  "volume GUID link stays": { read: () => "\\\\?\\Volume{12345678-9abc-def0-1234-56789abcdef0}\\deps" },
+  "marked mount with readlink EINVAL stays": { read: () => { throw errno("EINVAL"); } },
+  "marked mount with no readlink answer stays": { read: () => null },
+  "link with a denied readlink stays": { read: () => { throw errno("EACCES"); } },
+  "link with a denied rmdir stays": { rmdirError: "EACCES", attempts: 1 },
+  "link that vanished during readlink is gone": { read: () => { throw errno("ENOENT"); }, gone: true },
+  "link that vanished before rmdir is gone": { rmdirError: "ENOENT", gone: true, attempts: 1 },
+  "directory is not a link even with a drive-letter readlink answer": { shape: "dir", reads: 0 },
+  "worktree root link stays": { shape: "root", reads: 0 },
+  "expanded directory replaced by a link stays": { shape: "swapped", reads: 0 },
+  "link under a redirected parent stays": { shape: "redirected parent", reads: 0 },
+  "no cleanup after a failed Git removal": { gitFails: true, reads: 0 },
+  "the same drive-letter link stays on POSIX": { posix: true, reads: 0 },
+};
+
+for (const [name, c] of Object.entries(linkCases)) {
+  test(`post-Git leftover rule: ${name}`, { skip: win && c.posix && "POSIX" }, async (t) => {
+    const { removeWorktree } = await walkAs(c.posix ? process.platform : "win32");
+    const r = worktreeRig(t);
+    const chk = await r.check();
+    const outside = path.join(r.tmp, "deps");
+    const link = c.shape === "root" ? r.wt : at(r, c.shape === "redirected parent" ? "sub/entry" : "entry");
+    const insideParent = path.dirname(link);
+    const movedParent = path.join(r.tmp, "other-parent");
+    const keptFile = path.join(outside, "keep");
+    write(outside, "keep", "untouched\n");
+    const makeLink = (p: string): void => fs.symlinkSync(outside, p, win ? "junction" : "dir");
+    const removeLink = (p: string): void => { if (win) fs.rmdirSync(p); else fs.unlinkSync(p); };
+    if (c.gitFails) {
+      makeLink(link);
+      const spawn = r.io.spawn;
+      r.io.spawn = (cmd, args, opts) => args[6] === "worktree" && args[7] === "remove"
+        ? Promise.resolve({ code: 1, stdout: "", stderr: "refused", timedOut: false }) : spawn(cmd, args, opts);
+    } else afterRemove(r, () => {
+      mkdir(insideParent);
+      if (c.shape === "dir") write(link, "keep", "untouched\n");
+      else if (c.shape === "swapped") mkdir(link);
+      else if (c.shape === "redirected parent") {
+        mkdir(movedParent);
+        makeLink(path.join(movedParent, "entry"));
+        makeLink(link);
+      } else makeLink(link);
+    });
+    const root = r.io.fs;
+    let reads = 0;
+    let attempts = 0;
+    r.io = withFs(r.io, {
+      readlink(p) {
+        if (p !== link) return root.readlink!(p);
+        reads++;
+        try {
+          return c.read ? c.read(drivePath(outside)) : drivePath(outside);
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code === "ENOENT") removeLink(p);
+          throw e;
+        }
+      },
+      scanNames(p) {
+        if (p === link && c.shape !== "dir" && c.shape !== "swapped") assert.fail("must not list the link's target");
+        const entries = root.scanNames!(p);
+        if (p === link && c.shape === "swapped") {
+          fs.renameSync(p, path.join(r.tmp, "original"));
+          makeLink(p);
+        }
+        if (p === insideParent && c.shape === "redirected parent") replaceWithLink(p, movedParent);
+        return entries;
+      },
+      rmdirEntry(p, plain) {
+        if (p !== link) return root.rmdirEntry!(p, plain);
+        attempts++;
+        assert.equal(plain, true, "must recheck the parent at rmdir");
+        if (c.rmdirError === "ENOENT") removeLink(p);
+        if (c.rmdirError) throw errno(c.rmdirError);
+        if (win) root.rmdirEntry!(p, plain);
+        else removeLink(p); // POSIX rmdir cannot take a directory symlink; emulate Windows on this leaf only.
+      },
+      unlink(p) { assert.notEqual(p, link, "must use rmdir, not unlink"); root.unlink!(p); },
+      rmtree(p, step) { assert.ok(p !== link && p !== r.wt, "must not remove the tree recursively"); return root.rmtree!(p, step); },
+    });
+    const removal = withGitContext(r.io, {}, (ctx) => removeWorktree(ctx, chk));
+    if (c.gone) {
+      assert.equal((await removal).get("branchDeleted"), true);
+      assert.equal(fs.existsSync(r.wt), false);
+    } else {
+      const error = c.gitFails ? "git_failed" : "worktree_remains";
+      await assert.rejects(removal, (e) => e instanceof ActionError && e.name === error);
+      if (c.shape === "dir") assert.equal(fs.readFileSync(path.join(link, "keep"), "utf8"), "untouched\n");
+      else assert.ok(fs.lstatSync(link).isSymbolicLink());
+    }
+    if (!c.gitFails) deregistered(r);
+    assert.equal(reads, c.reads ?? 1, "readlink used only for eligible entries");
+    assert.equal(attempts, c.attempts ?? 0, "only eligible links are passed to rmdir");
+    assert.equal(fs.readFileSync(keptFile, "utf8"), "untouched\n");
+  });
+}

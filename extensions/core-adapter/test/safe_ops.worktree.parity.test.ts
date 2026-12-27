@@ -7,8 +7,8 @@ import * as path from "node:path";
 import { test, type TestContext } from "node:test";
 import type { RecordRoots } from "../paritykit.ts";
 import { main as safeOps } from "../safe-ops.ts";
-import { needPython, runLive } from "./_parity.ts";
-import { git, initRepo, opCase, type OpCase, type OpRun, type Patch, sameOp, write } from "./_safeops.ts";
+import { needPython } from "./_parity.ts";
+import { git, initRepo, type OpCase, type OpRun, type Patch, sameOp, write } from "./_safeops.ts";
 import { buildSubmoduleRig } from "./_submodules.ts";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 
@@ -576,26 +576,13 @@ subprocess.run = branch_error`, port: () => ({}),
   },
 });
 
-test("Windows leftover junction: Python clears it, the port keeps it without the tag", { skip: !win }, async (t) => {
-  const py = await needPython(t);
-  if (!py) return;
-  const folder = mkTestTmp("pf-leftover-junction-");
-  t.after(() => rmTestTmp(folder));
-  const { live, records } = opCase(folder, {
+test("Windows leftover junction: both remove the link and keep its target", { skip: !win }, async (t) => {
+  const run = await sameOp(t, {
     request: ask(), setup: wt(beside("deps/keep")), index: true,
     ...afterRemove(`import _winapi; os.makedirs(os.path.join(top, "wt", "outer")); _winapi.CreateJunction(os.path.join(top, "deps"), os.path.join(top, "wt", "outer", "junction"))`,
       (top) => { fs.mkdirSync(path.join(top, "wt/outer"), { recursive: true }); fs.symlinkSync(path.join(top, "deps"), path.join(top, "wt/outer/junction"), "junction"); }),
   });
-  const [result] = await runLive(py, live);
-  assert.ok(result);
-  assert.equal(JSON.parse(result.python.stdout).branchDeleted, true);
-  const port = JSON.parse(result.ts.stdout);
-  assert.equal(port.error, "worktree_remains");
-  assert.match(port.message, /remaining: outer\/junction\); you can delete the folder by hand$/);
-  const { ends } = records();
-  assert.ok(ends.every((end) => end.some(([p]) => p === "deps/keep")));
-  assert.ok(!ends[0].some(([p]) => p === "wt"));
-  assert.ok(ends[1].some(([p, kind]) => p === "wt/outer/junction" && kind === "link"));
+  if (run) all(removed(), there("deps/keep"))(run);
 });
 
 /** An `os` function that fails for a path that ends in `rel`. */

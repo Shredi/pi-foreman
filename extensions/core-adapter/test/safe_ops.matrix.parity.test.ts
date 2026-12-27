@@ -21,7 +21,7 @@ test("the rows hold every pair of values", () => {
   assert.deepEqual(ALL_PAIRS.filter((p) => !seen.has(p)), []);
 });
 
-// Windows needs a privilege (or Developer Mode) for an ordinary file symlink. A junction is not its substitute after Git.
+// Windows needs a privilege (or Developer Mode) for the matrix's relative file symlink. A drive-letter junction would be removed after Git, not kept.
 let links = true;
 if (process.platform === "win32") {
   const top = mkTestTmp("pf-matrix-links-");
