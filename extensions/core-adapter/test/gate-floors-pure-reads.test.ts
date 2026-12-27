@@ -334,3 +334,63 @@ for (const child of [false, true]) {
     }
   });
 }
+
+const policy = ".workflow/permissions.json";
+for (const [command, rule] of [
+  [`sort src -o ${policy}`, "floor-policy-file"],
+  [`sort -ro ${policy} src`, "floor-policy-file"],
+  [`sort -ro${policy} src`, "floor-policy-file"],
+  [`sort --output=${policy} src`, "floor-policy-file"],
+  [`sort --o ${policy} src`, "floor-policy-file"],
+  [`sort --ou=${policy} src`, "floor-policy-file"],
+  [`sort --out=${policy} src`, "floor-policy-file"],
+  [`sort --outp=${policy} src`, "floor-policy-file"],
+  [`sort --outpu=${policy} src`, "floor-policy-file"],
+  [`tree -o ${policy}`, "floor-policy-file"],
+  [`tree -ao${policy}`, "floor-policy-file"],
+  [`git diff --output ${policy}`, "floor-policy-file"],
+  [`git log --ou=${policy}`, "floor-policy-file"],
+  [`uniq src ${policy}`, "floor-policy-file"],
+  [`uniq - ${policy}`, "floor-policy-file"],
+  [`uniq -cdw 2 -- src ${policy}`, "floor-policy-file"],
+  [`uniq -cf 2 -s 1 --check-chars 30 -- - ${policy}`, "floor-policy-file"],
+  [`uniq --skip-fields=2 --skip-chars 1 -w10 src ${policy}`, "floor-policy-file"],
+  ["sort -o .pi-test/session.jsonl src", "floor-policy-file"],
+  [`sort --o=${F} gate.x`, "floor-config-keys"],
+  [`grep -- --output ${policy}`, null],
+  [`rg -- --output ${policy}`, null],
+  [`git diff -- --output ${policy}`, null],
+  [`sort -- -o ${policy}`, null],
+  [`sort ${policy} -o elsewhere`, null],
+  [`sort -ko ${policy}`, null],
+  [`sort -k -o ${policy}`, null],
+  [`uniq --skip-fields 2 --skip-chars 1 --check-chars 30 ${policy}`, null],
+  [`uniq -cf 2 -w 30 -- ${policy}`, null],
+  [`grep --only-matching ${policy}`, null],
+  ["sort ./fixture/.netrc --o out", "floor-secret-path"],
+  ["sort input --o ./fixture/.netrc", "floor-secret-path"],
+  ["git diff ./fixture/.netrc --ou out", "floor-secret-path"],
+] as const) test(`reader output: ${command}`, () => {
+  const want = rule ? `deny/${rule}` : null;
+  assert.deepEqual([env, kid].map((e) => shape(command, { ...e, platform: "linux", sessionDir: "/w/repo/.pi-test" })), [want, want], "main, builder");
+});
+
+test("abbreviated output takes the public-key read exception away like full --output", () => {
+  const ssh = path.join(base, "profile", ".ssh");
+  fs.mkdirSync(ssh, { recursive: true });
+  fs.writeFileSync(path.join(ssh, "key.pub"), "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl fixture\n");
+  const input = `"${path.join(ssh, "key.pub").replaceAll("\\", "/")}"`;
+  const shapes = (command: string): (string | null)[] => [false, true].map((child) => shape(command, { cwd: wt, home: path.dirname(ssh), writeRoots: [wt], child }));
+  assert.deepEqual(shapes(`sort ${input}`), [null, null]);
+  for (const option of ["--o out", "--output out", "-o out"]) assert.deepEqual(shapes(`sort ${input} ${option}`), ["deny/floor-secret-path", "deny/floor-secret-path"], `main, builder: ${option}`);
+});
+
+for (const child of [false, true]) test(`gateEvaluate (${child ? "builder" : "main"}): slash body is checked without spending the plain body's budget`, { skip: posixOnly }, () => {
+  const stopped = (command: string): void => {
+    const r = gate(command, child).result as Res;
+    assert.equal(r?.block, true);
+    assert.equal(r?.rule, "floor-delete-outside");
+  };
+  stopped("a/f(){ rm -r /outside/fixture; }; a/f");
+  stopped(`a/f(){ true; }; f(){ rm -r /outside/fixture; }; ${"a/f; ".repeat(65)}f`);
+});

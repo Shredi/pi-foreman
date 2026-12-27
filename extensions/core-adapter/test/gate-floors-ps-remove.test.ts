@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { lineFloors, unknownTargetDelete, type FloorEnv } from "../floors.ts";
 import { parseShell, type ShellSegment } from "../shellast.ts";
+import { gateEvaluate } from "../gate.ts";
 
 const env: FloorEnv = { cwd: "/w/repo", home: "C:\\Users\\me", platform: "linux", agentDir: "/h/me/.pi/agent", writeRoots: ["/w/repo", "/tmp"], scratch: [], protectedBranches: [], currentBranch: () => "feature/x", remoteHead: () => "trunk" };
 const PS_SEG: ShellSegment = { program: "powershell", argv: [], redirects: [], heredoc: false, cwd: env.cwd, wrappers: [], opaque: "foreign_shell" };
@@ -33,5 +34,32 @@ test("cmd switch clusters and -Recurse:$true: system targets are floored, others
   for (const l of ["rd /s/q build", "Remove-Item -Recurse:$true build"]) {
     assert.equal(floor(l, "powershell"), null, `floor: ${l}`);
     assert.equal(label(l, "powershell"), LABEL, `label: ${l}`);
+  }
+});
+
+for (const command of [
+  "iex -Verbose 'Remove-Item -Recurse C:\\Windows'",
+  "iex 'Remove-Item -Recurse C:\\Windows' -Verbose",
+  "iex -c 'Remove-Item -Recurse C:\\Windows' -Verbose",
+  "iex -v 'Remove-Item -Recurse C:\\Windows'",
+  "Invoke-Expression -v 'Remove-Item -Recurse ''C:\\Windows'''",
+  'iex -v "Remove-Item -Recurse C:\\Windows"',
+  "iex -Verbose 'Write-Output ok' 'Remove-Item -Recurse C:\\Windows'",
+] as const) test(`parameter beside a literal: ${command}`, () => {
+  const results = [false, true].map((child) => gateEvaluate("powershell", { command }, env.cwd, { env: () => ({ ...env, child }), unclassified: "allow" }).result);
+  assert.deepEqual(results.map((r) => r && "block" in r && r.block ? r.rule : undefined), ["floor-rm-system", "floor-rm-system"], "main, builder");
+});
+
+test("iex reads an added literal's variable delete without dropping the computed-string check", () => {
+  const envs = [env, { ...env, child: true }];
+  const leading = "iex -v 'Remove-Item -Recurse $target'";
+  const trailing = "iex 'Remove-Item -Recurse $target' -v";
+  for (const command of [leading, trailing]) {
+    const units = segsOf(command, "powershell");
+    assert.deepEqual(envs.map((e) => unknownTargetDelete(command, units, e)?.floor), [true, true], command);
+    assert.deepEqual(envs.map((e) => lineFloors(command, units, e)?.rule), [LABEL, LABEL], command);
+  }
+  for (const command of ["iex -S mix", ...["-S", "-e", "-r"].map((flag) => `iex ${flag} 'Remove-Item -Recurse C:\\Windows'`)]) {
+    assert.deepEqual(envs.map((e) => lineFloors(command, segsOf(command, "powershell"), e)), [null, null], command);
   }
 });

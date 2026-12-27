@@ -14,7 +14,8 @@ const root = fs.realpathSync.native(trackedTmp("pf-reap-"));
 const CHILD = "0a1b2c3d-0000-4000-8000-0123456789ab";
 const rpc = (type: string, terminal: string, data: unknown) => ({ jsonrpc: "2.0", method: "event", params: { type, terminal, seq: 1, data } });
 
-type Reply = { code: number; body?: unknown };
+type Reply = { code: number; body?: Record<string, unknown> };
+const NAME = "fm-b2c3d-0000-4000-8000-0-6789ab";
 
 function rig() {
   const dir = fs.mkdtempSync(path.join(root, "agent-"));
@@ -34,7 +35,7 @@ function rig() {
     if (args[0] === "kill") killed.v = true;
     if (args[0] !== "get") return res({});
     const r = state.get(state.gets++);
-    return res({ code: r.code, stdout: Buffer.from(JSON.stringify(r.body ?? {})), stderr: r.code ? JSON.stringify({ error: { kind: "not_found", message: "no terminal" } }) : "" });
+    return res({ code: r.code, stdout: Buffer.from(JSON.stringify({ name: NAME, ...r.body })), stderr: r.code ? JSON.stringify({ error: { kind: "not_found", message: "no terminal" } }) : "" });
   };
   let line: ((l: string) => void) | undefined;
   const timers: { fn: () => void; ms: number; live: boolean }[] = [];
@@ -108,6 +109,23 @@ test("reap: at the bound a non-shell foreground (pi, node.exe) is only reported"
     assert.match(left[0], /alpha\/t7/);
   }
 });
+
+for (const stage of ["foreign finished", "foreign live", "no name", "name changes during polling", "name changes after kill"]) {
+  test(`reap: ${stage} leaves that terminal alone`, async () => {
+    const r = rig();
+    r.state.get = (n) => {
+      const foreign = stage === "name changes after kill" ? r.killed.v : stage === "name changes during polling" ? n >= 2 : true;
+      const finished = stage === "foreign finished" || stage === "name changes during polling" && foreign || r.killed.v;
+      return { code: 0, body: { state: finished ? "finished" : "live", foreground: { name: "bash" }, name: foreign ? (stage === "no name" ? undefined : "other") : NAME } };
+    };
+    await r.closed();
+    await r.drain(200);
+    assert.equal(r.verbs().filter((v) => v === "kill").length, stage === "name changes after kill" ? 1 : 0);
+    assert.equal(r.verbs().includes("rm"), false);
+    assert.equal(r.notes.some((n) => n.includes("left alone")), false);
+    r.w.stop();
+  });
+}
 
 test("isShellName: case-folded, .exe stripped, pi and node are not shells", () => {
   for (const n of ["bash", "Bash.EXE", "zsh", "sh", "pwsh.exe", "powershell.exe", "cmd.exe"]) assert.equal(isShellName(n), true, n);

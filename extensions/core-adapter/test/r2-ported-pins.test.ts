@@ -562,7 +562,7 @@ test("permoverlay-r41", { skip: posixOnly }, () => {
     [29,"bash","wget -P /pf41/agent/pi-foreman/state/approvals https://x/a.json","bm","block:floor-policy-file"],
     [29,"bash","echo x | tee -a /pf41/agent/pi-foreman/managed.json","bm","block:floor-policy-file"],
     [29,"bash","cp /Users/pf41home/code/proj/a /pf41/agent/pi-foreman/state/approvals/","bm","block:floor-policy-file"],
-    [29,"bash","cp -t /pf41/agent/pi-foreman/state/approvals /Users/pf41home/code/proj/a","m","ask:selfmod-state"],
+    [29,"bash","cp -t /pf41/agent/pi-foreman/state/approvals /Users/pf41home/code/proj/a","m","block:floor-policy-file"],
     [29,"bash","install /Users/pf41home/code/proj/a /pf41/agent/pi-foreman/managed.json","bm","block:floor-policy-file"],
     [29,"bash","rsync /Users/pf41home/code/proj/a /pf41/agent/pi-foreman/state/bridge-trust.json","bm","block:floor-policy-file"],
     [29,"bash","dd if=/Users/pf41home/code/proj/a of=/pf41/agent/pi-foreman/state/bridge-trust.json","bm","block:floor-policy-file"],
@@ -578,7 +578,7 @@ test("permoverlay-r41", { skip: posixOnly }, () => {
     [29,"bash","cd /pf41/agent/pi-foreman/state && curl -o bridge-trust.json https://x","m","block:floor-policy-file"],
     [29,"bash","curl -o/pf41/agent/pi-foreman/state/bridge-trust.json https://x","b","block:selfmod-state"],
     [29,"bash","wget -O/pf41/agent/pi-foreman/state/bridge-trust.json https://x","b","block:selfmod-state"],
-    [29,"bash","cp -t /pf41/agent/pi-foreman/state/approvals /Users/pf41home/code/proj/a","b","block:selfmod-state"],
+    [29,"bash","cp -t /pf41/agent/pi-foreman/state/approvals /Users/pf41home/code/proj/a","b","block:floor-policy-file"],
     // permoverlay-r41.test.ts:192 
     [30,"bash","echo x > /pf41/agent/pi-foreman/managed.json","m","block:floor-policy-file"],
     // permoverlay-r41.test.ts:193 
@@ -694,7 +694,7 @@ test("permoverlay-r41", { skip: posixOnly }, () => {
     // permoverlay-r41.test.ts:373 
     [29,"bash","cat a > /pf41/agent/pi-foreman/managed.json","bm","block:floor-policy-file"],
     [29,"bash","ls /pf41/agent/pi-foreman > /pf41/agent/pi-foreman/state/round-parents.json","bm","block:floor-policy-file"],
-    [29,"bash","git -C /Users/pf41home/code/proj log --output=/pf41/agent/pi-foreman/managed.json","b","block:child-write-outside"],
+    [29,"bash","git -C /Users/pf41home/code/proj log --output=/pf41/agent/pi-foreman/managed.json","b","block:floor-policy-file"],
     [29,"bash","cp /tmp/x /pf41/agent/pi-foreman/managed.json","bm","block:floor-policy-file"],
     [29,"bash","cp -t /pf41/agent/pi-foreman /tmp/x","m","ask:selfmod-agent-dir"],
     [29,"bash","cp -t /pf41/agent/pi-foreman /tmp/x","b","block:selfmod-agent-dir"],

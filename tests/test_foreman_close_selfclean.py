@@ -93,10 +93,22 @@ class SelfClean(unittest.TestCase):
 
     def test_branch_delete_flag_is_per_call(self):
         calls = []
+
+        def inside_temp(read):
+            def checked(path, *args, **kwargs):
+                self.assertTrue(Path(path).is_relative_to(self.tmp), "filesystem read outside the test temp folder: %s" % path)
+                return read(path, *args, **kwargs)
+            return checked
+
+        test_os = mock.Mock(wraps=os)
+        test_os.path.realpath.side_effect = inside_temp(os.path.realpath)
+        test_os.lstat.side_effect = inside_temp(os.lstat)
+        test_os.scandir.side_effect = inside_temp(os.scandir)
+        worktree = {"target": str(self.tmp / "target"), "main_dir": str(self.repo), "branch": "b"}
         with mock.patch.object(safe_ops, "git", side_effect=lambda a, c, check=False: (calls.append(a), (0, "", ""))[1]), \
-                mock.patch.dict(sys.modules, {"foreman_trust": mock.Mock()}):
-            safe_ops.remove_worktree({"target": "/t", "main_dir": "/m", "branch": "b"})
-            safe_ops.remove_worktree({"target": "/t", "main_dir": "/m", "branch": "b"}, force_branch=True)
+                mock.patch.object(safe_ops, "os", test_os), mock.patch.dict(sys.modules, {"foreman_trust": mock.Mock()}):
+            safe_ops.remove_worktree(worktree)
+            safe_ops.remove_worktree(worktree, force_branch=True)
         self.assertEqual([c for c in calls if c[0] == "branch"], [["branch", "-d", "b"], ["branch", "-D", "b"]])
 
     def test_only_the_top_level_workflow_is_exempt(self):

@@ -52,6 +52,7 @@ Entries get there silently, with no model turn and no tokens:
 - The adapter watches successful bash calls. `git [-C d] worktree add ...` records the worktree (branch from
   `-b`/`-B`, else the path's basename when there is no commit-ish and no `--detach`). `mkdir [-p]` of a new dir under
   `.workflow/scratch/<topic>/` or `<state>/scratch/<x>/` records that topic dir.
+- `foreman_worktree_add` records the successful worktree's path and branch in the same manifest, including when called from codemode. A builder launched there can write to it; a reviewer can only read it.
 - A write or edit into a new `.workflow/scratch/<topic>/` subdir records the topic dir.
 - The adapter records the session folder (a worktree the session made itself at its first builder launch, see [sessions](sessions.md#parallel-rounds)) with the session as owner and the branch `<sessions.worktree.branchPrefix>/<slug>`, so close and `foreman worktree sweep` clean it under the usual preconditions.
 - `foreman close record --kind worktree|scratch|handoff --path P [--branch B] [--base B] [--owner O] [--class private|round|durable] [--session S]`
@@ -119,8 +120,7 @@ refusals as a running child run or a pending `foreman_wait`, so a parent's close
 
 A PR merged after the last poll does not block: before refusing, a close runs one fresh `pr_status` per watched PR and ends
 the watches of merged or closed PRs (without a message; a merged one is remembered, see [Self-finish on merge](#self-finish-on-merge)). While that lookup runs the close counts as in progress, so a second
-close (say from Herdr and from intercom) is refused as `a close is already in progress`. With no watch held the close needs
-no lookup and starts at once. A lookup that fails keeps the watch, and so the refusal. For a main session a merged PR found this way also gets the return to the base branch of [Watch](tools.md#watch) (one UI notice, no message); a child session never does.
+close (say from Herdr and from intercom) is refused as `a close is already in progress`. A session with a handoff remembers the PRs it opened even after `pr_unwatch` or a reload. Close also checks each such unwatched PR not yet known to be merged. An open PR without a watch, or a failed lookup for one, does not refuse close. With no watch or unwatched PR to check, close starts at once. A lookup that fails for a watched PR keeps the watch, and so the refusal. For a main session a merged PR found this way also gets the return to the base branch of [Watch](tools.md#watch) (one UI notice, no message); a child session never does.
 
 ## Self-finish on merge
 
@@ -150,7 +150,8 @@ A child foreman session (`PI_FOREMAN_HANDOFF_DIR` set) never closes itself, and 
   equal to the PR base branch are never a target: the adapter refuses with a line naming the worktree and branch, and
   `selfclean` refuses with `main_worktree` or `default_branch` (the repository's base branch). A head branch checked out in
   no worktree gives `merged fact: not verified (PR #n head branch <b> is not checked out in a worktree of this repository)`
-  and `cleanup: not started; nothing is removed` in a one-PR close; the cwd snapshot is still taken when there is no target. The session records nothing for this.
+  and `cleanup: not started; nothing is removed` in a one-PR close. If the manifest names a missing worktree for that branch (for example, the close report just removed it), the PR line instead says `worktree <path> is already removed` and does not count it as kept. The one-PR close still snapshots the session checkout's `.workflow/` when there is no target.
+- **Other worktrees.** After the PR lines, `## Merge cleanup` names the remaining manifest worktrees and the session's own linked checkout, without repeating a PR target. Missing paths share one `no longer on disk: a, b` line. A handover gives `worktree <path> and branch <b> stay (<reason>)` (omitting the branch when unknown); another checkout on disk gives `worktree <path> stays (not checked)`. These lines are for reporting only, not extra removal targets. If no PR is known to have merged, there is no `## Merge cleanup` section and `## Close` still names handovers.
 - **Verified-merged fact.** A squash or rebase merge leaves the branch tip outside the base branch, so `not_merged` would
   refuse. The fact is passed only when the PR is `merged`, its head ref is the target's branch and its `headSha` equals the
   target's branch tip. The fact is a `--verified-merged <sha>` flag of

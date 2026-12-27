@@ -34,7 +34,7 @@ export function memoLookup<T>(key: string, look: () => T): T {
 /** No system takes a longer path (Linux 4096 bytes, macOS 1024, Windows 32767 characters). */
 const LONGEST_PATH = process.platform === "win32" ? 32_767 : 4096;
 
-/** A path that is too long is not looked up or remembered: `longForm` asks for each of its parent folders, and their texts together would grow with the square of its length. */
+/** A path that is too long is not looked up or remembered. */
 export const nativeResolver: Resolver = (p) =>
   p.length > LONGEST_PATH
     ? null
@@ -48,17 +48,70 @@ export const nativeResolver: Resolver = (p) =>
 
 const px = (platform: string): typeof path.posix => (platform === "win32" ? path.win32 : path.posix);
 
+/** Keep the old walk's look-ups for ordinary paths; at this depth it is bounded. */
+const SHALLOW_PATH_PARTS = 32;
+
+/** A proper ancestor of `abs` below which a native disk look-up cannot succeed, and the rest of `abs` as one tail. */
+export function firstMissing(abs: string): { head: string; tail: string } | null {
+  if (!path.isAbsolute(abs)) return null;
+  const win = process.platform === "win32";
+  const sep = (c: string): boolean => c === "/" || (win && c === "\\");
+  const root = path.parse(abs).root.length;
+  let parts = 0;
+  for (let i = root; i < abs.length && parts <= SHALLOW_PATH_PARTS; i++) {
+    if (!sep(abs[i]) && (i === root || sep(abs[i - 1]))) parts++;
+  }
+  if (parts <= SHALLOW_PATH_PARTS) return null;
+  const darwin = process.platform === "darwin";
+  // Raw shell dot components can reach this walk on win32 via cdTarget's POSIX branch; keep the old walk for them and for unnormalised direct callers.
+  const special = win ? /(?:^|[\\/])\.{1,2}(?:[\\/]|$)/ : darwin ? /(?:^|\/)\.{1,2}(?:\/|$)/ : /(?:^|\/)\.\.(?:\/|$)/;
+  if (special.test(abs)) return null;
+  let i = root;
+  while (i < abs.length && sep(abs[i])) i++;
+  let afterFork = false;
+  while (i < abs.length) {
+    const start = i;
+    while (i < abs.length && !sep(abs[i])) i++;
+    const partEnd = i;
+    while (i + 1 < abs.length && sep(abs[i + 1])) i++;
+    if (i + 1 >= abs.length) break;
+    // Probe the component, not a trailing slash that would require it to be a directory.
+    const prefix = abs.slice(0, partEnd);
+    const missing = memoLookup(`m:${prefix}`, () => {
+      try {
+        fs.lstatSync(prefix);
+        return false;
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code;
+        if (darwin && code === "ENOTDIR" && abs.slice(start, partEnd) === "..namedfork") return "fork";
+        return !win || code === "ENOENT" || code === "ENOTDIR" || code === "ENAMETOOLONG";
+      }
+    });
+    // Darwin can find `rsrc` below an invisible `..namedfork`, but never behind another failed component.
+    if (missing && (missing !== "fork" || afterFork)) {
+      let end = abs.length;
+      while (sep(abs[end - 1])) end--;
+      // The last separator of a run is the one dirname removes.
+      return { head: abs.slice(0, i), tail: abs.slice(i + 1, end) };
+    }
+    afterFork = missing === "fork";
+    i++;
+  }
+  return null;
+}
+
 /** `abs` with its deepest existing ancestor through `real` (8.3 names expanded by the native realpath), the missing rest appended. */
 export function longForm(platform: string, abs: string, real: Resolver): string {
   const x = px(platform);
-  const tail: string[] = [];
-  let e = abs;
+  const cut = platform === process.platform && real === nativeResolver ? firstMissing(abs) : null;
+  const tail: string[] = cut ? [cut.tail] : [];
+  let e = cut?.head ?? abs;
   for (;;) {
     const r = real(e);
-    if (r !== null) return x.join(r, ...tail);
+    if (r !== null) return x.join(r, ...tail.reverse());
     const d = x.dirname(e);
     if (d === e) return abs;
-    tail.unshift(x.basename(e));
+    tail.push(x.basename(e));
     e = d;
   }
 }

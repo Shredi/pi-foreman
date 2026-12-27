@@ -63,6 +63,7 @@ class ExpiredAttemptTest(PassBase):
         for status in ("closing", "open", "pending"):
             with self.subTest(status):
                 self.seed(status, closeTriedAt=old(), attach={"address": "t3"})
+                self.set_attach()
                 self.set_terminal("alpha/t9", "finished")
                 code, out, err = self.run_main("prune")
                 self.assertEqual(code, 0, err)
@@ -270,6 +271,7 @@ class ClosedLabelTest(PassBase):
 
     def test_seen_on_an_earlier_run_a_shell_is_ended_and_the_entry_closed(self):
         self.seed("closing", closeTriedAt=old(), closedSeenAt=time.time() - 200, closedSeenSeq=4, attach={"address": "t3"})
+        self.set_attach()
         self.set_live(labels={"fm.notice": CLOSED}, foreground="Bash.EXE")
         code, out, err = self.run_main("prune")
         self.assertEqual(code, 0, err)
@@ -634,9 +636,11 @@ class ScriptedHcTest(PassBase):
         self.assertEqual((self.row()["status"], self.row()["reaped"]), ("closed", True))
         self.assertIn("the remote terminal may still exist", err)
         self.assertIn("marked closed anyway", err)
-        attach_kill = [c for c in seen if c[0][1] == "kill" and c[0][2] == "t3"]
-        self.assertEqual(len(attach_kill), 1)
-        self.assertLessEqual(attach_kill[0][1], fsn.FORCE_ATTACH_SLICE)
+        attach_get = [c for c in seen if c[0][1:3] == ["get", "t3"]]
+        self.assertEqual(len(attach_get), 1)
+        self.assertLessEqual(attach_get[0][1], fsn.FORCE_ATTACH_SLICE)
+        self.assertEqual([c for c in seen if c[0][1:3] == ["kill", "t3"]], [])
+        self.assertEqual(err.count("attach terminal t3"), 1)
 
     def test_an_open_entry_forced_while_hanging_ends_inside_the_limit(self):
         self.seed("open", closeTriedAt=time.time() - 30)

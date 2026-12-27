@@ -546,3 +546,50 @@ test("a standalone literal assignment is not opaque; a steering or code-running 
   // a harness setting that steers no path or code does not mark it
   assert.notEqual(parseShell("FOREMAN_TEST_DETACH=1; ls", POSIX)[0].programUnknown, true);
 });
+
+test("slash function calls remain unknown while sharing a separate body budget", () => {
+  const parsed = parseShell(`a/f(){ echo slash; }; f(){ echo plain; }; ${"a/f; ".repeat(65)}f`, POSIX);
+  assert.equal(parsed.filter((s) => s.walked && s.argv[0] === "slash").length, 64);
+  assert.equal(parsed.filter((s) => s.program === "a/f" && s.opaque !== "function_def" && s.programUnknown && !s.definedBefore).length, 65);
+  assert.ok(parsed.some((s) => s.walked && s.argv[0] === "plain"));
+});
+
+test("slash function body leaves the caller's folder flow and bound name alone", () => {
+  const def = 'a/f(){ cd "$DIR"; export DIR=new; }; DIR=old;';
+  const command = ' ./fixture "$DIR"';
+  const baseline = parseShell(def + command, POSIX).at(-1);
+  const parsed = parseShell(`${def} a/f;${command}`, POSIX);
+  const later = parsed.at(-1);
+  assert.ok(parsed.some((s) => s.walked && s.program === "cd"));
+  assert.deepEqual(later, baseline);
+  assert.equal(later?.programUnknown, baseline?.programUnknown);
+});
+
+test("pipelines inside a slash function do not reuse the caller's pipeline IDs", () => {
+  const parsed = parseShell("echo earlier | cat; a/f(){ echo slash | cat; }; a/f; echo later | cat", POSIX);
+  const [earlier, slash, later] = ["earlier", "slash", "later"].map((w) => parsed.find((s) => s.program === "echo" && s.argv[0] === w)?.pipeline);
+  assert.ok(earlier && slash && later);
+  assert.ok(earlier.id < slash.id && slash.id < later.id);
+  for (const pipe of [earlier, slash, later]) assert.ok(parsed.some((s) => s.program === "cat" && s.pipeline?.id === pipe.id));
+});
+
+test("functions defined by a slash trial do not become known in the caller", () => {
+  const def = "a/f(){ eval 'late(){ echo lateBody; }'; late; };";
+  const baseline = parseShell(`${def} late`, POSIX).at(-1);
+  const parsed = parseShell(`${def} a/f; late`, POSIX);
+  assert.ok(parsed.some((s) => s.walked && s.opaque === "function_def" && s.program === "late"));
+  assert.equal(parsed.filter((s) => s.walked && s.argv[0] === "lateBody").length, 1);
+  assert.deepEqual(parsed.at(-1), baseline);
+  assert.equal(parsed.at(-1)?.programUnknown, baseline?.programUnknown);
+});
+
+test("slash trial strings are returned without changing a later ordinary eval", () => {
+  const def = "a/f(){ eval 'echo slash'; };";
+  const later = "eval 'cat file'";
+  const baseline = parseShell(`${def} ${later}`, POSIX).at(-1);
+  const parsed = parseShell(`${def} a/f; ${later}`, POSIX);
+  assert.deepEqual(baseline?.argv, ["file"]);
+  assert.deepEqual(parsed.at(-1), baseline);
+  assert.ok(parsed.some((s) => s.walked && s.argv[0] === "slash"));
+  assert.ok((parsed as typeof parsed & { strings: string[] }).strings.includes("echo slash"));
+});

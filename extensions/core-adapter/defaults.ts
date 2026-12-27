@@ -9,7 +9,7 @@ import { webReadAllow } from "./webread.ts";
 import { gitDirsAbove } from "./worktreeroot.ts";
 import { GIT_GREP_PAGER } from "./patternargs.ts";
 import type { EffectCtx } from "./effects.ts";
-import { lineFloors, ownStdinText, braceVariants, gitGlobalWidth, gitOptSpellings, injection, nestedSegments as nestedSegmentsOf, remoteCommand, unknownTargetDelete } from "./floors.ts";
+import { lineFloors, ownStdinText, braceVariants, gitGlobalWidth, gitOptSpellings, injection, nestedSegments as nestedSegmentsOf, remoteCommand, RSYNC_VALUE_OPTIONS, unknownTargetDelete } from "./floors.ts";
 import type { FloorEnv } from "./floors.ts";
 import { linkOperand } from "./linkoperand.ts";
 import { protectedMatch } from "./protectedmatch.ts";
@@ -1045,7 +1045,7 @@ function programTargets(s: ShellSegment): WriteTarget[] {
       return [...(dir.length ? named(dir) : dry ? [] : implicitCwd()), ...named([...out, ...files])];
     }
     case "rsync": {
-      const ops = operands(a, new Set(["-e", "--rsh", "--exclude", "--include", "--exclude-from", "--include-from", "--files-from", "--filter", "-f"]));
+      const ops = operands(a, RSYNC_VALUE_OPTIONS);
       return named(ops.length >= 2 ? [ops[ops.length - 1]] : []);
     }
     case "tar": {
