@@ -1,5 +1,5 @@
 // The win32 branches of the handoff shell rules (intoDirTargets' `path.win32` join, rulingWrite, the subagent `tee` floor) with drive-letter paths as Git Bash
-// passes them (forward slashes, either drive-letter case). The rules stat real dirs and take the platform from the call, so this runs on the Windows shard only.
+// passes them (forward slashes, either drive-letter case). The rules stat real dirs and take the platform from the call, so these tests run only on Windows.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
