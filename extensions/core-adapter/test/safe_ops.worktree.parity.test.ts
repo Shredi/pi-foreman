@@ -513,6 +513,64 @@ os.scandir = swapped`,
   },
 });
 
+cases("worktree_remove, coverage of post-Git errors", {
+  "a listed parent that vanishes cannot be traversed": {
+    request: ask(), setup: wt(), ...afterRemove(leftoverDir, putLeftoverDir, {
+      python: `
+import contextlib
+real_scandir = os.scandir
+def moved(p):
+    if p != os.path.join(top, "wt") or sys._getframe(1).f_code.co_name != "_clear_worktree_leftovers": return real_scandir(p)
+    with real_scandir(p) as scan: entries = list(scan)
+    os.rename(p, p + "-moved")
+    return contextlib.nullcontext(entries)
+os.scandir = moved`,
+      port: (root, cwd) => ({ scanNames(p) {
+        const entries = root.scanNames!(p);
+        if (p === wtOf(cwd)) fs.renameSync(p, `${p}-moved`);
+        return entries;
+      } }),
+    }), check: all(remains(/remaining: child\)/), there("wt-moved/child"), gone("wt")),
+  },
+  "a final permission error leaves removal unconfirmed": {
+    request: ask(), setup: wt(), ...afterRemove(leftoverDir, putLeftoverDir, {
+      python: `
+real_rmdir, real_lstat = os.rmdir, os.lstat
+removed = False
+def rmdir(p, *a, **kw):
+    global removed
+    real_rmdir(p, *a, **kw)
+    if p == os.path.join(top, "wt"): removed = True
+def lstat(p, *a, **kw):
+    if removed and p == os.path.join(top, "wt") and sys._getframe(1).f_code.co_name == "_clear_worktree_leftovers": raise PermissionError("denied")
+    return real_lstat(p, *a, **kw)
+os.rmdir, os.lstat = rmdir, lstat`,
+      port: (root, cwd) => {
+        let removed = false;
+        return {
+          rmdirEntry(p, plain) { root.rmdirEntry!(p, plain); if (p === wtOf(cwd)) removed = true; },
+          lstat(p) {
+            if (removed && p === wtOf(cwd)) throw Object.assign(new Error("denied"), { code: "EACCES" });
+            return root.lstat!(p);
+          },
+        };
+      },
+    }), check: all(remains(/folder remains: .*; you can delete the folder by hand$/), gone("wt")),
+  },
+  "a branch timeout is propagated when no folder remains": {
+    request: ask({ containRefs: ["refs/remotes/absent"] }), setup: wt(), ...afterRemove("pass", () => {}, {
+      python: `
+recorded = subprocess.run
+def branch_error(args, **kw):
+    if args[7:9] == ["branch", "-d"]: raise subprocess.TimeoutExpired(args, kw["timeout"])
+    return recorded(args, **kw)
+subprocess.run = branch_error`, port: () => ({}),
+    }),
+    main: (argv, io) => safeOps(argv, { ...io, spawn: (cmd, args, opts) => args[6] === "branch" && args[7] === "-d" ? Promise.resolve({ code: null, stdout: "", stderr: "", timedOut: true }) : io.spawn(cmd, args, opts) }),
+    check: all(failed("timeout"), gone("wt")),
+  },
+});
+
 test("Windows leftover junction: Python clears it, the port keeps it without the tag", { skip: !win }, async (t) => {
   const py = await needPython(t);
   if (!py) return;
