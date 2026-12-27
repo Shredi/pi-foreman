@@ -447,8 +447,11 @@ def own_session_id(given, env=None):
 
 
 def foreign_entry(entry, owner):
-    """True when `owner` is known and the entry was not opened by it (another `parent`, or none recorded)."""
-    return owner is not None and entry.get("parent") != owner
+    """A scoped entry is foreign unless its recorded parent is the same nonempty string as the owner."""
+    if owner is None:
+        return False
+    parent = entry.get("parent")
+    return not isinstance(owner, str) or not owner or not isinstance(parent, str) or not parent or parent != owner
 
 
 SKIPPED_NOTE = "(opened by another session; --all includes it)"
@@ -3494,8 +3497,11 @@ def mark_pruned(adir, gone):
 
 def cmd_prune(a):
     """Close provably gone entries and reap leftovers, or preview the same decisions."""
+    parent_id = getattr(a, "parent_id", None)
+    if parent_id is not None and not parent_id.strip():
+        raise Refused("--parent-id must not be empty")
     adir = agent_dir(a.agent_dir)
-    owner = None if getattr(a, "all", False) else own_session_id(getattr(a, "parent_id", None))
+    owner = None if getattr(a, "all", False) else own_session_id(parent_id)
     skipped = {}
     gone = decide_prune_entries(adir, owner, skipped)
     marked = gone if a.dry_run else mark_pruned(adir, gone)

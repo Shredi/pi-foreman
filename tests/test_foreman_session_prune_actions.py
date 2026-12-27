@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from itertools import product
 from pathlib import Path
 from unittest import mock
 
@@ -146,6 +147,41 @@ class PruneActions(unittest.TestCase):
                 self.assertEqual(self.calls, [("rm", "t9-theirs")])
                 self.assertTrue(self.stored()["reaped"])
                 self.assertNotIn("skipped", out.getvalue() + err.getvalue())
+
+    def test_explicit_blank_parent_id_is_refused_before_prune_reads(self):
+        for parent_id, current, dry_run, all_entries in product(("", " \t "), (None, "", "me"), (False, True), (False, True)):
+            with self.subTest(parent_id=parent_id, current=current, dry_run=dry_run, all_entries=all_entries):
+                self.seed(entry("theirs", "closed", parent="other"), "finished")
+                self.calls.clear()
+                env = {} if current is None else {fs.ENV_PUBLISHED: current, fs.ENV_STABLE: current}
+                argv = ["prune", "--parent-id", parent_id, "--agent-dir", str(self.adir)]
+                if dry_run:
+                    argv.append("--dry-run")
+                if all_entries:
+                    argv.append("--all")
+                out, err = io.StringIO(), io.StringIO()
+                with mock.patch.dict(os.environ, env, clear=True), redirect_stdout(out), redirect_stderr(err), \
+                        mock.patch.object(fs, "agent_dir", wraps=fs.agent_dir) as resolve, \
+                        mock.patch.object(fs, "read_registry", wraps=fs.read_registry) as read, \
+                        mock.patch.object(fs, "write_registry", wraps=fs.write_registry) as write:
+                    code = fs.main(argv)
+                self.assertEqual(code, 1)
+                self.assertIn("refused: --parent-id must not be empty", err.getvalue())
+                self.assertEqual(out.getvalue(), "")
+                resolve.assert_not_called()
+                read.assert_not_called()
+                write.assert_not_called()
+                self.assertEqual(self.calls, [])
+
+    def test_foreign_entry_requires_nonempty_string_identity_when_scoped(self):
+        for owner, row, expected in (
+            ("", {"parent": ""}, True), ("", {"parent": None}, True), (42, {"parent": 42}, True),
+            ("me", {"parent": ""}, True), ("me", {"parent": None}, True), ("me", {}, True),
+            ("me", {"parent": 42}, True), ("me", {"parent": "me"}, False),
+            (None, {}, False), (None, {"parent": "other"}, False),
+        ):
+            with self.subTest(owner=owner, row=row):
+                self.assertEqual(fs.foreign_entry(row, owner), expected)
 
     def test_remote_finished_removal_and_close(self):
         self.seed(self.remote(), "finished")
