@@ -217,6 +217,49 @@ async function walkAs(platform: NodeJS.Platform): Promise<WorktreeModule> {
 
 const errno = (code: string): Error => Object.assign(new Error(code), { code });
 const drivePath = (p: string): string => win ? p : `C:${p.replaceAll("/", "\\")}`;
+
+for (const kind of ["link", "empty folder"] as const) {
+  test(`post-Git rmdir (${kind}) rechecks a parent swapped after the walk's checks`, async (t) => {
+    const r = worktreeRig(t);
+    const remove = kind === "link" ? (await walkAs("win32")).removeWorktree : null;
+    const chk = await r.check();
+    const parent = at(r, "sub");
+    const entry = path.join(parent, "entry");
+    const outside = path.join(r.tmp, "outside");
+    const victim = path.join(outside, "entry");
+    mkdir(victim);
+    afterRemove(r, () => {
+      if (kind === "link") {
+        mkdir(parent);
+        fs.symlinkSync(outside, entry, win ? "junction" : "dir");
+      } else mkdir(entry);
+    });
+    const root = r.io.fs;
+    let swaps = 0;
+    r.io = withFs(r.io, {
+      readlink(p) {
+        const target = root.readlink!(p);
+        return p === entry && target !== null ? drivePath(target) : target;
+      },
+      rmdirEntry(p, plain) {
+        if (p === entry) {
+          replaceWithLink(parent, outside);
+          swaps++;
+        }
+        root.rmdirEntry!(p, plain);
+      },
+    });
+    const removal = remove ? withGitContext(r.io, {}, (ctx) => remove(ctx, chk)) : r.remove(chk);
+    const failure: unknown = await removal.then(() => null, (error: unknown) => error);
+    assert.equal(swaps, 1, "the walk reached the real rmdir with the parent swapped");
+    assert.ok(fs.lstatSync(parent).isSymbolicLink());
+    assert.ok(fs.existsSync(victim), "the empty folder outside the worktree must stay");
+    assert.ok(failure instanceof ActionError, String(failure));
+    assert.equal(failure.name, "worktree_remains");
+    deregistered(r);
+  });
+}
+
 interface LinkCase {
   read?: (drive: string) => string | null;
   shape?: "root" | "dir" | "swapped" | "redirected parent";

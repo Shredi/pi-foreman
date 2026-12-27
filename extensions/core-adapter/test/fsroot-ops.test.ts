@@ -68,6 +68,53 @@ for (const kind of [...KINDS, "read-only-file", "read-only-folder", "read-only-f
 }
 same("unlink a missing entry", () => {}, (r) => r.unlink("entry"), `os.unlink("entry")`, "ENOENT");
 same("rmdir a missing entry", () => {}, (r) => r.rmdirEntry("entry"), `os.rmdir("entry")`, "ENOENT");
+
+test("rmdirEntry with a checked parent refuses a redirect within the file root", async () => {
+  await inTempAsync(async (tmp) => {
+    const dir = fs.realpathSync.native(tmp);
+    const outside = path.join(dir, "outside");
+    const victim = path.join(outside, "entry");
+    fs.mkdirSync(victim, { recursive: true });
+    fs.symlinkSync(outside, path.join(dir, "parent"), WIN ? "junction" : "dir");
+    const r = rootAt(dir);
+    const realpathRaw = r.realpathRaw!.bind(r);
+    let followed = false;
+    r.realpathRaw = (p) => { followed = true; return realpathRaw(p); };
+    const code = await codeAfter(() => r.rmdirEntry("parent/entry", true));
+    assert.ok(fs.existsSync(victim), "the empty folder behind the redirect must stay");
+    assert.equal(code, "ENOTDIR");
+    assert.equal(followed, false, "reject before following a parent that lstat showed was not a directory");
+  });
+});
+
+test("rmdirEntry with a checked parent refuses a redirect that lstat sees as a directory", async () => {
+  await inTempAsync(async (tmp) => {
+    const dir = fs.realpathSync.native(tmp);
+    const outside = path.join(dir, "outside");
+    const parent = path.join(dir, "parent");
+    const victim = path.join(outside, "entry");
+    fs.mkdirSync(victim, { recursive: true });
+    fs.symlinkSync(outside, parent, WIN ? "junction" : "dir");
+    // As with a mounted volume on Windows, lstat reports a directory but the real path goes elsewhere.
+    await likeWindows({ mounts: [parent] }, async () => {
+      const r = rootAt(dir);
+      const code = await codeAfter(() => r.rmdirEntry("parent/entry", true));
+      assert.ok(fs.existsSync(victim), "the empty folder behind a directory-shaped redirect must stay");
+      assert.equal(code, "ENOTDIR");
+    });
+  });
+});
+
+test("rmdirEntry with a checked parent removes an empty folder under a plain parent", () => {
+  inTemp((dir) => {
+    const entry = path.join(dir, "parent", "entry");
+    fs.mkdirSync(entry, { recursive: true });
+    rootAt(dir).rmdirEntry("parent/entry", true);
+    assert.ok(fs.statSync(path.dirname(entry)).isDirectory());
+    assert.equal(fs.existsSync(entry), false);
+  });
+});
+
 for (const onto of ["file", "dangling-link", "nothing"] as const) {
   same(`hard link onto ${onto}`, (d) => { make(d, "src", "file"); if (onto !== "nothing") make(d, "dst", onto); }, (r) => r.link("src", "dst"), `os.link("src", "dst")`,
     onto === "nothing" ? null : "EEXIST");
@@ -514,6 +561,27 @@ test("entries whose access list is empty: no crash, no way through a junction, n
   } catch (e) {
     notProven(t, e);
   }
+});
+
+test("Windows lstat does not match an unlisted name to the same inode on another volume", async () => {
+  await inTempAsync(async (tmp) => {
+    const dir = fs.realpathSync.native(tmp);
+    const unlisted = path.join(dir, "unlisted");
+    const other = path.join(dir, "other-volume");
+    fs.mkdirSync(unlisted);
+    fs.mkdirSync(other);
+    const { ino, dev } = fs.lstatSync(unlisted, { bigint: true });
+    await likeWindows({ unlisted: [unlisted] }, () => {
+      const { lstatSync } = nodeFs;
+      Object.assign(nodeFs, { lstatSync: (p: fs.PathLike, opts?: fs.StatSyncOptions) => {
+        // A mounted volume can supply the same inode number but from a different device.
+        if (String(p) === other && opts?.bigint) return Object.assign(lstatSync(p, { bigint: true }), { ino, dev: dev + 1n });
+        return lstatSync(p, opts);
+      } });
+      syncBuiltinESMExports();
+      assert.throws(() => rootAt(dir).lstat("unlisted"), { code: "ENOENT" });
+    });
+  });
 });
 
 test("lstat and scandir: kind, size and the link mark as Python's lstat and safe_ops.is_link", async (t) => {
