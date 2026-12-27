@@ -2,7 +2,8 @@
 // link inside the root, or lie behind one (`ln/a`). Undisturbed the call works as before; when the link is pointed elsewhere (inside or outside the root), when
 // the folder behind it is replaced, or when the link itself is made anew, the delete is refused and what lies at the other place stays (a link higher up made anew
 // to the same folder changes nothing: the delete completes). Each event happens from a
-// hook of the call (the `step` callback, `copyStat`, a faked write or `lstat`), never from a timed race.
+// hook of the call (the `step` callback, `copyStat`, the close of the temp file after a faked failed write, or `lstat`), never from a timed race. No event renames
+// a folder while a file in it is open: Windows refuses that (EPERM).
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import nodeFs from "node:fs";
@@ -70,17 +71,34 @@ async function withRig(kind: LinkKind, shape: Shape, f: (o: Rig) => Promise<void
   });
 }
 
-/** Runs `f` while each `fs.writeSync` first calls `before` and then fails with EIO. */
-function failingWrites(before: () => void, f: () => void): void {
-  const { writeSync } = nodeFs;
-  Object.assign(nodeFs, { writeSync: () => { before(); throw Object.assign(new Error("EIO: i/o error, write"), { code: "EIO" }); } });
+/**
+ * Runs `f` while each `fs.writeSync` fails with EIO; once the file of the first failed write is closed (`discard` closes it before it looks and checks), `after`
+ * runs, exactly once and for that file only. Gives whether `after` ran.
+ */
+function failingWrites(after: () => void, f: () => void): boolean {
+  const { writeSync, closeSync } = nodeFs;
+  let failed: number | null = null;
+  let ran = false;
+  Object.assign(nodeFs, {
+    writeSync: (fd: number) => {
+      failed ??= fd;
+      throw Object.assign(new Error("EIO: i/o error, write"), { code: "EIO" });
+    },
+    closeSync: (fd: number) => {
+      closeSync(fd);
+      if (fd !== failed || ran) return;
+      ran = true;
+      after();
+    },
+  });
   syncBuiltinESMExports();
   try {
     f();
   } finally {
-    Object.assign(nodeFs, { writeSync });
+    Object.assign(nodeFs, { writeSync, closeSync });
     syncBuiltinESMExports();
   }
+  return ran;
 }
 
 const EVENTS: Event[] = ["undisturbed", "redirected inside", "redirected outside", "replaced", "made anew"];
@@ -143,12 +161,13 @@ for (const kind of (WIN ? ["junction", "dir"] : ["dir"]) as LinkKind[]) {
       test(`writeTempExclusive fails, the folder of the temp file is ${label}, ${event} before: ${outcome}`, async () => {
         await withRig(kind, shape, ({ rootDir, held, real, r, effects, happen }) => {
           let victim = "";
-          failingWrites(() => {
+          const ran = failingWrites(() => {
             const made = fs.readdirSync(real).find((n) => n.startsWith(".t-"))!;
             const keep = path.join(rootDir, "keep");
             fs.linkSync(path.join(real, made), keep);
             happen(event, (d) => fs.linkSync(keep, victim = path.join(d, made)));
           }, () => assert.throws(() => r.writeTempExclusive(path.join(r.root, held), ".t-", ".json", "data"), { code: "EIO" }));
+          assert.ok(ran, "the event ran after the temp file was closed");
           if (ok) {
             assert.deepEqual(fs.readdirSync(real), [], "nothing is left");
             assert.deepEqual(ops(effects), ["write", "remove"]);
