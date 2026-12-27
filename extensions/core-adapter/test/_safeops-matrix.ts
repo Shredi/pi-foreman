@@ -135,7 +135,12 @@ export function matrixCase(row: Row): OpCase {
       if (row.notesLink !== "none") {
         const folder = row.notesLink === "plain" ? ".workflow" : ".workflow/node_modules";
         fs.mkdirSync(path.join(wt, folder), { recursive: true });
-        fs.symlinkSync(row.notesLink === "plain" ? "../tracked.txt" : "../../tracked.txt", path.join(wt, folder, "note-link"), "file");
+        const link = path.join(wt, folder, "note-link");
+        if (process.platform === "win32") {
+          const other = path.join(cwd, "../other");
+          write(other, "data", "not part of the archive\n");
+          fs.symlinkSync(other, link, "junction");
+        } else fs.symlinkSync(row.notesLink === "plain" ? "../tracked.txt" : "../../tracked.txt", link, "file");
       }
     },
     ...(row.leftovers === "none" ? {} : {

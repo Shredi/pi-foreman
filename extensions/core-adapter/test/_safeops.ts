@@ -51,8 +51,13 @@ def tree(folder, rel=""):
         except PermissionError:
             out.append([r, "closed", ""])
             continue
-        kind = "link" if stat.S_ISLNK(st.st_mode) else "dir" if stat.S_ISDIR(st.st_mode) else "file"
-        out.append([r, kind, os.readlink(p) if kind == "link" else "%o" % (st.st_mode & MODE)] + ([str(st.st_mtime_ns)] if st.st_mtime < ${OLD} else []))
+        # CPython reports a directory junction as a directory with a mount-point tag; Node reports a link.
+        junction = os.name == "nt" and st.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
+        kind = "link" if stat.S_ISLNK(st.st_mode) or junction else "dir" if stat.S_ISDIR(st.st_mode) else "file"
+        target = os.readlink(p) if kind == "link" else "%o" % (st.st_mode & MODE)
+        if os.name == "nt" and kind == "link" and target.startswith("\\\\?\\") and os.path.splitdrive(target[4:])[0].endswith(":"):
+            target = target[4:]
+        out.append([r, kind, target] + ([str(st.st_mtime_ns)] if st.st_mtime < ${OLD} else []))
         if kind == "dir" and name != ".git":
             out.extend(tree(p, r + "/"))
     return out
@@ -129,7 +134,10 @@ export function treeOf(folder: string, rel = ""): Entry[] {
     const st = seen(() => fs.lstatSync(raw(p), { bigint: true }));
     if (!st) return [[rel + name, "closed", ""]];
     const time: [string?] = Number(st.mtimeMs) < OLD * 1000 ? [String(st.mtimeNs)] : [];
-    if (st.isSymbolicLink()) return [[rel + name, "link", fs.readlinkSync(raw(p)), ...time]];
+    if (st.isSymbolicLink()) {
+      const target = fs.readlinkSync(raw(p));
+      return [[rel + name, "link", win ? target.replace(/^\\\\\?\\(?=[a-z]:)/i, "") : target, ...time]];
+    }
     const bits = (Number(st.mode) & (win ? 0o222 : 0o7777)).toString(8);
     if (!st.isDirectory()) return [[rel + name, "file", bits, ...time]];
     return [[rel + name, "dir", bits, ...time], ...(name === ".git" ? [] : treeOf(p, `${rel}${name}/`))];

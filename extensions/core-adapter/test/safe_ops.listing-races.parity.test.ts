@@ -222,13 +222,13 @@ test("archive keeps a source whose size changed between listing and look during 
   }, "worktree_dirty", /changed while it was archived; nothing was removed/, ["wt/.workflow/note", "hold", "arch/note"]);
 });
 
-test("archive refuses when an exempt link changes path even if its count stays the same", { skip: win && "symlinks need a privilege" }, async (t) => {
+test("archive refuses when an exempt link changes path even if its count stays the same", async (t) => {
   await refuses(t, {
     request: request(true, { worktreeDisposable: ["cache/"] }), setup: (cwd, roots) => {
       worktree(".workflow/note")!(cwd, roots);
-      write(cwd, "../other", "target");
+      write(cwd, "../other/data", "target");
       nodeFs.mkdirSync(dirOf(cwd, ".workflow/cache"));
-      nodeFs.symlinkSync("../../../other", dirOf(cwd, ".workflow/cache/a"));
+      nodeFs.symlinkSync(win ? path.join(cwd, "../other") : "../../../other", dirOf(cwd, ".workflow/cache/a"), win ? "junction" : "dir");
     },
     patch: {
       python: `
@@ -289,7 +289,7 @@ test("archive sees a live link where the listing showed a file", { skip: win && 
 });
 
 // These comparisons record parity, not a safety guarantee. A fix for either race belongs in safe_ops.py first.
-test("archive of a queued folder swapped for an outside link: same as Python", { skip: win && "directory symlinks need a privilege" }, async (t) => {
+test("archive of a queued folder swapped for an outside link: same as Python", async (t) => {
   const outsideBytes = "outside bytes\n";
   let archived: string | undefined;
   const run = await sameOp(t, {
@@ -309,7 +309,11 @@ def scandir(p):
         n += 1
         if n == 2:
             os.rename(cache, os.path.join(top, "hold"))
-            os.symlink("../../other", cache, target_is_directory=True)
+            if os.name == "nt":
+                import _winapi
+                _winapi.CreateJunction(os.path.join(top, "other"), cache)
+            else:
+                os.symlink("../../other", cache, target_is_directory=True)
     return real_scandir(p)
 os.scandir = scandir`,
       port: (root, cwd) => {
@@ -318,7 +322,7 @@ os.scandir = scandir`,
         return { scanNames(p) {
           if (p === cache && new Error().stack?.includes("snapshotFiles") && ++n === 2) {
             nodeFs.renameSync(cache, path.join(cwd, "../hold"));
-            nodeFs.symlinkSync("../../other", cache, "dir");
+            nodeFs.symlinkSync(win ? path.join(cwd, "../other") : "../../other", cache, win ? "junction" : "dir");
           }
           return root.scanNames!(p);
         } };
@@ -331,6 +335,7 @@ os.scandir = scandir`,
   });
   if (!run) return;
   assert.ok(run.end.some(([p]) => p === "hold/original"), "the queued folder was swapped");
+  assert.ok(run.end.some(([p, kind]) => p === "wt/.workflow/cache" && kind === "link"), "the end listing records the replacement as a link");
   t.diagnostic(`outside bytes copied: ${archived === outsideBytes}; answer: ${run.answer.precondition ?? run.answer.error ?? run.answer.ok}`);
 });
 

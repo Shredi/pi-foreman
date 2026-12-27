@@ -87,11 +87,12 @@ test("test_symlink_is_kept_without_visiting_its_target", symlinks, async (t) => 
   assert.ok(fs.statSync(path.join(outside, "empty")).isDirectory());
 });
 
-test("test_replacement_worktree_link_is_not_touched", symlinks, async (t) => {
+test("test_replacement_worktree_link_is_not_touched", async (t) => {
   const r = worktreeRig(t);
   const outside = path.join(r.tmp, "outside");
   mkdir(path.join(outside, "empty"));
-  afterRemove(r, () => fs.symlinkSync(outside, r.wt, "dir"));
+  // Python does not clear a junction at the root itself; only leftover junctions below it differ.
+  afterRemove(r, () => fs.symlinkSync(outside, r.wt, win ? "junction" : "dir"));
   await remains(r, /folder remains: .*wt;/);
   assert.ok(fs.lstatSync(r.wt).isSymbolicLink());
   assert.ok(fs.statSync(path.join(outside, "empty")).isDirectory());

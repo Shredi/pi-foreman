@@ -38,7 +38,7 @@ const needsLinks = (r: Row) => r.notesLink !== "none" || r.leftovers === "link";
 
 const linkFreeOutcomes = new Set<string>();
 [...rows, ...late].forEach((row, i) => {
-  test(`worktree_remove, row ${i + 1}: ${rowName(row)}`, { timeout: 120_000, skip: !links && needsLinks(row) }, async (t) => {
+  test(`worktree_remove, row ${i + 1}: ${rowName(row)}`, { timeout: 120_000, skip: !links && row.leftovers === "link" }, async (t) => {
     const run = await sameOp(t, matrixCase(row));
     if (run && !needsLinks(row)) linkFreeOutcomes.add(run.answer.ok ? "removed" : (run.answer.precondition ?? run.answer.error));
   });
@@ -66,13 +66,20 @@ test("matrix reports a file left after Git", async (t) => {
   linkFreeOutcomes.add(run.answer.error);
 });
 
-test("matrix distinguishes plain notes links from disposable links and keeps a leftover link", { skip: !links }, async (t) => {
+test("matrix distinguishes plain notes links from disposable links", async (t) => {
   const plain = await sameOp(t, matrixCase({ ...clean, notesLink: "plain" }));
   if (!plain) return;
   assert.equal(plain.answer.precondition, "worktree_dirty");
-  const disposable = await sameOp(t, matrixCase({ ...clean, notesLink: "below disposable", leftovers: "link" }));
-  assert.equal(disposable?.answer.error, "worktree_remains");
-  assert.ok(disposable.end.some(([p, kind]) => p === "wt/left/link" && kind === "link"));
+  const disposable = await sameOp(t, matrixCase({ ...clean, notesLink: "below disposable" }));
+  assert.equal(disposable?.answer.ok, true);
+  assert.deepEqual(disposable.answer.workflowArchive.leftOutDisposable, [".workflow/node_modules/note-link"]);
+});
+
+test("matrix keeps a leftover file symlink even with a disposable notes link", { skip: !links }, async (t) => {
+  const run = await sameOp(t, matrixCase({ ...clean, notesLink: "below disposable", leftovers: "link" }));
+  if (!run) return;
+  assert.equal(run.answer.error, "worktree_remains");
+  assert.ok(run.end.some(([p, kind]) => p === "wt/left/link" && kind === "link"));
 });
 
 test("the rows without links reach every decision of the check", (t) => {

@@ -4,7 +4,10 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test, type TestContext } from "node:test";
+import { LoneSurrogatePathError } from "../paritykit.ts";
 import { archiveWorkflow, disposableArchiveReport, offendingIgnored, SNAPSHOT_CAP } from "../safeops-archive.ts";
+import { needPython } from "./_parity.ts";
+import { SCRIPTS } from "./_pylib.ts";
 import { git, unreadable, withFs, worktreeRig, write, type WorktreeRig } from "./_safeops.ts";
 
 const win = process.platform === "win32";
@@ -241,6 +244,12 @@ test("test_settings_link_and_nested_settings_are_protected", posix, async (t) =>
   assert.equal(fs.readFileSync(path.join(r.tmp, "outside/settings.json"), "utf8"), plain);
 });
 
+test("a generated settings file outside the root .pi is not exempt", async (t) => {
+  const r = worktreeRig(t, { ignore: "sub/\n" });
+  r.put("sub/.pi/settings.json", plain);
+  assert.deepEqual((await r.refused("ignored_files")).files, ["sub/.pi/settings.json"]);
+});
+
 test("a generated file below a linked .pi is not exempt", async (t) => {
   const r = developed(t);
   write(r.tmp, "outside/settings.json", plain);
@@ -286,21 +295,109 @@ test("test_over_cap_name_is_clean_in_the_remove_refusal", posix, async (t) => {
   assert.match(await r.opRefused("worktree_dirty", request(r)), /archive left out: 1 files over the 64 MiB cap: big-a\?b\?\[31m\?c\?d\.bin; nothing was removed\)$/);
 });
 
+const surrogateName = "big-\udcff.bin";
+const ordinaryName = "big-safe.bin";
+
 test("test_over_cap_name_with_a_surrogate_is_clean_in_the_selfclean_answer", async (t) => {
   const r = worktreeRig(t);
-  const name = "big-\udcff.bin";
-  // Supply the scanner and stat result: not every file system can create this name.
+  note(r, ordinaryName, "x".repeat(32));
   const folder = at(r, "");
-  fs.mkdirSync(folder);
-  const raw = `${folder}${path.sep}${name}`; // Bun's POSIX node:path.join would replace the surrogate.
+  // Python supplies (rel, size, mtime) after the scan. The port has no snapshot seam; this listing and its
+  // look-ups produce the same record from an ordinary file. No native look-up is given the reported name,
+  // including the check for an existing destination link before the budget check.
+  const source = `${folder}${path.sep}${surrogateName}`; // Bun can replace the surrogate in node:path.join.
+  const target = `${dest(r)}${path.sep}${surrogateName}`;
+  const physical = (p: string): string => p === source ? at(r, ordinaryName) : p === target ? path.join(dest(r), ordinaryName) : p;
   const root = r.io.fs;
   r.io = withFs(r.io, {
-    scanNames: (p) => p === folder ? [{ name, dir: false, file: true }] : root.scanNames!(p),
-    lstat: (p) => p === raw ? { ...root.lstat!(folder), kind: "file", size: 32 } : root.lstat!(p),
-    realpathRaw: (p) => p === raw ? p : root.realpathRaw!(p),
+    scanNames: (p) => root.scanNames!(p).map((e) => p === folder && e.name === ordinaryName ? { ...e, name: surrogateName } : e),
+    lstat: (p) => root.lstat!(physical(p)),
+    realpath: (p) => root.realpath!(physical(p)),
+    realpathRaw: (p) => root.realpathRaw!(physical(p)),
   });
-  const result = await archiveWorkflow(r.io, r.wt, dest(r), { budget: { left: 16 } });
+  const budget = { left: 16 };
+  const result = await archiveWorkflow(r.io, r.wt, dest(r), { budget });
   assert.deepEqual(result.leftOut, ["1 files over the 64 MiB cap: big-?.bin"]);
+  assert.deepEqual([result.files, budget.left], [0, 16]);
+  assert.equal(fs.existsSync(dest(r)), false);
+});
+
+// Probe the exact UTF-16 spelling with Python's wide filesystem APIs. Remove any such entries in
+// Python too: Node may decode their names lossy when the test rig is removed.
+const PY_SURROGATE = String.raw`
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import safe_ops
+req = json.load(sys.stdin)
+name = "big-\udcff.bin"
+wt = Path(req["args"]["path"])
+src = wt / ".workflow" / name
+copy = Path(req["workflowArchive"]) / name
+calls, real_git = [], safe_ops.git
+def git(args, *a, **kw):
+    if args[:2] == ["worktree", "remove"]: calls.append(args[:2])
+    return real_git(args, *a, **kw)
+try:
+    try:
+        src.write_bytes(b"keep")
+    except (OSError, UnicodeError) as e:
+        print(json.dumps({"created": False, "type": type(e).__name__, "winerror": getattr(e, "winerror", None), "errno": getattr(e, "errno", None)}))
+    else:
+        if src.name not in [p.name for p in src.parent.iterdir()]:
+            print(json.dumps({"created": False, "type": "name did not round-trip"}))
+        else:
+            safe_ops.git = git
+            answer = safe_ops.handle(req)
+            print(json.dumps({"created": True, "ok": answer.get("ok"), "refusal": answer.get("precondition") or answer.get("error"),
+                "worktree": wt.exists(), "source": src.is_file(), "copied": copy.is_file() and copy.read_bytes() == b"keep", "calls": calls}))
+finally:
+    for p in (src, copy):
+        if p.is_file(): p.unlink()
+`;
+
+test("Windows refuses a scanned lone surrogate before deleting anything in worktree_remove", { skip: !win }, async (t) => {
+  for (const name of [surrogateName, "big-\ud800.bin", "big-\udc00.bin"]) {
+    const r = worktreeRig(t, { ignore: ".workflow/\n" });
+    note(r, ordinaryName, "keep");
+    const folder = at(r, "");
+    const before = r.branches();
+    const calls: string[][] = [];
+    const { spawn, fs: root } = r.io;
+    r.io = withFs({ ...r.io, spawn(cmd, args, opts) { calls.push([...args]); return spawn(cmd, args, opts); } }, {
+      scanNames: (p) => root.scanNames!(p).map((e) => p === folder && e.name === ordinaryName ? { ...e, name } : e),
+      rmtree: () => assert.fail("no recursive delete before the refusal"),
+      unlink: () => assert.fail("no unlink before the refusal"),
+      rmdirEntry: () => assert.fail("no rmdir before the refusal"),
+    });
+    await assert.rejects(() => r.op(request(r)), (e) => e instanceof LoneSurrogatePathError && e.message.endsWith(JSON.stringify(`${folder}${path.sep}${name}`)));
+    assert.ok(calls.some((args) => args[6] === "ls-files"), "reached the archive check");
+    assert.ok(!calls.some((args) => args[6] === "worktree" && args[7] === "remove"));
+    assert.ok(fs.existsSync(path.join(r.wt, ".git")));
+    assert.equal(fs.readFileSync(at(r, ordinaryName), "utf8"), "keep");
+    assert.deepEqual(r.branches(), before);
+    assert.ok(before.includes("feat"));
+  }
+
+  const python = await needPython(t);
+  if (!python) return;
+  const r = worktreeRig(t, { ignore: ".workflow/\n" });
+  fs.mkdirSync(at(r, ""));
+  const result = JSON.parse(execFileSync(python.executable, ["-X", "utf8", "-E", "-s", "-c", PY_SURROGATE, SCRIPTS], {
+    cwd: r.repo, env: r.io.env, encoding: "utf8", timeout: 60_000,
+    input: JSON.stringify({ op: "worktree_remove", cwd: r.repo, args: { path: r.wt }, ...request(r) }),
+  }));
+  const branch = r.branches().includes("feat");
+  t.diagnostic(`Python Windows surrogate probe: ${JSON.stringify({ ...result, branch })}`);
+  if (result.created && result.ok) {
+    assert.deepEqual([result.worktree, result.source, branch, result.copied, result.calls], [false, false, false, true, [["worktree", "remove"]]]);
+  } else if (result.created) {
+    // Record a native refusal and its effects rather than assume that Windows accepted every later call.
+    assert.equal(typeof result.refusal, "string");
+  } else {
+    assert.equal(typeof result.type, "string");
+    assert.ok(branch);
+  }
 });
 
 test("test_omitted_file_and_link_inside_disposable_folder_do_not_block", async (t) => {

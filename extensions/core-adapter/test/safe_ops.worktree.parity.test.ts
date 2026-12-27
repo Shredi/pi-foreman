@@ -86,6 +86,9 @@ const link = (rel: string, target: string): Step => (cwd) => {
   fs.mkdirSync(path.dirname(at), { recursive: true });
   fs.symlinkSync(target, at);
 };
+const directoryLink = (target: string, at: string): void => {
+  fs.symlinkSync(win ? path.resolve(path.dirname(at), target) : target, at, win ? "junction" : "dir");
+};
 const fifo = (rel: string): Step => (cwd) => void execFileSync("mkfifo", [path.join(wtOf(cwd), rel)]);
 const beside = (rel: string, text = "keep\n"): Step => (cwd) => write(path.dirname(cwd), rel, text);
 const inRepo = (...args: string[]): Step => (cwd) => void git(cwd, ...args);
@@ -293,16 +296,18 @@ cases("worktree_remove with an archive", {
     check: (run) => { archived(1, "note")(run); gone("arch/w/cache")(run); assert.deepEqual(run.answer.workflowArchive.leftOutDisposable, [".workflow/cache/large"]); assert.equal(run.answer.workflowArchive.leftOutDisposableMore, 0); },
   },
   "custom disposable archive omissions are sorted and bounded": {
-    request: arch(config("cache/")), needs: "posix", setup: wt(file(".workflow/note"), beside("deps/keep"), ...["z", "d", "a\u202e", "b", "c"].map((n) => link(`.workflow/cache/${n}`, "../../../deps"))),
+    request: arch(config("cache/")), setup: wt(file(".workflow/note"), beside("deps/keep"), dir(".workflow/cache"), (cwd) => {
+      for (const n of ["z", "d", "a\u202e", "b", "c"]) directoryLink("../../../deps", path.join(wtOf(cwd), ".workflow/cache", n));
+    }),
     check: (run) => { archived(1, "note")(run); there("deps/keep")(run); assert.deepEqual(run.answer.workflowArchive.leftOutDisposable, [".workflow/cache/a?", ".workflow/cache/b", ".workflow/cache/c"]); assert.equal(run.answer.workflowArchive.leftOutDisposableMore, 2); },
   },
   "a link named for a disposable folder is not exempt in the archive": {
-    request: arch(config("cache/")), needs: "posix", setup: wt(file(".workflow/note"), beside("deps/keep"), link(".workflow/cache", "../../deps")),
+    request: arch(config("cache/")), setup: wt(file(".workflow/note"), beside("deps/keep"), (cwd) => directoryLink("../../deps", path.join(wtOf(cwd), ".workflow/cache"))),
     check: all(refused("worktree_dirty", /left out: 1 links/), there("deps/keep", "wt/.workflow/cache")),
   },
   "a disposable file blocked by a destination link still stops removal": {
-    request: arch(config("cache/")), needs: "posix",
-    setup: wt(file(".workflow/cache/a"), beside("deps/keep"), beside("arch/w/plain"), (cwd) => fs.symlinkSync("../../deps", path.join(path.dirname(cwd), "arch/w/cache"))),
+    request: arch(config("cache/")),
+    setup: wt(file(".workflow/cache/a"), beside("deps/keep"), beside("arch/w/plain"), (cwd) => directoryLink("../../deps", path.join(path.dirname(cwd), "arch/w/cache"))),
     check: all(refused("worktree_dirty", /archive path holds a link/), there("wt/.workflow/cache/a", "deps/keep")),
   },
   "a file nobody may read": { request: arch(), setup: wt(file(".workflow/a")), needs: "rights", patch: locked(".workflow/a", 0o200), check: (run) => assert.match(run.answer.message, /the \.workflow\/ archive failed: Permission denied/) },
@@ -509,7 +514,7 @@ os.scandir = swapped`,
         if (p === wtOf(cwd)) { fs.renameSync(p, `${p}-original`); fs.symlinkSync(path.join(path.dirname(cwd), "deps"), p, win ? "junction" : "dir"); }
         return entries;
       } }),
-    }), needs: "posix", check: all(remains(/remaining: child\)/), there("wt-original/child", "deps/child", "deps/keep")),
+    }), check: all(remains(/remaining: child\)/), there("wt-original/child", "deps/child", "deps/keep")),
   },
 });
 
