@@ -14,7 +14,7 @@ import { attempt, inTempAsync, NotProven, tree, WIN } from "./_oskinds.ts";
 const isRoot = process.getuid?.() === 0;
 
 const QUESTIONS: Record<string, false | null> = { exists: false, isDir: false, lexists: false, isFile: false, isExecutable: false, readlink: null, statfs: null, mode: null };
-const CONTENT = ["readFile", "readdir", "scanNames", "mtime"];
+const CONTENT = ["readFile", "readPrefix", "readdir", "scanNames", "mtime"];
 
 /** POSIX makes a link with any text, as before: nothing is reached by that, and the walk judges the link when a path goes through it. */
 const TEXT_ONLY = "symlink target";

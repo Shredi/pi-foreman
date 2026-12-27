@@ -39,6 +39,8 @@ export interface EntryStat {
 
 export interface EntryOps {
   lstat(p: string): EntryStat;
+  /** Up to `maxBytes` from the start of a file, with the path checks of `readFile`. */
+  readPrefix(p: string, maxBytes: number): Buffer;
   /** `os.scandir(p)` in the OS order with the `lstat` of each entry; a failed look throws. */
   scandir(p: string): ({ name: string } & EntryStat)[];
   /** `os.scandir(p)` in the OS order. Keep the listed names and kinds, even if they can no longer be looked at. Null flags mean the kind is unknown. */
@@ -51,8 +53,8 @@ export interface EntryOps {
   renameEntry(from: string, to: string): void;
   /** `os.unlink`: never recursive; a folder link or junction on Windows is removed as a link. */
   unlink(p: string): void;
-  /** `os.rmdir`. */
-  rmdirEntry(p: string): void;
+  /** `os.rmdir`, optionally only through a parent that is still its own real path. */
+  rmdirEntry(p: string, plainParent?: boolean): void;
   /** `os.mkdir(p, mode)`: fails when `p` exists. */
   mkdirExclusive(p: string, mode?: number): void;
   /** Copies a regular file to a name that must be free, with its mode and times; returns the bytes. More than `budget` bytes throw SizeCapError. A failure removes the copy again. */
@@ -346,8 +348,9 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
     }
   };
 
-  const rmdirAt = (abs: string): void => {
+  const rmdirAt = (abs: string, checkParent?: () => void): void => {
     if (readOnlyFolder(abs)) throw errnoError("EACCES", "rmdir", abs);
+    checkParent?.();
     try {
       fs.rmdirSync(fsArg(abs));
     } catch (e) {
@@ -428,6 +431,22 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
 
   return {
     lstat: (p) => entryStat(look(c.resolveEntry(p, false))),
+    readPrefix(p, maxBytes) {
+      const abs = readPath(() => c.resolve(p, false));
+      const buf = Buffer.allocUnsafe(maxBytes);
+      const fd = fs.openSync(fsArg(abs), "r");
+      try {
+        let at = 0;
+        while (at < buf.length) {
+          const n = fs.readSync(fd, buf, at, buf.length - at, null);
+          if (n === 0) break;
+          at += n;
+        }
+        return buf.subarray(0, at);
+      } finally {
+        fs.closeSync(fd);
+      }
+    },
     scandir(p) {
       const abs = c.resolve(p, false);
       return list(abs).map(({ name, mark }) => ({ name, ...entryStat(listedLook(path.join(abs, name), mark)) }));
@@ -453,8 +472,14 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
       unlinkAt(abs, look(abs));
       c.note({ op: "remove", path: c.normalized(p) });
     },
-    rmdirEntry(p) {
-      rmdirAt(c.resolveEntry(p, true));
+    rmdirEntry(p, plainParent) {
+      const abs = c.resolveEntry(p, true);
+      rmdirAt(abs, plainParent ? () => {
+        const parent = path.dirname(abs);
+        if (!fs.lstatSync(fsArg(parent)).isDirectory()) throw errnoError("ENOTDIR", "rmdir", abs);
+        const real = this.realpathRaw?.(parent) ?? this.realpath(parent);
+        if (win ? real.toLowerCase() !== parent.toLowerCase() : real !== parent) throw errnoError("ENOTDIR", "rmdir", abs);
+      } : undefined);
       c.note({ op: "rmdir", path: c.normalized(p) });
     },
     mkdirExclusive(p, mode = 0o777) {

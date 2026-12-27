@@ -57,9 +57,10 @@ interface Race {
   caller: string;
   nth?: number;
   back?: "after" | "next";
-  replace?: "folder" | "link";
+  replace?: "folder" | "link" | "larger" | "smaller" | "oversize";
+  nativeSnapshot?: boolean;
 }
-function listingRace({ dir, name, caller, nth = 1, back, replace }: Race): Patch {
+function listingRace({ dir, name, caller, nth = 1, back, replace, nativeSnapshot }: Race): Patch {
   return {
     python: `${PY_SCAN}
 folder = os.path.join(top, "wt", *${quoted(dir.split("/"))})
@@ -73,8 +74,8 @@ def listed(p, snapshot):
     with real_scandir(p) as scan: entries = list(scan)
     if n == ${nth}:
         os.rename(source, hold)
-        ${replace === "folder" ? `os.mkdir(source); open(os.path.join(source, "new"), "w").write("new")` : replace === "link" ? `os.symlink(os.path.join(top, "other"), source)` : "pass"}
-    return [Look(e) for e in entries] if snapshot else entries
+        ${replace === "folder" ? `os.mkdir(source); open(os.path.join(source, "new"), "w").write("new")` : replace === "link" ? `os.symlink(os.path.join(top, "other"), source)` : replace === "larger" || replace === "smaller" ? `open(source, "wb").write(b"${replace === "larger" ? "larger replacement" : "new"}")` : replace === "oversize" ? `with open(source, "wb") as grown: grown.truncate(16 * 1024 * 1024 + 1)` : "pass"}
+    return ${nativeSnapshot ? "entries" : "[Look(e) for e in entries] if snapshot else entries"}
 @contextlib.contextmanager
 def held(p):
     try:
@@ -102,6 +103,8 @@ os.scandir = scandir`,
             moved = true;
             if (replace === "folder") write(source, "new", "new");
             if (replace === "link") nodeFs.symlinkSync(path.join(cwd, "..", "other"), source);
+            if (replace === "larger" || replace === "smaller") nodeFs.writeFileSync(source, replace === "larger" ? "larger replacement" : "new");
+            if (replace === "oversize") { nodeFs.writeFileSync(source, ""); nodeFs.truncateSync(source, 16 * 1024 * 1024 + 1); }
           }, read);
         } finally {
           if (moved && back === "after") nodeFs.renameSync(hold, source);
@@ -184,8 +187,95 @@ test("ignored walk uses the listed kind even if a leaf becomes a disposable fold
 test("archive does not confuse a listed file replaced by a folder with a stable tree", async (t) => {
   await refuses(t, {
     request: request(true), setup: worktree(".workflow/note", ".workflow/keep"),
-    patch: listingRace({ dir: ".workflow", name: "note", caller: "_snapshot_files", replace: "folder" }),
+    // A POSIX stat sees the new folder on the first scan, so replace it on the middle scan there. Windows retains the listed file on the first scan.
+    patch: listingRace({ dir: ".workflow", name: "note", caller: "_snapshot_files", nth: win ? 1 : 2, nativeSnapshot: true, replace: "folder" }),
   }, "worktree_dirty", /changed while it was archived; nothing was removed/, ["wt/.workflow/keep", "wt/.workflow/note/new", "hold"]);
+});
+
+for (const replace of ["larger", "smaller"] as const) test(`archive copies a required note that became ${replace} before its first live stat`, async (t) => {
+  const patch = listingRace({ dir: ".workflow", name: "note", caller: "_snapshot_files", replace });
+  const run = await sameOp(t, {
+    request: request(true), setup: worktree(".workflow/note"), index: true,
+    patch: { ...patch, portEnd(cwd) { assert.equal(nodeFs.readFileSync(path.join(cwd, "../arch/note"), "utf8"), replace === "larger" ? "larger replacement" : "new"); } },
+  });
+  if (run) assert.deepEqual([run.answer.ok, run.answer.workflowArchive.files], [true, 1]);
+});
+
+test("archive refuses when a required note vanished only for the first live stat", async (t) => {
+  await refuses(t, {
+    request: request(true), setup: worktree(".workflow/note"),
+    patch: listingRace({ dir: ".workflow", name: "note", caller: "_snapshot_files", back: "next" }),
+  }, "worktree_dirty", /changed while it was archived; nothing was removed/, ["wt/.workflow/note", "arch/note"]);
+});
+
+test("archive refuses a changed disposable file even if it is omitted for size", async (t) => {
+  await refuses(t, {
+    request: request(true, { worktreeDisposable: ["cache/"] }), setup: worktree(".workflow/cache/note", ".workflow/keep"),
+    patch: listingRace({ dir: ".workflow/cache", name: "note", caller: "_snapshot_files", nth: 2, replace: "oversize" }),
+  }, "worktree_dirty", /changed while it was archived; nothing was removed/, ["wt/.workflow/cache/note", "hold", "arch/keep"]);
+});
+
+test("archive keeps a source whose size changed between listing and look during the copy", async (t) => {
+  await refuses(t, {
+    request: request(true), setup: worktree(".workflow/note", ".workflow/keep"),
+    patch: listingRace({ dir: ".workflow", name: "note", caller: "_snapshot_files", nth: 2, nativeSnapshot: true, replace: "larger" }),
+  }, "worktree_dirty", /changed while it was archived; nothing was removed/, ["wt/.workflow/note", "hold", "arch/note"]);
+});
+
+test("archive refuses when an exempt link changes path even if its count stays the same", { skip: win && "symlinks need a privilege" }, async (t) => {
+  await refuses(t, {
+    request: request(true, { worktreeDisposable: ["cache/"] }), setup: (cwd, roots) => {
+      worktree(".workflow/note")!(cwd, roots);
+      write(cwd, "../other", "target");
+      nodeFs.mkdirSync(dirOf(cwd, ".workflow/cache"));
+      nodeFs.symlinkSync("../../../other", dirOf(cwd, ".workflow/cache/a"));
+    },
+    patch: {
+      python: `
+import shutil
+copyfile = shutil.copyfile
+def moved(a, b, **kw):
+    result = copyfile(a, b, **kw)
+    if os.path.basename(a) == "note":
+        folder = os.path.join(top, "wt", ".workflow", "cache")
+        os.rename(os.path.join(folder, "a"), os.path.join(folder, "b"))
+    return result
+shutil.copyfile = moved`,
+      port: (root, cwd) => ({ writeFile(p, data, opts) {
+        root.writeFile(p, data, opts);
+        if (path.basename(p) === "note") nodeFs.renameSync(dirOf(cwd, ".workflow/cache/a"), dirOf(cwd, ".workflow/cache/b"));
+      } }),
+    },
+  }, "worktree_dirty", /changed while it was archived; nothing was removed/, ["wt/.workflow/note", "wt/.workflow/cache/b", "other", "arch/note"]);
+});
+
+test("archive refuses when a disposable entry is unreadable only in the first or last snapshot", async (t) => {
+  await refuses(t, {
+    request: request(true, { worktreeDisposable: ["cache/"] }), setup: worktree(".workflow/cache/safe", ".workflow/note"),
+    patch: {
+      python: `${PY_SCAN}
+n = 0
+class Failing:
+    def __init__(self, p, name): self.path, self.name = os.path.join(p, name), name
+    def stat(self, *, follow_symlinks): raise FileNotFoundError(self.path)
+def scandir(p):
+    global n
+    if sys._getframe(1).f_code.co_name != "_snapshot_files" or os.path.basename(p) != "cache": return real_scandir(p)
+    n += 1
+    with real_scandir(p) as scan: entries = list(scan)
+    return entries if n == 2 else entries + [Failing(p, "unreadable-" + str(n))]
+os.scandir = scandir`,
+      port: (root, cwd) => {
+        const cache = dirOf(cwd, ".workflow/cache");
+        let n = 0;
+        return { scanNames(p) {
+          const entries = root.scanNames!(p);
+          if (p === cache && new Error().stack?.includes("snapshotFiles") && ++n !== 2) entries.push({ name: `unreadable-${n}`, dir: false, file: true });
+          return entries;
+        } };
+      },
+    },
+  }, "worktree_dirty", /changed while it was archived; nothing was removed/, ["wt/.workflow/cache/safe", "arch/cache/safe", "wt/.workflow/note"]);
 });
 
 test("archive sees a live link where the listing showed a file", { skip: win && "file symlinks need a privilege" }, async (t) => {

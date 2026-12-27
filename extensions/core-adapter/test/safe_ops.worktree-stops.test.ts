@@ -142,6 +142,29 @@ test("output over the cap once the worktree is gone: the removal is told, the br
   }
 });
 
+test("post-Git cleanup and trust release finish before a cancel or a capped branch result is reported", async (t) => {
+  for (const stopReason of ["cancel", "cap"] as const) {
+    const r = rig(t, async (_at, real, stop) => {
+      if (r.calls.at(-1) === "branch" && stopReason === "cap") return CAP;
+      const res = await real();
+      if (r.calls.at(-1) === "worktree remove") {
+        write(r.wt, "kept/note", "keep");
+        fs.mkdirSync(path.join(r.wt, "empty/sub"), { recursive: true });
+        if (stopReason === "cancel") stop.abort();
+      }
+      return res;
+    });
+    const a = await answer(run(r));
+    assert.deepEqual([a.ok, a.error], [false, "worktree_remains"]);
+    assert.match(a.message, /remaining: kept\/note\); branch feat deletion could not be confirmed/);
+    assert.equal(trusted(r), false);
+    assert.equal(fs.existsSync(path.join(r.wt, "empty")), false);
+    assert.equal(fs.readFileSync(path.join(r.wt, "kept/note"), "utf8"), "keep");
+    assert.equal(r.calls.at(-1), stopReason === "cancel" ? "worktree remove" : "branch");
+    assert.match(git(r.cwd, "branch"), /feat/);
+  }
+});
+
 const checked = (r: Rig, more: Partial<WorktreeCheck> = {}): WorktreeCheck => ({ target: r.wt, mainDir: r.cwd, branch: "feat", head: "", untracked: ["build/", ".workflow/"], withGit: [], workflowExempt: true, ...more });
 
 test("a name git cannot be given is refused before the archive and the first delete", { skip: WIN && "POSIX names" }, async (t) => {

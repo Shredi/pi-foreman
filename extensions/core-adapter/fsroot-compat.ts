@@ -88,9 +88,11 @@ function refuse(fs: CompatRoot, p: string, what: string): never {
 export const entryExists = (fs: CompatRoot, p: string): boolean => (fs.entryExists ? fs.entryExists(p) : lexists(fs, p));
 export const renameEntry = (fs: CompatRoot, from: string, to: string): void => (fs.renameEntry ? fs.renameEntry(from, to) : fs.rename(from, to));
 export const unlink = (fs: CompatRoot, p: string): void => (fs.unlink ? fs.unlink(p) : fs.remove(p));
-export const rmdirEntry = (fs: CompatRoot, p: string): void => (fs.rmdirEntry ? fs.rmdirEntry(p) : fs.rmdir(p));
+export const rmdirEntry = (fs: CompatRoot, p: string, plainParent?: boolean): void =>
+  (fs.rmdirEntry ? fs.rmdirEntry(p, plainParent) : plainParent ? refuse(fs, p, "remove a directory through a checked parent") : fs.rmdir(p));
 export const mkdirExclusive = (fs: CompatRoot, p: string, bits?: number): void => (fs.mkdirExclusive ? fs.mkdirExclusive(p, bits) : fs.mkdir(p, { recursive: false }));
 export const lstat = (fs: CompatRoot, p: string): EntryStat => (fs.lstat ? fs.lstat(p) : refuse(fs, p, "look at an entry"));
+export const readPrefix = (fs: CompatRoot, p: string, maxBytes: number): Buffer => (fs.readPrefix ? fs.readPrefix(p, maxBytes) : refuse(fs, p, "read a bounded prefix"));
 export const scandir = (fs: CompatRoot, p: string): ReturnType<EntryOps["scandir"]> => (fs.scandir ? fs.scandir(p) : refuse(fs, p, "list entries"));
 export const scanNames = (fs: CompatRoot, p: string): ReturnType<EntryOps["scanNames"]> => (fs.scanNames ? fs.scanNames(p) : refuse(fs, p, "list entries"));
 export const link = (fs: CompatRoot, from: string, to: string): void => (fs.link ? fs.link(from, to) : refuse(fs, to, "create a hard link"));

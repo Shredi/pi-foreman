@@ -63,7 +63,17 @@ export class ActionError extends Error {
   }
 }
 
-/** `io.signal` was aborted. Python has no cancel, only a killed process: no catch of the port may swallow this. */
+/** Git deregistered a worktree whose folder still needs manual cleanup. */
+export class WorktreeRemains extends ActionError {
+  constructor(detail: string) {
+    super("worktree_remains", detail);
+  }
+  override toString(): string {
+    return `${this.name}: ${this.detail}`;
+  }
+}
+
+/** `io.signal` was aborted. Python has no cancel, only a killed process. A remaining worktree folder still needs to be reported after deregistration. */
 export class SafeOpsAbort extends Error {
   override name = "SafeOpsAbort";
 }

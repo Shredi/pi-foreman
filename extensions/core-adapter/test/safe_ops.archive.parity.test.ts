@@ -53,7 +53,7 @@ const TABLE: Table = {
   archive_workflow: async (io, ws, dest, since, ledger, budget) => {
     const left = budget ? { left: Number((budget as bigint[])[0]) } : undefined;
     const r = await archiveWorkflow(realIo(io), s(ws), s(dest), { ...(since == null ? {} : { since: Number(since) }), ...(ledger ? { ledger: s(ledger) } : {}), ...(left ? { budget: left } : {}) });
-    return new Map<string, V>([["files", BigInt(r.files)], ["bytes", BigInt(r.bytes)], ["leftOut", r.leftOut], ["special", BigInt(r.special)], ["copied", r.copied]]);
+    return new Map<string, V>([["files", BigInt(r.files)], ["bytes", BigInt(r.bytes)], ["leftOut", r.leftOut], ["leftOutDisposable", r.leftOutDisposable], ["special", BigInt(r.special)], ["copied", r.copied]]);
   },
   archive_before_remove: (io, chk, dest) => withGit(io, async (ctx) => {
     const c = chk as Map<string, V>;
@@ -84,6 +84,39 @@ test("clean_path: control and bidi characters, and the cut after 120 code points
 });
 
 const DISPOSABLE = ["node_modules/", ".coverage", "deep/cache/"];
+test("only the exact ignored generated settings shape is exempt", async (t) => {
+  const valid = '{"packages":[".."]}';
+  const cases: Record<string, string | Buffer> = {
+    valid, escaped: String.raw`{"pack\u0061ges":["\u002e."]}`,
+    duplicate: String.raw`{"packages":[],"pack\u0061ges":[".."]}`,
+    duplicateOverride: '{"packages":["..",{"source":"one","source":"two","themes":[],"extensions":[],"skills":[],"prompts":[]}]}',
+    notParent: '{"packages":[true]}',
+    extraKey: '{"packages":[".."],"source":null}',
+    numberSource: '{"packages":["..",{"source":9007199254740993,"themes":[],"extensions":[],"skills":[],"prompts":[]}]}',
+    infiniteSource: '{"packages":["..",{"source":NaN,"themes":[],"extensions":[],"skills":[],"prompts":[]}]}',
+    bom: `\ufeff${valid}`, invalidUtf8: Buffer.from([0xff]),
+    wrongShape: '{"packages":{"0":".."}}',
+    tooLarge: valid.padEnd(64 * 1024 + 1, " "),
+    deep: `{"packages":["..",${"[".repeat(10_000)}0${"]".repeat(10_000)}]}`,
+  };
+  const places = [...Object.keys(cases), "directory", "linked-folder", ...(!win ? ["linked-file"] : [])];
+  const got = await values(t, places.map((n): Call => ["offending_ignored", n, ".pi/settings.json", [], []]), (cwd) => {
+    for (const [n, data] of Object.entries(cases)) {
+      const folder = path.join(cwd, n, ".pi");
+      fs.mkdirSync(folder, { recursive: true });
+      fs.writeFileSync(path.join(folder, "settings.json"), data);
+    }
+    fs.mkdirSync(path.join(cwd, "directory/.pi/settings.json"), { recursive: true });
+    fs.mkdirSync(path.join(cwd, "linked-folder"));
+    fs.symlinkSync(path.join(cwd, "valid/.pi"), path.join(cwd, "linked-folder/.pi"), win ? "junction" : "dir");
+    if (!win) {
+      fs.mkdirSync(path.join(cwd, "linked-file/.pi"), { recursive: true });
+      fs.symlinkSync(path.join(cwd, "valid/.pi/settings.json"), path.join(cwd, "linked-file/.pi/settings.json"));
+    }
+  });
+  if (got) assert.deepEqual(got, [[], [], ...places.slice(2).map(() => [".pi/settings.json"])]);
+});
+
 test("offending_ignored: what of an ignored folder is not disposable", async (t) => {
   const recs = ["out/", "out/a", "node_modules/", "node_modules", "deep/", "deep/cache/", "deep/cache/x", ".workflow/", ".workflow/a.md", ".workflow/sub/", "missing/", "missing", "empty/", ".coverage"];
   const copied = { ".workflow/a.md": "copy/a.md", ".workflow/sub/b.md": "copy/b.md", ".workflow/sub/c.md": "copy/none", ".workflow/sub/size": "copy/a.md", ".workflow/sub/dir": "copy/a.md" };
@@ -166,10 +199,31 @@ test("archive_workflow: which files are copied", async (t) => {
 
 test("archive_workflow: the size limit counts exactly, and a kept file goes first", async (t) => {
   const MIB = 1024 * 1024;
-  const got = await values(t, [["archive_workflow", ".", "d1"], ["archive_workflow", ".", "d2", null, ".workflow/z.md"], ["@tree", "."]], (cwd) => {
+  const got = await values(t, [["archive_workflow", ".", "d1", null, null, [16 * MIB]], ["archive_workflow", ".", "d2", null, ".workflow/z.md", [16 * MIB]], ["@tree", "."]], (cwd) => {
     for (const [name, size] of [["a", 10 * MIB], ["b", 6 * MIB], ["c", 1], ["d", 0], ["z.md", 7 * MIB]] as const) write(cwd, `.workflow/${name}`, "x".repeat(size));
   });
-  if (got) assert.deepEqual((got as Record<string, any>[]).slice(0, 2).map((r) => [r.files, r.leftOut]), [[3, ["2 files over the 16 MiB cap: c, z.md"]], [4, ["1 files over the 16 MiB cap: a"]]]);
+  if (got) assert.deepEqual((got as Record<string, any>[]).slice(0, 2).map((r) => [r.files, r.leftOut]), [[3, ["2 files over the 64 MiB cap: c, z.md"]], [4, ["1 files over the 64 MiB cap: a"]]]);
+});
+
+test("archive_workflow: bound ledger, required notes and disposable paths share the first 16 MiB", async (t) => {
+  const MIB = 1024 * 1024;
+  const ledger = ".workflow/node_modules/z.md";
+  const got = await values(t, [
+    ["archive_workflow", ".", "d1", OLD + 1, ledger, [48 * MIB + 5]],
+    ["archive_workflow", ".", "d2", null, ledger, [48 * MIB + 5]],
+    ["archive_workflow", ".", "d3", null, ledger, [48 * MIB + 4]],
+  ], (cwd) => {
+    for (const p of [ledger, ".workflow/node_modules/z.log", ".workflow/note", ".workflow/node_modules/a", ".workflow/node_modules/b", ".workflow/node_modules/old"]) write(cwd, p, "x");
+    for (const p of [ledger, ".workflow/node_modules/z.log", ".workflow/node_modules/old"]) fs.utimesSync(path.join(cwd, p), OLD, OLD);
+    fs.truncateSync(path.join(cwd, ".workflow/node_modules/a"), 10);
+  });
+  if (!got) return;
+  const rows = got as Record<string, any>[];
+  assert.deepEqual(rows.map((r) => [Object.keys(r.copied), r.leftOut, r.leftOutDisposable]), [
+    [[".workflow/node_modules/z.log", ledger, ".workflow/note", ".workflow/node_modules/b"], [], [".workflow/node_modules/a", ".workflow/node_modules/old"]],
+    [[".workflow/node_modules/z.log", ledger, ".workflow/note", ".workflow/node_modules/b", ".workflow/node_modules/old"], [], [".workflow/node_modules/a"]],
+    [[".workflow/node_modules/z.log", ledger, ".workflow/note", ".workflow/node_modules/b"], [], [".workflow/node_modules/a", ".workflow/node_modules/old"]],
+  ]);
 });
 
 test("archive_workflow: links, pipes and links in the archive folder", { skip: win && "links need a privilege there, and it has no pipes in folders" }, async (t) => {

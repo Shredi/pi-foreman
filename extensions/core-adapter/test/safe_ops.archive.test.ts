@@ -456,12 +456,11 @@ test("test_session_inside_another_repository_keeps_its_refusal", async (t) => {
 
 // ------------------------------------------------------------------ test_foreman_close_archive_covers.py: ArchiveCovers
 
-/** A note, and one over the cap of the archive. */
-const BIG = { ".workflow/big.bin": "\0".repeat(17 * 1024 * 1024) };
 const A = ".workflow/notes/a.md";
 
 test("test_a_note_changed_after_the_copy_blocks_when_something_was_left_out", async (t) => {
-  const r = noted(t, { ...BIG, [A]: "one\n" }, IGNORED);
+  const r = noted(t, { ".workflow/big.bin": "", [A]: "one\n" }, IGNORED);
+  fs.truncateSync(path.join(r.wt, ".workflow/big.bin"), 64 * 1024 * 1024 + 1);
   const { copied } = await archiveWorkflow(r.io, r.wt, r.dest);
   r.put(A, "two!\n");
   assert.deepEqual((await r.refused("ignored_files", { verifiedMerged: true, copied })).files.sort(), [".workflow/big.bin", A]);

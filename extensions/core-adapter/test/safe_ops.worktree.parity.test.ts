@@ -6,8 +6,9 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { test, type TestContext } from "node:test";
 import type { RecordRoots } from "../paritykit.ts";
-import { needPython } from "./_parity.ts";
-import { git, initRepo, type OpCase, type OpRun, type Patch, sameOp, write } from "./_safeops.ts";
+import { main as safeOps } from "../safe-ops.ts";
+import { needPython, runLive } from "./_parity.ts";
+import { git, initRepo, opCase, type OpCase, type OpRun, type Patch, sameOp, write } from "./_safeops.ts";
 import { buildSubmoduleRig } from "./_submodules.ts";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 
@@ -286,7 +287,24 @@ cases("worktree_remove with an archive", {
   "folders that are left out": { request: arch(), setup: wt(file(".workflow/a"), file(".workflow/closed/b"), file(".workflow/archive/c")), check: all(refused("worktree_dirty", /left out: .*closed\/ \(other rounds\).*; nothing was removed/), there("arch/w/a")) },
   "a link in the notes": { request: arch(), setup: wt(file(".workflow/a"), link(".workflow/l", "a")), needs: "posix", check: refused("worktree_dirty", /left out: 1 links/) },
   "a pipe in the notes": { request: arch(), setup: wt(file(".workflow/a"), fifo(".workflow/p")), needs: "posix", check: archived(1, "a") },
-  "a file over the limit": { request: arch(), setup: wt(file(".workflow/big", "b".repeat(16 * 1024 * 1024 + 1)), file(".workflow/a")), check: refused("worktree_dirty", /1 files over the 16 MiB cap: big/) },
+  "a file over the limit": { request: arch(), setup: wt(file(".workflow/big"), file(".workflow/a"), (cwd) => fs.truncateSync(path.join(wtOf(cwd), ".workflow/big"), 64 * 1024 * 1024 + 1)), check: refused("worktree_dirty", /1 files over the 64 MiB cap: big/) },
+  "a regular disposable file above its sub-cap is named in the archive result": {
+    request: arch(config("cache/")), setup: wt(file(".workflow/note"), file(".workflow/cache/large"), (cwd) => fs.truncateSync(path.join(wtOf(cwd), ".workflow/cache/large"), 16 * 1024 * 1024 + 1)),
+    check: (run) => { archived(1, "note")(run); gone("arch/w/cache")(run); assert.deepEqual(run.answer.workflowArchive.leftOutDisposable, [".workflow/cache/large"]); assert.equal(run.answer.workflowArchive.leftOutDisposableMore, 0); },
+  },
+  "custom disposable archive omissions are sorted and bounded": {
+    request: arch(config("cache/")), needs: "posix", setup: wt(file(".workflow/note"), beside("deps/keep"), ...["z", "d", "a\u202e", "b", "c"].map((n) => link(`.workflow/cache/${n}`, "../../../deps"))),
+    check: (run) => { archived(1, "note")(run); there("deps/keep")(run); assert.deepEqual(run.answer.workflowArchive.leftOutDisposable, [".workflow/cache/a?", ".workflow/cache/b", ".workflow/cache/c"]); assert.equal(run.answer.workflowArchive.leftOutDisposableMore, 2); },
+  },
+  "a link named for a disposable folder is not exempt in the archive": {
+    request: arch(config("cache/")), needs: "posix", setup: wt(file(".workflow/note"), beside("deps/keep"), link(".workflow/cache", "../../deps")),
+    check: all(refused("worktree_dirty", /left out: 1 links/), there("deps/keep", "wt/.workflow/cache")),
+  },
+  "a disposable file blocked by a destination link still stops removal": {
+    request: arch(config("cache/")), needs: "posix",
+    setup: wt(file(".workflow/cache/a"), beside("deps/keep"), beside("arch/w/plain"), (cwd) => fs.symlinkSync("../../deps", path.join(path.dirname(cwd), "arch/w/cache"))),
+    check: all(refused("worktree_dirty", /archive path holds a link/), there("wt/.workflow/cache/a", "deps/keep")),
+  },
   "a file nobody may read": { request: arch(), setup: wt(file(".workflow/a")), needs: "rights", patch: locked(".workflow/a", 0o200), check: (run) => assert.match(run.answer.message, /the \.workflow\/ archive failed: Permission denied/) },
   "a relative archive": { request: arch({}, "arch"), setup: wt(file(".workflow/a")), check: refused("bad_request", /absolute path outside/) },
   "an archive in the worktree": { request: arch({}, "{cwd}/../wt/arch"), setup: wt(file(".workflow/a")), check: refused("bad_request", /absolute path outside/) },
@@ -335,6 +353,188 @@ const put = (rel: string, text = "late"): [string, (top: string) => void] => [
     fs.writeFileSync(p, text);
   },
 ];
+/** Recreate what Git left behind after the real removal, with optional file calls patched during cleanup. */
+const afterRemove = (python: string, port: (top: string) => void, patch?: Patch): Pick<OpCase, "patch" | "afterGit"> => ({
+  patch: { python: `
+${patch?.python ?? ""}
+inner = subprocess.run
+def patched(args, **kw):
+    out = inner(args, **kw)
+    if args[7:9] == ["worktree", "remove"] and out.returncode == 0:
+        try:
+            ${python}
+        except Exception as e:
+            note({"hookError": f"Python after worktree remove: {type(e).__name__}: {e}"})
+            raise
+    return out
+subprocess.run = patched`, port: patch?.port ?? (() => ({})) },
+  afterGit: (args, top) => { if (args[6] === "worktree" && args[7] === "remove") port(top); },
+});
+
+const piSettings = '{"packages":[".."]}';
+const piOverride = '{"themes":[],"skills":[],"source":"npm:package","prompts":[],"extensions":[]}';
+const settingsPath = ".pi/settings.json";
+cases("worktree_remove, generated settings", {
+  "the exact setup package": { request: ask(), setup: wt(file(settingsPath, piSettings)), check: all(removed(), (run) => assert.ok(run.calls.find((c) => c.argv[7] === "remove")!.tree.some(([p]) => p === `wt/${settingsPath}`))) },
+  "setup with source override and 64 KiB": { request: ask(), setup: wt(file(settingsPath, `{"packages":["..",${piOverride}]}\r\n`.padEnd(64 * 1024, " "))), check: removed() },
+  "setup with another ignored file": { request: ask(), setup: wt(file(settingsPath, piSettings), file(".pi/extra")), check: refused("ignored_files", /\.pi\/extra/) },
+  "a nonempty override list is not the generated shape": { request: ask(), setup: wt(file(settingsPath, `{"packages":["..",${piOverride.replace('"themes":[]', '"themes":[true]')} ]}`)), check: refused("ignored_files", /\.pi\/settings\.json/) },
+  "settings growing after lstat are kept": { request: ask(), setup: wt(file(settingsPath, piSettings)), patch: {
+    python: `
+import builtins
+real_open = builtins.open
+def growing(p, mode="r", *a, **kw):
+    if mode == "rb" and str(p).endswith("settings.json") and sys._getframe(1).f_code.co_name == "_generated_pi_settings":
+        with real_open(p, "ab") as f: f.write(b" " * (64 * 1024))
+    return real_open(p, mode, *a, **kw)
+builtins.open = growing`,
+    port: (root, cwd) => ({ readPrefix: (p, limit) => {
+      if (p === path.join(wtOf(cwd), settingsPath)) fs.appendFileSync(p, " ".repeat(64 * 1024));
+      return root.readPrefix!(p, limit);
+    } }),
+  }, check: refused2("ignored_files", /\.pi\/settings\.json/) },
+});
+
+const remains = (detail: RegExp): Check => all(failed("worktree_remains", detail), (run) => {
+  assert.ok(subs(run).includes("worktree remove"));
+  assert.ok(!run.end.some(([p]) => p === "wt/.git"));
+});
+const leftoverFile = `os.makedirs(os.path.join(top, "wt", "nested")); open(os.path.join(top, "wt", "nested", "keep"), "wb").write(b"keep")`;
+const putLeftoverFile = (top: string): void => write(top, "wt/nested/keep", "keep");
+const leftoverDir = `os.makedirs(os.path.join(top, "wt", "child"))`;
+const putLeftoverDir = (top: string): void => { fs.mkdirSync(path.join(top, "wt/child"), { recursive: true }); };
+const branchSpawnError = afterRemove(leftoverFile, putLeftoverFile, {
+  python: `
+recorded = subprocess.run
+def branch_error(args, **kw):
+    if args[7:9] == ["branch", "-d"]: raise subprocess.TimeoutExpired(args, kw["timeout"])
+    return recorded(args, **kw)
+subprocess.run = branch_error`, port: () => ({}),
+});
+cases("worktree_remove, after Git succeeds", {
+  "empty parents are removed before the branch": {
+    request: ask(), setup: wt(), ...afterRemove(`os.makedirs(os.path.join(top, "wt", "outer", "inner")); os.mkdir(os.path.join(top, "wt", "empty"))`,
+      (top) => { fs.mkdirSync(path.join(top, "wt/outer/inner"), { recursive: true }); fs.mkdirSync(path.join(top, "wt/empty")); }), check: removed(),
+  },
+  "four leftover names keep the folder, with only three reported": {
+    request: ask(), setup: wt(beside("deps/keep")), ...afterRemove(`from pathlib import Path; root = Path(top, "wt"); (root / "a").mkdir(parents=True); [(root / rel).write_bytes(b"keep") for rel in ("z", "a/d", "a/c", "b")]; (root / "empty").mkdir()`,
+      (top) => { for (const rel of ["z", "a/d", "a/c", "b"]) write(top, `wt/${rel}`, "keep"); fs.mkdirSync(path.join(top, "wt/empty")); }),
+    check: all(remains(/remaining: a\/c, a\/d, b\); you can delete the folder by hand$/), there("wt/a/d", "wt/z", "deps/keep"), gone("wt/empty"), (run) => assert.equal(subs(run).at(-1), "branch")),
+  },
+  "a symlink and its target stay": {
+    request: ask(), setup: wt(beside("deps/keep")), needs: "posix",
+    ...afterRemove(`os.mkdir(os.path.join(top, "wt")); os.symlink("../deps", os.path.join(top, "wt", "link"))`,
+      (top) => { fs.mkdirSync(path.join(top, "wt")); fs.symlinkSync("../deps", path.join(top, "wt/link")); }),
+    check: all(remains(/remaining: link\)/), there("wt/link", "deps/keep")),
+  },
+  "a branch whose ref is locked is not deleted": {
+    request: ask(), setup: wt(), ...afterRemove(`${leftoverFile}; open(os.path.join(here, ".git", "refs", "heads", "feat.lock"), "wb").close()`,
+      (top) => { putLeftoverFile(top); write(top, "cwd/.git/refs/heads/feat.lock", ""); }),
+    check: all(remains(/remaining: nested\/keep\); branch feat was not deleted; you can delete the folder by hand$/), there("wt/nested/keep")),
+  },
+  "a branch subprocess error means deletion cannot be confirmed": {
+    request: ask(), setup: wt(), ...branchSpawnError,
+    main: (argv, io) => safeOps(argv, { ...io, spawn: (cmd, args, opts) => args[6] === "branch" && args[7] === "-d" ? Promise.resolve({ code: null, stdout: "", stderr: "", timedOut: true }) : io.spawn(cmd, args, opts) }),
+    check: all(remains(/remaining: nested\/keep\); branch feat deletion could not be confirmed; you can delete the folder by hand$/), there("wt/nested/keep")),
+  },
+  "unreadable paths and failed rmdir stay; unrelated empty folders go": {
+    request: ask(), setup: wt(), ...afterRemove(`[(os.makedirs(os.path.join(top, "wt", name))) for name in ("denied", "no-look", "clear", "no-list")]`,
+      (top) => { for (const n of ["denied", "no-look", "clear", "no-list"]) fs.mkdirSync(path.join(top, "wt", n), { recursive: true }); }, {
+        python: `
+real_lstat, real_rmdir, real_list = os.lstat, os.rmdir, os.scandir
+def fail_at(real, name):
+    def run(p, *a, **kw):
+        if str(p).endswith(os.sep + name) and sys._getframe(1).f_code.co_name == "_clear_worktree_leftovers": raise PermissionError("denied")
+        return real(p, *a, **kw)
+    return run
+os.lstat, os.rmdir, os.scandir = fail_at(real_lstat, "no-look"), fail_at(real_rmdir, "denied"), fail_at(real_list, "no-list")`,
+        port: (root, cwd) => {
+          const deny = (p: string, name: string): void => { if (p === path.join(wtOf(cwd), name)) throw Object.assign(new Error("denied"), { code: "EACCES" }); };
+          return {
+            lstat: (p) => { deny(p, "no-look"); return root.lstat!(p); },
+            scanNames: (p) => { deny(p, "no-list"); return root.scanNames!(p); },
+            rmdirEntry: (p, plain) => { deny(p, "denied"); root.rmdirEntry!(p, plain); },
+          };
+        },
+      }), check: all(remains(/remaining: denied, no-list, no-look\)/), there("wt/denied", "wt/no-look", "wt/no-list"), gone("wt/clear")),
+  },
+  "a directory that vanished at rmdir is already gone": {
+    request: ask(), setup: wt(), ...afterRemove(leftoverDir, putLeftoverDir, {
+      python: `
+real_rmdir = os.rmdir
+def vanished(p, *a, **kw):
+    if p == os.path.join(top, "wt", "child"): real_rmdir(p)
+    return real_rmdir(p, *a, **kw)
+os.rmdir = vanished`,
+      port: (root, cwd) => ({ rmdirEntry(p, plain) {
+        if (p === path.join(wtOf(cwd), "child")) fs.rmdirSync(p);
+        root.rmdirEntry!(p, plain);
+      } }),
+    }), check: removed(),
+  },
+  "a file swapped in just before rmdir is not deleted": {
+    request: ask(), setup: wt(), ...afterRemove(leftoverDir, putLeftoverDir, {
+      python: `
+real_rmdir = os.rmdir
+def swapped(p, *a, **kw):
+    if p == os.path.join(top, "wt", "child"):
+        real_rmdir(p)
+        open(p, "wb").write(b"keep")
+    return real_rmdir(p, *a, **kw)
+os.rmdir = swapped`,
+      port: (root, cwd) => ({ rmdirEntry(p, plain) {
+        if (p === path.join(wtOf(cwd), "child")) { fs.rmdirSync(p); fs.writeFileSync(p, "keep"); }
+        root.rmdirEntry!(p, plain);
+      } }),
+    }), check: all(remains(/remaining: child\)/), there("wt/child")),
+  },
+  "a parent swapped after listing is never traversed for removal": {
+    request: ask(), setup: wt(beside("deps/keep"), (cwd) => fs.mkdirSync(path.join(path.dirname(cwd), "deps/child"))),
+    ...afterRemove(leftoverDir, putLeftoverDir, {
+      python: `
+import contextlib
+real_scandir = os.scandir
+def swapped(p):
+    if p != os.path.join(top, "wt") or sys._getframe(1).f_code.co_name != "_clear_worktree_leftovers": return real_scandir(p)
+    with real_scandir(p) as scan: entries = list(scan)
+    os.rename(p, p + "-original")
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(os.path.join(top, "deps"), p)
+    else: os.symlink(os.path.join(top, "deps"), p)
+    return contextlib.nullcontext(entries)
+os.scandir = swapped`,
+      port: (root, cwd) => ({ scanNames(p) {
+        const entries = root.scanNames!(p);
+        if (p === wtOf(cwd)) { fs.renameSync(p, `${p}-original`); fs.symlinkSync(path.join(path.dirname(cwd), "deps"), p, win ? "junction" : "dir"); }
+        return entries;
+      } }),
+    }), needs: "posix", check: all(remains(/remaining: child\)/), there("wt-original/child", "deps/child", "deps/keep")),
+  },
+});
+
+test("Windows leftover junction: Python clears it, the port keeps it without the tag", { skip: !win }, async (t) => {
+  const py = await needPython(t);
+  if (!py) return;
+  const folder = mkTestTmp("pf-leftover-junction-");
+  t.after(() => rmTestTmp(folder));
+  const { live, records } = opCase(folder, {
+    request: ask(), setup: wt(beside("deps/keep")), index: true,
+    ...afterRemove(`import _winapi; os.makedirs(os.path.join(top, "wt", "outer")); _winapi.CreateJunction(os.path.join(top, "deps"), os.path.join(top, "wt", "outer", "junction"))`,
+      (top) => { fs.mkdirSync(path.join(top, "wt/outer"), { recursive: true }); fs.symlinkSync(path.join(top, "deps"), path.join(top, "wt/outer/junction"), "junction"); }),
+  });
+  const [result] = await runLive(py, live);
+  assert.ok(result);
+  assert.equal(JSON.parse(result.python.stdout).branchDeleted, true);
+  const port = JSON.parse(result.ts.stdout);
+  assert.equal(port.error, "worktree_remains");
+  assert.match(port.message, /remaining: outer\/junction\); you can delete the folder by hand$/);
+  const { ends } = records();
+  assert.ok(ends.every((end) => end.some(([p]) => p === "deps/keep")));
+  assert.ok(!ends[0].some(([p]) => p === "wt"));
+  assert.ok(ends[1].some(([p, kind]) => p === "wt/outer/junction" && kind === "link"));
+});
+
 /** An `os` function that fails for a path that ends in `rel`. */
 const fails = (py: string, members: readonly string[], rel: string): Patch => ({
   python: `

@@ -195,6 +195,8 @@ export interface OpCase {
   patch?: Patch;
   /** Runs on the port's side before a git call is noted and starts; `args` are those of the call, `state` lives as long as the run. The patch does it in Python. */
   atGit?: (args: readonly string[], top: string, state: { n: number }) => void;
+  /** Runs on the port's side after a successful git call, before the port sees its result. */
+  afterGit?: (args: readonly string[], top: string) => void;
   /** Git may write an index (that of a linked worktree included): its entries are compared, not its bytes. */
   index?: boolean;
   /** The message of the exception is the interpreter's and changes with its version: only the type is compared (exit code and stdout as ever). */
@@ -234,14 +236,23 @@ export function opCase(folder: string, c: OpCase): { live: LiveCase; records: ()
     const stdin = io.stdin.replaceAll("{cwd}", JSON.stringify(io.cwd).slice(1, -1));
     const state = { n: 0 };
     const spy = spyOn(defaultSpawner, ts, top);
-    const real = realIo(io, (command, args, opts) => {
+    const real = realIo(io, async (command, args, opts) => {
       try {
         c.atGit?.(args, top, state);
       } catch (e) {
         tsHookErrors.push(`TypeScript git ${args[6]} hook #${state.n} failed: ${String(e)}`);
         throw e;
       }
-      return spy(command, args, opts);
+      const out = await spy(command, args, opts);
+      if (c.afterGit && out.code === 0) {
+        try {
+          c.afterGit(args, top);
+        } catch (e) {
+          tsHookErrors.push(`TypeScript git ${args[6]} after hook failed: ${String(e)}`);
+          throw e;
+        }
+      }
+      return out;
     });
     try {
       return await (c.main ?? safeOps)(argv, { ...real, fs: { ...real.fs, ...c.patch?.port(real.fs, io.cwd) }, stdin });
@@ -285,7 +296,7 @@ export async function sameOp(t: TestContext, c: OpCase): Promise<OpRun | null> {
     const [result] = (await runLive(py, live)) as [LiveResult];
     const { python } = result;
     // An operation can turn a thrown hook into a result or swallow it entirely.
-    const hooked = c.atGit ? records() : undefined;
+    const hooked = c.atGit || c.afterGit ? records() : undefined;
     assert.equal(result.comparison.equal, true, `${JSON.stringify(result.comparison.diffs, null, 1)}\npython: ${python.stdout}${python.stderr}\nport: ${result.ts.stdout}${result.ts.stderr}`);
     const run: OpRun = { answer: python.stdout ? JSON.parse(python.stdout) : {}, calls: [], end: [], exit: python.exit, stderr: python.stderr };
     if (c.unwrapped) return run;

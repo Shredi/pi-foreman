@@ -1,17 +1,17 @@
 // `worktree_remove` of the safe_ops.py port (step 09 of the ts move). `checkWorktree` finds every reason to keep a worktree and changes nothing; `removeWorktree` deletes
 // the disposable paths, lets git remove the worktree (never with force, so git refuses what changed since) and deletes the branch. A cancel is asked for before each git
-// call and each file change until git has removed the worktree; then the trust entry goes without a further question, and the next one is before the branch delete.
-import { isDict, type D, type V } from "./configvalue.ts";
+// call and each file change until Git has removed the worktree; then leftover cleanup and trust release run without a further question, until the branch delete.
+import { cmpCodePoints, isDict, type D, type V } from "./configvalue.ts";
 import { release, trustPath } from "./foreman-trust.ts";
-import { rmdirEntry, rmtree, unlink } from "./fsroot-compat.ts";
-import { pyFsError } from "./hookio.ts";
+import { lstat, rmdirEntry, rmtree, scanNames, unlink } from "./fsroot-compat.ts";
+import { isSandboxRefusal, pyFsError } from "./hookio.ts";
 import { LoneSurrogatePathError } from "./paritykit.ts";
 import { pyTruthy } from "./pyjson.ts";
 import { pyPathFor as pathText } from "./pynorm.ts";
 import { pyPathFor } from "./pypath.ts";
 import { pyStrip } from "./pytext.ts";
-import { archiveBeforeRemove, below, cleanPath, type Copies, disposable, disposableLink, offendingIgnored, type WorktreeCheck, workflowArchivable, workflowHasGit } from "./safeops-archive.ts";
-import { ActionError, checkAbort, checkRawNames, type GitContext, type GitResult, GitTimeout, isDir, isInside, isLink, isOSError, join, lexists, norm, opsConfig, type OpsConfig, Precondition, realpath, resolveBase, stepper, workspaceRoot } from "./safeops-core.ts";
+import { archiveBeforeRemove, below, cleanPath, cleanPathText, type Copies, disposable, disposableLink, offendingIgnored, type WorktreeCheck, workflowArchivable, workflowHasGit } from "./safeops-archive.ts";
+import { ActionError, checkAbort, checkRawNames, type GitContext, GitTimeout, isDir, isInside, isLink, isOSError, join, lexists, norm, opsConfig, type OpsConfig, type PathIo, Precondition, realpath, relpath, resolveBase, SafeOpsAbort, stepper, workspaceRoot, WorktreeRemains } from "./safeops-core.ts";
 import { configValue, gitDirsAbove, isSymlink } from "./safeops-nested.ts";
 import { agentDir, isPythonError } from "./sessionregistry.ts";
 
@@ -221,9 +221,63 @@ function checkTrustPlace(ctx: GitContext): void {
   ctx.io.fs.resolve(store);
 }
 
+/** Git has deregistered the worktree. Only empty directories may go: Node exposes reparse marks, not the tags needed to prove an entry is a junction. */
+function clearWorktreeLeftovers(io: PathIo, target: string): string[] | null {
+  const left: string[] = [];
+  let kept = 0;
+  const keep = (path: string): void => {
+    kept++;
+    if (left.length < 3 && path !== target) {
+      const rel = relpath(io, path, target);
+      left.push(cleanPath(PLATFORM === "win32" ? rel.replaceAll("\\", "/") : rel));
+    }
+  };
+  const parentMatches = (path: string): boolean => {
+    const parent = pyPathFor(PLATFORM).dirname(path);
+    try {
+      return norm(io, realpath(io, parent)) === norm(io, parent) && lstat(io.fs, parent).kind === "dir";
+    } catch (e) {
+      if (isOSError(e) || isSandboxRefusal(e)) return false;
+      throw e;
+    }
+  };
+  const pending: [path: string, before?: number][] = [[target]];
+  for (let todo = pending.pop(); todo !== undefined; todo = pending.pop()) {
+    const [path, before] = todo;
+    if (before !== undefined && before !== kept) continue;
+    if (!parentMatches(path)) {
+      keep(path);
+      continue;
+    }
+    try {
+      const { kind } = lstat(io.fs, path);
+      const link = kind === "link" || isLink(io, path);
+      if (before !== undefined && !link && kind === "dir") {
+        rmdirEntry(io.fs, path, true);
+      } else if (!link && kind === "dir") {
+        const children = scanNames(io.fs, path).map(({ name }) => join(path, name)).sort((a, b) => cmpCodePoints(b, a));
+        pending.push([path, kept]);
+        for (const child of children) pending.push([child]);
+      } else keep(path);
+    } catch (e) {
+      if (!isOSError(e) && !isSandboxRefusal(e)) throw e;
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") keep(path);
+    }
+  }
+  if (!kept && parentMatches(target)) {
+    try {
+      lstat(io.fs, target);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+      if (!isOSError(e) && !isSandboxRefusal(e)) throw e;
+    }
+  }
+  return left;
+}
+
 /**
  * Removes a checked worktree and its branch: `branch -d`, or with `verifiedSha` (a verified squash merge) `update-ref -d` against that sha, which keeps a branch that moved.
- * What fails after the worktree is gone is told in the answer (`branchMessage`): the removal itself stands.
+ * Git can remove the worktree entry but leave the folder; report that separately from a failed branch delete.
  */
 export async function removeWorktree(ctx: GitContext, chk: WorktreeCheck, verifiedSha: string | null = null): Promise<D> {
   const { io } = ctx;
@@ -232,21 +286,35 @@ export async function removeWorktree(ctx: GitContext, chk: WorktreeCheck, verifi
   checkTrustPlace(ctx);
   await deleteUntracked(ctx, target, chk.untracked);
   await ctx.git(["worktree", "remove", target], mainDir, true);
-  await release(io, target);
+  const left = clearWorktreeLeftovers(io, target);
+  try {
+    await release(io, target);
+  } catch (e) {
+    if (!isSandboxRefusal(e)) throw e; // trust is best effort if a raced path now leaves the file root
+  }
   const result: D = new Map<string, V>([["action", "worktree_remove"], ["path", target], ["branch", branch], ["branchDeleted", false]]);
-  if (!branch) return result;
-  const late = async (...args: string[]): Promise<GitResult> => {
+  let branchUnknown = false;
+  if (branch) {
     try {
-      return await ctx.git(args, mainDir);
+      const { code, err } = verifiedSha ? await ctx.git(["update-ref", "-d", `refs/heads/${branch}`, verifiedSha], mainDir) : await ctx.git(["branch", "-d", branch], mainDir);
+      result.set("branchDeleted", code === 0);
+      if (code !== 0) result.set("branchMessage", pyStrip(err));
+      else if (verifiedSha) await ctx.git(["config", "--remove-section", `branch.${branch}`], mainDir); // best effort, as `branch -D` does
     } catch (e) {
-      if (e instanceof ActionError) return { code: 1, out: "", err: e.detail }; // no refusal any more: the worktree is gone
-      throw e;
+      if (e instanceof ActionError && (e.name === "raw_name" || e.name === "output_cap")) {
+        // Unlike a nonzero exit, a port-only refusal cannot confirm the result of the Git child.
+        branchUnknown = true;
+        if (!result.get("branchDeleted")) result.set("branchMessage", pyStrip(e.detail));
+      } else if (left !== null && (isOSError(e) || e instanceof GitTimeout || e instanceof SafeOpsAbort)) branchUnknown = true;
+      else throw e;
     }
-  };
-  const { code, err } = verifiedSha ? await late("update-ref", "-d", `refs/heads/${branch}`, verifiedSha) : await late("branch", "-d", branch);
-  if (verifiedSha && code === 0) await late("config", "--remove-section", `branch.${branch}`); // best effort, as `branch -D` does
-  result.set("branchDeleted", code === 0);
-  if (code !== 0) result.set("branchMessage", pyStrip(err));
+  }
+  if (left !== null) {
+    let detail = `Git removed the worktree entry, but the folder remains: ${cleanPathText(target)}`;
+    if (left.length) detail += ` (remaining: ${left.join(", ")})`;
+    if (branch && !result.get("branchDeleted")) detail += `; branch ${cleanPath(branch)} ${branchUnknown ? "deletion could not be confirmed" : "was not deleted"}`;
+    throw new WorktreeRemains(`${detail}; you can delete the folder by hand`);
+  }
   return result;
 }
 
@@ -282,8 +350,15 @@ export async function opWorktreeRemove(ctx: GitContext, req: D): Promise<D> {
     if (tip !== sha || head !== sha) throw new Precondition("verified_merged_stale", "the branch tip or HEAD moved since the host reported the merge");
     verified = sha;
   }
-  const done = archive ? await archiveBeforeRemove(ctx, chk, archive) : null;
+  const done = archive ? await archiveBeforeRemove(ctx, chk, archive, cfg.worktreeDisposable) : null;
   const result = await removeWorktree(ctx, chk, verified);
-  if (done) result.set("workflowArchive", new Map<string, V>([["dir", done.dir], ["files", BigInt(done.files)]]));
+  if (done) {
+    const report: D = new Map<string, V>([["dir", done.dir], ["files", BigInt(done.files)]]);
+    if (done.leftOutDisposable) {
+      report.set("leftOutDisposable", done.leftOutDisposable);
+      report.set("leftOutDisposableMore", BigInt(done.leftOutDisposableMore!));
+    }
+    result.set("workflowArchive", report);
+  }
   return result;
 }

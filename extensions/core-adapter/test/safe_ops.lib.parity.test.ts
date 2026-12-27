@@ -1,19 +1,23 @@
 // Live parity of the helpers of safe_ops.py that other modules import (step 09 of the ts move): redaction, path rules, config, nested checkouts. The Windows forms of
 // the path rules run against Python's `ntpath` on every system.
 import assert from "node:assert/strict";
-import * as fs from "node:fs";
+import nodeFs, * as fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import { test } from "node:test";
 import type { D, V } from "../configvalue.ts";
-import { hostPathEnv, type PortIo } from "../paritykit.ts";
+import { readPrefix } from "../fsroot-compat.ts";
+import { createFileRoot, hostPathEnv, type PortIo } from "../paritykit.ts";
 import { fnmatch } from "../protectedmatch.ts";
 import { PyUncaught } from "../pytext.ts";
+import { cleanPath, cleanPathText, disposableArchiveReport } from "../safeops-archive.ts";
 import { commonpath, hasGitComponent, isInside, isLink, norm, opsConfig, Precondition, redact, relpath, withGitContext } from "../safeops-core.ts";
 import { configValue, gitDirsAbove, gitfileTarget, listGitlinks, nestedCheckout, readText, treeRootOf } from "../safeops-nested.ts";
 import { argN, readArgs } from "../safeops-read.ts";
 import { type Call, sameCalls, type Table } from "./_pylib.ts";
 import { realIo } from "./_safeops.ts";
 import { buildSubmoduleRig } from "./_submodules.ts";
+import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 
 const win = process.platform === "win32";
 
@@ -29,6 +33,12 @@ const s = (v: unknown): string => v as string;
 
 const TABLE: Table = {
   redact: (_io, text) => redact(s(text)),
+  clean_path: (_io, p) => cleanPath(s(p)),
+  clean_path_text: (_io, p) => cleanPathText(s(p)),
+  disposable_archive_report: (_io, names) => {
+    const r = disposableArchiveReport(names as string[]);
+    return r.leftOutDisposable ? new Map<string, V>([["leftOutDisposable", r.leftOutDisposable], ["leftOutDisposableMore", BigInt(r.leftOutDisposableMore!)]]) : new Map();
+  },
   has_git_component: (_io, p) => hasGitComponent(s(p)),
   norm: (io, p) => norm(io, s(p)),
   is_inside: (io, root, p, equal) => isInside(io, s(root), s(p), equal as boolean | undefined),
@@ -68,6 +78,48 @@ test("redact: tokens, URL credentials, and the letters before `://`", async (t) 
   ];
   const got = await values(t, "safe_ops", TABLE, texts.map((x): Call => ["redact", x]));
   if (got) assert.equal(got[0], "https://***@host/x");
+});
+
+test("full display paths and bounded disposable archive reports match Python", async (t) => {
+  const long = `${"📝".repeat(128)}\n\u202e\udce9`;
+  const names = ["a\t\rb", long, "n\u061c", "fourth", "fifth"];
+  const got = await values(t, "safe_ops", TABLE, [["clean_path_text", long], ["clean_path", long], ...[[], names.slice(0, 1), names.slice(0, 3), names].map((p): Call => ["disposable_archive_report", p])]);
+  if (got) assert.deepEqual(got, [
+    `${"📝".repeat(128)}???`, `${"📝".repeat(117)}...`, {},
+    { leftOutDisposable: ["a??b"], leftOutDisposableMore: 0 },
+    { leftOutDisposable: ["a??b", `${"📝".repeat(117)}...`, "n?"], leftOutDisposableMore: 0 },
+    { leftOutDisposable: ["a??b", `${"📝".repeat(117)}...`, "n?"], leftOutDisposableMore: 2 },
+  ]);
+});
+
+test("bounded reads fill short reads only up to the limit, including through a checked link", (t) => {
+  const tmp = fs.realpathSync.native(mkTestTmp("pf-read-prefix-"));
+  t.after(() => rmTestTmp(tmp));
+  const based = path.join(tmp, "root");
+  const nested = path.join(based, "nested");
+  fs.mkdirSync(nested, { recursive: true });
+  fs.writeFileSync(path.join(nested, "note"), "123456789");
+  fs.symlinkSync(nested, path.join(based, "inside"), win ? "junction" : "dir");
+  fs.symlinkSync(tmp, path.join(based, "outside"), win ? "junction" : "dir");
+  const root = createFileRoot(based);
+  assert.throws(() => readPrefix(root, "outside/note", 8), /outside the sandbox/);
+  const real = nodeFs.readSync;
+  let calls = 0;
+  const short = (fd: number, buf: Buffer, offset: number, size: number, position: number | null): number => {
+    calls++;
+    return real(fd, buf, offset, Math.min(3, size), position);
+  };
+  Object.assign(nodeFs, { readSync: short });
+  syncBuiltinESMExports();
+  try {
+    assert.equal(readPrefix(root, "inside/note", 8).toString(), "12345678");
+    assert.equal(calls, 3);
+    assert.equal(readPrefix(root, "inside/note", 9).toString(), "123456789");
+    assert.equal(readPrefix(root, "inside/note", 10).toString(), "123456789");
+  } finally {
+    Object.assign(nodeFs, { readSync: real });
+    syncBuiltinESMExports();
+  }
 });
 
 test("path rules: norm, is_inside and .git parts", async (t) => {

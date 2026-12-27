@@ -132,7 +132,7 @@ function cpsToString(s: Uint32Array, from: number, to: number): string {
 }
 
 /** `json.loads(text)` for a str. `limit` is CPython's C recursion limit (default: this platform's; see `pyCRecursionLimit`). */
-export function pyJsonParse(text: string, limit: number = pyCRecursionLimit(process.platform, process.arch)): PyValue {
+export function pyJsonParse(text: string, limit: number = pyCRecursionLimit(process.platform, process.arch), rejectDuplicateKeys = false): PyValue {
   const cps: number[] = [];
   for (const ch of text) cps.push(ch.codePointAt(0)!);
   const s = Uint32Array.from(cps);
@@ -215,6 +215,7 @@ export function pyJsonParse(text: string, limit: number = pyCRecursionLimit(proc
   const member = (f: Frame): void => {
     if (i >= n || s[i] !== 34) err("Expecting property name enclosed in double quotes", i);
     const [key, next] = scanString(s, i + 1);
+    if (rejectDuplicateKeys && f.map!.has(key)) throw new ValueError("duplicate key");
     f.key = key;
     i = next;
     ws();

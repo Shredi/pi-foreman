@@ -1,15 +1,16 @@
 // What a worktree may lose when it is removed, and the archive of its notes (part of the safe_ops.py port, step 09 of the ts move): the disposable rules, the ignored
-// paths that stop a removal, and the copy of `.workflow/` that `worktree_remove` takes first. The folder goes only when the copy holds every file of it and the folder
-// is the same before and after the copy. As in Python, the files of a copy that failed stay in the archive folder: a retry writes over them, and nothing was removed.
+// paths that stop a removal, and the copy of `.workflow/` that `worktree_remove` takes first. The folder goes only when the copy holds its required files and the folder
+// is the same before and after the copy; disposable omissions are reported but do not block. As in Python, a failed copy can leave files in the archive.
 import { cmpCodePoints } from "./configvalue.ts";
-import { lstat, mkdirExclusive, scanNames } from "./fsroot-compat.ts";
+import { lstat, mkdirExclusive, readPrefix, scanNames } from "./fsroot-compat.ts";
 import { ClosedStep } from "./fsroot-ops.ts";
 import { pyFsError, pyOpenError } from "./hookio.ts";
 import { fnmatch } from "./protectedmatch.ts";
 import { isCaseInsensitive, pyPathFor as pathText } from "./pynorm.ts";
 import { pyPathFor } from "./pypath.ts";
-import { PyOSError } from "./pytext.ts";
-import { checkAbort, checkRawNames, exists, type GitContext, isDevice, isDir, isFile, isInside, isLink, isOSError, join, lexists, norm, Precondition, realpath, relpath, stepper, type PathIo } from "./safeops-core.ts";
+import { pyJsonParse, ValueError } from "./pyjson.ts";
+import { decodeUtf8Strict, PyOSError, PyUncaught, PyUnicodeDecodeError } from "./pytext.ts";
+import { checkAbort, checkRawNames, DEFAULT_DISPOSABLE, exists, type GitContext, isDevice, isDir, isFile, isInside, isLink, isOSError, join, lexists, norm, Precondition, realpath, relpath, stepper, type PathIo } from "./safeops-core.ts";
 
 type Io = GitContext["io"];
 
@@ -19,7 +20,9 @@ const text = pathText(PLATFORM);
 /** Entries looked at inside one ignored folder. */
 export const IGNORED_WALK_CAP = 20000;
 /** Bytes of one close, over every snapshot of it. */
-export const SNAPSHOT_CAP = 16 * 1024 * 1024;
+export const SNAPSHOT_CAP = 64 * 1024 * 1024;
+/** Only the first 16 MiB of the total may be used for disposable files. */
+const SNAPSHOT_DISPOSABLE_CAP = 16 * 1024 * 1024;
 /** Top-level folders of `.workflow/` that are never copied. */
 const SNAPSHOT_SKIP = new Map([["closed", "closed/ (other rounds)"], ["archive", "archive/ (earlier snapshots)"]]);
 /** File names a left-out line lists. */
@@ -68,10 +71,14 @@ export function disposable(path: string, patterns: readonly string[]): boolean {
   });
 }
 
-/** `p` with control, line-separator and bidi characters replaced by `?`, cut to 120 characters. */
+/** A single line of display text, with no control, line-separator, bidi or surrogate characters. */
+export const cleanPathText = (text: string): string => text.replace(/[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ud800-\udfff]/gu, "?"); // eslint-disable-line no-control-regex
+
+/** A bounded path sample, not a path for the user to open. */
 export function cleanPath(p: string): string {
-  const chars = Array.from(p.replace(/[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ud800-\udfff]/gu, "?")); // eslint-disable-line no-control-regex
-  return chars.length > 120 ? `${chars.slice(0, 117).join("")}...` : chars.join("");
+  const text = cleanPathText(p);
+  const chars = Array.from(text);
+  return chars.length > 120 ? `${chars.slice(0, 117).join("")}...` : text;
 }
 
 /** Is `rec` a link whose name matches a folder pattern as if it were the folder (`node_modules` against `node_modules/`)? */
@@ -95,9 +102,37 @@ export function workflowCovered(io: PathIo, root: string, p: string, copied: Cop
   }
 }
 
-/** The ignored paths below the git status record `rec` that are not disposable. A folder that cannot be walked, or holds more than IGNORED_WALK_CAP entries, is named itself. */
+/** Only the two settings shapes written by setup --develop into a new project file. */
+function generatedPiSettings(io: PathIo, root: string, rel: string): boolean {
+  if (rel !== ".pi/settings.json") return false;
+  const folder = join(root, ".pi");
+  const path = join(folder, "settings.json");
+  const limit = 64 * 1024;
+  try {
+    if (isLink(io, folder) || isLink(io, path)) return false;
+    const st = lstat(io.fs, path);
+    if (st.kind !== "file" || st.size > limit) return false;
+    const data = readPrefix(io.fs, path, limit + 1);
+    if (data.length > limit) return false;
+    const obj = pyJsonParse(decodeUtf8Strict(data), undefined, true);
+    if (!(obj instanceof Map) || obj.size !== 1) return false;
+    const packages = obj.get("packages");
+    if (!Array.isArray(packages) || packages.length < 1 || packages.length > 2 || packages[0] !== "..") return false;
+    if (packages.length === 1) return true;
+    const override = packages[1];
+    return override instanceof Map && override.size === 5 && typeof override.get("source") === "string" && ["extensions", "skills", "prompts", "themes"].every((key) => {
+      const val = override.get(key);
+      return Array.isArray(val) && val.length === 0;
+    });
+  } catch (e) {
+    if (isOSError(e) || e instanceof ClosedStep || e instanceof ValueError || e instanceof PyUnicodeDecodeError || (e instanceof PyUncaught && e.type === "RecursionError")) return false;
+    throw e;
+  }
+}
+
+/** The ignored paths below `rec` not covered by a cleanup exemption. A folder that cannot be walked, or holds more than IGNORED_WALK_CAP entries, is named itself. */
 export async function offendingIgnored(io: Io, root: string, rec: string, patterns: readonly string[], topLevel: readonly string[], copied: Copies | null = null): Promise<string[]> {
-  const judged = (p: string): boolean => disposable(p, patterns) || (p.includes("/") && topLevel.includes(p.split("/")[0]!)) || disposableLink(io, root, p, patterns);
+  const judged = (p: string): boolean => disposable(p, patterns) || (p.includes("/") && topLevel.includes(p.split("/")[0]!)) || disposableLink(io, root, p, patterns) || generatedPiSettings(io, root, p);
   if ((!rec.endsWith("/") && workflowCovered(io, root, rec, copied)) || judged(rec)) return [];
   if (!rec.endsWith("/")) return [rec];
   const step = stepper(io);
@@ -168,8 +203,8 @@ export const workflowArchivable = async (ctx: GitContext, target: string): Promi
 /** A top-level entry named `.workflow` in any letter case the disk takes for the same. */
 export const workflowEntryExists = (io: PathIo, target: string): boolean => namesIn(io, target).some((n) => fold(n) === ".workflow");
 
-interface Left { skip: string[]; links: number; other: number; special: number }
-const nothingLeft = (): Left => ({ skip: [], links: 0, other: 0, special: 0 });
+interface Left { skip: string[]; links: number; other: number; special: number; linkPaths: string[]; otherPaths: string[] }
+const nothingLeft = (): Left => ({ skip: [], links: 0, other: 0, special: 0, linkPaths: [], otherPaths: [] });
 interface Found { rel: string; size: number; /** Float seconds, as `st_mtime`. */ mtime: number }
 
 /** `_snapshot_files`: the regular files below `src`, sorted. What is no such file is counted in `left`. */
@@ -183,7 +218,7 @@ async function snapshotFiles(io: Io, src: string, skipAbs: string, left: Left): 
       entries = scanNames(io.fs, below(src, rel));
     } catch (e) {
       if (!isOSError(e)) throw e;
-      left.other++;
+      left.otherPaths.push(rel || ".");
       continue;
     }
     for (const { name, dir, file } of entries) {
@@ -196,23 +231,29 @@ async function snapshotFiles(io: Io, src: string, skipAbs: string, left: Left): 
       }
       const full = below(src, r);
       try {
-        if (isLink(io, full)) left.links++;
-        else if (norm(io, realpath(io, full)) === skipAbs) continue;
-        else if (dir) stack.push(r);
-        else {
+        if (isLink(io, full)) left.linkPaths.push(r);
+        else if (norm(io, realpath(io, full)) !== skipAbs) {
           const st = lstat(io.fs, full);
-          // DirEntry.is_file uses the listing; DirEntry.stat supplies the size and time. Do not turn a listed file into a folder walk.
-          if (file) out.push({ rel: r, size: st.size, mtime: Number(st.mtimeNs / 1_000_000_000n) + Number(st.mtimeNs % 1_000_000_000n) * 1e-9 });
-          else if (st.kind === "socket" || st.kind === "fifo") left.special++; // no data: counted, never a reason to keep the folder
-          else left.other++;
+          // POSIX DirEntry.stat is live. Windows caches the listed kind; a different live kind there is not a stable entry to walk or copy.
+          if (PLATFORM === "win32" && ((dir !== null && dir !== (st.kind === "dir")) || (file !== null && file !== (st.kind === "file")))) left.otherPaths.push(r);
+          else if (st.kind === "dir") stack.push(r);
+          else if (st.kind === "file") {
+            const ns = (st.mtimeNs % 1_000_000_000n + 1_000_000_000n) % 1_000_000_000n;
+            out.push({ rel: r, size: st.size, mtime: Number((st.mtimeNs - ns) / 1_000_000_000n) + Number(ns) * 1e-9 });
+          } else if (st.kind === "socket" || st.kind === "fifo") left.special++; // no data: counted, never a reason to keep the folder
+          else left.otherPaths.push(r);
         }
       } catch (e) {
         // Python's non-strict realpath keeps the spelling of an unreadable entry. The root refuses to resolve it, so do not walk or copy it.
         if (!isOSError(e) && !(e instanceof ClosedStep)) throw e;
-        left.other++;
+        left.otherPaths.push(r);
       }
     }
   }
+  left.linkPaths.sort(cmpCodePoints);
+  left.otherPaths.sort(cmpCodePoints);
+  left.links = left.linkPaths.length;
+  left.other = left.otherPaths.length;
   return out.sort((a, b) => cmpCodePoints(a.rel, b.rel));
 }
 
@@ -256,8 +297,10 @@ const changed = (): Precondition => new Precondition("worktree_dirty", "the .wor
 export interface Snapshot {
   files: number;
   bytes: number;
-  /** What was not copied, and why. */
+  /** Blocking omissions and why. */
   leftOut: string[];
+  /** Omitted disposable files and links, by workspace-relative path. */
+  leftOutDisposable: string[];
   /** Sockets and pipes. */
   special: number;
   copied: Map<string, string>;
@@ -267,8 +310,8 @@ export interface Snapshot {
  * Copies the regular files of `<ws>/.workflow/` to `dest`; no link is followed or copied. `since` (epoch seconds) leaves out older files, but not `ledger` with its
  * `.done.md` and `.log`. `budget` holds the bytes that are still allowed; a file over it is left out, a smaller later one still goes in.
  */
-export async function archiveWorkflow(io: Io, ws: string, dest: string, { since, ledger, budget = { left: SNAPSHOT_CAP } }: { since?: number; ledger?: string; budget?: { left: number } } = {}): Promise<Snapshot> {
-  const res: Snapshot = { files: 0, bytes: 0, leftOut: [], special: 0, copied: new Map() };
+export async function archiveWorkflow(io: Io, ws: string, dest: string, { since, ledger, budget = { left: SNAPSHOT_CAP }, patterns = DEFAULT_DISPOSABLE }: { since?: number; ledger?: string; budget?: { left: number }; patterns?: readonly string[] } = {}): Promise<Snapshot> {
+  const res: Snapshot = { files: 0, bytes: 0, leftOut: [], leftOutDisposable: [], special: 0, copied: new Map() };
   const src = join(ws, ".workflow");
   if (isLink(io, src)) return { ...res, leftOut: ["1 links"] };
   if (!isDir(io, src)) return res;
@@ -282,14 +325,22 @@ export async function archiveWorkflow(io: Io, ws: string, dest: string, { since,
       if (!isLink(io, cand) && isFile(io, cand) && isInside(io, real, realpath(io, cand))) keep.add(relpath(io, realpath(io, cand), real).replaceAll(PLATFORM === "win32" ? "\\" : "/", "/"));
     }
   }
-  files.sort((a, b) => Number(!keep.has(a.rel)) - Number(!keep.has(b.rel)));
+  const disposableFiles = new Set(files.filter(({ rel }) => !keep.has(rel) && disposable(`.workflow/${rel}`, patterns)).map(({ rel }) => rel));
+  files.sort((a, b) => Number(!keep.has(a.rel)) - Number(!keep.has(b.rel)) || Number(disposableFiles.has(a.rel)) - Number(disposableFiles.has(b.rel)) || cmpCodePoints(a.rel, b.rel));
+  const omitted = res.leftOutDisposable;
   const step = stepper(io);
   const over: string[] = [];
   let [old, destLinks] = [0, 0];
   for (const { rel, size, mtime } of files) {
     await step();
+    const workspaceRel = `.workflow/${rel}`;
+    const canDiscard = disposableFiles.has(rel);
+    const remainingDisposable = budget.left - Math.max(0, SNAPSHOT_CAP - SNAPSHOT_DISPOSABLE_CAP);
     if (linkInDest(io, dest, rel)) destLinks++; // a link that is in the archive folder already is never followed
-    else if (since !== undefined && !keep.has(rel) && mtime < since) old++;
+    else if (since !== undefined && !keep.has(rel) && mtime < since) {
+      if (canDiscard) omitted.push(workspaceRel);
+      else old++;
+    } else if (canDiscard && (remainingDisposable <= 0 || size > remainingDisposable)) omitted.push(workspaceRel);
     else if (size > budget.left) over.push(rel);
     else {
       const target = join(dest, ...rel.split("/"));
@@ -298,13 +349,22 @@ export async function archiveWorkflow(io: Io, ws: string, dest: string, { since,
       budget.left -= size;
       res.files++;
       res.bytes += size;
-      res.copied.set(`.workflow/${rel}`, target);
+      res.copied.set(workspaceRel, target);
     }
   }
+  let keptLinks = left.links;
+  for (const rel of left.linkPaths) {
+    const workspaceRel = `.workflow/${rel}`;
+    if (disposable(workspaceRel.slice(0, workspaceRel.lastIndexOf("/") + 1), patterns)) {
+      omitted.push(workspaceRel);
+      keptLinks--;
+    }
+  }
+  omitted.sort(cmpCodePoints);
   res.special = left.special;
   const lines: [number, string][] = [
-    [left.links, "links"], [destLinks, "files whose archive path holds a link"], [left.other, "unreadable or special entries"], [old, "files older than the session"],
-    [over.length, `files over the ${SNAPSHOT_CAP / 1024 / 1024} MiB cap: ${over.slice(0, SNAPSHOT_NAMES).join(", ")}${over.length > SNAPSHOT_NAMES ? ", ..." : ""}`],
+    [keptLinks, "links"], [destLinks, "files whose archive path holds a link"], [left.other, "unreadable or special entries"], [old, "files older than the session"],
+    [over.length, `files over the ${SNAPSHOT_CAP / 1024 / 1024} MiB cap: ${over.slice(0, SNAPSHOT_NAMES).map(cleanPath).join(", ")}${over.length > SNAPSHOT_NAMES ? ", ..." : ""}`],
   ];
   res.leftOut.push(...left.skip, ...lines.filter(([n]) => n > 0).map(([n, what]) => `${n} ${what}`));
   return res;
@@ -320,7 +380,7 @@ function reasonOf(e: unknown): string {
  * Copies `.workflow/` of a checked worktree to `dest`; from then on the folder counts as deletable. Null when there is nothing to archive. Everything else refuses, and
  * nothing is removed: a folder that is not the checked one any more, a copy that failed or left something out, a source that changed during the copy.
  */
-export async function archiveBeforeRemove(ctx: GitContext, chk: WorktreeCheck, dest: string): Promise<{ dir: string; files: number } | null> {
+export async function archiveBeforeRemove(ctx: GitContext, chk: WorktreeCheck, dest: string, patterns = DEFAULT_DISPOSABLE): Promise<{ dir: string; files: number; leftOutDisposable?: string[]; leftOutDisposableMore?: number } | null> {
   const { io } = ctx;
   const { target } = chk;
   const dirty = (detail: string): Precondition => new Precondition("worktree_dirty", detail);
@@ -334,19 +394,21 @@ export async function archiveBeforeRemove(ctx: GitContext, chk: WorktreeCheck, d
   if (!text.isabs(dest) || isInside(io, realpath(io, target), realpath(io, dest))) throw new Precondition("bad_request", "workflowArchive must be an absolute path outside the worktree");
   if (norm(io, realpath(io, dest)) !== norm(io, text.normpath(dest))) throw new Precondition("bad_request", "workflowArchive or one of its parents is a link");
   let before: Found[], res: Snapshot, after: Found[];
+  const beforeLeft = nothingLeft(), afterLeft = nothingLeft();
   try {
     makedirs(io, dest);
     const skip = norm(io, realpath(io, dest));
-    before = await snapshotFiles(io, src, skip, nothingLeft());
-    res = await archiveWorkflow(io, target, dest);
-    after = await snapshotFiles(io, src, norm(io, realpath(io, dest)), nothingLeft());
+    before = await snapshotFiles(io, src, skip, beforeLeft);
+    res = await archiveWorkflow(io, target, dest, { patterns });
+    after = await snapshotFiles(io, src, norm(io, realpath(io, dest)), afterLeft);
   } catch (e) {
     if (!isOSError(e)) throw e;
     throw dirty(`the .workflow/ archive failed: ${reasonOf(e)}`);
   }
   if (res.leftOut.length > 0) throw dirty(`the .workflow/ archive left out: ${res.leftOut.join(", ")}; nothing was removed`);
   const same = before.length === after.length && before.every((f, i) => f.rel === after[i]!.rel && f.size === after[i]!.size && f.mtime === after[i]!.mtime);
-  if (!same || !(await workflowArchivable(ctx, target))) throw changed();
+  const samePaths = (a: string[], b: string[]): boolean => a.length === b.length && a.every((p, i) => p === b[i]);
+  if (!same || !samePaths(beforeLeft.linkPaths, afterLeft.linkPaths) || !samePaths(beforeLeft.otherPaths, afterLeft.otherPaths) || !(await workflowArchivable(ctx, target))) throw changed();
   checkAbort(io);
   try {
     io.fs.utime(dest); // a reused folder must not look old to the archive prune
@@ -357,5 +419,11 @@ export async function archiveBeforeRemove(ctx: GitContext, chk: WorktreeCheck, d
     chk.untracked.push(".workflow/"); // an ignored folder: deleted before `git worktree remove`
     if (chk.withGit.includes(".workflow/")) chk.withGit.splice(chk.withGit.indexOf(".workflow/"), 1);
   }
-  return { dir: dest, files: res.files };
+  return { dir: dest, files: res.files, ...disposableArchiveReport(res.leftOutDisposable) };
+}
+
+/** Bound the paths sent to the adapter so large package folders cannot truncate the JSON reply. */
+export function disposableArchiveReport(omitted: readonly string[]): { leftOutDisposable?: string[]; leftOutDisposableMore?: number } {
+  const shown = 3;
+  return omitted.length ? { leftOutDisposable: omitted.slice(0, shown).map(cleanPath), leftOutDisposableMore: Math.max(0, omitted.length - shown) } : {};
 }
