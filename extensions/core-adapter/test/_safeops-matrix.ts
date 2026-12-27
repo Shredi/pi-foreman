@@ -22,6 +22,10 @@ export const MATRIX = {
   contain: ["none", "holds", "others"],
   verified: ["none", "right", "stale", "other branch"],
   base: ["none", "unknown", "feat"],
+  settings: ["none", "valid", "near miss"],
+  disposableNotes: ["none", "small", "over cap"],
+  notesLink: ["none", "plain", "below disposable"],
+  leftovers: ["none", "empty folders", "file", "link"],
 } as const;
 export type Row = { [K in keyof typeof MATRIX]: (typeof MATRIX)[K][number] };
 
@@ -40,6 +44,7 @@ export function lateRows(seed: number, n: number): Row[] {
   return Array.from({ length: n }, () => ({
     ...randomRow(rnd), locked: "no", dirty: some("clean", "litter"), ignored: some("none", "litter"), nested: some("none", "ignored litter"), archive: "yes",
     stash: some("none", "none", "feat", "main"), base: some("none", "none", "feat"),
+    settings: some("none", "valid"), notesLink: some("none", "below disposable"),
   }));
 }
 
@@ -72,7 +77,7 @@ function build(cwd: string, row: Row): void {
     git(path.join(wt, rel), "init", "-q");
   };
   initRepo(cwd);
-  write(cwd, ".gitignore", `*.log\nnode_modules/\njunk/\n${row.notes === "ignored" ? ".workflow/\n" : ""}`);
+  write(cwd, ".gitignore", `*.log\nnode_modules/\njunk/\n.pi/\n${row.notes === "ignored" ? ".workflow/\n" : ""}`);
   git(cwd, "commit", "-q", "-a", "-m", "ignore");
   if (row.notes === "tracked") commit(cwd, ".workflow/t.md");
   git(cwd, "worktree", "add", "-q", ...(row.head === "branch" ? ["-b", "feat"] : ["--detach"]), wt);
@@ -117,7 +122,58 @@ function idOf(row: Row, rev: string): string {
 
 export function matrixCase(row: Row): OpCase {
   return {
-    index: true, setup: (cwd) => build(cwd, row),
+    index: true,
+    setup: (cwd) => {
+      build(cwd, row);
+      const wt = path.join(path.dirname(cwd), "wt");
+      if (row.settings !== "none") write(wt, ".pi/settings.json", row.settings === "valid" ? '{"packages":[".."]}' : '{"packages":[".."],"extra":true}');
+      if (row.disposableNotes !== "none") {
+        const rel = ".workflow/node_modules/cache";
+        write(wt, rel, "cache\n");
+        if (row.disposableNotes === "over cap") fs.truncateSync(path.join(wt, rel), 16 * 1024 * 1024 + 1);
+      }
+      if (row.notesLink !== "none") {
+        const folder = row.notesLink === "plain" ? ".workflow" : ".workflow/node_modules";
+        fs.mkdirSync(path.join(wt, folder), { recursive: true });
+        fs.symlinkSync(row.notesLink === "plain" ? "../tracked.txt" : "../../tracked.txt", path.join(wt, folder, "note-link"), "file");
+      }
+    },
+    ...(row.leftovers === "none" ? {} : {
+      patch: { port: () => ({}), python: `
+inner = subprocess.run
+kind = ${JSON.stringify(row.leftovers)}
+def create_leftovers(args, **kw):
+    out = inner(args, **kw)
+    if args[7:9] == ["worktree", "remove"] and out.returncode == 0:
+        left = os.path.join(top, "wt", "left")
+        try:
+            if kind == "empty folders":
+                os.makedirs(os.path.join(left, "empty"))
+                os.mkdir(os.path.join(left, "other"))
+            elif kind == "file":
+                os.makedirs(left)
+                with open(os.path.join(left, "keep"), "wb") as f: f.write(b"keep")
+            else:
+                os.makedirs(left)
+                os.symlink("missing", os.path.join(left, "link"))
+        except Exception as e:
+            note({"hookError": f"Python after worktree remove: {type(e).__name__}: {e}"})
+            raise
+    return out
+subprocess.run = create_leftovers` },
+      afterGit: (args: readonly string[], top: string) => {
+        if (args[6] !== "worktree" || args[7] !== "remove") return;
+        const left = path.join(top, "wt", "left");
+        if (row.leftovers === "empty folders") {
+          fs.mkdirSync(path.join(left, "empty"), { recursive: true });
+          fs.mkdirSync(path.join(left, "other"));
+        } else if (row.leftovers === "file") write(left, "keep", "keep");
+        else {
+          fs.mkdirSync(left, { recursive: true });
+          fs.symlinkSync("missing", path.join(left, "link"), "file");
+        }
+      },
+    }),
     request: {
       op: "worktree_remove", cwd: ".", args: { path: "../wt" },
       ...(row.archive === "yes" ? { workflowArchive: "{cwd}/../arch/w" } : {}),
