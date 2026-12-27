@@ -201,6 +201,25 @@ test("W3 cancellation fails closed on attribution, branch, checkout, store and t
   }
 });
 
+test("unwatch and re-arm a created PR: the merge is remembered but pending runs never return", async (t) => {
+  const x = ownCiRig(t);
+  const a = x.fresh();
+  x.write([PENDING]);
+  a.watches.start(K, x.ownSnap(), null, false, true);
+  await a.tick();
+  assert.deepEqual(cancellableIds(await a.block()), ["900"]);
+  assert.equal(a.watches.unwatch(K.n), 1);
+  a.watches.start(K, x.ownSnap(), null, false, false, undefined, false, true);
+  await a.tick();
+  assert.equal(a.watches.records()[0].created, undefined);
+  assert.doesNotMatch(await a.block(), /cancellable runs/);
+  x.write([], { state: "merged" });
+  await a.tick();
+  assert.deepEqual(a.watches.mergedCreatedPrs(), [K]);
+  assert.equal(a.watches.mergedOwn(K.n), true);
+  assert.doesNotMatch(await a.block(), /cancellable runs/);
+});
+
 test("W3 cancellation is in-memory: reload, resume of same session, fork, new conversation and tracker down", async (t) => {
   const x = ownCiRig(t);
   x.write([PENDING]);

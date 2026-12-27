@@ -38,10 +38,14 @@ function rig(entries: SessionEntry[] = [entry()]) {
   const calls: string[][] = [];
   const hcGet: { reply: unknown; code: number } = { reply: gotten("working"), code: 0 };
   const signals: (AbortSignal | undefined)[] = [];
+  const notes: { text: string; level: string }[] = [];
+  let attachGet: () => Promise<Partial<HcResult>> = async () => ({ stdout: Buffer.from(JSON.stringify({ state: "live", name: "fm-alpha-b2c3d-0000-4000-80-89ab" })) });
   const hc: HcRun = async (args, _t, signal) => {
     calls.push(args);
     signals.push(signal);
     const res = (over: Partial<HcResult>): HcResult => ({ code: 0, stdout: Buffer.alloc(0), stderr: "", timedOut: false, overflow: false, ...over });
+    if (args[0] === "get" && args[1] === "t9") return res(await attachGet());
+    if (args[0] === "kill") return res({});
     if (args[0] === "get") return res({ code: hcGet.code, stdout: Buffer.from(JSON.stringify(hcGet.reply)), stderr: hcGet.code ? JSON.stringify({ error: { hint: "see `hc ls --all`", kind: "not_found", message: "no terminal" } }) : "" });
     const q = files.get(args[4]);
     if ((!q || !q.length) && args[4].endsWith("/notices.jsonl")) return res({ code: 3, stderr: JSON.stringify({ error: { hint: "check the path", kind: "not_found", message: "no file" } }) }); // an older child: no queue file
@@ -66,6 +70,7 @@ function rig(entries: SessionEntry[] = [entry()]) {
       return { kill: () => void (s.killed = true) };
     },
     wake: (l, k, t) => wakes.push(`child ${l}: ${k}${t ? ` ${t}` : ""}`),
+    notify: (text, level) => void notes.push({ text, level }),
     timer: (fn, ms) => {
       const t = { fn: () => { t.live = false; fn(); }, ms, live: true };
       timers.push(t);
@@ -79,7 +84,7 @@ function rig(entries: SessionEntry[] = [entry()]) {
     await w.idle();
   };
   const put = (file: string, ...bodies: (Buffer | string)[]): void => void files.set(`${HANDOFF}/${file}`, bodies.map((b) => Buffer.from(b)));
-  return { dir, w, reg, send, put, calls, wakes, timers, streams, opened, hcGet, files, extras, signals };
+  return { dir, w, reg, send, put, calls, wakes, timers, streams, opened, hcGet, files, extras, signals, notes, attachReply: (fn: typeof attachGet) => void (attachGet = fn) };
 }
 
 const st = (over: Record<string, unknown> = {}): WatchState => watchState({ sessions: [entry(over)] }, undefined, "p");
@@ -680,6 +685,41 @@ test("watcher: a closed notice kills the local attach terminal of the entry; no 
   await n.send(ev("1:closed:-:0"));
   assert.deepEqual(n.calls.filter((c) => c[0] === "kill"), []);
 });
+
+for (const state of ["foreign", "missing name", "unknown", "timeout", "finished", "gone", "stopped", "same address"]) {
+  test(`watcher: closed attach check (${state})`, async () => {
+    const r = rig([entry({ attach: { address: state === "same address" ? "alpha/t7" : "t9" } })]);
+    const reply = (s: string, name?: string) => ({ stdout: Buffer.from(JSON.stringify({ state: s, name })) });
+    let resolve!: (r: Partial<HcResult>) => void;
+    const pending = new Promise<Partial<HcResult>>((r) => { resolve = r; });
+    r.attachReply(async () => {
+      switch (state) {
+        case "stopped": return pending;
+        case "foreign": return reply("live", "other");
+        case "missing name": return reply("live");
+        case "unknown": throw new Error("unavailable");
+        case "timeout": return { code: null, timedOut: true };
+        case "finished": return reply("finished", "other");
+        case "gone": return { code: 3, stderr: '{"error":{"kind":"not_found"}}' };
+        default: throw new Error("do not read the attach");
+      }
+    });
+    r.w.start();
+    await r.send(ev("1:closed:-:0"));
+    if (state === "stopped") {
+      r.w.stop();
+      resolve(reply("live", "fm-alpha-b2c3d-0000-4000-80-89ab"));
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(r.calls.filter((c) => c[0] === "kill"), []);
+    assert.equal(r.calls.filter((c) => c[0] === "get" && c[1] === "t9").length, state === "same address" ? 0 : 1);
+    const warnings = r.notes.filter((n) => n.level === "warning");
+    const stays = ["foreign", "missing name", "unknown", "timeout"].includes(state);
+    assert.equal(warnings.length, stays ? 1 : 0);
+    if (stays) assert.match(warnings[0].text, /attach terminal t9.*left alone/);
+    r.w.stop();
+  });
+}
 
 test("watcher: the ask stores n and topic from the ask.md header, never the notice seq", async () => {
   const r = rig();

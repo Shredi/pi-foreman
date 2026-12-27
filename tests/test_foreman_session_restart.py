@@ -279,6 +279,26 @@ class RestartRemoteTest(LocalRestartBase):
         verbs = [json.loads(r["stdin"]) for r in self.exec_calls()]
         self.assertTrue(any("restart" in r["argv"] for r in self.exec_calls()), verbs)
 
+    def test_restart_keeps_an_old_attach_with_another_name(self):
+        terminals = self.terminals()
+        terminals[self.hc_old_attach]["name"] = "user-build"
+        (self.hcstate / "terminals.json").write_text(json.dumps(terminals), "utf-8")
+        code, _, err = self.restart("demo@alpha")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn(["kill", self.hc_old_attach], self.hc_calls("kill"))
+        self.assertEqual(self.terminals()[self.hc_old_attach]["state"], "live")
+        self.assertEqual(err.count("attach terminal " + self.hc_old_attach), 1)
+        self.assertNotEqual(self.parent_registry()[0]["attach"]["address"], self.hc_old_attach)
+
+    def test_restart_does_not_read_or_kill_an_attach_pointing_to_the_remote_address(self):
+        row = dict(self.entry, attach={"address": self.hc_before})
+        fsn.write_registry(self.padir, {"sessions": [row]})
+        code, _, err = self.restart("demo@alpha")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn(self.hc_before, [c[1] for c in self.hc_calls("get", "kill")])
+        self.assertNotIn("attach terminal", err)
+        self.assertNotEqual(self.parent_registry()[0]["hc"]["address"], self.hc_before)
+
     def prune_for_restart(self, remote_status, closed_by=None, parent_status="open"):
         parent = self.parent_registry()[0]
         fsn.write_registry(self.padir, {"sessions": [dict(parent, status=parent_status)]})

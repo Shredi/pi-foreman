@@ -13,7 +13,7 @@ import { rmTestTmp } from "./_tmpbase.ts";
 const CHILD = "0a1b2c3d-0000-4000-8000-0123456789ab";
 const rpc = (type: string, terminal: string, data: unknown) => ({ jsonrpc: "2.0", method: "event", params: { type, terminal, seq: 1, data } });
 
-async function run(rmCodes: number[]) {
+async function run(rmCodes: number[], recycled = false) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pf-reap-rm-"));
   try {
     const mirror = path.join(dir, "m");
@@ -28,7 +28,7 @@ async function run(rmCodes: number[]) {
     const hc: HcRun = async (args) => {
       calls.push(args);
       const res = (o: Partial<HcResult>): HcResult => ({ code: 0, stdout: Buffer.alloc(0), stderr: "", timedOut: false, overflow: false, ...o });
-      if (args[0] === "get") return res({ stdout: Buffer.from(JSON.stringify({ state: "finished" })) });
+      if (args[0] === "get") return res({ stdout: Buffer.from(JSON.stringify({ state: "finished", name: recycled && rms ? "another terminal" : "fm-b2c3d-0000-4000-8000-0-6789ab" })) });
       if (args[0] === "rm") return res({ code: rmCodes[Math.min(rms++, rmCodes.length - 1)] });
       return res({});
     };
@@ -65,6 +65,12 @@ async function run(rmCodes: number[]) {
 test("reap: a failed hc rm is retried once and then succeeds quietly", async () => {
   const r = await run([1, 0]);
   assert.equal(r.rms, 2);
+  assert.equal(r.notes.some((n) => n.includes("hc rm")), false);
+});
+
+test("reap: an address recycled before the retry is not removed", async () => {
+  const r = await run([1, 0], true);
+  assert.equal(r.rms, 1);
   assert.equal(r.notes.some((n) => n.includes("hc rm")), false);
 });
 

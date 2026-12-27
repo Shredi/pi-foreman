@@ -125,8 +125,8 @@ import { extendSubagentDeclaration } from "./launchschema.ts";
 import { absent, applyVariants, findItemByText, isLedgerOnlyCommand, isPermissionDeny, ledgerCounts, LEDGER_TOOL, LEDGER_TOOL_ACTIONS, ledgerHelperMode, ledgerInitContent, marksVerifierCommand, mentionsLedger, planLedgerCall, planLedgerInit, retryLedgerRun, rewriteItemText, withLedgerRefs, withTier, withVItem } from "./ledgercall.ts";
 import { postToolPayload, preToolPayload, resolveToolPath, stopPayload, subagentAgents, subagentTaskText } from "./payload.ts";
 import type { PayloadContext } from "./payload.ts";
-import { BOARD_RUNNER, boardEntry, spawnScript } from "./board.ts";
-import { NO_PYTHON_FIX, PythonCache, pythonArgv, resolvePython } from "./python.ts";
+import { boardEntry, spawnScript } from "./board.ts";
+import { NO_PYTHON_FIX, PythonCache, resolvePython } from "./python.ts";
 import type { PythonResolution } from "./python.ts";
 import { beginRun, beginUndo, cleanText, decideScript, newScriptState, proposeScript, recordRealRun, recordRun, recordUndo, SCRIPT_CHOICES, SCRIPT_FIX_LINES_DEFAULT, SCRIPT_MAX_ATTEMPTS, SCRIPT_TOOL, scriptNoticeLines, scriptSelectTitle, scriptUndoLine, scriptStatus, shortHash } from "./scriptapproval.ts";
 import type { ScriptProposal, ScriptRefusalCode, ScriptState } from "./scriptapproval.ts";
@@ -283,8 +283,9 @@ import { dedupeNotices, dedupeOn, detachedLaunchLine, dropAsyncGuidance, holdCap
 import { CLOSE_START_DEADLINE_MS, HANDOFF_DIR_ENV, REMOTE_PARENT_ENV, closeReportArgs, lookupBaseCi, parentIntercomId, mergeNotifier, outboxSend, parseCloseReport, readCloseJson, registerClose, syncCommand } from "./close.ts";
 import { mergedReturn, realGit } from "./returntobase.ts";
 import { worktreeArchivePlan } from "./worktreearchive.ts";
-import { samePath, selfFinishForClose, spawnDetached, verifiedMergeFor, worktreeRoot as containingWorktree } from "./selffinish.ts";
+import { samePath, verifiedMergeFor, worktreeRoot as containingWorktree } from "./selffinish.ts";
 import type { CloseReport } from "./close.ts";
+import { finishMergedSession, recordToolWorktree } from "./closewiring.ts";
 import { foremanModelSpec, userCliModelOf, markOwnClosed, openerIntercomId, registerSession, remoteReplier, remoteRunner, registerSessionOpenTool, sessionModelOf } from "./session.ts";
 import { registerSessionRestartTool } from "./sessionops.ts";
 import { closeChildren } from "./closechildren.ts";
@@ -1354,7 +1355,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         notice: (text) => s.prCtx?.ui.notify(text, "info"),
         milestone: (kind, n) => s.show?.milestone(kind, `PR #${n} ${kind === "pr_opened" ? "opened" : kind === "pr_ready" ? "is ready to merge" : "was merged"}`),
         rememberMerged: () => !!process.env[HANDOFF_DIR_ENV]?.trim(),
-        persist: (watches, merged, mergedOwn, mergedCreated) => pi.appendEntry(PRWATCH_ENTRY, { v: 2, piSessionId: s.id, watches, ...(merged.length ? { merged } : {}), ...(mergedOwn.length ? { mergedOwn } : {}), ...(mergedCreated?.length ? { mergedCreated } : {}) }),
+        persist: (watches, merged, mergedOwn, mergedCreated, createdPrs) => pi.appendEntry(PRWATCH_ENTRY, { v: 2, piSessionId: s.id, watches, ...(merged.length ? { merged } : {}), ...(mergedOwn.length ? { mergedOwn } : {}), ...(mergedCreated?.length ? { mergedCreated } : {}), ...(createdPrs?.length ? { createdPrs } : {}) }),
         send: (msg, idle) => pi.sendMessage(msg, idle ? { triggerTurn: true } : { deliverAs: "followUp" }),
         idle: () => s.prCtx?.isIdle() ?? true,
         trace: (r) => s.trace?.emit(r),
@@ -8436,6 +8437,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const s = await ensureSession(ctx);
       return containRefsOf(liveGates(s), s.pushNotice.pushedBranches(), async (dir, args) => (await git(dir, args))?.trim() || null);
     },
+    recordWorktree: async (ctx, entry) => recordToolWorktree(await ensureSession(ctx), entry, runScript),
     workflowArchive: (ctx, raw) => {
       const agentDir = piAgentDir(process.env, os.homedir());
       const sid = ctx.sessionManager.getSessionId();
@@ -8554,13 +8556,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     turnQueued: (id) => sessions.get(id)?.settleTurn.queued === true,
     session: async (ctx) => {
       const s = await ensureSession(ctx);
-      return { id: s.id, isChild: s.isChild, cwd: s.cwd, reviewRounds: () => closeLines(s.agentDir, s.usage.line.foremanSession), config: () => s.config.config, trace: (r) => s.trace?.emit(r), markCause: () => void (s.turn.cause = "close"), ceremonyNote: () => closeCeremonyNote(s), watchedPrs: () => s.prWatches.numbers(), prTrackerOff: () => !prFeedOn(s) || s.prWatches.trackerIsDown(), releasePane: () => releasePane(process.env), refreshWatched: () => s.prWatches.refresh(), mergedPr: () => (process.env[HANDOFF_DIR_ENV]?.trim() ? (s.prWatches.ownMergedPr() ?? s.prWatches.mergedPrs().at(-1))?.n ?? null : null), mergedOwn: (n) => s.prWatches.mergedOwn(n), selfFinish: async (c, req) => {
-        const handoff = process.env[HANDOFF_DIR_ENV]?.trim() ?? "";
-        const py = pyPath(s);
-        const script = path.join(PKG_ROOT, "scripts", "foreman_close.py");
-        if (!handoff || !py || !req.pr) return { lines: ["cleanup: not started (no handoff dir or no usable Python)"] };
-        return selfFinishForClose({ cwd: s.cwd, handoff, sessionId: s.id, stateDir: path.join(s.agentDir, "pi-foreman", "state"), trusted: safeTrusted(c), pid: process.pid, status: (n) => prRun(s, s.cwd, "pr_status", { number: n }), sinceMs: Date.now() - process.uptime() * 1000, git: async (args, dir) => (await git(dir ?? s.cwd, args))?.trim() ?? null, closeScript: async (args) => (await runScript(s, "foreman_close.py", args, 120_000)).text, spawnCleanup: (args) => (boardEntry("foreman_close") ? spawnDetached(process.execPath, ["--no-warnings", "--experimental-strip-types", BOARD_RUNNER, "foreman_close", "--", ...args], handoff) : spawnDetached(py, pythonArgv(script, args, { agentDir: s.agentDir, detached: true }), handoff)) }, req.pr.n, s.prWatches.mergedCreatedPrs(), () => s.prHost.repoFor(s.cwd));
-      }, pushNotice: (c) => startPushNotice(s, c), runSync: (c) => runSync(s, c), report: (c, file) => closeReport(s, c, file), retro: async (c) => (await runScript(s, "foreman_retro.py", retroInputs(s, c, "--session"))).text, markClosed: (file, pending) => void markOwnClosed(s.agentDir, process.env, path.resolve(s.cwd, file), pending), remoteReply: (kind, arg) => remoteReplier({ python: pyPath(s), spawner, pkgRoot: PKG_ROOT, agentDir: s.agentDir, cwd: s.cwd, env: process.env })(kind, arg), closeChildren: (send) => closeChildren({ agentDir: s.agentDir, opener: openerIntercomId(process.env, s.agentDir, s.id), send, waitMs: Math.max(0, Number(get(s.config.config, "close.childWaitMs") ?? 60_000) || 0), sleep: (ms) => new Promise((r) => setTimeout(r, ms)), runRemote: remoteRunner({ python: pyPath(s), spawner, pkgRoot: PKG_ROOT, agentDir: s.agentDir }) }) };
+      return { id: s.id, isChild: s.isChild, cwd: s.cwd, reviewRounds: () => closeLines(s.agentDir, s.usage.line.foremanSession), config: () => s.config.config, trace: (r) => s.trace?.emit(r), markCause: () => void (s.turn.cause = "close"), ceremonyNote: () => closeCeremonyNote(s), watchedPrs: () => s.prWatches.numbers(), prTrackerOff: () => !prFeedOn(s) || s.prWatches.trackerIsDown(), releasePane: () => releasePane(process.env), unwatchedCreated: () => s.prWatches.hasUnwatchedCreated(), refreshWatched: () => s.prWatches.refresh(), mergedPr: () => (process.env[HANDOFF_DIR_ENV]?.trim() ? (s.prWatches.ownMergedPr() ?? s.prWatches.mergedPrs().at(-1))?.n ?? null : null), mergedOwn: (n) => s.prWatches.mergedOwn(n),
+        selfFinish: (c, req, report) => finishMergedSession(s, c, req, report, { pkgRoot: PKG_ROOT, pyPath, safeTrusted, prRun, runScript }),
+        pushNotice: (c) => startPushNotice(s, c), runSync: (c) => runSync(s, c), report: (c, file) => closeReport(s, c, file), retro: async (c) => (await runScript(s, "foreman_retro.py", retroInputs(s, c, "--session"))).text, markClosed: (file, pending) => void markOwnClosed(s.agentDir, process.env, path.resolve(s.cwd, file), pending), remoteReply: (kind, arg) => remoteReplier({ python: pyPath(s), spawner, pkgRoot: PKG_ROOT, agentDir: s.agentDir, cwd: s.cwd, env: process.env })(kind, arg), closeChildren: (send) => closeChildren({ agentDir: s.agentDir, opener: openerIntercomId(process.env, s.agentDir, s.id), send, waitMs: Math.max(0, Number(get(s.config.config, "close.childWaitMs") ?? 60_000) || 0), sleep: (ms) => new Promise((r) => setTimeout(r, ms)), runRemote: remoteRunner({ python: pyPath(s), spawner, pkgRoot: PKG_ROOT, agentDir: s.agentDir }) }) };
     },
   });
 

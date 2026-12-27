@@ -33,6 +33,23 @@ class ReapBase(rt.RemoteBase):
         self.terminals_path().parent.mkdir(parents=True, exist_ok=True)
         self.terminals_path().write_text(json.dumps(t), encoding="utf-8")
 
+    def set_attach(self, address="t3"):
+        row = self.row()
+        self.set_terminal(address, "live", name=fsn.hc_attach_name(row["machine"], row["child"]))
+
+    def mock_live_attach_read(self, address="t3"):
+        """For tests comparing the remote terminal store byte for byte: model the local attach separately."""
+        row = self.row()
+        name = fsn.hc_attach_name(row["machine"], row["child"])
+        probe = fsn.hc_terminal_info
+
+        def read(binary, at, *args, **kwargs):
+            if at == address:
+                return {"state": "live", "name": name}
+            return probe(binary, at, *args, **kwargs)
+
+        return mock.patch.object(fsn, "hc_terminal_info", side_effect=read)
+
     def seed(self, status, address="alpha/t9", label="demo", **extra):
         entry = {"label": label, "child": "fm-%s-abc123" % label, "status": status, "machine": "alpha",
                  "hc": {"address": address, "space": None, "tab": None}, "handoff": "/h/x"}
@@ -53,13 +70,14 @@ class PruneReapTest(ReapBase):
                     self.seed(status, attach={"address": "t3"})
                     self.set_terminal("alpha/t9", state, name=name, labels={"fm.notice": "4:closed:-:0"})
                     before = self.terminals()
-                    code, preview, err = self.run_main("prune", "--dry-run")
-                    self.assertEqual(code, 0, err)
-                    self.assertNotIn("remove terminal", preview)
-                    self.assertIn("terminal belongs to something else", preview)
-                    self.assertEqual(self.row()["status"], status)
-                    calls = len(self.hc_calls("kill"))
-                    code, out, err = self.run_main("prune")
+                    with self.mock_live_attach_read():
+                        code, preview, err = self.run_main("prune", "--dry-run")
+                        self.assertEqual(code, 0, err)
+                        self.assertNotIn("remove terminal", preview)
+                        self.assertIn("terminal belongs to something else", preview)
+                        self.assertEqual(self.row()["status"], status)
+                        calls = len(self.hc_calls("kill"))
+                        code, out, err = self.run_main("prune")
                     self.assertEqual(code, 0, err)
                     self.assertEqual(self.terminals(), before)
                     self.assertIn("terminal belongs to something else", out)
@@ -128,6 +146,7 @@ class PruneReapTest(ReapBase):
         for state in ("gone", "finished"):
             with self.subTest(state=state):
                 self.seed("open", parent="mine", attach={"address": "t3"}, cwd="/example/worktree")
+                self.set_attach()
                 if state == "finished":
                     self.set_terminal("alpha/t9", "finished")
                 before = len(self.hc_calls("rm"))
@@ -199,6 +218,7 @@ class PruneReapTest(ReapBase):
 
     def test_open_dry_run_plans_removal_without_writing_even_a_restart_lock(self):
         self.seed("open", attach={"address": "t3"}, cwd="/example/worktree")
+        self.set_attach()
         self.set_terminal("alpha/t9", "finished")
 
         def snapshot():
@@ -282,7 +302,8 @@ class ForceTest(ReapBase):
         self.set_terminal("alpha/t9", "live", name="user-build")
         before = self.terminals()
 
-        code, out, err = self.run_main("close-remote", "demo", "--force")
+        with self.mock_live_attach_read():
+            code, out, err = self.run_main("close-remote", "demo", "--force")
 
         self.assertEqual(code, 0, err)
         self.assertEqual(self.hc_calls("kill", "rm"), [["kill", "t3"]])
@@ -319,6 +340,7 @@ class ForceTest(ReapBase):
 
     def test_force_kills_a_live_terminal_removes_it_and_closes(self):
         self.seed("closing", attach={"address": "t3"})
+        self.set_attach()
         self.set_terminal("alpha/t9", "live")
         code, out, err = self.run_main("close-remote", "demo", "--force")
         self.assertEqual(code, 0, err)

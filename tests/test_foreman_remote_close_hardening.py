@@ -613,6 +613,7 @@ class LeftoverTest(HBase):
 
     def test_the_attach_terminal_goes_with_the_removed_terminal(self):
         self.leftover(attach={"address": "t3"})
+        self.set_attach()
         self.put("alpha/t9", "finished", {"fm.notice": CLOSED})
         self.run_main("list")
         self.assertIn(["kill", "t3"], self.hc_calls("kill"))
@@ -645,7 +646,8 @@ class ReusedTerminalTest(HBase):
                         self.seed(status, closeTriedAt=cp.old(), noticeSeq=4, attach={"address": "t3"}, **seen)
                         self.set_terminal("alpha/t9", "live", name="user-build", labels={"fm.notice": CLOSED})
                         before = self.terminals()
-                        code, out, err = self.run_main(command)
+                        with self.mock_live_attach_read():
+                            code, out, err = self.run_main(command)
                         self.assertEqual(code, 0, err)
                         self.assertEqual(self.terminals(), before)
                         self.assertEqual(self.hc_calls("kill", "rm"), [["kill", "t3"]])
