@@ -183,8 +183,8 @@ function formsUncached(abs: string, env: FormEnv): string[] {
   const fold = foldFor(env);
   const real = realDeep(abs);
   const plat = env.platform ?? process.platform;
-  // the shared normaliser: lexical and long-name form (8.3, case, separators, drive, symlinks) from the injected resolver
-  const norm = [normPath(plat, abs, env.cwd, () => null), normPath(plat, abs, env.cwd, env.resolver)];
+  // Resolve the lexical spelling directly; only the long-name form needs an ancestor walk.
+  const norm = [px(plat).resolve(env.cwd, abs), normPath(plat, abs, env.cwd, env.resolver)];
   return [...new Set([abs, ...(real ? [real] : []), ...norm].map((p) => {
     const s = slash(p).replace(/(.)\/$/, "$1");
     return fold ? s.toLowerCase() : s;

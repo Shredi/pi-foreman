@@ -1104,7 +1104,8 @@ function secretTargets(word: string, env: FloorEnv, read: boolean, links: LinkCh
       // a public key stays readable, also when the home folder or `.ssh` itself is behind a link
       if (read && env.home && target.endsWith(".pub") && sshPublicKey(target, { ...env, home: px.dirname(spell(px.join(env.home, ".ssh"))) })) continue;
       const judged = lexUnder(plat, root, target) && secretName(root, env) !== null ? `./${slash(px.relative(root, target))}` : target;
-      if (secretName(judged, env, read)) out.push({ word: p, judged });
+      // A scratch read exemption in the segment folder cannot clear a name relative to the session root.
+      if (secretName(judged, env, read) || (judged !== target && secretName(judged, { ...env, segCwd: root }, read))) out.push({ word: p, judged });
     }
   }
   return out;
@@ -1176,11 +1177,20 @@ function iexBody(words: string[]): string | null {
   return /^"([^"`$]*)"$/.exec(arg)?.[1] ?? null;
 }
 
-/** Quoted arguments beside a parameter that the whole-argument check did not run. */
+/** The value attached to a single-dash `-Command` (or its abbreviation) with a colon. */
+function iexJoinedValue(word = ""): string | null {
+  const m = /^-([a-z]+):(.+)$/i.exec(word);
+  return m && "command".startsWith(m[1].toLowerCase()) ? m[2] : null;
+}
+
+const iexQuoteEnds = (piece: string, quote: string): boolean => quote === "'" ? piece.replaceAll("''", "").includes("'") : /(?:^|[^`])(?:``)*"/.test(piece);
+
+/** Quoted arguments beside or joined to a parameter that the whole-argument check did not run. */
 function extraIexBodies(words: string[], old: string | null): string[] {
   const first = words[1];
   if (first === "-S" || first === "-e" || first === "-r") return []; // Elixir
   const out: string[] = [];
+  const joined: string[] = [];
   let param = false;
   let start = -1;
   for (let i = 1; i < words.length; i++) {
@@ -1189,16 +1199,24 @@ function extraIexBodies(words: string[], old: string | null): string[] {
       if (w[0] === "'" || w[0] === '"') start = i;
       else {
         if (w.length > 1 && w[0] === "-" && w[1] !== "-") param = true;
+        const value = iexJoinedValue(w);
+        // Read ahead without consuming words: the existing scan may see another literal among them.
+        if (value !== null && (value[0] === "'" || value[0] === '"')) for (let end = i; end < words.length; end++) {
+          if (!iexQuoteEnds(end === i ? value.slice(1) : words[end], value[0])) continue;
+          const body = iexBody([words[0], value, ...words.slice(i + 1, end + 1)]);
+          if (body !== null && body !== old) joined.push(body);
+          break;
+        }
         continue;
       }
     }
     const piece = start === i ? w.slice(1) : w;
-    if (words[start][0] === "'" ? !piece.replaceAll("''", "").includes("'") : !/(?:^|[^`])(?:``)*"/.test(piece)) continue;
+    if (!iexQuoteEnds(piece, words[start][0])) continue;
     const body = iexBody([words[0], ...words.slice(start, i + 1)]);
     if (body !== null && body !== old) out.push(body);
     start = -1;
   }
-  return param ? out : [];
+  return param ? [...out, ...joined] : [];
 }
 
 /** The remover words of a unit: the operands (flags dropped; `-Path:x` and a comma list split) when it is a PowerShell or cmd delete with a recursive flag, else null. */
@@ -1369,6 +1387,15 @@ function psUnknownDeletes(text: string, depth: number): UnknownDelete[] {
   // the old check took any `cd` (`Set-Location`, `Push-Location` ...) as the end of a known directory: a relative target after one names a directory nobody can point at
   let moved = false;
   const literalBodies = new Set(units.filter((w) => /^(?:iex|invoke-expression)$/.test(base(w[0]))).map(iexBody).filter((b): b is string => b !== null));
+  // Joined literals only clear the quote-stripped twin of a new hit, never an old computed-string hit.
+  const joinedBodies = new Set<string>();
+  for (const w of units) {
+    if (!/^(?:iex|invoke-expression)$/.test(base(w[0]))) continue;
+    const value = iexJoinedValue(w[1]);
+    if (value === null) continue;
+    const body = iexBody([w[0], value, ...w.slice(2)]);
+    if (body !== null) joinedBodies.add(body);
+  }
   for (const words of units) {
     const p = base(words[0]);
     const ops = psRecursiveDelete(words);
@@ -1396,11 +1423,16 @@ function psUnknownDeletes(text: string, depth: number): UnknownDelete[] {
     if (p === "iex" || p === "invoke-expression") {
       const body = iexBody(words);
       if (depth < MAX_DEPTH) for (const added of extraIexBodies(words, body)) hits.push(...psUnknownDeletes(added, depth + 1));
-      // the lexer also yields the unit with its quotes taken off: that is the literal string above, not a computed one
-      if (body === null && literalBodies.has(iexArgs(words).join(" "))) continue;
       if (body !== null) {
         if (depth < MAX_DEPTH) hits.push(...psUnknownDeletes(body, depth + 1));
-      } else if (iexArgs(words).length > 0 && !PS_DOWNLOAD.test(words.join(" "))) hits.push({ ...UNKNOWN_DELETE("iex of a computed string cannot be read", false), ask: true });
+      } else {
+        // The lexer also yields the unit with its quotes taken off: that is a literal, not a computed string.
+        const args = iexArgs(words);
+        const value = args.length === 0 ? iexJoinedValue(words[1]) : null;
+        const joined = value === null ? null : [words[0], value, ...words.slice(2)];
+        const computed = args.length > 0 ? !literalBodies.has(args.join(" ")) : joined !== null && iexBody(joined) === null && !joinedBodies.has(joined.slice(1).join(" "));
+        if (computed && !PS_DOWNLOAD.test(words.join(" "))) hits.push({ ...UNKNOWN_DELETE("iex of a computed string cannot be read", false), ask: true });
+      }
     }
     if (PS_CD.has(p)) moved = true;
   }
