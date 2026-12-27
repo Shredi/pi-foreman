@@ -6,7 +6,8 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { operandChecks } from "../secretoperand.ts";
+import { noteFolders, operandChecks, recordFolder, type Folders } from "../secretoperand.ts";
+import { withLookupCache } from "../pathnorm.ts";
 import { mulberry32 } from "./_prng.ts";
 import { trackedTmp } from "./_tmpbase.ts";
 
@@ -17,6 +18,7 @@ interface Answer {
   i: number;
   v: string[];
   ms: number;
+  reasons?: string[];
 }
 
 /** The verdict of each line for each of `runs`; fails when one has no answer within `limit` ms for all of them. */
@@ -135,4 +137,103 @@ test("a link without a secret name behind the 64th name of a list: refused in th
   assert.deepEqual(known.v, RUNS.map(() => "block floor-secret-path"));
   assert.deepEqual(unknown.v, RUNS.map(() => "judge danger-login-file"));
   assert.deepEqual(near.v, RUNS.map(() => "block floor-secret-path"));
+});
+
+const MAIN_BUILDER = RUNS.filter(([role, mode]) => role !== "reviewer" && mode === "judge");
+const BLOCK = MAIN_BUILDER.map(() => "block floor-secret-path");
+
+function reasonMatches(out: Answer, pattern: RegExp): void {
+  assert.deepEqual(out.v, BLOCK);
+  assert.equal(out.reasons?.length, MAIN_BUILDER.length);
+  for (const reason of out.reasons ?? []) assert.match(reason, pattern);
+}
+
+test("nested @ has a reason for both operands and form-list text", () => {
+  const nested = "@".repeat(6000);
+  const [operand, form, data, mail] = verdicts([
+    `cat ${nested}notes.md`, `cat 'f=${nested}notes here.md'`, `cat '${nested}notes here.md'`,
+    `echo '${Array.from({ length: 65 }, (_, i) => `person${i}@example.test`).join(", ")}'`,
+  ], MAIN_BUILDER, 30_000);
+  reasonMatches(operand, /more nested `@`/);
+  reasonMatches(form, /more nested `@`/);
+  assert.deepEqual(data.v, MAIN_BUILDER.map(() => "judge danger-login-file"), "text still has the distinct-path limit");
+  assert.deepEqual(mail.v, MAIN_BUILDER.map(() => "allow default-read"));
+});
+
+test("raw link words and normalised names agree on the @ depth limit", () => {
+  const line = (n: number): string => `cat 'prefix\\${"@".repeat(n)}keys/id_x'`;
+  const [exact, deep] = verdicts([line(256), line(257)], MAIN_BUILDER, 30_000);
+  reasonMatches(exact, /through a link/);
+  reasonMatches(deep, /more nested `@`/);
+});
+
+const FOLDERS = `${Array.from({ length: 16 }, (_, i) => `cd '$B/folder-${i}'; `).join("")}cd "$X"; `;
+const words = (count: number, form: (i: number) => string): string => Array.from({ length: count }, (_, i) => form(i)).join(" ");
+
+test("the folder budget charges unsuccessful text-like look-ups", () => {
+  const [out] = verdicts([`${FOLDERS}cat ${words(2000, (i) => `'some text ${i}'`)}`], MAIN_BUILDER, 30_000);
+  reasonMatches(out, /more files in more folders/);
+});
+
+test("the folder budget spans one-word commands and resets on the next line", () => {
+  const [many, small, twin] = verdicts([
+    `${FOLDERS}${words(300, (i) => `cat n${i};`)}`, `cd '$B/folder-0'; cd "$X"; cat ${words(300, (i) => `n${i}`)}`,
+    `${FOLDERS}${words(300, () => "cat same;")}`,
+  ], MAIN_BUILDER, 30_000);
+  reasonMatches(many, /more files in more folders/);
+  for (const out of [small, twin]) assert.ok(out.v.every((v) => !v.startsWith("block")), out.v.join("; "));
+});
+
+test("split form lists charge individual spellings even without a whole-text repeat", () => {
+  const form = (i: number): string => `'f=@${Array.from({ length: 60 }, (_, j) => `./file${i}_${j}`).join(",")},${Array.from({ length: 20 }, (_, j) => `./extra${i}_${j}`).join(",")}'`;
+  const [out] = verdicts([`${FOLDERS}cat ${words(4, form)}`], MAIN_BUILDER, 30_000);
+  reasonMatches(out, /more files in more folders/);
+});
+
+test("folder folding resumes at the previous prefix without mutating its list", () => {
+  withLookupCache(() => {
+    const folders: Folders = [];
+    let looked = 0;
+    const cwd = "/work";
+    const dir = (i: number): string => `${cwd}/d${i}`;
+    const env = { cwd, platform: "linux", resolver: (p: string) => { looked++; return p === dir(256) ? p : null; } };
+    const check = (argv: string[]) => operandChecks({ argv, cwd: null }, env)(argv[0], 0);
+    const add = (i: number): string[] => {
+      recordFolder(folders, cwd, { text: dir(i), value: dir(i) });
+      const argv = ["file"];
+      noteFolders(argv, folders);
+      return argv;
+    };
+    const early = add(1);
+    const original = check(early);
+    for (let i = 2; i < 256; i++) check(add(i));
+    assert.equal(looked, 255);
+    assert.notDeepEqual(check(add(256)), original);
+    assert.deepEqual(check(early), original);
+  });
+});
+
+test("absolute POSIX words are not repeated from each candidate folder", { skip: process.platform === "win32" }, (t) => {
+  const line = (n: number): string => `${FOLDERS}cat ${words(n, (i) => `'$B/a${i}'`)}`;
+  const out = verdicts([line(1000), line(4000), line(1000), line(4000)], MAIN_BUILDER, 40_000);
+  assert.ok(out.every((a) => a.v.every((v) => !v.startsWith("block"))));
+  // Compare to the same words without other candidate folders, not to an absolute deadline.
+  const own = verdicts([line(4000).slice(FOLDERS.length), line(4000).slice(FOLDERS.length)], MAIN_BUILDER, 40_000);
+  const [repeated, single] = [Math.min(out[1].ms, out[3].ms), Math.min(...own.map((a) => a.ms))];
+  t.diagnostic(`${repeated} ms with candidate folders; ${single} ms without`);
+  assert.ok(repeated < 5 * Math.max(1, single));
+});
+
+test("long missing paths in the whole gate grow with the text, not its square", (t) => {
+  const lines = [3000, 6000, 12_000, 24_000].flatMap((n) => {
+    const miss = `${"a/".repeat(n)}f`;
+    return [`cd '$B/${miss}'; cat f`, `cp notes.md ${miss}`, `cat ${miss}/../f`];
+  });
+  const out = verdicts([...lines, ...lines], MAIN_BUILDER, 18_000);
+  for (let off = 0; off < 3; off++) {
+    assert.deepEqual(out.filter((a) => a.i % 3 === off).map((a) => a.v), Array.from({ length: 8 }, () => out[off].v));
+    const times = (i: number): number[] => [out[i], out[i + lines.length]].map((a) => Math.max(1, a.ms));
+    growth(t, times(off), times(off + 6));
+    growth(t, times(off + 3), times(off + 9));
+  }
 });

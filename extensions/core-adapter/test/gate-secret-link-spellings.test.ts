@@ -6,8 +6,9 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { lineFloors, secretPath, type FloorEnv } from "../floors.ts";
 import { gateEvaluate, type GateDeps } from "../gate.ts";
-import { withLookupCache } from "../pathnorm.ts";
-import { realPlace } from "../pathrules.ts";
+import { comparableFs, lexUnder, withLookupCache } from "../pathnorm.ts";
+import { realDefault, realPlace, realSpelling } from "../pathrules.ts";
+import { mulberry32 } from "./_prng.ts";
 import { parseShell } from "../shellast.ts";
 import { trackedTmp } from "./_tmpbase.ts";
 
@@ -213,4 +214,86 @@ test("realPlace: the session folder in another spelling, on every platform", () 
   assert.equal(at("linux", {}, "/p/w", "/p/w2"), null);
   assert.equal(at("win32", { "C:\\Users\\RUNNER~1": "C:\\Users\\runneradmin" }, "C:\\Users\\runneradmin\\w", "C:\\Users\\RUNNER~1\\w\\dot"), "C:\\Users\\runneradmin\\w\\dot");
   assert.equal(at("win32", {}, "C:\\p\\Work", "c:\\P\\work\\dot"), "C:\\p\\Work\\dot");
+});
+
+function oldRealPlace(cwd: string, at: string, spell: (p: string) => string): string | null {
+  const plat = process.platform;
+  const root = spell(cwd);
+  if (lexUnder(plat, cwd, at)) return path.resolve(root, path.relative(cwd, at));
+  const top = comparableFs(plat, root);
+  let found: string | null = null;
+  for (let a = at; ; a = path.dirname(a)) {
+    const real = spell(a);
+    const c = comparableFs(plat, real);
+    if (c === top || c.startsWith(top.endsWith("/") ? top : `${top}/`)) found = path.resolve(real, path.relative(a, at));
+    if (path.dirname(a) === a) return found;
+  }
+}
+
+test("realPlace equals the original walk for seeded folder spellings", () => {
+  const r = rig();
+  const late = "d/".repeat(12);
+  for (const prefix of ["", late]) {
+    fs.mkdirSync(r.p(`${prefix}closed/child`), { recursive: true });
+    r.dir(`${prefix}linked`, "Work/sub");
+    r.dir(`${prefix}dangling`, "Work/absent");
+    r.dir(`${prefix}dangling-session`, "absent-session");
+    if (posix) fs.chmodSync(r.p(`${prefix}closed`), 0);
+  }
+  const spell = (p: string): string => realSpelling(process.platform, p, realDefault);
+  const depth = (p: string): number => p.slice(path.parse(p).root.length).split(/[\\/]+/).filter(Boolean).length;
+  try {
+    assert.equal(realPlace(process.platform, r.wt, r.p("dangling/child/new"), spell, true), r.p("Work/absent/child/new"));
+    const rand = mulberry32(221);
+    const heads = ["Work", "work", "linked", "out", "dangling", "dangling-session", "absent", "closed/child"];
+    const roots = [r.wt, r.p("Work/sub"), r.p("Work/absent"), r.p("absent-session"), r.p("out/absent")];
+    const parts = ["absent", "sub", "child", "CHILD", "..", ".", "", "linked", "dangling", "closed"];
+    for (const n of [31, 32, 33, 72]) {
+      const head = r.p(`${late}linked`);
+      const at = path.join(head, ...Array<string>(n - depth(head)).fill("x"));
+      const visited: string[] = [];
+      const actual = realPlace(process.platform, r.wt, at, (p) => { visited.push(p); return spell(p); }, true);
+      assert.equal(actual, oldRealPlace(r.wt, at, spell));
+      assert.equal(visited[1], n <= 32 ? at : path.join(head, "x"));
+      for (const prefix of ["", late]) for (let i = 0; i < 50; i++) {
+        const cwd = roots[i % roots.length];
+        const start = r.p(`${prefix}${heads[i % heads.length]}`);
+        const suffix = Array.from({ length: Math.floor(rand() * 5) }, () => parts[Math.floor(rand() * parts.length)]);
+        const fill = Array<string>(n - depth(start) - suffix.filter(Boolean).length).fill("x");
+        const at = start + path.sep + (i % 3 ? [...fill, ...suffix] : [...suffix, ...fill]).join(path.sep) + (i % 4 ? "" : path.sep);
+        assert.equal(realPlace(process.platform, cwd, at, spell, true), oldRealPlace(cwd, at, spell), `${cwd}, ${at}`);
+      }
+    }
+  } finally {
+    if (posix) for (const prefix of ["", late]) fs.chmodSync(r.p(`${prefix}closed`), 0o700);
+  }
+});
+
+test("realPlace retains a skipped lexical parent hit in a POSIX path with ..", { skip: !posix }, () => {
+  const r = rig();
+  const tail = `else/${"x/".repeat(40)}leaf`;
+  const at = `${r.p("out")}/missing/../../Work/../${tail}`;
+  const spell = (p: string): string => realSpelling(process.platform, p, realDefault);
+  assert.equal(oldRealPlace(r.wt, at, spell), r.p(tail));
+  assert.equal(realPlace(process.platform, r.wt, at, spell, true), r.p(tail));
+});
+
+test("win32 root-relative words are checked on the drive of every possible folder", () => {
+  const cwd = "C:\\work";
+  const resolver = (p: string): string | null => {
+    const canon = path.win32.normalize(p);
+    if (canon === "D:\\link") return "D:\\.ssh";
+    return [cwd, "C:\\", "D:\\", "D:\\other", "D:\\.ssh"].includes(canon) ? canon : null;
+  };
+  for (const child of [false, true]) {
+    const deps: GateDeps = { env: () => ({ cwd, platform: "win32", resolver, child, builder: child }) };
+    const gate = (command: string) => gateEvaluate("bash", { command }, cwd, deps).result;
+    assert.equal(gate("cd D:/other; cd \"$X\"; cat /link")?.rule, SECRET);
+    assert.notEqual(gate("cd D:/other; cd \"$X\"; cat /notes")?.rule, SECRET);
+    const many = Array.from({ length: 4096 }, (_, i) => `/notes${i}`).join(" ");
+    assert.notEqual(gate(`cd D:/other; cd "$X"; cat ${many}`)?.rule, SECRET);
+    const out = gate(`cd D:/other; cd "$X"; cat ${many} /one-more`);
+    assert.equal(out?.rule, SECRET);
+    assert.match(out && "block" in out ? out.reason : "", /more files in more folders/);
+  }
 });

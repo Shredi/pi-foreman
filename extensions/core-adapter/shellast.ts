@@ -211,8 +211,11 @@ interface Run {
   /** Unconditional function definitions in the line's own script and the names of those already walked. Neither belongs to a trial walk. */
   unconditionalDefs?: Set<SyntaxNode>;
   definedNames?: Set<string>;
-  /** The work done so far, shared by every trial copy of the run: body walks (`MAX_BODY_WALKS`), commands walked inside bodies (`MAX_BODY_CMDS`), look-behind starts (`BEHIND_BUDGET`). */
+  /** Body walks, commands walked inside bodies and look-behind starts. Slash functions use a separate budget. */
   budget?: { walks: number; cmds: number; starts: number };
+  slashBudget?: NonNullable<Run["budget"]>;
+  /** Slash trial output is merged only once this walk can no longer read it. */
+  slashTrials?: { at: number; out: ShellSegment[]; strings: string[] }[];
   /** The segments of a command whose program names a function of `funcs` at the time it was walked; any other segment with such a program is marked unknown after the walk. */
   resolved?: Set<ShellSegment>;
 }
@@ -956,9 +959,35 @@ const MAX_BODY_CMDS = 500;
 function run(words: W[], c: Cmd, cwd: string | null): string | null {
   const sc = c.sc;
   const name = words[0]?.value;
-  const bodies = name != null && !/[\\/]/.test(name) ? sc.run.funcs?.get(name) : undefined;
+  const slash = name != null && /[\\/]/.test(name);
+  const bodies = name != null && (!slash || (words[0].literal && name.includes("/"))) ? sc.run.funcs?.get(name) : undefined;
   if (sc.fnStack?.length && sc.run.budget && ++sc.run.budget.cmds > MAX_BODY_CMDS) return cwd; // the budget is spent inside the walk: the rest of the body is not read, and the call that started it is unknown
   if (name == null || !bodies) return runWord(words, c, cwd);
+  if (slash) {
+    const rn = sc.run;
+    const budget = rn.slashBudget;
+    if (budget && !sc.fnStack?.includes(name) && budget.walks < MAX_BODY_WALKS && budget.cmds <= MAX_BODY_CMDS && sc.depth + 1 <= MAX_DEPTH) {
+      const trial: Run = {
+        ...rn, out: [], strings: [], resolved: new Set(), budget, slashTrials: undefined, unconditionalDefs: undefined, definedNames: undefined,
+        vars: new Map(rn.vars), assignOk: new Set(rn.assignOk),
+        funcs: rn.funcs && new Map([...rn.funcs].map(([n, bs]) => [n, [...bs]])),
+        flow: rn.flow && { ...rn.flow }, folders: rn.folders && [...rn.folders],
+        dynDocs: rn.dynDocs && new Set(rn.dynDocs), unitOf: rn.unitOf && new Map(rn.unitOf),
+      };
+      for (const body of bodies) {
+        if (budget.walks >= MAX_BODY_WALKS || budget.cmds > MAX_BODY_CMDS) break;
+        budget.walks++;
+        walkBody(body, name, { ...c, sc: { ...sc, run: trial } }, cwd);
+      }
+      rn.pipes = trial.pipes;
+      appendSlashTrials(trial);
+      (rn.slashTrials ??= []).push({ at: rn.out.length, out: trial.out, strings: trial.strings });
+    }
+    const n = rn.out.length;
+    const end = runWord(words, c, cwd);
+    if (rn.out.length > n) markUnknown(sc);
+    return end;
+  }
   const before = sc.run.out.length;
   let unknown = false;
   for (const body of bodies) {
@@ -977,6 +1006,20 @@ function run(words: W[], c: Cmd, cwd: string | null): string | null {
   for (const x of sc.run.out.slice(before)) if (x.program === name) sc.run.resolved?.add(x);
   if (unknown) markUnknown(sc);
   return end;
+}
+
+/** Keep trial segments at their call site without feeding them back into the walk. */
+function appendSlashTrials(rn: Run): void {
+  if (!rn.slashTrials?.length) return;
+  const old = rn.out;
+  rn.out = [];
+  let i = 0;
+  for (const trial of rn.slashTrials) {
+    while (i < trial.at) rn.out.push(old[i++]);
+    for (const s of trial.out) rn.out.push(s);
+    for (const text of trial.strings) rn.strings.push(text);
+  }
+  while (i < old.length) rn.out.push(old[i++]);
 }
 
 /** Visits `root` and its descendants in document order with an explicit stack (a long arithmetic sum is a left-deep tree: recursion over it overflows); `fn` returns false to leave a node's children unvisited. */
@@ -1388,8 +1431,9 @@ function attachBehind(rest: W[], starts: number[], c: Cmd, cwd: string | null, r
   }
   budget.starts += starts.length;
   const behind = starts.map((k) => {
-    const trial: Run = { ...sc.run, out: [], strings: [], unconditionalDefs: undefined, definedNames: undefined, behind: true, behindAt: sc.depth, ...(runs ? { behindRuns: true } : {}), ...(sc.run.flow ? { flow: { ...sc.run.flow } } : {}), ...(sc.run.folders ? { folders: [...sc.run.folders] } : {}) };
+    const trial: Run = { ...sc.run, out: [], strings: [], slashTrials: undefined, unconditionalDefs: undefined, definedNames: undefined, behind: true, behindAt: sc.depth, ...(runs ? { behindRuns: true } : {}), ...(sc.run.flow ? { flow: { ...sc.run.flow } } : {}), ...(sc.run.folders ? { folders: [...sc.run.folders] } : {}) };
     run(rest.slice(k), { ...c, sc: { ...sc, run: trial } }, cwd);
+    appendSlashTrials(trial);
     return { text: rest.slice(k).map((a) => a.value ?? a.text).join(" "), segments: trial.out };
   });
   Object.defineProperty(real, "behind", { value: behind, enumerable: false, configurable: true, writable: true });
@@ -1745,7 +1789,7 @@ export function blankComments(command: string): string {
 const isStackOverflow = (e: unknown): boolean => e instanceof RangeError || (e instanceof SyntaxError && /Stack overflow/.test(e.message));
 
 const startScope = (command: string, opts: ShellParseOptions): Scope => {
-  const run: Run = { out: [], vars: new Map(), assignOk: new Set(), env: opts.env ?? {}, platform: opts.platform ?? process.platform, strings: [], root: command, ...(opts.noCalls ? {} : { funcs: new Map() }), budget: { walks: 0, cmds: 0, starts: 0 }, resolved: new Set(), flow: { dyn: false, any: false, cond: 0 }, folders: [] };
+  const run: Run = { out: [], vars: new Map(), assignOk: new Set(), env: opts.env ?? {}, platform: opts.platform ?? process.platform, strings: [], root: command, ...(opts.noCalls ? {} : { funcs: new Map() }), budget: { walks: 0, cmds: 0, starts: 0 }, slashBudget: { walks: 0, cmds: 0, starts: 0 }, resolved: new Set(), flow: { dyn: false, any: false, cond: 0 }, folders: [] };
   return { run, cwd: opts.cwd ?? null, wrappers: [], depth: 0, stdin: false, redirects: [], heredoc: false, docs: [], reason: null };
 };
 
@@ -1790,6 +1834,7 @@ function parseShellUnguarded(command: string, opts: ShellParseOptions): ShellSeg
   sc.run.unconditionalDefs = unconditionalDefinitions(script);
   if (sc.run.unconditionalDefs) sc.run.definedNames = new Set();
   walkScript(script, command, sc);
+  appendSlashTrials(sc.run);
   // a segment that names a function the line defines, but was walked before the definition was known (one made inside a later `eval`): its body was not walked
   for (const x of sc.run.out) if (x.opaque !== "function_def" && sc.run.funcs?.has(x.program) && !sc.run.resolved?.has(x)) Object.defineProperty(x, "programUnknown", { value: true, enumerable: false, configurable: true, writable: true });
   Object.defineProperty(sc.run.out, "strings", { value: sc.run.strings, enumerable: false });

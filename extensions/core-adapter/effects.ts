@@ -29,7 +29,7 @@ import type { Redirect, Segment } from "./shellchain.ts";
 import { tmpDest } from "./tmpscratch.ts";
 import { unwrapTimeout } from "./timeoutallow.ts";
 import { netReadSegment } from "./netread.ts";
-import { foldCase, longForm, memoLookup, nativeResolver, nullDevice } from "./pathnorm.ts";
+import { firstMissing, foldCase, longForm, memoLookup, nativeResolver, nullDevice } from "./pathnorm.ts";
 import type { NetRole } from "./netread.ts";
 
 /** `net-read` (netread.ts: gh / npm / curl / wget reads) is never in SAFE_CLASSES: it composes only with `read` segments. */
@@ -103,7 +103,7 @@ export const SAFE_CLASSES: readonly EffectClass[] = ["read", "build-test", "writ
 
 // ------------------------------------------------------------------ paths
 
-const realDefault = (p: string): string | null => nativeResolver(p);
+const realDefault = nativeResolver;
 const existsDefault = (p: string): boolean =>
   memoLookup(`e:${p}`, () => {
     try {
@@ -174,16 +174,18 @@ function realInside(c: EffectCtx, base: string, abs: string, strict: boolean, no
   // a link is judged by its directory (`realpath(dirname) + name`): the name itself is never resolved
   let e = link ? x.dirname(abs) : abs;
   if (link && e === abs) return false;
-  const tail: string[] = [];
+  const cut = plat(c) === process.platform && !c.realpath && !c.exists ? firstMissing(e) : null;
+  const tail: string[] = cut ? [cut.tail] : [];
+  e = cut?.head ?? e;
   while (!exists(e)) {
     const d = x.dirname(e);
     if (d === e) return false;
-    tail.unshift(x.basename(e));
+    tail.push(x.basename(e));
     e = d;
   }
   const r = real(e);
   if (!r) return false;
-  const full = x.join(r, ...tail);
+  const full = x.join(r, ...tail.reverse());
   if (noGit && hasGitPart(c, x.relative(rb, full))) return false;
   return within(c, rb, full, strict && tail.length === 0 && !link);
 }
@@ -268,14 +270,19 @@ function realSpelling(c: EffectCtx, abs: string): string | null {
   const tail: string[] = [];
   let e = plat(c) === "win32" ? abs : x.dirname(abs);
   if (e !== abs) tail.push(x.basename(abs));
+  const cut = plat(c) === process.platform && !c.realpath && !c.exists ? firstMissing(e) : null;
+  if (cut) {
+    tail.push(cut.tail);
+    e = cut.head;
+  }
   while (!exists(e)) {
     const d = x.dirname(e);
     if (d === e) return null;
-    tail.unshift(x.basename(e));
+    tail.push(x.basename(e));
     e = d;
   }
   const r = real(e);
-  return r ? x.join(r, ...tail) : null;
+  return r ? x.join(r, ...tail.reverse()) : null;
 }
 
 /** Options that name a program to run (`rg --hostname-bin`, `go test -exec`, `npm --script-shell`, `--*-command`, `--exec*`). */

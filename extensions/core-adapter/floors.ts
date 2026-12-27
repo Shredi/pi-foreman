@@ -13,7 +13,7 @@ import { expandWord, foldFor, formsOf, inOwnTemp, insideRoot, insideWriteRoots, 
 import type { PhysicalPsWord } from "./pswords.ts";
 import { FIND_BAD, GIT_READ, READ_CLASS, READ_PROGS, RUNNERS, WRITE_FLAGS, gitReadWrites } from "./effects.ts";
 import { nonPathArgs } from "./patternargs.ts";
-import { atFiles, ENV_BARE, ENV_EXEMPT, ENV_FILE, GIT_CONFIG_FILE, linkWords, SECRET_DIRS, SECRET_EXTRA, SECRET_FILE, SECRET_NAMES, SECRET_SYSTEM, sshPublicKeyFile, type LinkCheck } from "./secretnames.ts";
+import { ENV_EXEMPT, ENV_FILE, GIT_CONFIG_FILE, linkWords, SECRET_DIRS, SECRET_EXTRA, SECRET_FILE, SECRET_NAMES, secretNameMatch, sshPublicKeyFile, type LinkCheck } from "./secretnames.ts";
 export { SECRET_GLOBS, SECRET_PATHS_FILE } from "./secretnames.ts";
 import { braceVariants, dataWord, operandChecks } from "./secretoperand.ts";
 export { braceVariants } from "./secretoperand.ts";
@@ -505,12 +505,58 @@ function deleteOperands(seg: ShellSegment, prog: string): string[] {
   return [];
 }
 
+export const RSYNC_VALUE_OPTIONS = new Set(["-e", "--rsh", "--exclude", "--include", "--exclude-from", "--include-from", "--files-from", "--filter", "-f"]);
+const RSYNC_MORE_VALUE_OPTIONS = new Set([
+  "-B", "-M", "-T", "--address", "--backup-dir", "--block-size", "--bwlimit", "--checksum-choice", "--checksum-seed", "--chmod", "--chown",
+  "--compare-dest", "--compress-choice", "--compress-level", "--contimeout", "--copy-as", "--copy-dest", "--debug", "--early-input",
+  "--groupmap", "--iconv", "--info", "--link-dest", "--log-file", "--log-file-format", "--max-alloc", "--max-delete", "--max-size",
+  "--min-size", "--modify-window", "--only-write-batch", "--out-format", "--outbuf", "--partial-dir", "--password-file", "--port",
+  "--protocol", "--read-batch", "--remote-option", "--rsync-path", "--skip-compress", "--sockopts", "--stderr", "--stop-after", "--stop-at",
+  "--suffix", "--temp-dir", "--timeout", "--usermap", "--write-batch",
+]);
+
+/** A copy's destination, not counting option values as operands. Unknown options are switches. */
+function copyDest(a: string[], prog: "cp" | "rsync"): string | undefined {
+  const rsyncValue = (w: string): boolean => RSYNC_VALUE_OPTIONS.has(w) || RSYNC_MORE_VALUE_OPTIONS.has(w);
+  let opts = true;
+  let count = 0;
+  let last: string | undefined;
+  let target: string | undefined;
+  for (let i = 0; i < a.length; i++) {
+    const w = a[i];
+    if (!opts || !w.startsWith("-") || w === "-") {
+      count++;
+      last = w;
+    } else if (w === "--") opts = false;
+    else if (w.startsWith("--")) {
+      const eq = w.indexOf("=");
+      const name = eq === -1 ? w : w.slice(0, eq);
+      if (prog === "cp" && name.startsWith("--t") && "--target-directory".startsWith(name)) target = eq === -1 ? a[++i] : w.slice(eq + 1);
+      else if (eq === -1 && (prog === "rsync" ? rsyncValue(name) : name.startsWith("--su") && "--suffix".startsWith(name))) i++;
+    } else {
+      for (let j = 1; j < w.length; j++) {
+        const flag = w[j];
+        if (prog === "cp" ? flag !== "t" && flag !== "S" : !rsyncValue(`-${flag}`)) continue;
+        const value = j + 1 < w.length ? w.slice(j + 1) : a[++i];
+        if (prog === "cp" && flag === "t") target = value;
+        break;
+      }
+    }
+  }
+  return target ?? (prog === "rsync" && count < 2 ? undefined : last);
+}
+
 /** Destination operands of a recursive overwrite (cp -r, rsync, tar -x -C, unzip -d). */
 function overwriteDests(seg: ShellSegment, prog: string): string[] {
   const a = seg.argv;
-  const ops = a.filter((w) => !w.startsWith("-") || w === "-");
-  if (prog === "cp") return a.some((w) => /^-[A-Za-z]*[rRa]|^--(recursive|archive)$/.test(w)) ? ops.slice(-1) : [];
-  if (prog === "rsync") return ops.length >= 2 ? ops.slice(-1) : [];
+  if (prog === "cp" || prog === "rsync") {
+    if (prog === "cp" && !a.some((w) => /^-[A-Za-z]*[rRa]|^--(recursive|archive)$/.test(w))) return [];
+    const ops = a.filter((w) => !w.startsWith("-") || w === "-");
+    const old = prog === "cp" || ops.length >= 2 ? ops.slice(-1) : [];
+    const dest = copyDest(a, prog);
+    if (dest !== undefined && !old.includes(dest)) old.push(dest);
+    return old;
+  }
   if (prog === "tar") {
     const extract = a.some((w) => /^-[A-Za-z]*x|^--extract$|^--get$/.test(w)) || /^[A-Za-z]*x/.test(a[0] ?? "");
     if (!extract) return [];
@@ -625,8 +671,10 @@ function segmentDenyOf(seg: ShellSegment, env: FloorEnv, line: ShellSegment[], s
   const dout = dests.find((w) => w !== "" && outside(w, seg.cwd, env));
   if (dout !== undefined) return hit("overwrite-outside", `A recursive copy or extract into '${dout}' overwrites files outside the worktree, your scratch dir and /tmp. Extract into your scratch dir or /tmp first.`);
   if (prog === "rsync" && seg.argv.some((w) => w.startsWith('--delete'))) {
-    const d = seg.argv.filter((w) => !w.startsWith("-")).slice(-1)[0];
-    if (d !== undefined && outside(d, seg.cwd, env)) return hit("delete-outside", `\`rsync --delete\` into '${d}' deletes files outside the worktree, your scratch dir and /tmp.`);
+    const old = seg.argv.findLast((w) => !w.startsWith("-"));
+    for (const d of [old, copyDest(seg.argv, prog)]) {
+      if (d !== undefined && outside(d, seg.cwd, env)) return hit("delete-outside", `\`rsync --delete\` into '${d}' deletes files outside the worktree, your scratch dir and /tmp.`);
+    }
   }
   keep(fsScanFloor(seg, env));
   const pub = publishFloor(prog, seg);
@@ -643,13 +691,17 @@ function segmentDenyOf(seg: ShellSegment, env: FloorEnv, line: ShellSegment[], s
     const redirect = i < seg.argv.length ? null : seg.redirects[i - seg.argv.length];
     // a plain delete removes the link itself; the target of an fd duplication (`2>&1`) is no file
     const links: LinkCheck = redirect ? (redirect.op === "dup" ? "off" : "follow") : linkOperand(prog, seg.argv, w) ? "self" : "follow";
-    const { checks, cut } = checksOf(w, i, redirect ? targetFacts(redirect) : undefined);
+    const result = checksOf(w, i, redirect ? targetFacts(redirect) : undefined);
+    if (result === "spent") return hit("secret-path", "This line names more files in more folders than the gate checks; split it.");
+    if (result === "nested-at") return NESTED_AT_HIT;
+    const { checks, cut } = result;
     for (const c of checks) {
       const senv = { ...env, segCwd: c.cwd };
       const s = secretPath(c.word, senv, redirect ? redirect.op === "<" : reads.argv(w), links);
       if (!s) continue;
+      if (s === NESTED_AT_HIT) return s;
       // the login file as a plain word of a program that is no reader, writer or copier of it (`curl --netrc-file ~/.netrc URL`): the judge decides; a deny found on a later word wins
-      const login = redirect || !c.whole ? null : loginFileHit(seg, prog, senv, c.word, w, reads.argv(w));
+      const login = redirect || !c.whole ? null : loginFileHit(seg, prog, senv, c.word, w, reads.loginRead);
       if (!login && !c.unsure) return s;
       keep(login ?? judgeHit("login-file", `The word '${cutFragment(w)}' has the name of a secret file, but a variable or a wildcard hides whether it is a file or a text.`, w));
     }
@@ -673,7 +725,8 @@ function loginFileHit(seg: ShellSegment, prog: string, env: FloorEnv, w: string,
   if (!LOGIN_WORD.test(w) || reads || knownWriter(prog) || cleanReadSegment(seg, env) || webOutputWords(seg).has(written) || copySourceWords(seg, prog).has(written)) return null;
   const elsewhere = (p: string): string => p.replace(/(?:\.netrc|_netrc)$/i, "x");
   if (secretPath(elsewhere(w), env) !== null) return null;
-  if (secretTargets(w, env, false, "follow").some((t) => !LOGIN_WORD.test(t.judged) || secretName(elsewhere(t.judged), env) !== null)) return null;
+  const targets = secretTargets(w, env, false, "follow");
+  if (targets === "cut" || targets.some((t) => !LOGIN_WORD.test(t.judged) || secretName(elsewhere(t.judged), env) !== null)) return null;
   return judgeHit("login-file", `\`${prog}\` is given the login file '${w.slice(0, 120)}'. A tool that reads it by itself for a plain download is fine; reading, printing, copying, sending or changing it is not.`, w);
 }
 
@@ -1006,13 +1059,18 @@ export function scratchGitConfigRead(word: string, env: FloorEnv): boolean {
 }
 
 const secretHit = (x: string, word: string): FloorHit => hit("secret-path", `'${x}' is a secret or key path (SSH, GnuPG, cloud or registry credentials, private keys, Pi's auth file). Never read or write it; ask the user for the value you need.`, word);
+const NESTED_AT_HIT = hit("secret-path", "The word has more nested `@` than the gate reads; write the paths as separate words.");
 
 /** `read`: the word is only read (a read tool's path, a read-only program's operand, a `<` redirect); then an SSH public key in `~/.ssh` is no secret. */
 export function secretPath(word: string, env: FloorEnv, read = false, links: LinkCheck = "follow"): FloorHit | null {
   const named = secretName(word, env, read);
-  const t = named ? undefined : secretTargets(word, env, read, links)[0];
-  const h = t ? secretHit(slash(t.word), word) : null;
-  return !h ? named : { ...h, reason: `${h.reason} The path reaches it through a link.` };
+  if (named) return named;
+  const targets = secretTargets(word, env, read, links);
+  if (targets === "cut") return NESTED_AT_HIT;
+  const t = targets[0];
+  if (!t) return null;
+  const h = secretHit(slash(t.word), word);
+  return { ...h, reason: `${h.reason} The path reaches it through a link.` };
 }
 
 /**
@@ -1020,8 +1078,10 @@ export function secretPath(word: string, env: FloorEnv, read = false, links: Lin
  * verdict of its name stands: a relative word is compared with the real folder it is written in (in the session folder, however `cd` spells it: `realPlace`, so a link below it counts),
  * an absolute one with itself. Below a session folder that itself has a secret name (a project called `credentials`) only the part below that folder is judged.
  */
-function secretTargets(word: string, env: FloorEnv, read: boolean, links: LinkCheck): { word: string; judged: string }[] {
+function secretTargets(word: string, env: FloorEnv, read: boolean, links: LinkCheck): { word: string; judged: string }[] | "cut" {
   if (links === "off") return [];
+  const words = linkWords(word.replace(/^(["'])(.*)\1$/, "$2"));
+  if (words.cut) return "cut";
   const plat = env.platform ?? process.platform;
   const px = px_(plat === "win32");
   const real: Resolver = env.resolver ?? (plat === process.platform ? realDefault : () => null);
@@ -1030,9 +1090,9 @@ function secretTargets(word: string, env: FloorEnv, read: boolean, links: LinkCh
   const at = env.segCwd === undefined ? env.cwd : env.segCwd;
   const root = spell(env.cwd);
   const inSession = at !== null && lexUnder(plat, env.cwd, at);
-  const place = at === null ? null : realPlace(plat, env.cwd, at, spell) ?? spell(at);
+  const place = at === null ? null : realPlace(plat, env.cwd, at, spell, !env.resolver) ?? spell(at);
   const out: { word: string; judged: string }[] = [];
-  for (const p of linkWords(word.replace(/^(["'])(.*)\1$/, "$2"))) for (const { path: v, prefix } of wordPaths(p, env, plat === "win32")) {
+  for (const p of words.list) for (const { path: v, prefix } of wordPaths(p, env, plat === "win32")) {
     if ((place === null && !px.isAbsolute(v)) || (read && p.endsWith(".pub") && sshPublicKey(p, env))) continue;
     // the literal folder before a wildcard or a variable is passed through, so it is never the deleted link itself
     const self = links === "self" && !prefix;
@@ -1052,36 +1112,15 @@ function secretTargets(word: string, env: FloorEnv, read: boolean, links: LinkCh
 
 /** The name tests of `secretPath` on one spelling: no link is followed. */
 function secretName(word: string, env: FloorEnv, read = false): FloorHit | null {
-  const w = slash(word.replace(/^(["'])(.*)\1$/, "$2"));
-  for (const f of atFiles(w)) {
-    const h = secretName(f, env, read);
-    if (h) return h;
-  }
-  const m = /^-{1,2}[\w-]+=(.+)$/.exec(w);
-  const x = m ? m[1] : w;
-  const pathLike = x.includes("/") || x.startsWith("~");
-  const bareEnv = !pathLike && ENV_BARE.test(x) && !ENV_EXEMPT.test(x);
-  if (pathLike && read && x.endsWith('.pub') && sshPublicKey(x, env)) return null;
-  if (pathLike && read && scratchGitConfigRead(x, env)) return null;
-  let bad = bareEnv || (pathLike && (GIT_CONFIG_FILE.test(x) || SECRET_DIRS.test(x) || SECRET_FILE.test(x) || SECRET_EXTRA.test(x) || (ENV_FILE.test(x) && !ENV_EXEMPT.test(x))));
-  // win32: a short-name segment (`.ssh` as `SSH~1`) that fits a secret name is judged as that name
-  const shorts = pathLike ? shortNameSpellings(env.platform ?? process.platform, x, SECRET_NAMES) : [];
-  if (!bad) bad = shorts.some((s) => GIT_CONFIG_FILE.test(s) || SECRET_DIRS.test(s) || SECRET_EXTRA.test(s));
-  // the lexically normalised path (`/etc/./shadow`, `/etc/../etc/shadow`, a relative `../../etc/shadow` from the segment's cwd) is judged as well
-  if (!bad && pathLike && !x.startsWith("~") && !/[$`]/.test(x)) {
-    const lex = x.startsWith("/") ? path.posix.normalize(x) : env.segCwd ? path.posix.resolve(slash(env.segCwd), x) : null;
-    if (lex !== null && lex !== x && SECRET_SYSTEM.test(lex)) bad = true;
-  }
-  if (!bad && pathLike) {
-    for (const v of [x, ...shorts]) {
-      const abs = expandWord(v, env);
-      if (abs === null) continue;
-      const mine = formsOf(abs, env);
-      if (authFiles(env).some((a) => formsOf(a, env).some((f) => mine.includes(f)))) bad = true;
-    }
-  }
-  if (!bad) return null;
-  return secretHit(x, word);
+  const except = (x: string): boolean => read && ((x.endsWith(".pub") && sshPublicKey(x, env)) || scratchGitConfigRead(x, env));
+  const auth = (v: string): boolean => {
+    const abs = expandWord(v, env);
+    if (abs === null) return false;
+    const mine = formsOf(abs, env);
+    return authFiles(env).some((a) => formsOf(a, env).some((f) => mine.includes(f)));
+  };
+  const found = secretNameMatch(word, env, slash, except, auth);
+  return found === "cut" ? NESTED_AT_HIT : found ? secretHit(found.x, found.word) : null;
 }
 
 // ------------------------------------------------------------------ PowerShell units, deletes with an unknown target (plan PR B, O4)
@@ -1137,6 +1176,31 @@ function iexBody(words: string[]): string | null {
   return /^"([^"`$]*)"$/.exec(arg)?.[1] ?? null;
 }
 
+/** Quoted arguments beside a parameter that the whole-argument check did not run. */
+function extraIexBodies(words: string[], old: string | null): string[] {
+  const first = words[1];
+  if (first === "-S" || first === "-e" || first === "-r") return []; // Elixir
+  const out: string[] = [];
+  let param = false;
+  let start = -1;
+  for (let i = 1; i < words.length; i++) {
+    const w = words[i];
+    if (start === -1) {
+      if (w[0] === "'" || w[0] === '"') start = i;
+      else {
+        if (w.length > 1 && w[0] === "-" && w[1] !== "-") param = true;
+        continue;
+      }
+    }
+    const piece = start === i ? w.slice(1) : w;
+    if (words[start][0] === "'" ? !piece.replaceAll("''", "").includes("'") : !/(?:^|[^`])(?:``)*"/.test(piece)) continue;
+    const body = iexBody([words[0], ...words.slice(start, i + 1)]);
+    if (body !== null && body !== old) out.push(body);
+    start = -1;
+  }
+  return param ? out : [];
+}
+
 /** The remover words of a unit: the operands (flags dropped; `-Path:x` and a comma list split) when it is a PowerShell or cmd delete with a recursive flag, else null. */
 function psRecursiveDelete(words: string[]): string[] | null {
   if (!PS_REMOVERS.has(base(words[0]))) return null;
@@ -1175,6 +1239,11 @@ function psUnitFloors(line: string, env: FloorEnv, depth = 0): FloorHit | null {
         if (inner?.kind === "deny") return inner;
         soft = strongerHit(soft, inner);
       } else if (PS_DOWNLOAD.test(text)) return hit("download-shell", RAW.find((r) => r.name === "download-shell")!.reason, text);
+      if (depth < MAX_DEPTH) for (const added of extraIexBodies(words, body)) {
+        const inner = psUnitFloors(added, env, depth + 1);
+        if (inner?.kind === "deny") return inner;
+        soft = strongerHit(soft, inner);
+      }
     }
     const ops = psRecursiveDelete(words);
     if (!ops) continue;
@@ -1326,6 +1395,7 @@ function psUnknownDeletes(text: string, depth: number): UnknownDelete[] {
     }
     if (p === "iex" || p === "invoke-expression") {
       const body = iexBody(words);
+      if (depth < MAX_DEPTH) for (const added of extraIexBodies(words, body)) hits.push(...psUnknownDeletes(added, depth + 1));
       // the lexer also yields the unit with its quotes taken off: that is the literal string above, not a computed one
       if (body === null && literalBodies.has(iexArgs(words).join(" "))) continue;
       if (body !== null) {
@@ -2228,14 +2298,49 @@ function readOnlySegment(seg: ShellSegment, prog: string): boolean {
   return false;
 }
 
-/** The source operands of a copy (every positional but the destination): read only. */
-function copySourceWords(seg: ShellSegment, prog: string): Set<string> {
-  const out = new Set<string>();
-  if (prog !== "cp" && prog !== "rsync") return out;
+/** The old source exemption, less the destination: never exempt an additional word. */
+function copySourceWords(seg: ShellSegment, prog: string, dest?: string): Set<string> {
+  if (prog !== "cp" && prog !== "rsync") return new Set();
   const a = seg.argv;
   const target = a.some((w) => w === "-t" || w.startsWith("--target-directory"));
   const pos = a.filter((w) => !w.startsWith("-"));
-  (target ? pos : pos.slice(0, -1)).forEach((w) => out.add(w));
+  const destination = dest ?? copyDest(a, prog);
+  return new Set((target ? pos : pos.slice(0, -1)).filter((w) => w !== destination));
+}
+
+/** The output paths explicitly named by a read-only program's writer form. */
+function readerOutputWords(a: string[], prog: string): string[] {
+  const out: string[] = [];
+  let opts = true;
+  let input = false;
+  const valued = prog === "sort" ? "oktST" : prog === "tree" ? "o" : prog === "uniq" ? "fsw" : "";
+  for (let i = 0; i < a.length; i++) {
+    const w = a[i];
+    if (!opts || w === "-" || !w.startsWith("-")) {
+      if (prog === "uniq") {
+        if (input) out.push(w);
+        input = true;
+      }
+    } else if (w === "--") {
+      if (prog !== "uniq") break;
+      opts = false;
+    } else if (w.startsWith("--")) {
+      const eq = w.indexOf("=");
+      const name = eq === -1 ? w : w.slice(0, eq);
+      if (name.startsWith("--o") && "--output".startsWith(name)) {
+        const value = eq === -1 ? a[++i] : w.slice(eq + 1);
+        if (value !== undefined) out.push(value);
+      } else if (eq === -1 && ((prog === "uniq" && (name === "--skip-fields" || name === "--skip-chars" || name === "--check-chars")) ||
+                                (prog === "sort" && (name === "--key" || name === "--field-separator" || name === "--buffer-size" || name === "--temporary-directory")))) i++;
+    } else if (valued) {
+      for (let j = 1; j < w.length; j++) {
+        if (!valued.includes(w[j])) continue;
+        const value = j + 1 < w.length ? w.slice(j + 1) : a[++i];
+        if (w[j] === "o" && value !== undefined) out.push(value);
+        break;
+      }
+    }
+  }
   return out;
 }
 
@@ -2243,11 +2348,14 @@ function copySourceWords(seg: ShellSegment, prog: string): Set<string> {
 const KEYGEN_READ_FLAG = /^(?:-[lfv]+|-E|--)$/;
 
 /** Which operands of a segment are only read: all of a read-only program (not `sort -o`, `--output`, `uniq`, `tree -o`), `ssh-keygen -l -f`. A copy's sources are not: a copy of a key stays a deny. */
-function readOperands(seg: ShellSegment, prog: string): { argv: (w: string) => boolean } {
+function readOperands(seg: ShellSegment, prog: string): { argv: (w: string) => boolean; loginRead: boolean } {
   const a = seg.argv;
   const writes = a.some((w) => /^--output(=|$)/.test(w)) || (prog === "sort" && a.some((w) => /^-[A-Za-z]*o|^--output/.test(w))) || (prog === "tree" && a.some((w) => /^-[A-Za-z]*o/.test(w))) || prog === "uniq";
-  const all = (readOnlySegment(seg, prog) && !writes) || (prog === "ssh-keygen" && a.some((w) => /^-[fv]*l[fv]*$/.test(w)) && a.every((w) => !w.startsWith("-") || KEYGEN_READ_FLAG.test(w)));
-  return { argv: () => all };
+  const reader = readOnlySegment(seg, prog) && !writes;
+  const keygen = prog === "ssh-keygen" && a.some((w) => /^-[fv]*l[fv]*$/.test(w)) && a.every((w) => !w.startsWith("-") || KEYGEN_READ_FLAG.test(w));
+  const all = (reader && readerOutputWords(a, prog).length === 0) || keygen;
+  // Removing the public-key lift must not grant the login-file judge lift.
+  return { argv: () => all, loginRead: reader || keygen };
 }
 
 /**
@@ -2337,8 +2445,14 @@ function protectedWrite(seg: ShellSegment, prog: string, env: FloorEnv, line: Sh
     if (protectedWord(r.target, cwd, env, entries, seg.cwd)) return protHit("This shell redirect writes", r.target);
     if (configWord(r.target)) return configHit("This shell redirect writes", r.target);
   }
-  if (readOnlySegment(seg, prog)) return null;
-  const src = copySourceWords(seg, prog);
+  const reader = readOnlySegment(seg, prog);
+  const dest = prog === "cp" || prog === "rsync" ? copyDest(seg.argv, prog) : undefined;
+  for (const w of reader ? readerOutputWords(seg.argv, prog) : dest === undefined ? [] : [dest]) {
+    if (protectedWord(w, cwd, env, entries, seg.cwd)) return protHit(`\`${prog}\` writes`, w);
+    if (configWord(w)) return configHit(`\`${prog}\` writes`, w);
+  }
+  if (reader) return null;
+  const src = copySourceWords(seg, prog, dest);
   for (const w of seg.argv) {
     if (src.has(w)) continue;
     const entry = protectedWord(w, cwd, env, entries, seg.cwd);

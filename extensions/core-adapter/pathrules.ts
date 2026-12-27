@@ -4,7 +4,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { comparableFs, lexUnder, longForm, memoLookup, nativeResolver, normPath, type Resolver } from "./pathnorm.ts";
+import { comparableFs, firstMissing, lexUnder, longForm, memoLookup, nativeResolver, normPath, type Resolver } from "./pathnorm.ts";
 import { readFieldOf, type ReadToolMap } from "./rulecall.ts";
 
 /** The roots of one session, resolved by index.ts at call time. All paths absolute. */
@@ -192,7 +192,8 @@ function formsUncached(abs: string, env: FormEnv): string[] {
 }
 
 /** `longForm` of `abs`; a leaf that is a dangling link is followed by reading its target (at most 8 hops; the target read on the last hop is the answer, a loop ends at the bound). */
-function followDangling(platform: string, abs: string, real: (p: string) => string | null): string {
+function followDangling(platform: string, abs: string): string {
+  const real = nativeResolver;
   const x = px(platform);
   // `real(cur)` is already null here: resolve only the directory and append the leaf (a not normalised spelling takes the full `longForm`)
   const missing = (p: string): string => {
@@ -218,10 +219,11 @@ function followDangling(platform: string, abs: string, real: (p: string) => stri
  * removes the link, not its target), so only the directory is resolved: `realpath(dirname) + basename`.
  */
 export function realSpelling(platform: string, abs: string, real: (p: string) => string | null, link = false): string {
-  if (!link) return real === realDefault && platform === process.platform ? followDangling(platform, abs, real) : longForm(platform, abs, real);
+  const disk = real === realDefault && platform === process.platform;
+  if (!link) return disk ? followDangling(platform, abs) : longForm(platform, abs, real);
   const x = px(platform);
   const dir = x.dirname(abs);
-  return dir === abs ? abs : x.join(longForm(platform, dir, real), x.basename(abs));
+  return dir === abs ? abs : x.join(longForm(platform, dir, disk ? nativeResolver : real), x.basename(abs));
 }
 
 /** `word` without its outer quotes, a leading `~` or `$HOME` expanded; null when the home folder is not known. */
@@ -267,18 +269,25 @@ export function wordPaths(word: string, env: { home?: string }, win: boolean): {
  * The real path of the folder `at` when it lies in the session folder `cwd`, with the part below the session folder as written, so a link in that part shows; null: `at` lies outside.
  * `at` may spell the session folder in any way (letter case, a system link, a short name, a link from elsewhere): its topmost ancestor that is really `cwd` or a folder below it counts.
  */
-export function realPlace(platform: string, cwd: string, at: string, spell: (p: string) => string): string | null {
+export function realPlace(platform: string, cwd: string, at: string, spell: (p: string) => string, disk = false): string | null {
   const x = px(platform);
   const root = spell(cwd);
   if (lexUnder(platform, cwd, at)) return x.resolve(root, x.relative(cwd, at));
   const top = comparableFs(platform, root);
+  const within = (p: string): boolean => {
+    const c = comparableFs(platform, p);
+    return c === top || c.startsWith(top.endsWith("/") ? top : `${top}/`);
+  };
+  const cut = disk && platform === process.platform ? firstMissing(at) : null;
   let found: string | null = null;
-  for (let a = at; ; a = x.dirname(a)) {
+  for (let a = cut?.head ?? at; ; a = x.dirname(a)) {
     const real = spell(a);
-    const c = comparableFs(platform, real);
-    if (c === top || c.startsWith(top.endsWith("/") ? top : `${top}/`)) found = x.resolve(real, x.relative(a, at));
-    if (x.dirname(a) === a) return found;
+    if (within(real)) found = x.resolve(real, x.relative(a, at));
+    if (x.dirname(a) === a) break;
   }
+  if (found !== null || !cut) return found;
+  const real = spell(at);
+  return within(real) ? x.resolve(real) : null;
 }
 
 /** The absolute form of a path word, or null (empty, `~`, NUL, a drive-relative `C:x`). */

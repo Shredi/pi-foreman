@@ -1,13 +1,16 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import * as fs from "node:fs";
+import nodeFs, * as fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import { mkTestTmp } from "./_tmpbase.ts";
 import { bashPath } from "./_bashpath.ts";
-import { SAFE_CLASSES, classify, effectCtx, readRootsOf } from "../effects.ts";
+import { SAFE_CLASSES, classify, contained, effectCtx, handoffTarget, readRootsOf, segmentAlias } from "../effects.ts";
 import type { EffectCtx } from "../effects.ts";
 import { splitChain } from "../shellchain.ts";
 import { posix, posixOnly } from "./_platform.ts";
+import { mulberry32 } from "./_prng.ts";
+import { longForm, nativeResolver } from "../pathnorm.ts";
 
 
 const base = mkTestTmp("pf-effects-");
@@ -226,6 +229,133 @@ test("security review 3: make -n takes an exact option list (no abbreviated long
   }
   assert.equal(classify("make -n -s -k -j4 test-unit", ctx()), "read");
   assert.equal(classify("make --dry-run test-unit", ctx()), "read");
+});
+
+// A resolver wrapper keeps the original walk for the base as well.
+const oldReal = (p: string): string | null => nativeResolver(p);
+function oldEffectWalk(start: string, tail: string[]): { full: string; missing: boolean } | null {
+  for (let e = start; ; e = path.dirname(e)) {
+    try {
+      fs.lstatSync(e);
+    } catch {
+      if (path.dirname(e) === e) return null;
+      tail.unshift(path.basename(e));
+      continue;
+    }
+    const r = oldReal(e);
+    return r ? { full: path.join(r, ...tail), missing: tail.length > 0 } : null;
+  }
+}
+
+function oldEffectSpelling(abs: string): string | null {
+  const start = posix ? path.dirname(abs) : abs;
+  return oldEffectWalk(start, start === abs ? [] : [path.basename(abs)])?.full ?? null;
+}
+
+function oldEffectContained(allowed: string, abs: string, write: boolean, link: boolean): boolean {
+  const fold = (s: string): string => posix ? s : s.toLowerCase();
+  const under = (root: string, p: string, strict: boolean): boolean => {
+    const rel = path.relative(fold(root), fold(p));
+    return rel === "" ? !strict : rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+  };
+  const gitPart = (root: string, p: string): boolean => path.relative(root, p).split(/[\\/]/).some((part) => segmentAlias(process.platform, ".git", part));
+  const alt = oldEffectSpelling(abs);
+  const [base, p] = under(allowed, abs, write) ? [allowed, abs] : [longForm(process.platform, allowed, oldReal), alt];
+  if (p === null || !under(base, p, write) || (write && gitPart(base, p))) return false;
+  const start = link ? path.dirname(p) : p;
+  if (link && start === p) return false;
+  const walked = oldEffectWalk(start, []);
+  const root = longForm(process.platform, base, oldReal);
+  return !!walked && !(write && gitPart(root, walked.full)) && under(root, walked.full, write && !walked.missing && !link);
+}
+
+test("effects containment and spelling equal the old disk walk for seeded paths", () => {
+  const allowed = path.join(base, "Walk");
+  const outside = path.join(base, "apart");
+  const late = "d/".repeat(12);
+  fs.mkdirSync(outside);
+  const linkType = posix ? "dir" : "junction";
+  for (const prefix of ["", late]) {
+    const at = path.join(base, prefix);
+    const closed = path.join(at, "Walk", "closed");
+    fs.mkdirSync(path.join(at, "Walk", "dir"), { recursive: true });
+    fs.mkdirSync(path.join(closed, "child"), { recursive: true });
+    fs.symlinkSync(allowed, path.join(at, "alias"), linkType);
+    fs.symlinkSync(outside, path.join(at, "Walk", "escape"), linkType);
+    fs.symlinkSync(path.join(allowed, "missing"), path.join(at, "Walk", "dangling"), linkType);
+    if (posix) fs.chmodSync(closed, 0);
+  }
+  const rand = mulberry32(552);
+  const prefixes = ["Walk", "walk", "Walk/dir", "Walk/closed/child", "Walk/escape", "Walk/dangling", "alias", "absent"];
+  const suffixes = ["leaf", "dir", "Dir", ".git", "missing", ".", "child", "closed", "dangling"];
+  const depth = (p: string): number => p.slice(path.parse(p).root.length).split(/[\\/]+/).filter(Boolean).length;
+  try {
+    for (const prefix of ["", late]) for (const n of [31, 32, 33, 72]) for (let i = 0; i < 35; i++) {
+      const start = path.join(base, prefix, prefixes[i % prefixes.length]);
+      const rest = Array.from({ length: Math.floor(rand() * 5) }, () => suffixes[Math.floor(rand() * suffixes.length)]);
+      const fill = Array<string>(n + Number(posix) - depth(start) - rest.filter((p) => p !== ".").length).fill("x");
+      const word = start + path.sep + (i % 3 ? [...fill, ...rest] : [...rest, ...fill]).join(path.sep) + (i % 4 ? "" : path.sep);
+      const p = path.resolve(word);
+      const root = i % 2 ? path.join(base, prefix, "Walk") : path.join(base, prefix, "absent");
+      const c: EffectCtx = { root, cwd: allowed, noTmp: true };
+      let spelling: string | null = null;
+      handoffTarget({ ...c, handoffWrite: (_, real) => { spelling = real; return true; } }, allowed, word);
+      assert.equal(spelling, oldEffectSpelling(p) ?? p, word);
+      for (const write of [true, false]) for (const link of [true, false]) {
+        assert.equal(contained(c, allowed, word, write, undefined, link), oldEffectContained(root, p, write, link), `${word}; write=${write}, link=${link}`);
+      }
+      if (i === 0) for (const withParent of [`${start}${path.sep}..${path.sep}${fill.join(path.sep)}`, `${word}${path.sep}..`]) {
+        assert.equal(contained(c, allowed, withParent, false), false);
+      }
+    }
+    const missing = path.join(allowed, "missing");
+    const orig = fs.lstatSync;
+    const looked: string[] = [];
+    const cjs = nodeFs as { lstatSync: unknown };
+    cjs.lstatSync = (...args: Parameters<typeof orig>) => { looked.push(String(args[0])); return orig(...args); };
+    syncBuiltinESMExports();
+    try {
+      for (const n of [31, 32, 33, 72]) {
+        const p = path.join(missing, ...Array<string>(n - depth(missing)).fill("x"));
+        const word = posix ? path.join(p, "leaf") : p;
+        looked.length = 0;
+        const c: EffectCtx = { root: allowed, cwd: allowed };
+        handoffTarget({ ...c, handoffWrite: () => true }, allowed, word);
+        assert.equal(looked.includes(p), n <= 32, "realSpelling starts low only on the shallow path");
+        looked.length = 0;
+        assert.ok(contained(c, allowed, p, false));
+        assert.equal(looked.includes(p), n <= 32, "realInside starts low only on the shallow path");
+      }
+    } finally {
+      cjs.lstatSync = orig;
+      syncBuiltinESMExports();
+    }
+  } finally {
+    if (posix) for (const prefix of ["", late]) fs.chmodSync(path.join(base, prefix, "Walk", "closed"), 0o700);
+  }
+});
+
+test("effects keep the original containment of a macOS named fork", { skip: process.platform !== "darwin" }, (t) => {
+  const dir = path.join(repo, ...Array<string>(40).fill("x"));
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, "forked");
+  const fork = `${file}/..namedfork/rsrc`;
+  fs.writeFileSync(file, "data");
+  try {
+    fs.writeFileSync(fork, "fork");
+  } catch {
+    t.skip("the test volume does not support resource forks");
+    return;
+  }
+  assert.ok(fs.lstatSync(fork).isFile());
+  assert.throws(() => fs.lstatSync(path.dirname(fork)), { code: "ENOTDIR" });
+  assert.equal(contained({ cwd: repo, root: repo }, repo, fork, false), oldEffectContained(repo, fork, false, false));
+});
+
+test("effects retain the old walk with an injected existence check", () => {
+  const leaf = path.join(repo, "not-created", "file");
+  const c: EffectCtx = { cwd: repo, root: repo, exists: (p) => p === leaf };
+  assert.equal(contained(c, repo, leaf, false), false);
 });
 
 test("security review 3: readRoots drops the home dir's ancestors, raw and realpath, case-folded on darwin (m-a)", () => {
