@@ -11,7 +11,7 @@ import { isSandboxRefusal } from "../hookio.ts";
 import { createFileRoot, type FileRoot, type PortIo } from "../paritykit.ts";
 import { main } from "../safe-ops.ts";
 import { archiveBeforeRemove, type WorktreeCheck } from "../safeops-archive.ts";
-import { ActionError, SafeOpsAbort, withGitContext } from "../safeops-core.ts";
+import { ActionError, SafeOpsAbort, WorktreeRemains, withGitContext } from "../safeops-core.ts";
 import { removeWorktree } from "../safeops-worktree.ts";
 import { defaultSpawner, type SpawnResult, type Spawner } from "../spawn.ts";
 import { NotProven, usePython, volumeOf, WIN, withMountAsync } from "./_oskinds.ts";
@@ -224,18 +224,52 @@ for (const which of ["same volume", "other volume"] as const) {
       const volume = volumeOf(which);
       const held = fs.readdirSync(volume).sort();
       for (const inside of [false, true]) {
+        const inner = inside ? "litter" : "";
         await withMountAsync(volume, async (dir) => {
-          const real = fs.realpathSync.native(dir);
-          assert.equal(fs.existsSync(path.join(real, "entry")), true);
+          const target = fs.realpathSync.native(dir);
+          const mountPoint = path.join(target, inner, "entry");
+          assert.equal(fs.existsSync(mountPoint), true);
           const r = rig(t, () => Promise.resolve({ code: 0, stdout: "", stderr: "", timedOut: false })); // git itself has no part in it
-          const chk = checked(r, inside ? { target: path.dirname(real), untracked: [`${path.basename(real)}/`] } : { target: real, untracked: ["entry/"] });
-          await withGitContext(r.io, {}, (ctx) => removeWorktree(ctx, chk));
-          assert.equal(fs.existsSync(path.join(real, "entry")), false);
-          assert.equal(fs.existsSync(real), !inside);
-          fs.mkdirSync(real, { recursive: true }); // the helper takes the folder away
-        });
+          const chk = checked(r, { target, untracked: [inside ? `${inner}/` : "entry/"] });
+          try {
+            await withGitContext(r.io, {}, (ctx) => removeWorktree(ctx, chk));
+            assert.equal(fs.existsSync(mountPoint), false, "the mount point is gone");
+            assert.equal(fs.existsSync(target), false, "the empty worktree is gone");
+          } finally {
+            assert.deepEqual(fs.readdirSync(volume).sort(), held);
+          }
+        }, inner);
       }
-      assert.deepEqual(fs.readdirSync(volume).sort(), held);
+    } catch (e) {
+      if (!(e instanceof NotProven)) throw e;
+      t.skip(`not proven: ${e.message}`);
+    }
+  });
+
+  test(`a mounted ${which} left after Git: worktree_remains, mount and volume kept`, { skip: !WIN && "only Windows has mounted folders" }, async (t) => {
+    const py = await needPython(t);
+    if (!py) return;
+    usePython(py.executable);
+    try {
+      const volume = volumeOf(which);
+      const held = fs.readdirSync(volume).sort();
+      await withMountAsync(volume, async (dir) => {
+        const target = fs.realpathSync.native(dir);
+        const mountPoint = path.join(target, "litter", "entry");
+        assert.equal(fs.existsSync(mountPoint), true);
+        const r = rig(t, () => Promise.resolve({ code: 0, stdout: "", stderr: "", timedOut: false }));
+        const chk = checked(r, { target, untracked: [] });
+        await assert.rejects(withGitContext(r.io, {}, (ctx) => removeWorktree(ctx, chk)), (e) => {
+          assert.ok(e instanceof WorktreeRemains);
+          assert.equal(e.name, "worktree_remains");
+          assert.match(e.detail, /remaining: litter\/entry\)/);
+          return true;
+        });
+        assert.equal(fs.existsSync(target), true);
+        assert.equal(r.io.fs.lstat!(mountPoint).kind, "link", "the mount point is still marked");
+        assert.deepEqual(fs.readdirSync(mountPoint).sort(), held);
+        assert.deepEqual(fs.readdirSync(volume).sort(), held);
+      }, "litter");
     } catch (e) {
       if (!(e instanceof NotProven)) throw e;
       t.skip(`not proven: ${e.message}`);

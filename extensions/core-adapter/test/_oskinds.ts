@@ -212,7 +212,7 @@ function unmount(dir: string, inner: string): void {
   if (fs.existsSync(at) && mounted(at)) throw new Error(`could not remove the mount point ${p}; the folder stays, remove it with: mountvol ${p} /D`);
   if (fs.existsSync(p)) fs.rmdirSync(p);
   for (; at !== dir; at = path.dirname(at)) if (fs.existsSync(at)) fs.rmdirSync(at);
-  fs.rmdirSync(dir);
+  if (fs.existsSync(dir)) fs.rmdirSync(dir);
 }
 
 function mount(volume: string, inner: string): string {
