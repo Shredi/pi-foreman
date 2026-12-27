@@ -391,7 +391,8 @@ export async function archiveBeforeRemove(ctx: GitContext, chk: WorktreeCheck, d
     return null;
   }
   if (isLink(io, src) || !isDir(io, src)) throw dirty("the .workflow/ archive needs a plain folder");
-  if (!text.isabs(dest) || isInside(io, realpath(io, target), realpath(io, dest))) throw new Precondition("bad_request", "workflowArchive must be an absolute path outside the worktree");
+  // The worktree itself counts as inside: Python takes it and loses the copy with the worktree (the port refuses more, second opinion c1f10c72).
+  if (!text.isabs(dest) || isInside(io, realpath(io, target), realpath(io, dest), true)) throw new Precondition("bad_request", "workflowArchive must be an absolute path outside the worktree");
   if (norm(io, realpath(io, dest)) !== norm(io, text.normpath(dest))) throw new Precondition("bad_request", "workflowArchive or one of its parents is a link");
   let before: Found[], res: Snapshot, after: Found[];
   const beforeLeft = nothingLeft(), afterLeft = nothingLeft();

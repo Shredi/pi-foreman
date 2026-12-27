@@ -123,6 +123,35 @@ test("test_an_archive_inside_the_worktree_is_a_bad_request", async (t) => {
   await r.opRefused("bad_request", { ...r.key, workflowArchive: path.join(r.wt, "keep") });
 });
 
+// Port only, no Python twin: the port refuses more than Python. safe_ops.py takes the worktree itself as the archive folder, copies `.workflow/` into the worktree
+// and removes it with the worktree; when the copies are ignored, as `*.log` is here, it answers ok and the notes are gone. The port refuses before it makes, copies
+// or deletes anything (second opinion c1f10c72, finding 3).
+const sep = path.sep;
+const LOG = ".workflow/notes.log";
+for (const [name, dest] of [
+  ["the worktree itself", (wt: string) => wt],
+  ["the worktree with a trailing separator", (wt: string) => `${wt}${sep}`],
+  ["the worktree through a .. step", (wt: string) => `${wt}${sep}.workflow${sep}..`],
+] as const) {
+  test(`port only: an archive that is ${name} is a bad request and changes nothing`, async (t) => {
+    const r = rig(t, `${IGNORED}*.log\n`, { [LOG]: "x\n" });
+    const listed = (): string => git(r.repo, "worktree", "list", "--porcelain");
+    const before = listed();
+    assert.match(await r.opRefused("bad_request", { ...r.key, workflowArchive: dest(r.wt) }), /workflowArchive must be an absolute path outside the worktree/);
+    assert.equal(listed(), before);
+    assert.deepEqual(r.branches(), ["feat", "main"]);
+    assert.equal(fs.readFileSync(path.join(r.wt, LOG), "utf8"), "x\n");
+    assert.equal(fs.existsSync(path.join(r.wt, "notes.log")), false);
+  });
+}
+
+test("port only: an archive beside the worktree whose name starts with the worktree's is archived and removed", async (t) => {
+  const r = noted(t);
+  const dir = `${r.wt}-notes`;
+  assert.deepEqual((await r.opRemoved({ ...r.key, workflowArchive: dir })).workflowArchive, { dir, files: 1 });
+  assert.equal(fs.readFileSync(path.join(dir, "ledger.md"), "utf8"), "x\n");
+});
+
 test("test_a_copy_error_refuses_and_keeps_the_worktree", async (t) => {
   const r = noted(t);
   const real = r.io.fs;
