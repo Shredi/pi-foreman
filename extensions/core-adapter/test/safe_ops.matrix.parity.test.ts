@@ -11,7 +11,10 @@ import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 const rows = coveringRows(3);
 const clean = Object.fromEntries(Object.entries(MATRIX).map(([k, values]) => [k, values[0]])) as Row;
 // Most rows of the array are refused early. Include some with nothing in the way of the later checks.
-const late = [...lateRows(75511, 10), { ...clean, base: "unknown" }, { ...clean, merged: "ahead" }] satisfies Row[];
+const late = [
+  ...lateRows(75511, 10), { ...clean, base: "unknown" }, { ...clean, merged: "ahead" },
+  { ...clean, merged: "ahead", verified: "stale" },
+] satisfies Row[];
 
 test("the rows hold every pair of values", () => {
   const seen = new Set(rows.flatMap(pairsOf));
@@ -33,11 +36,11 @@ if (process.platform === "win32") {
 }
 const needsLinks = (r: Row) => r.notesLink !== "none" || r.leftovers === "link";
 
-const outcomes = new Set<string>();
+const linkFreeOutcomes = new Set<string>();
 [...rows, ...late].forEach((row, i) => {
   test(`worktree_remove, row ${i + 1}: ${rowName(row)}`, { timeout: 120_000, skip: !links && needsLinks(row) }, async (t) => {
     const run = await sameOp(t, matrixCase(row));
-    if (run) outcomes.add(run.answer.ok ? "removed" : (run.answer.precondition ?? run.answer.error));
+    if (run && !needsLinks(row)) linkFreeOutcomes.add(run.answer.ok ? "removed" : (run.answer.precondition ?? run.answer.error));
   });
 });
 
@@ -60,7 +63,7 @@ test("matrix reports a file left after Git", async (t) => {
   if (!run) return;
   assert.equal(run.answer.error, "worktree_remains");
   assert.ok(run.end.some(([p]) => p === "wt/left/keep"));
-  outcomes.add(run.answer.error);
+  linkFreeOutcomes.add(run.answer.error);
 });
 
 test("matrix distinguishes plain notes links from disposable links and keeps a leftover link", { skip: !links }, async (t) => {
@@ -72,8 +75,8 @@ test("matrix distinguishes plain notes links from disposable links and keeps a l
   assert.ok(disposable.end.some(([p, kind]) => p === "wt/left/link" && kind === "link"));
 });
 
-test("the rows reach every decision of the check", (t) => {
-  if (outcomes.size === 0) return t.skip("no Python");
+test("the rows without links reach every decision of the check", (t) => {
+  if (linkFreeOutcomes.size === 0) return t.skip("no Python");
   const decisions = ["base_branch_unknown", "default_branch", "ignored_files", "not_merged", "removed", "stash_references_branch", "verified_merged_stale", "worktree_dirty", "worktree_locked", "worktree_remains"];
-  assert.deepEqual(decisions.filter((d) => !outcomes.has(d)), [], [...outcomes].join(" "));
+  assert.deepEqual(decisions.filter((d) => !linkFreeOutcomes.has(d)), [], [...linkFreeOutcomes].join(" "));
 });

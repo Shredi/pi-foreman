@@ -288,6 +288,103 @@ test("archive sees a live link where the listing showed a file", { skip: win && 
   }, "worktree_dirty", /left out: 1 links; nothing was removed/, ["wt/.workflow/keep", "wt/.workflow/note", "hold", "other"]);
 });
 
+// These comparisons record parity, not a safety guarantee. A fix for either race belongs in safe_ops.py first.
+test("archive of a queued folder swapped for an outside link: same as Python", { skip: win && "directory symlinks need a privilege" }, async (t) => {
+  const outsideBytes = "outside bytes\n";
+  let archived: string | undefined;
+  const run = await sameOp(t, {
+    request: request(true, { worktreeDisposable: ["cache/"] }), index: true,
+    setup(cwd, roots) {
+      worktree(".workflow/cache/original", ".workflow/keep")!(cwd, roots);
+      write(cwd, "../other/data", outsideBytes);
+    },
+    patch: {
+      python: `
+real_scandir = os.scandir
+cache = os.path.join(top, "wt", ".workflow", "cache")
+n = 0
+def scandir(p):
+    global n
+    if sys._getframe(1).f_code.co_name == "_snapshot_files" and os.path.normpath(p) == cache:
+        n += 1
+        if n == 2:
+            os.rename(cache, os.path.join(top, "hold"))
+            os.symlink("../../other", cache, target_is_directory=True)
+    return real_scandir(p)
+os.scandir = scandir`,
+      port: (root, cwd) => {
+        const cache = dirOf(cwd, ".workflow/cache");
+        let n = 0;
+        return { scanNames(p) {
+          if (p === cache && new Error().stack?.includes("snapshotFiles") && ++n === 2) {
+            nodeFs.renameSync(cache, path.join(cwd, "../hold"));
+            nodeFs.symlinkSync("../../other", cache, "dir");
+          }
+          return root.scanNames!(p);
+        } };
+      },
+      portEnd(cwd) {
+        const copy = path.join(cwd, "../arch/cache/data");
+        if (nodeFs.existsSync(copy)) archived = nodeFs.readFileSync(copy, "utf8");
+      },
+    },
+  });
+  if (!run) return;
+  assert.ok(run.end.some(([p]) => p === "hold/original"), "the queued folder was swapped");
+  t.diagnostic(`outside bytes copied: ${archived === outsideBytes}; answer: ${run.answer.precondition ?? run.answer.error ?? run.answer.ok}`);
+});
+
+test("cleanup of a listed empty leftover swapped for another directory: same as Python", async (t) => {
+  const run = await sameOp(t, {
+    request: request(false), setup: worktree(), index: true,
+    patch: {
+      python: `
+import contextlib
+inner = subprocess.run
+real_scandir = os.scandir
+left = os.path.join(top, "wt", "left")
+replacement = os.path.join(top, "replacement")
+def after_git(args, **kw):
+    out = inner(args, **kw)
+    if args[7:9] == ["worktree", "remove"] and out.returncode == 0:
+        os.makedirs(left)
+        os.mkdir(replacement)
+    return out
+@contextlib.contextmanager
+def swapped(p):
+    with real_scandir(p) as scan: entries = list(scan)
+    os.rename(left, os.path.join(top, "hold"))
+    os.rename(replacement, left)
+    yield entries
+def scandir(p):
+    if sys._getframe(1).f_code.co_name == "_clear_worktree_leftovers" and p == left:
+        return swapped(p)
+    return real_scandir(p)
+subprocess.run = after_git
+os.scandir = scandir`,
+      port: (root, cwd) => {
+        const left = dirOf(cwd, "left");
+        return { scanNames(p) {
+          const entries = root.scanNames!(p);
+          if (p === left) {
+            nodeFs.renameSync(left, path.join(cwd, "../hold"));
+            nodeFs.renameSync(path.join(cwd, "../replacement"), left);
+          }
+          return entries;
+        } };
+      },
+    },
+    afterGit(args, top) {
+      if (args[6] !== "worktree" || args[7] !== "remove") return;
+      nodeFs.mkdirSync(path.join(top, "wt/left"), { recursive: true });
+      nodeFs.mkdirSync(path.join(top, "replacement"));
+    },
+  });
+  if (!run) return;
+  assert.ok(run.end.some(([p]) => p === "hold"), "the listed directory was swapped");
+  t.diagnostic(`worktree remains: ${run.end.some(([p]) => p === "wt")}; branch deleted: ${run.answer.branchDeleted}; answer: ${run.answer.error ?? run.answer.ok}`);
+});
+
 test("copy reports a missing listed source rather than retrying the failed look", async (t) => {
   const run = await sameOp(t, {
     request: { op: "copy", cwd: ".", args: { src: "d", dst: "out" } },

@@ -85,32 +85,38 @@ test("test_file_pattern_still_exempts_a_regular_file", (t) => inBoth(t, async (r
   assert.equal(fs.existsSync(path.join(dest(r), "run.log")), false);
 }));
 
+function sparseNote(r: WorktreeRig, rel: string, size: number): void {
+  note(r, rel, "");
+  fs.truncateSync(at(r, rel), size);
+}
+
 test("test_large_package_folder_does_not_spend_the_notes_budget", async (t) => {
   const r = worktreeRig(t);
-  for (const rel of ["aaa/node_modules/pkg/large.bin", "aaa/node_modules/pkg/tiny.js", "notes.md"]) note(r, rel);
-  sizes(r, { "aaa/node_modules/pkg/large.bin": 17 * MiB });
+  sparseNote(r, "aaa/node_modules/pkg/large.bin", 17 * MiB);
+  note(r, "aaa/node_modules/pkg/tiny.js", "tiny\n");
+  note(r, "notes.md", "session note\n");
   const out = await r.opRemoved(request(r));
   assert.deepEqual(out.workflowArchive.leftOutDisposable, [".workflow/aaa/node_modules/pkg/large.bin"]);
-  assert.deepEqual(fs.readFileSync(path.join(dest(r), "notes.md"), "utf8"), "x\n");
-  assert.ok(fs.existsSync(path.join(dest(r), "aaa/node_modules/pkg/tiny.js")));
+  assert.equal(fs.existsSync(path.join(dest(r), "aaa/node_modules/pkg/large.bin")), false);
+  assert.equal(fs.readFileSync(path.join(dest(r), "notes.md"), "utf8"), "session note\n");
+  assert.ok(fs.statSync(path.join(dest(r), "aaa/node_modules/pkg/tiny.js")).isFile());
 });
 
 test("test_note_over_64_mib_still_blocks_and_is_named", async (t) => {
   const r = worktreeRig(t);
-  note(r, "note.bin");
-  sizes(r, { "note.bin": 64 * MiB + 1 });
+  sparseNote(r, "note.bin", 64 * MiB + 1);
   assert.match(await r.opRefused("worktree_dirty", request(r)), /over the 64 MiB cap: note\.bin/);
+  assert.equal(fs.existsSync(path.join(dest(r), "note.bin")), false);
   assert.equal(SNAPSHOT_CAP, 64 * MiB);
 });
 
 test("test_notes_over_16_mib_fit_and_disposable_files_wait", async (t) => {
   const r = worktreeRig(t);
-  note(r, "z-note.bin");
+  sparseNote(r, "z-note.bin", 17 * MiB);
   note(r, "node_modules/cache");
-  sizes(r, { "z-note.bin": 17 * MiB });
   const out = await r.opRemoved(request(r));
   assert.deepEqual(out.workflowArchive.leftOutDisposable, [".workflow/node_modules/cache"]);
-  assert.equal(fs.readFileSync(path.join(dest(r), "z-note.bin"), "utf8"), "x\n");
+  assert.equal(fs.statSync(path.join(dest(r), "z-note.bin")).size, 17 * MiB);
 });
 
 test("test_patterns_are_relative_to_worktree_not_workflow", async (t) => {
@@ -334,8 +340,7 @@ test("test_the_cap_is_shared_by_both_snapshots_of_one_close", async (t) => {
 
 test("test_bound_ledger_group_survives_disposable_budget_spent_by_first_snapshot", async (t) => {
   const r = worktreeRig(t);
-  note(r, "node_modules/pkg/data");
-  sizes(r, { "node_modules/pkg/data": 16 * MiB });
+  sparseNote(r, "node_modules/pkg/data", 16 * MiB);
   const other = path.join(r.tmp, "other");
   for (const rel of ["bound/round.md", "bound/round.done.md", "bound/round.log", "unbound.log"]) write(other, WORKFLOW + rel, "x\n");
   const patterns = ["node_modules/", "bound/", "*.log"];
@@ -343,6 +348,7 @@ test("test_bound_ledger_group_survives_disposable_budget_spent_by_first_snapshot
   const first = await archiveWorkflow(r.io, r.wt, dest(r), { budget, patterns });
   const next = await archiveWorkflow(r.io, other, path.join(r.tmp, "archive-cwd"), { budget, patterns, ledger: path.join(other, WORKFLOW, "bound/round.md") });
   assert.equal(first.bytes, 16 * MiB);
+  assert.equal(fs.statSync(path.join(dest(r), "node_modules/pkg/data")).size, 16 * MiB);
   assert.deepEqual(next.leftOut, []);
   assert.deepEqual(next.leftOutDisposable, [".workflow/unbound.log"]);
   assert.deepEqual([...next.copied.keys()], [".workflow/bound/round.done.md", ".workflow/bound/round.log", ".workflow/bound/round.md"]);
