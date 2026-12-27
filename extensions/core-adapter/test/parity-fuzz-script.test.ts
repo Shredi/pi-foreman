@@ -45,7 +45,8 @@ test("the shipped registry runs its targets (the ledger and guard functions) and
     "foreman_pressure_classify", "foreman_pressure_read_state", "foreman_pressure_argparse", "foreman_update_check_vkey", "foreman_update_check_argparse",
     "foreman_trust_read",
     "safe_ops_redact", "safe_ops_range_re", "safe_ops_branch_re", "safe_ops_read_args", "safe_ops_arg_n", "safe_ops_read_text", "safe_ops_counts", "safe_ops_op_status", "safe_ops_git_env",
-    "safe_ops_disposable", "safe_ops_clean_path", "safe_ops_config_value", "safe_ops_gitfile_target", "safe_ops_is_inside",
+    "safe_ops_disposable", "safe_ops_clean_path", "safe_ops_clean_path_text", "safe_ops_generated_pi_settings", "safe_ops_disposable_archive_report",
+    "safe_ops_config_value", "safe_ops_gitfile_target", "safe_ops_is_inside",
   ]);
   const r = run(["--seeds", "5"]);
   assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
@@ -77,6 +78,25 @@ test("default seeds are 1-3, --seeds N and --n change the count", async (t) => {
   const many = run(["--registry", reg, "--seeds", "200", "--n", "5", "--target", "echo"]);
   assert.equal(many.status, 0, many.stderr);
   assert.equal(many.stdout.trim(), "checked 1000 inputs over 200 seeds for 1 targets");
+});
+
+test("an async boolean target reports acceptance and its mismatch shrinks", async (t) => {
+  if (!(await needPython(t))) return;
+  const dir = mkTestTmp("pf-fuzzscript-");
+  t.after(() => rmTestTmp(dir));
+  const reg = registry(dir, "echo");
+  fs.writeFileSync(path.join(dir, "sample_mod.py"), "def echo(s):\n    return '\\u2028' in s\n");
+  const saved = fs.readFileSync(reg, "utf8");
+  const target = 'classes: ["tab", "lineSep"], ts: async (s: string) => s.includes("\\u2028")';
+  fs.writeFileSync(reg, saved.replace("ts: (s: string) => s", target));
+  const flags = ["--registry", reg, "--seeds", "1", "--n", "1", "--target", "echo"];
+  const match = run(flags);
+  assert.equal(match.status, 0, match.stderr + match.stdout);
+  assert.match(match.stdout, /echo: accepted 1\/1 \(100\.0%\)/);
+  fs.writeFileSync(reg, saved.replace("ts: (s: string) => s", `${target} && false`));
+  const mismatch = run(flags);
+  assert.equal(mismatch.status, 1, mismatch.stderr + mismatch.stdout);
+  assert.match(mismatch.stdout, /tokens: \["\\u2028"\]/);
 });
 
 test("a planted mismatch is shrunk, printed and exits 1", async (t) => {

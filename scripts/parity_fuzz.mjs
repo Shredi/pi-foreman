@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { genInputs, shrinkInput } from "../extensions/core-adapter/test/_fuzz-gen.ts";
+import { genInputs } from "../extensions/core-adapter/test/_fuzz-gen.ts";
 import { pySourceFile } from "../extensions/core-adapter/test/_fuzz-py.ts";
 import { findPythonInfo, pyBatch } from "../extensions/core-adapter/test/_parity-fuzz.ts";
 
@@ -43,9 +43,9 @@ function parseArgs(argv) {
 }
 
 /** The TS side as the same answer shape the Python bridge returns. */
-function tsAnswer(ts, text) {
+async function tsAnswer(ts, text) {
   try {
-    const value = ts(text);
+    const value = await ts(text);
     const json = JSON.stringify(value);
     return { ok: json === undefined ? null : JSON.parse(json) };
   } catch (e) {
@@ -64,6 +64,20 @@ const same = (a, b) => {
     return false;
   }
 };
+
+/** Drop tokens to the failing core; the port's decision may be asynchronous. */
+async function shrinkInput(input, differs, valid) {
+  let tokens = input.tokens;
+  for (let i = 0; tokens.length > 1 && i < tokens.length;) {
+    const shorter = tokens.filter((_, j) => j !== i);
+    const text = shorter.join("");
+    if ((!valid || valid(text)) && await differs(text)) {
+      tokens = shorter;
+      i = 0;
+    } else i++;
+  }
+  return { text: tokens.join(""), tokens };
+}
 
 const opts = parseArgs(process.argv.slice(2));
 const { TARGETS } = await import(pathToFileURL(opts.registry).href);
@@ -86,23 +100,27 @@ if (targets.length > 0) {
       fail(`target ${t.name}: ${e instanceof Error ? e.message : String(e)}`);
     }
     checked += drawn.length;
+    if (opts.target !== "all" && answers.every((a) => typeof a.ok === "boolean")) {
+      const accepted = answers.filter((a) => a.ok).length;
+      process.stdout.write(`${t.name}: accepted ${accepted}/${drawn.length} (${(100 * accepted / drawn.length).toFixed(1)}%)\n`);
+    }
     // every mismatching input (the first MAX_KINDS of them) is shrunk; each distinct shrunk input is one report, so one run shows all kinds, not only the first
     const bad = [];
     for (let i = 0; i < drawn.length && bad.length < MAX_KINDS; i++) {
       const py = answers[i];
-      const ts = tsAnswer(t.ts, drawn[i].input.text);
+      const ts = await tsAnswer(t.ts, drawn[i].input.text);
       if (!same(py, ts)) bad.push({ ...drawn[i], originalPy: py, originalTs: ts });
     }
     if (bad.length === 0) continue;
     mismatches++;
-    const differs = (text) => !same(pyBatch(python, { file, func: t.func, inputs: [text] })[0], tsAnswer(t.ts, text));
+    const differs = async (text) => !same(pyBatch(python, { file, func: t.func, inputs: [text] })[0], await tsAnswer(t.ts, text));
     const seen = new Set();
     for (const { seed, input, originalPy, originalTs } of bad) {
-      const small = shrinkInput(input, differs, t.accept);
+      const small = await shrinkInput(input, differs, t.accept);
       if (seen.has(small.text)) continue;
       seen.add(small.text);
       const py = pyBatch(python, { file, func: t.func, inputs: [small.text] })[0];
-      const ts = tsAnswer(t.ts, small.text);
+      const ts = await tsAnswer(t.ts, small.text);
       process.stdout.write(
         `MISMATCH target ${t.name} seed ${seed}\n  original input: ${show(input.text)}\n  original python: ${show(originalPy)}\n  original ts: ${show(originalTs)}\n`,
       );

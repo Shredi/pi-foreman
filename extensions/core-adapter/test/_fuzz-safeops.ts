@@ -5,7 +5,7 @@ import type { D, V } from "../configvalue.ts";
 import type { PortIo } from "../paritykit.ts";
 import { JSONDecodeError, pyJsonDumps, pyJsonParse } from "../pyjson.ts";
 import { PyUncaught } from "../pytext.ts";
-import { cleanPath, disposable } from "../safeops-archive.ts";
+import { cleanPath, cleanPathText, disposable, disposableArchiveReport, offendingIgnored } from "../safeops-archive.ts";
 import { ActionError, DEFAULT_DISPOSABLE, isInside, Precondition, redact, withGitContext } from "../safeops-core.ts";
 import { configValue, gitfileTarget, readText } from "../safeops-nested.ts";
 import { argN, BRANCH_RE, cap, parseCounts, parseStatus, RANGE_RE, readArgs } from "../safeops-read.ts";
@@ -42,6 +42,11 @@ function mix(s: string, words: readonly string[]): string {
 
 const ARGS = ["null", "{}", "[]", "0", '""', '"x"', '{"n": 1}', '{"path": null, "rev": "x"}', '{"": 1}', '{"n": 1, "N": 2}'];
 const NUMBERS = ["1", "200", "0", "201", "-1", "-0", "1.0", "2e1", "true", "false", "null", '"5"', "12345678901234567890123", "[]"];
+const CLEAN_TEXT = ["\x00", "\x1f", "\x20", "\x7e", "\x7f", "\x9f", "\xa0", "\u061c", "\u200d", "\u200e", "\u200f", "\u2027", "\u2028", "\u2029", "\u202a", "\u202e", "\u202f", "\u2065", "\u2066", "\u2069", "\u206a", "\ud800", "\udcff", "\udfff", "\ue000", "😀", "\n", "/"];
+const SETTING_KEYS = ["source", "extensions", "skills", "prompts", "themes"];
+const SETTING_VALUES = ["null", "false", "-0", "0.0", "1e309", "NaN", "01", "123456789012345678901234567890", '".."', "[0]", "{}"];
+const SETTING_PATH = ".pi/settings.json";
+const SETTINGS_CAP = 64 * 1024;
 /** What follows a pattern in the path made from it. */
 const ENDS = ["", "/", "a", "/a"];
 const ENV_NAMES = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "LC_ALL", "GIT_CONFIG_NOSYSTEM", "GIT_LITERAL_PATHSPECS", "GIT_TERMINAL_PROMPT", "git_dir", "Lc_All", "GIT_COMMON_DIR", "GIT_CONFIG_COUNT", "HOME", "A"];
@@ -71,6 +76,11 @@ ARGS = json.loads(${JSON.stringify(JSON.stringify(ARGS))})
 NUMBERS = json.loads(${JSON.stringify(JSON.stringify(NUMBERS))})
 ENDS = json.loads(${JSON.stringify(JSON.stringify(ENDS))})
 ENV_NAMES = json.loads(${JSON.stringify(JSON.stringify(ENV_NAMES))})
+CLEAN_TEXT = json.loads(${JSON.stringify(JSON.stringify(CLEAN_TEXT))})
+SETTING_KEYS = ${JSON.stringify(SETTING_KEYS)}
+SETTING_VALUES = ${JSON.stringify(SETTING_VALUES)}
+SETTING_PATH = ${JSON.stringify(SETTING_PATH)}
+SETTINGS_CAP = ${SETTINGS_CAP}
 
 def hash_text(s):
     h = 7
@@ -176,6 +186,71 @@ def clean_path(s):
     h = hash_text(s)
     return answer(lambda: ops.clean_path((p + 'a' * 121)[:119 + (h >> 4) % 3] if h % 3 == 0 else p))
 
+def clean_arg(s, words):
+    # Mirror the JS string model: a pair of adjacent surrogate halves is one character.
+    p = mix(s, words).encode('utf-16-le', 'surrogatepass').decode('utf-16-le', 'surrogatepass')
+    h = hash_text(s)
+    return (p + 'a' * 121)[:119 + (h >> 4) % 3] if h % 3 == 0 else p
+
+def clean_path_text(s):
+    p = clean_arg(s, CLEAN_TEXT)
+    return [ops.clean_path_text(p), ops.clean_path(p)]
+
+def disposable_archive_report(s):
+    return ops.disposable_archive_report([clean_arg(s + '/' + str(i), CLEAN_TEXT) for i in range(hash_text(s) % 10)])
+
+def settings_bytes(s):
+    h = hash_text(s)
+    mode = h % 24
+    noise = SETTING_VALUES[(h >> 5) % len(SETTING_VALUES)]
+    source = json.dumps(s[:32])
+    keys = [0, 1, 2, 3, 4]
+    for i in range(4, 0, -1):
+        at = (h >> (i * 3)) % (i + 1)
+        keys[i], keys[at] = keys[at], keys[i]
+    fields = [json.dumps(SETTING_KEYS[i]) + ':' + (source if i == 0 else '[]') for i in keys]
+    if mode == 2:
+        fields.pop(h % 5)
+    if mode == 3:
+        fields.append(fields[0])
+    if mode == 4:
+        fields.append('"extra":' + noise)
+    if mode == 5:
+        i = (h >> 8) % 5
+        fields[i] = fields[i].split(':', 1)[0] + ':' + noise
+    override = '{' + ','.join(fields) + '}'
+    packages = ['".."'] if (h >> 7) % 3 == 0 and not 2 <= mode <= 5 else ['".."', override]
+    if mode == 6:
+        packages = [noise, override][:1 + (h >> 9) % 2]
+    if mode == 7:
+        depth = [1, 12, 1000, 1100][(h >> 8) % 4]
+        packages = ['[' * depth + noise + ']' * depth]
+    if mode == 8:
+        packages = [[], ['".."', override, 'null']][(h >> 8) % 2]
+    val = '[' + ','.join(packages) + ']'
+    if mode == 9:
+        val = noise
+    key = '"pa\\u0063kages"' if (h >> 12) & 1 else '"packages"'
+    text = '{' + key + ':' + val + (',"packages":' + val if mode == 10 else ',"extra":' + noise if mode == 11 else '') + '}'
+    ws = [' ', '\t', '\r\n', ''][((h >> 14) % 4)]
+    data = (ws + text + ws).encode('utf-8')
+    if mode in (0, 1):
+        size = SETTINGS_CAP + ((h >> 11) % 3) - 1
+        data += b' ' * (size - len(data))
+    if mode == 12:
+        data = b'\xef\xbb\xbf' + data
+    if mode == 13:
+        data = data[:-1] + b'\xff'
+    if mode == 14:
+        data += b'\xc2\xa0'
+    return data, min(len(data), SETTINGS_CAP) if mode == 1 else len(data)
+
+def generated_pi_settings(s):
+    data, size = settings_bytes(s)
+    st = type('Stat', (), {'st_mode': 0o100644, 'st_size': size})()
+    with patch.object(ops, 'is_link', return_value=False), patch.object(os, 'lstat', return_value=st), patch.object(ops, 'open', lambda *_: io.BytesIO(data), create=True):
+        return ops._generated_pi_settings('root', SETTING_PATH)
+
 def is_inside(s):
     p = mix(s, WORDS['path'])
     h = hash_text(s)
@@ -226,10 +301,61 @@ function disposableOf(s: string): boolean {
 }
 
 /** One path in three gets a length next to the limit of 120. */
-function cleanOf(s: string): string {
-  const p = mix(s, WORDS.clean!);
+function cleanArg(s: string, words: readonly string[]): string {
+  const p = mix(s, words);
   const h = hash(s);
-  return answer(() => cleanPath(h % 3 === 0 ? Array.from(p + "a".repeat(121)).slice(0, 119 + ((h >>> 4) % 3)).join("") : p));
+  return h % 3 === 0 ? Array.from(p + "a".repeat(121)).slice(0, 119 + ((h >>> 4) % 3)).join("") : p;
+}
+
+/** Mostly a known settings shape or a one-edit neighbour; modes 0 and 1 probe both sides of the stat/read boundary. */
+function settingsBytes(s: string): { data: Buffer; size: number } {
+  const h = hash(s);
+  const mode = h % 24;
+  const noise = SETTING_VALUES[(h >>> 5) % SETTING_VALUES.length]!;
+  const source = pyJsonDumps(Array.from(s).slice(0, 32).join(""));
+  const keys = [0, 1, 2, 3, 4];
+  for (let i = 4; i > 0; i--) {
+    const at = (h >>> (i * 3)) % (i + 1);
+    [keys[i], keys[at]] = [keys[at]!, keys[i]!];
+  }
+  const fields = keys.map((i) => `${pyJsonDumps(SETTING_KEYS[i]!)}:${i === 0 ? source : "[]"}`);
+  if (mode === 2) fields.splice(h % 5, 1);
+  if (mode === 3) fields.push(fields[0]!);
+  if (mode === 4) fields.push(`"extra":${noise}`);
+  if (mode === 5) {
+    const i = (h >>> 8) % 5;
+    fields[i] = `${fields[i]!.split(":", 1)[0]!}:${noise}`;
+  }
+  const override = `{${fields.join(",")}}`;
+  let packages = (h >>> 7) % 3 === 0 && !(mode >= 2 && mode <= 5) ? ['".."'] : ['".."', override];
+  if (mode === 6) packages = [noise, override].slice(0, 1 + ((h >>> 9) % 2));
+  if (mode === 7) {
+    const depth = [1, 12, 1000, 1100][(h >>> 8) % 4]!;
+    packages = ["[".repeat(depth) + noise + "]".repeat(depth)];
+  }
+  if (mode === 8) packages = [[], ['".."', override, "null"]][(h >>> 8) % 2]!;
+  const val = mode === 9 ? noise : `[${packages.join(",")}]`;
+  const key = (h >>> 12) & 1 ? '"pa\\u0063kages"' : '"packages"';
+  const text = `{${key}:${val}${mode === 10 ? `,"packages":${val}` : mode === 11 ? `,"extra":${noise}` : ""}}`;
+  const ws = [" ", "\t", "\r\n", ""][(h >>> 14) % 4]!;
+  let data = Buffer.from(ws + text + ws);
+  if (mode === 0 || mode === 1) {
+    const size = SETTINGS_CAP + ((h >>> 11) % 3) - 1;
+    data = Buffer.concat([data, Buffer.alloc(size - data.length, 32)]);
+  }
+  if (mode === 12) data = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), data]);
+  if (mode === 13) data[data.length - 1] = 0xff;
+  if (mode === 14) data = Buffer.concat([data, Buffer.from("\u00a0")]);
+  return { data, size: mode === 1 ? Math.min(data.length, SETTINGS_CAP) : data.length };
+}
+
+async function settingsOf(s: string): Promise<boolean> {
+  const { data, size } = settingsBytes(s);
+  const io = { cwd: process.cwd(), env: {}, now: () => 0, spawn: () => { throw new Error("settings fuzz must not start Git"); }, fs: {
+    lstat: () => ({ kind: "file", size, mode: 0o100644, mtimeNs: 0n, dev: 0 }),
+    readPrefix: (_p: string, n: number) => data.subarray(0, n),
+  } as unknown as PortIo["fs"] };
+  return (await offendingIgnored(io, "root", SETTING_PATH, [], [])).length === 0;
 }
 
 function insideOf(s: string): boolean {
@@ -266,7 +392,13 @@ export const SAFE_OPS_TARGETS: FuzzTarget[] = [
   target("op_status", (s) => answer(() => cap(parseStatus(mix(s, WORDS.status!)), "files"))),
   target("git_env", (s) => answer(() => envOfGit(s))),
   target("disposable", disposableOf),
-  target("clean_path", cleanOf),
+  target("clean_path", (s) => answer(() => cleanPath(cleanArg(s, WORDS.clean!)))),
+  target("clean_path_text", (s) => {
+    const p = cleanArg(s, CLEAN_TEXT);
+    return [cleanPathText(p), cleanPath(p)];
+  }),
+  target("generated_pi_settings", settingsOf),
+  target("disposable_archive_report", (s) => disposableArchiveReport(Array.from({ length: hash(s) % 10 }, (_, i) => cleanArg(`${s}/${i}`, CLEAN_TEXT)))),
   target("config_value", (s) => answer(() => configValue(reading(s, WORDS.config!), "config", "core", "worktree"))),
   target("gitfile_target", (s) => answer(() => gitfileTarget(reading(s, WORDS.text!), "/w/x/.git"))),
   target("is_inside", insideOf, { classes: ["spacePaths", "backslash", "drive", "unc", "wide", "casefold", "combining", "control", "empty"], touchesPaths: true }),

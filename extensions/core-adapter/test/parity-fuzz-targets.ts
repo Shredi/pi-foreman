@@ -73,7 +73,7 @@ export interface FuzzTarget {
   file: string;
   /** A function of one string argument that returns a JSON-able value or raises. */
   func: string;
-  /** The ported function: returns the same value, or throws an error whose class name is the Python exception's name. */
+  /** The ported function: returns the same value (possibly via a promise), or throws an error whose class name is the Python exception's name. */
   ts: (input: string) => unknown;
   /** Alphabet classes to draw from (default: all). */
   classes?: readonly import("./_fuzz-gen.ts").FuzzClass[];
