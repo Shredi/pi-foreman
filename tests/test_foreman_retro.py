@@ -160,6 +160,7 @@ class RetroTest(unittest.TestCase):
             {"event": "recheck_budget", "action": "deny"},
             {"event": "rung_up", "role": "builder"},
             {"event": "child_read_budget", "action": "warn"}, {"event": "child_read_budget", "action": "deny"},
+            {"event": "child_read_budget", "action": "repeat"},
             {"event": "review_defer_headless"},
             {"event": "turn", "cause": "user"}, {"event": "turn"},
         ]

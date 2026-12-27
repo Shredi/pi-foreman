@@ -31,14 +31,20 @@ export function memoLookup<T>(key: string, look: () => T): T {
   return v;
 }
 
+/** No system takes a longer path (Linux 4096 bytes, macOS 1024, Windows 32767 characters). */
+const LONGEST_PATH = process.platform === "win32" ? 32_767 : 4096;
+
+/** A path that is too long is not looked up or remembered: `longForm` asks for each of its parent folders, and their texts together would grow with the square of its length. */
 export const nativeResolver: Resolver = (p) =>
-  memoLookup(`n:${p}`, () => {
-    try {
-      return fs.realpathSync.native(p);
-    } catch {
-      return null;
-    }
-  });
+  p.length > LONGEST_PATH
+    ? null
+    : memoLookup(`n:${p}`, () => {
+        try {
+          return fs.realpathSync.native(p);
+        } catch {
+          return null;
+        }
+      });
 
 const px = (platform: string): typeof path.posix => (platform === "win32" ? path.win32 : path.posix);
 

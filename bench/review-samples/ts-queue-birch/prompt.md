@@ -1,0 +1,1 @@
+Batch delivery now calls an asynchronous service. Make `BatchQueue.flush` await delivery of the current batch. If delivery fails, let the caller retry that batch. A flush requested while a send is still in flight should do nothing; callers can still enqueue messages and send them in a later flush. Add a test of the retry path.

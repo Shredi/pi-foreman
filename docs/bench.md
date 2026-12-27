@@ -69,7 +69,9 @@ one reviewer launch over a builder diff with planted defects, scored for catches
                          [--mode single|climb] [--rungs id,id,...]   (climb: offline policy exploration, no runtime climb)
     foreman bench review-table --out DIR [--tasks DIR]
 
-Task dir (`--tasks` names one, or a folder of them; five synthetic samples (clean, secret-log, shell-injection in TypeScript and Python, path-traversal) are in `bench/review-samples/`):
+Task dir (`--tasks` names one, or a folder of them, including a folder outside the repo). Nine synthetic samples are in
+`bench/review-samples/`: the clean, secret-log, shell-injection (TypeScript and Python) and path-traversal samples,
+plus two TypeScript defects (a swallowed error and a race), each with a healthy twin:
 
 - `base/` the repo before the change, plain files (or `base.tar.gz`, members relative to the repo root; a single
   top-level `base/` folder is stripped);
@@ -91,15 +93,21 @@ unsafe implementation of exactly that request (as `py-shell-filter` and `py-path
 
 Launch, one per cell, through the harness's own review path: the base is committed in a fresh git repo and the diff
 applied uncommitted (new files intent-to-add). `bench/review_facts.mjs` runs `collectFacts` from
-`extensions/core-adapter/diffscan.ts` and the child scratch line from `childscratch.ts`, so the task is composed as a
-session composes it: `Task: ` + a fixed neutral foreman task (three ledger items, then `prompt.md`), the facts block
-only when the scan found a fact, then the scratch line. Pi runs `-p --mode json --no-session
---no-context-files --no-skills -e extensions/core-adapter/index.ts --model <id> --tools
-read,ls,grep,find,bash,review_verdict --system-prompt <reviewer>`, where the system prompt is `<active_agent
-name="reviewer"/>` plus the body of `agents/reviewer.md`. The extension runs as a reviewer child (`PI_SUBAGENT_CHILD=1`
-and a launch binding with role `reviewer` and its own `verdictDir`, a temp folder per cell), so its `before_agent_start` hook adds `instructions/reviewer.md` and
-`review_verdict` is registered, as in a session. The tool list is pinned; it is not the reviewer role's list (the role also gets codemode by default). A replay-provider probe showed this changes nothing else besides
-files in the cell's own temp agent dir (usage log, session marker).
+`extensions/core-adapter/diffscan.ts` and composes the scratch text. The task is `Task: ` + a fixed neutral foreman
+task (three ledger items, then `prompt.md`), the facts block when the scan found a fact, and the scratch line.
+Pi disables skill discovery (`--no-skills`) and explicitly loads `security-review` and `finding-logic-bugs` with
+`--skill`. It runs with `--no-context-files` and the pinned tools `read,ls,grep,find,bash,write,review_verdict`, with
+`<active_agent name="reviewer"/>` plus the body of `agents/reviewer.md` as its system prompt. The core adapter runs as
+a reviewer child (`PI_SUBAGENT_CHILD=1`) with its own verdict and output folders alongside the clone and the same
+changed-path read allowance as a whole-change pre-PR review (30 reads for up to three paths). The reviewer can write
+probes into that output folder and run `node --test <path>` in bash through the normal permission checks; the cell
+has no `test_run` tool. The cell's `foreman.json` sets only `providers.<provider>.review.model`: the shipped provider
+preset's judge when it names one (`claude-bridge/claude-sonnet-5-5` for `claude-bridge`), otherwise the reviewer's own
+model without the thinking suffix.
+
+Results from before this change lack the permission judge, reviewer skills and probe output folder. Use a new `--out`
+directory rather than resuming an older run.
+
 Models default to the claude-bridge reviewer rungs `claude-haiku-5-5`, `claude-sonnet-5-5` and `claude-opus-5-5`, all
 at `:medium`. Your own models: `--models provider/id[:thinking],...`, or `--config my-review.json` with
 `{"models": ["provider/id[:thinking]", ...], "prices": "my-prices.json"}` (`prices` is optional and relative to the
@@ -116,8 +124,10 @@ base files are not scanned.
 
 Auth and config isolation: the child env drops inherited `PI_*`, `FOREMAN_*`, `CLAUDE_*` and `ANTHROPIC_*` variables,
 sets `PI_CODING_AGENT_DIR` to the cell's temp agent dir (its `settings.json` lists the bridge package only for `claude-bridge` cells), and
-`CLAUDE_CONFIG_DIR` to an empty folder inside it, so no host Claude Code settings, hooks or plugins load. The bridge is
-installed once into `<tempdir>/pi-foreman-review-bench-cache` (`FOREMAN_REVIEW_BENCH_CACHE`), or taken from
+`CLAUDE_CONFIG_DIR` to an empty folder inside it, so no host Claude Code settings, hooks or plugins load. The pins for
+Pi 1.11.0, `pi-claude-bridge@0.13.4` and `@anthropic-ai/claude-agent-sdk@0.3.321`, apply only to the review bench;
+the Harbor container bench has its own pins in `bench/harbor_agent.py`. The bridge is installed once into
+`<tempdir>/pi-foreman-review-bench-cache` (`FOREMAN_REVIEW_BENCH_CACHE`), or taken from
 `FOREMAN_REVIEW_BENCH_BRIDGE`; the user's Pi agent dir is read for one thing only: the cell's `auth.json` is a 0600 copy of just the entry of the cell's own provider (source `FOREMAN_BENCH_AUTH_FILE`, else `$PI_CODING_AGENT_DIR/auth.json`, else `~/.pi/agent/auth.json`; same entry rules as the Harbor bench, except that a `!command` key is allowed here because the cells run on the host). A missing entry is a printed note, not a stop (an environment key such as `OPENAI_API_KEY` still reaches the cell); a refused entry (OAuth outside `github-copilot`) stops the run before any cell. Every string value of at least 8 characters of a copied entry is blanked in every record the runner writes. Providers that exist only in your own `models.json` are not supported. `--keep-work`, `--work` and an interrupted run keep the work dirs, and with them the copied `auth.json`; delete them when you are done. The token comes from the file named by
 `FOREMAN_BENCH_OAUTH_TOKEN_FILE` (else `FOREMAN_BENCH_OAUTH_TOKEN`) and reaches Pi only as `CLAUDE_CODE_OAUTH_TOKEN`
 in its env; it is never printed or written, and every file the runner writes is redacted. Cells name the env keys
@@ -162,8 +172,10 @@ prints the cell plan and launches nothing.
 
 Cost: list-price equivalent from the price table (`config/prices.json`, merged with your `--prices` file) per request (`foreman_bench.cost_of`). When the bridge reports no
 usage for a request, its tokens are a chars/4 estimate priced as uncached input, so USD is flagged `~est` and is an
-upper bound. Reviewers run on the host, not in Docker: a reviewer that runs Go or Rust tests may fail or fetch
-dependencies; `--timeout` bounds each launch.
+upper bound for the reviewer's requests. The bench's recorded cost and token cap exclude permission judge calls:
+the adapter records them separately in its usage log, not in the cell's Pi event stream.
+Reviewers run on the host, not in Docker: a reviewer that runs Go or Rust tests may fail or fetch dependencies;
+`--timeout` bounds each launch.
 
 Work dir lifecycle: each cell's repo clone lives in `<tempdir>/pf-rb-work/<hash>/` only while the cell runs and is
 removed as soon as the cell is recorded, so disk peaks at `--jobs` clones. At the end of a run the whole work dir is

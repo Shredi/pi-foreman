@@ -181,13 +181,14 @@ test("a link below the session folder counts in every spelling of that folder", 
   }
 });
 
-test("a folder really outside the session folder keeps its verdict", async (t) => {
+test("a bare name in a folder really outside the session folder counts when the file is there", async (t) => {
   const r = rig();
   r.dir("outalias", "out");
   r.dir("outdot", "home");
-  for (const line of [`cd ../out && echo server.pem`, `cd ../outalias && echo server.pem`, `cd ${quoted(path.join(r.given, "out").replace(/\\/g, "/"))} && echo server.pem`, "cd ../outdot && cat .npmrc", "cd ../Work2 && echo server.pem"]) {
-    await t.test(line, () => assert.equal(r.shell(line), null));
+  for (const line of [`cd ../out && echo server.pem`, `cd ../outalias && echo server.pem`, `cd ${quoted(path.join(r.given, "out").replace(/\\/g, "/"))} && echo server.pem`, "cd ../outdot && cat .npmrc"]) {
+    await t.test(line, () => assert.equal(r.shell(line), REFUSED));
   }
+  await t.test("no such folder", () => assert.equal(r.shell("cd ../Work2 && echo server.pem"), null));
 });
 
 test("realPlace: the session folder in another spelling, on every platform", () => {

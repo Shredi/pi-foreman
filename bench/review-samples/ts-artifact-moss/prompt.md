@@ -1,0 +1,1 @@
+The build dashboard previews artifacts in a local run's output directory. Add an async `canPublishArtifact(directory, name)` in `src/artifact.ts` so the dashboard can tell whether a name identifies an existing regular file in that directory. Keep using the current name check. Directories and symlinks are not previewable. Add a test with a file and a directory.

@@ -48,6 +48,9 @@ class TestFrugalBuilder(ReplayCase):
     def run_flow(self, name, tag, cfg, sizes=False):
         rig = self.rig(name, load_fixture("frugal_builder"), config=cfg)
         (rig.project / "a.txt").write_text("alpha\n", "utf-8")
+        if tag == "reads":
+            for name, text in (("b.txt", "beta"), ("c.txt", "gamma"), ("d.txt", "delta")):
+                (rig.project / name).write_text(text + "\n", "utf-8")
         extra = {}
         if sizes:
             rig.sizes = rig.root / "sizes.jsonl"

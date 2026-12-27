@@ -33,6 +33,9 @@ class TestR46Launch(ReplayCase):
     def run_flow(self, name, tag, config=CFG):
         rig = self.rig(name, load_fixture("r46_launch"), config=config)
         (rig.project / "a.txt").write_text("alpha\n", "utf-8")
+        if tag == "rd":
+            for name, text in (("b.txt", "beta"), ("c.txt", "gamma"), ("d.txt", "delta")):
+                (rig.project / name).write_text(text + "\n", "utf-8")
         pi = rig.start()
         res = tool_results(pi.prompt("[[replay:%s]] go" % tag, timeout=240))
         pi.close()
