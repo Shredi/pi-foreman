@@ -52,6 +52,45 @@ class Prune(unittest.TestCase):
         self.assertIn("pruned: process and terminal gone", fs.read_registry(self.adir)["sessions"][0]["note"])
         self.assertIn("1 pruned", text)
 
+    def test_entry_adopted_after_prune_decides_stays_open_and_is_not_reported_pruned(self):
+        self.write([entry("a", parent="old")])
+        decide = fs.decide_prune_entries
+
+        def adopt_after_deciding(adir, owner, skipped):
+            gone = decide(adir, owner, skipped)
+            self.assertEqual([s["child"] for s in gone], ["a"])
+            with fs.registry_lock(adir):
+                reg = fs.read_registry(adir)
+                reg["sessions"][0]["parent"] = "new"
+                fs.write_registry(adir, reg)
+            return gone
+
+        with mock.patch.object(fs, "decide_prune_entries", side_effect=adopt_after_deciding):
+            text = self.run_prune(set(), extra=("--parent-id", "old"))
+        self.assertIn("0 pruned", text)
+        self.assertNotIn("pruned a", text)
+        self.assertEqual(fs.read_registry(self.adir)["sessions"], [entry("a", parent="new")])
+
+    def test_settle_entry_refuses_a_snapshot_with_a_different_parent(self):
+        row = entry("a", parent="new")
+        self.write([row])
+        self.assertFalse(fs.settle_entry(self.adir, dict(row, parent="old"), status="closed"))
+        self.assertEqual(fs.read_registry(self.adir)["sessions"], [row])
+
+    def test_open_prune_slot_refuses_a_snapshot_with_a_different_parent(self):
+        row = entry("a", parent="new")
+        self.write([row])
+        with fs.open_prune_slot(self.adir, dict(row, parent="old"), dry_run=False) as allowed:
+            self.assertFalse(allowed)
+
+    def test_settle_and_open_prune_slot_match_when_neither_row_has_parent(self):
+        row = entry("a")
+        self.write([row])
+        with fs.open_prune_slot(self.adir, row, dry_run=False) as allowed:
+            self.assertTrue(allowed)
+        self.assertTrue(fs.settle_entry(self.adir, row, status="closed"))
+        self.assertEqual(self.statuses(), {"a": "closed"})
+
     def test_live_process_untouched(self):
         self.write([entry("a")], [{"intercomId": "a", "pid": 4242}])
         self.run_prune(set(), alive=lambda pid: True)

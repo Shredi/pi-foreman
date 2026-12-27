@@ -447,11 +447,11 @@ def own_session_id(given, env=None):
 
 
 def foreign_entry(entry, owner):
-    """A scoped entry is foreign unless its recorded parent is the same nonempty string as the owner."""
+    """A scoped entry is foreign unless its recorded parent is the same nonblank string as the owner."""
     if owner is None:
         return False
     parent = entry.get("parent")
-    return not isinstance(owner, str) or not owner or not isinstance(parent, str) or not parent or parent != owner
+    return not isinstance(owner, str) or not owner.strip() or not isinstance(parent, str) or not parent.strip() or parent != owner
 
 
 SKIPPED_NOTE = "(opened by another session; --all includes it)"
@@ -732,6 +732,10 @@ def distinct_attach_address(entry, remote_address):
 
 def probe_attach(binary, entry, address, deadline=None):
     """Return (may kill, reason to keep); a finished or gone terminal needs neither a kill nor a warning."""
+    address_machine, slash, terminal_id = address.rpartition("/")
+    if (not TERMINAL_ID_RE.fullmatch(terminal_id) or (slash and not MACHINE_RE.fullmatch(address_machine))
+            or (not slash and terminal_id.startswith("-"))):
+        return False, "invalid address"
     if deadline is not None and deadline.left() < 1:
         return False, "no time left"
     if not binary:
@@ -3476,14 +3480,14 @@ def decide_prune_entries(adir, owner, skipped):
 
 
 def same_prune_row(cur, s):
-    return isinstance(cur, dict) and all(cur.get(k) == s.get(k) for k in ("child", "status", "hc", "restartedEpoch"))
+    return isinstance(cur, dict) and all(cur.get(k) == s.get(k) for k in ("child", "parent", "status", "hc", "restartedEpoch"))
 
 
 def mark_pruned(adir, gone):
     if not gone:
         return []
     marked = []
-    # The probes were slow: a restart that reopened an entry meanwhile changed its address or `restartedEpoch`.
+    # The probes were slow: a restart or an adoption may have changed the row meanwhile.
     with registry_lock(adir):
         reg = read_registry(adir)
         for cur in reg["sessions"]:
@@ -3567,7 +3571,7 @@ def leftover_proof(entry, notice):
 
 
 def settle_entry(adir, entry, **fields):
-    """Write only while the registry still describes the same terminal, restart and close attempt. True when written."""
+    """Write only while the registry still describes the same parent, terminal, restart and close attempt. True when written."""
     with registry_lock(adir):
         reg = read_registry(adir)
         for s in reg["sessions"]:
@@ -3648,7 +3652,7 @@ def open_prune_slot(adir, entry, dry_run):
                 raise
             yield False
             return
-        # A restart may already have completed since we took the registry snapshot.
+        # A restart or adoption may have changed the row since we took the registry snapshot.
         yield any(same_prune_row(cur, entry) and cur.get("closeTriedAt") == entry.get("closeTriedAt")
                   for cur in read_registry(adir)["sessions"])
 

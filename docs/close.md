@@ -146,7 +146,9 @@ A child foreman session (`PI_FOREMAN_HANDOFF_DIR` set) never closes itself, and 
 - **Target worktree.** The session cwd may be a subfolder: it is first resolved to its worktree root (the `git worktree list --porcelain` entry containing it, longest match, by real path) and that root is the worktree in every check and message. A cwd in no listed worktree refuses the cleanup with a line naming the cwd, removes nothing and prints no remove command; the cwd's `.workflow/` is still snapshotted. The adapter runs one `pr_status` first. When the session's cwd has the PR head ref checked out, that
   worktree is the target for that PR. Otherwise (a round that worked in a second worktree while the session sits in the main checkout)
   the target is the worktree of `git worktree list --porcelain` (run in the session cwd) that has `refs/heads/<head ref>`
-  checked out; its path is compared by real path, separators and, on Windows, case. The main (first) worktree and a head ref
+  checked out; its path is compared by real path, separators and, on Windows, case. If the status call throws in a one-PR close,
+  `## Merge cleanup` names the PR whose head branch could not be determined, names the worktrees left in place and snapshots the session checkout's `.workflow/`.
+  The close does not report the PR as merged or start cleanup for it. The main (first) worktree and a head ref
   equal to the PR base branch are never a target: the adapter refuses with a line naming the worktree and branch, and
   `selfclean` refuses with `main_worktree` or `default_branch` (the repository's base branch). A head branch checked out in
   no worktree gives `merged fact: not verified (PR #n head branch <b> is not checked out in a worktree of this repository)`

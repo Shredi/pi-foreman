@@ -55,6 +55,22 @@ function roundWatches() {
   return new PrWatches({ send: () => undefined, trace: () => undefined, idle: () => true, now: () => 0, intervalMs: () => 1000, timers: { set: () => 0, clear: () => undefined }, fresh: async () => "merged", child: () => true });
 }
 
+for (const bad of ["", "."]) test(`cleanup manifest ignores a ${bad ? "relative" : "blank"} drop but honors an absolute drop`, () => {
+  const w = world(true);
+  try {
+    const own = { path: process.cwd(), branch: "own" };
+    const dropped = { path: w.wt, branch: "feat" };
+    const session = path.join(w.state, "sessions", "child-1");
+    fs.mkdirSync(session, { recursive: true });
+    const entries = [own, dropped].map((e) => ({ kind: "worktree", ...e }));
+    assert.equal(path.resolve(bad), own.path);
+    fs.writeFileSync(path.join(session, "manifest.json"), JSON.stringify({ entries, dropped: [bad, dropped.path] }));
+    assert.deepEqual(readCleanupWorktrees(w.state, "child-1"), [own]);
+  } finally {
+    w.cleanup();
+  }
+});
+
 test("the copied world's origin points inside that world", () => {
   const w = world();
   try {

@@ -357,6 +357,66 @@ test("a dirty repository outside the round (CLOSE: open) does not keep the workt
   }
 });
 
+for (const keyed of [true, false]) {
+  test(`one-PR close with a thrown status keeps worktrees and archives notes (${keyed ? "keyed" : "number-only"})`, async () => {
+    const w = world();
+    try {
+      // Make the tip an ancestor too, so falling back to the local merge check could allow cleanup.
+      git(w.repo, "merge", "-s", "ours", "--no-edit", "feat");
+      git(w.repo, "push", "-q", "origin", "main");
+      git(w.repo, "merge-base", "--is-ancestor", w.tip, "origin/main");
+      const extra = path.join(w.root, "extra");
+      git(w.repo, "worktree", "add", "-qb", "extra", extra);
+      const r = rig(w, { disk: true });
+      r.watches.start(K, snap(), null, false, keyed, undefined, false, true);
+      const checks: { args: string[]; answer: string }[] = [];
+      const lookedUp: number[] = [];
+      let kept: boolean | undefined;
+      r.deps.selfFinish = async () => {
+        const created = r.watches.mergedCreatedPrs();
+        assert.deepEqual(created, keyed ? [K] : []);
+        const fin = await selfFinishForClose({
+          cwd: w.wt, handoff: w.handoff, sessionId: "child-1", stateDir: w.state, pid: 0, trusted: false,
+          manifestWorktrees: () => [{ path: extra, branch: "extra" }],
+          status: async (n) => { lookedUp.push(n); throw new Error("host unavailable"); },
+          git: async (a, dir) => git(dir ?? w.wt, ...a),
+          closeScript: async (args) => {
+            const answer = await py(args);
+            checks.push({ args, answer });
+            return answer;
+          },
+          spawnCleanup: (a) => void r.spawned.push(a),
+        }, K.n, created, async () => K);
+        kept = fin.kept;
+        return fin;
+      };
+      const req = parentClose(w);
+      await r.close(req);
+      assert.deepEqual(lookedUp, [K.n]);
+      assert.deepEqual(r.spawned, []);
+      const out = r.files.get(req.file) ?? "";
+      const line = `cleanup: not started (could not determine the head branch of PR #${K.n}); the user checks the PR and reads the cleanup preconditions in docs/close.md before removing anything`;
+      assert.ok(out.split("\n").includes(line), out);
+      assert.equal(kept, true);
+      const reply = replies(r.log);
+      assert.ok(reply[0]?.includes(line), reply.join("\n"));
+      assert.doesNotMatch([out, ...reply, ...r.log].join("\n"), /PR #7 merged|merged fact:/);
+      for (const dir of [w.wt, extra]) {
+        assert.ok(out.replaceAll("\\", "/").includes(`worktree ${dir.replaceAll("\\", "/")} stays (not checked)`), out);
+        assert.ok(fs.existsSync(dir));
+      }
+      assert.equal(checks.length, 1);
+      const [{ args, answer }] = checks;
+      assert.ok(!args.includes("--session-cwd") && !args.includes("--wait-pid") && !args.includes("--verified-merged"));
+      assert.equal((JSON.parse(answer) as { ok?: boolean }).ok, true, "the local merge check alone would allow cleanup");
+      assert.equal(fs.readFileSync(path.join(w.handoff, "workflow", "LEDGER-x.md"), "utf8"), "# ledger\n");
+      assertStays(w);
+    } finally {
+      w.cleanup();
+    }
+  });
+}
+
 test("batch close: a dirty worktree stays, named with its next step in the reply and warning; its result is not kept elsewhere", async () => {
   const w = world();
   try {
