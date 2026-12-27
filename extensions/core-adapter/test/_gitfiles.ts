@@ -86,11 +86,16 @@ function configOf(file: string): { remote: boolean } | null {
 }
 
 type Repo = { top: string; dir: string; common: string };
+function looksLikeGitDir(dir: string): boolean {
+  return fs.lstatSync(path.join(dir, "HEAD"), { throwIfNoEntry: false }) !== undefined &&
+    (exists(path.join(dir, "objects")) || exists(path.join(dir, "commondir")));
+}
+
 function findRepo(cwd: string): Repo | null {
   if (!fs.statSync(cwd).isDirectory()) return null;
   for (let top = cwd; ; top = path.dirname(top)) {
     // Do not continue into a surrounding checkout from inside a Git directory.
-    if (path.basename(top) === ".git" || (exists(path.join(top, "HEAD")) && (exists(path.join(top, "objects")) || exists(path.join(top, "commondir"))))) return null;
+    if (path.basename(top) === ".git" || looksLikeGitDir(top)) return null;
     const dotGit = path.join(top, ".git");
     const stat = fs.lstatSync(dotGit, { throwIfNoEntry: false });
     if (stat?.isDirectory()) {
@@ -114,13 +119,27 @@ function findRepo(cwd: string): Repo | null {
 function enclosingGitDir(top: string): boolean {
   for (let dir = top; dir !== path.dirname(dir); ) {
     dir = path.dirname(dir);
-    if (exists(path.join(dir, ".git"))) return true;
+    // Git runs ls-files from the parent, which can read even a bare repo's index.
+    if (exists(path.join(dir, ".git")) || looksLikeGitDir(dir)) return true;
   }
   return false;
 }
 
+function readRefFile(file: string): string | undefined {
+  try {
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!stat) return undefined;
+    // Git treats a refs/... link target as a symref, even if the filesystem link is dangling.
+    // Count the link as present but do not parse it as a loose ref line.
+    return stat.isSymbolicLink() ? "" : fs.readFileSync(file, "utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOTDIR") return undefined;
+    throw e;
+  }
+}
+
 function looseRef(repo: Repo, name: string): string | undefined {
-  return readIfPresent(path.join(name.startsWith("refs/") && !worktreeRef(name) ? repo.common : repo.dir, name));
+  return readRefFile(path.join(name.startsWith("refs/") && !worktreeRef(name) ? repo.common : repo.dir, name));
 }
 
 // The spellings Git's DWIM lookup can consider, for a supported name with no revision syntax.
@@ -152,7 +171,7 @@ export function answerFromFiles(question: string, cwd: string, arg?: string): Gi
     const config = configOf(path.join(repo.common, "config"));
     if (!config) return null;
     const headFile = path.join(repo.dir, "HEAD");
-    const initial = fs.readFileSync(headFile, "utf8");
+    const initial = readRefFile(headFile);
     const head = line(initial);
     if (!head) return null;
     const attached = head.startsWith("ref: refs/heads/");
@@ -161,7 +180,7 @@ export function answerFromFiles(question: string, cwd: string, arg?: string): Gi
     const oid = ref ? line(looseRef(repo, ref)) : head;
     if (!oid || !sha1.test(oid)) return null; // Unborn, packed or otherwise unsupported HEAD.
     const answer = readAnswer(question, arg, current, repo, config.remote, ref, oid.toLowerCase());
-    return answer !== null && fs.readFileSync(headFile, "utf8") === initial ? answer : null;
+    return answer !== null && readRefFile(headFile) === initial ? answer : null;
   } catch {
     // Unreadable, missing and malformed files all go to Git itself.
     return null;
@@ -182,11 +201,17 @@ function readAnswer(question: string, arg: string | undefined, cwd: string, repo
       return !packed() && matches.length === 1 && matches[0].name === headRef ? ok(`${name}\n`) : null;
     }
     case "head": return ok(`${oid}\n`);
-    case "mergeHead": return looseRef(repo, "MERGE_HEAD") === undefined ? miss() : null;
+    case "mergeHead": return !packed() && matchingRefs(repo, "MERGE_HEAD").length === 0 ? miss() : null;
     case "remoteHead": return !packed() && looseRef(repo, "refs/remotes/origin/HEAD") === undefined ? miss() : null;
-    case "originUrl": return remote ? null : miss(2);
+    case "originUrl":
     case "remoteUrls":
-    case "remoteNames": return remote ? null : ok("");
+    case "remoteNames": {
+      if (remote || ["remotes", "branches"].some((name) => {
+        const dir = path.join(repo.common, name);
+        return exists(dir) && fs.readdirSync(dir).length > 0;
+      })) return null;
+      return question === "originUrl" ? miss(2) : ok("");
+    }
     case "tree": {
       if (!arg || !sha1.test(arg)) return null;
       const tree = commitTree(repo.common, arg.toLowerCase());

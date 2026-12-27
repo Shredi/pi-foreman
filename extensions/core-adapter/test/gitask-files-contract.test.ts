@@ -140,6 +140,69 @@ test("files defers present remotes and merge pseudorefs", (t) => {
   check(repo, "commit", "HEAD");
 });
 
+for (const kind of ["branch", "tag", "packed tag"] as const) {
+  test(`files defers MERGE_HEAD when it resolves to a ${kind}`, (t) => {
+    const { repo, sha } = fixture(t);
+    git(repo, kind === "branch" ? "branch" : "tag", "MERGE_HEAD");
+    if (kind === "packed tag") {
+      git(repo, "pack-refs", "--all");
+      git(repo, "switch", "-q", "--detach", sha);
+    }
+    assert.deepEqual(run(repo, ...questions.mergeHead("")), { ok: true, out: `${sha}\n` });
+    check(repo, "mergeHead", undefined, false);
+  });
+}
+
+test("files defers MERGE_HEAD when packed-refs exists even without a match", (t) => {
+  const { repo, sha } = fixture(t);
+  git(repo, "pack-refs", "--all");
+  git(repo, "switch", "-q", "--detach", sha);
+  assert.deepEqual(run(repo, ...questions.mergeHead("")), { ok: false, status: 1 });
+  check(repo, "mergeHead", undefined, false);
+});
+
+for (const [dir, record] of [["remotes", "URL: https://example.invalid/repo\n"], ["branches", "https://example.invalid/repo#main\n"]]) {
+  test(`files defers legacy ${dir} entries in the common directory`, (t) => {
+    const { root, repo } = fixture(t);
+    const linked = path.join(root, "linked");
+    git(repo, "worktree", "add", "-qb", "topic", linked);
+    const legacy = path.join(repo, ".git", dir);
+    fs.mkdirSync(legacy, { recursive: true });
+    for (const q of ["originUrl", "remoteUrls", "remoteNames"]) check(linked, q);
+    fs.writeFileSync(path.join(legacy, "origin"), record);
+    const actual = run(linked, ...questions.originUrl(""));
+    // Git builds without legacy remote support report an absent origin here.
+    assert.deepEqual(actual, actual.ok ? { ok: true, out: "https://example.invalid/repo\n" } : { ok: false, status: 2 });
+    for (const q of ["originUrl", "remoteUrls", "remoteNames"]) check(linked, q, undefined, false);
+  });
+}
+
+test("files defers a symlink HEAD which Git reads as a symbolic ref", { skip: process.platform === "win32" }, (t) => {
+  const { repo } = fixture(t);
+  const head = path.join(repo, ".git", "HEAD");
+  fs.unlinkSync(head);
+  fs.symlinkSync("refs/heads/main", head);
+  assert.deepEqual(run(repo, ...questions.branch("")), { ok: true, out: "main\n" });
+  check(repo, "branch", undefined, false);
+});
+
+test("files defers loose ref symlinks resolved relative to the Git directory", { skip: process.platform === "win32" }, (t) => {
+  const { repo } = fixture(t);
+  const origin = path.join(repo, ".git", "refs", "remotes", "origin");
+  fs.mkdirSync(origin, { recursive: true });
+  fs.symlinkSync("refs/heads/main", path.join(origin, "HEAD"));
+  assert.deepEqual(run(repo, ...questions.remoteHead("")), { ok: true, out: "main\n" });
+  check(repo, "remoteHead", undefined, false);
+});
+
+test("files defers an apparent missing commit ref that is a Git symlink", { skip: process.platform === "win32" }, (t) => {
+  const { repo, sha } = fixture(t);
+  const ref = "refs/heads/alias";
+  fs.symlinkSync("refs/heads/main", path.join(repo, ".git", ref));
+  assert.deepEqual(run(repo, ...questions.commit(ref)), { ok: true, out: `${sha}\n` });
+  check(repo, "commit", ref, false);
+});
+
 test("files answers only unambiguous commit refs and loose commit objects", (t) => {
   const { repo, sha } = fixture(t);
   git(repo, "tag", "main");
@@ -205,6 +268,14 @@ test("files defers submodule gitfiles and nested superproject discovery", (t) =>
   check(nested, "topLevel");
 });
 
+test("files defers superproject discovery when a bare ancestor's index has a gitlink", (t) => {
+  const { root, repo, sha } = fixture(t);
+  git(root, "init", "-q", "--bare", "--template=", ".");
+  git(root, "update-index", "--add", "--cacheinfo", `160000,${sha},primary`);
+  assert.deepEqual(run(repo, ...questions.superproject("")), { ok: true, out: `${fs.realpathSync.native(root).split(path.sep).join("/")}\n` });
+  check(repo, "superproject", undefined, false);
+});
+
 test("files follows a POSIX symlink to the physical cwd, also with a following parent", { skip: process.platform === "win32" }, (t) => {
   const { root, repo } = fixture(t);
   const sub = path.join(repo, "sub");
@@ -264,12 +335,20 @@ test("files defers unsupported Git environment variables, including unknown name
 
 test("files allows housekeeping, identity and the child's no-prompt setting, but not shaping config", (t) => {
   const { repo } = fixture(t);
-  const env = Object.fromEntries(GIT_HOUSEKEEPING_OFF.flatMap(([key, value], i) => [[`GIT_CONFIG_KEY_${i}`, key], [`GIT_CONFIG_VALUE_${i}`, value]]));
+  const startup = [["core.fsmonitor", "false", "true"], ["protocol.ext.allow", "never", "always"]] as const;
+  const pairs = [...GIT_HOUSEKEEPING_OFF, ...startup];
+  const env = Object.fromEntries(pairs.flatMap(([key, value], i) => [[`GIT_CONFIG_KEY_${i}`, key], [`GIT_CONFIG_VALUE_${i}`, value]]));
   Object.assign(process.env, env, {
-    GIT_CONFIG_COUNT: String(GIT_HOUSEKEEPING_OFF.length), GIT_AUTHOR_NAME: "t", GIT_COMMITTER_DATE: "2002-01-01T00:00:00Z", GIT_TERMINAL_PROMPT: "0",
+    GIT_CONFIG_COUNT: String(pairs.length), GIT_AUTHOR_NAME: "t", GIT_COMMITTER_DATE: "2002-01-01T00:00:00Z", GIT_TERMINAL_PROMPT: "0",
   });
   try {
     check(repo, "head");
+    for (const [i, [, value, other]] of startup.entries()) {
+      const slot = `GIT_CONFIG_VALUE_${GIT_HOUSEKEEPING_OFF.length + i}`;
+      process.env[slot] = other;
+      check(repo, "head", undefined, false);
+      process.env[slot] = value;
+    }
     process.env.GIT_CONFIG_KEY_0 = "core.worktree";
     process.env.GIT_CONFIG_VALUE_0 = "..";
     check(repo, "topLevel", undefined, false);
