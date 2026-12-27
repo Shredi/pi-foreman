@@ -118,12 +118,5 @@ class RoleSkillsGenerated(unittest.TestCase):
         self.assertNotIn("systemPromptMode", text)
 
 
-class BenchNoSkillsLines(unittest.TestCase):
-    def test_bench_no_skills_lines_unchanged(self):
-        lines = (ROOT / "scripts" / "foreman_review_bench.py").read_text(encoding="utf-8").splitlines()
-        self.assertIn('            "--no-skills", "-e", str(ADAPTER)]', lines)
-        self.assertIn('        self.log("launch: node <pi cli> -p --mode json --no-session --no-context-files --no-skills -e %s --model <model> "', lines)
-
-
 if __name__ == "__main__":
     unittest.main()

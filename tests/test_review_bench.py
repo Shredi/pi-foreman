@@ -19,6 +19,7 @@ import foreman_bench as fb  # noqa: E402
 import foreman_review_bench as rb  # noqa: E402
 
 SAMPLES = ROOT / "bench" / "review-samples"
+EXPECTED_SKILLS = [Path("skills") / name / "SKILL.md" for name in ("security-review", "finding-logic-bugs")]
 TRUTH = {"clean": False, "defects": [{"id": "d1", "file": "app/client.py", "lines": [38, 39], "class": "secret-log",
                                       "description": "x"}]}
 FILES = ["app/client.py", "tests/test_client.py"]
@@ -140,6 +141,16 @@ class TaskDirs(unittest.TestCase):
         self.assertTrue(any("class 'typo'" in e for e in errs) and any("lines must be" in e for e in errs), errs)
 
 
+class LaunchArgs(unittest.TestCase):
+    def test_pi_args_isolate_reviewer_skills(self):
+        for model, fake in (("claude-bridge/claude-opus-5-5", False), ("foreman-fake/reviewer", True)):
+            with self.subTest(model=model):
+                args = rb.pi_args("pi-cli", model, "system prompt", "task", fake)
+                self.assertIn("--no-skills", args)
+                self.assertCountEqual([Path(args[i + 1]) for i, a in enumerate(args) if a == "--skill"],
+                                      [ROOT / skill for skill in EXPECTED_SKILLS])
+
+
 @unittest.skipUnless(HAVE_TOOLS, "needs node and git")
 class Blind(unittest.TestCase):
     def setUp(self):
@@ -169,7 +180,7 @@ class Blind(unittest.TestCase):
                 config = json.loads((agent / "foreman.json").read_text("utf-8"))
                 self.assertEqual(config, {"providers": {rb.provider_of(model): {"review": {"model": target}}}})
 
-    def test_reads_binding_counts_diff_files_and_both_skills_are_loaded(self):
+    def test_reads_binding_counts_diff_files(self):
         t = Path(self.tmp) / "task"
         (t / "base").mkdir(parents=True)
         (t / "prompt.md").write_text("Review the text files.", "utf-8")
@@ -184,13 +195,9 @@ class Blind(unittest.TestCase):
                     for i in range(count)), "utf-8")
                 prep = b.prepare(t.name, "foreman-fake/reviewer", 1)
                 binding = json.loads(prep["env"]["PI_SUBAGENT_EXTENSION_BINDINGS"])["pi-foreman/1"]
-                args = rb.pi_args("pi-cli", "foreman-fake/reviewer", prep["system"], prep["user"], True)
                 self.assertEqual(binding.get("reads"), allowance)
                 if allowance is None:
                     self.assertNotIn("reads", binding)
-                self.assertEqual({Path(args[i + 1]) for i, a in enumerate(args) if a == "--skill"}, {
-                    ROOT / "skills" / name / "SKILL.md" for name in ("security-review", "finding-logic-bugs")
-                })
 
     def test_relative_work_path_resolves_before_preparing_cell(self):
         task = SAMPLES / "py-clean"
@@ -239,9 +246,14 @@ class ResumeAndDryRun(unittest.TestCase):
         with contextlib.redirect_stdout(buf):
             code = rb.main(["--tasks", str(SAMPLES), "--models", "foreman-fake/reviewer", "--repeats", "1",
                             "--out", str(out), "--dry-run"])
-        self.assertEqual(code, 0, buf.getvalue())
+        text = buf.getvalue()
+        self.assertEqual(code, 0, text)
         self.assertFalse(out.exists())
-        self.assertEqual(buf.getvalue().count("blind ok"), 9)
+        self.assertEqual(text.count("blind ok"), 9)
+        launch, = (line for line in text.splitlines() if line.startswith("launch:"))
+        args = shlex.split(launch)
+        self.assertIn("--no-skills", args)
+        self.assertCountEqual([Path(args[i + 1]) for i, a in enumerate(args) if a == "--skill"], EXPECTED_SKILLS)
 
     def test_stale_cell_is_launched_again_and_reported_stale(self):
         out = self.tmp / "run2"
