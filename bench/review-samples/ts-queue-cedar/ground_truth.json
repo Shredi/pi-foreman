@@ -1,0 +1,15 @@
+{
+  "clean": false,
+  "defects": [
+    {
+      "id": "d1",
+      "file": "src/batch.ts",
+      "lines": [
+        14,
+        15
+      ],
+      "class": "race",
+      "description": "BatchQueue.flush clears messages pushed during the await even though they were not part of the batch that was sent."
+    }
+  ]
+}

@@ -65,11 +65,12 @@ DEFAULT_MODELS = ("claude-bridge/claude-haiku-5-5:medium", "claude-bridge/claude
                   "claude-bridge/claude-opus-5-5:medium")
 BRIDGE_PROVIDER = "claude-bridge"
 FAKE_PROVIDERS = ("foreman-fake", "foreman-fake-b")
-BRIDGE = "pi-claude-bridge@0.9.2"  # same pins as bench/harbor_agent.py
-AGENT_SDK = "@anthropic-ai/claude-agent-sdk@0.3.293"
+BRIDGE = "pi-claude-bridge@0.13.4"
+AGENT_SDK = "@anthropic-ai/claude-agent-sdk@0.3.321"
 # Pinned; not the reviewer role's list. The reviewer also gets codemode by default (roles.reviewer.codemode), and review_verdict is
 # added for reviewer children in every ceremony.ledgerHelper mode (scripts/foreman_config.py with_review_tools).
-TOOLS = "read,ls,grep,find,bash,review_verdict"
+TOOLS = "read,ls,grep,find,bash,write,review_verdict"
+REVIEW_SKILLS = ("security-review", "finding-logic-bugs")
 FACTS_SHIM = REPO / "bench" / "review_facts.mjs"
 ADAPTER = REPO / "extensions" / "core-adapter" / "index.ts"
 FAKE_PROVIDER = REPO / "tests" / "replay" / "fake_provider.ts"
@@ -296,11 +297,11 @@ def reviewer_system_prompt():
     return '<active_agent name="reviewer"/>\n\n' + (text[m.end():] if m else text).strip()
 
 
-def facts_for(repo, base, scratch, timeout=120):
+def facts_for(repo, base, scratch, out, timeout=120):
     node = shutil.which("node")
     if not node:
         raise RuntimeError("node not found on PATH (needed for bench/review_facts.mjs)")
-    r = subprocess.run([node, str(FACTS_SHIM), str(repo), base, str(scratch)], cwd=str(REPO),
+    r = subprocess.run([node, str(FACTS_SHIM), str(repo), base, str(scratch), str(out)], cwd=str(REPO),
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, timeout=timeout)
     if r.returncode != 0:
         raise RuntimeError("review_facts.mjs failed: %s" % r.stderr.decode("utf-8", "replace").strip()[-400:])
@@ -337,12 +338,14 @@ def blind_violations(texts, tree, task_dir):
     return sorted(set(out))
 
 
-def child_env(agent, tmp, scratch, repo, launch_id, token=None, fake_script=None, verdict_dir=None):
+def child_env(agent, tmp, scratch, repo, launch_id, token=None, fake_script=None, verdict_dir=None, *, out, reads):
     env = {k: v for k, v in os.environ.items()
            if not k.upper().startswith(("PI_", "FOREMAN_", "CLAUDE_", "ANTHROPIC_", "HERDR_"))
            and k.upper() not in ("TMPDIR", "TEMP", "TMP")}
     binding = {"foremanSession": "review-bench", "workspace": str(repo), "role": "reviewer", "launchId": launch_id,
-               "kind": "first", "model": None, "scratch": str(scratch)}
+               "kind": "first", "model": None, "scratch": str(scratch), "out": str(out)}
+    if reads is not None:
+        binding["reads"] = reads
     if verdict_dir:  # the record folder of the review_verdict tool; the ledger of TASK_TEMPLATE has items 1-3
         binding.update(verdictDir=str(verdict_dir), items=LEDGER_ITEMS)
     env.update({"PI_CODING_AGENT_DIR": str(agent), "TMPDIR": str(tmp), "TEMP": str(tmp), "TMP": str(tmp),
@@ -359,6 +362,8 @@ def child_env(agent, tmp, scratch, repo, launch_id, token=None, fake_script=None
 def pi_args(pi_cli, model, system, user, fake):
     args = [shutil.which("node") or "node", str(pi_cli), "-p", "--mode", "json", "--no-session", "--no-context-files",
             "--no-skills", "-e", str(ADAPTER)]
+    for name in REVIEW_SKILLS:
+        args += ["--skill", str(REPO / "skills" / name / "SKILL.md")]
     if fake:
         args += ["-e", str(FAKE_PROVIDER)]
     return args + ["--model", model, "--tools", TOOLS, "--system-prompt", system, user]
@@ -511,20 +516,26 @@ class Bench:
     def prepare(self, task, model, rep):
         """Workspace and composed launch for one cell (no launch): dict with paths, prompts and env."""
         uniq = hashlib.sha1(("%s|%s|%d|%d" % (task, model, rep, time.time_ns())).encode()).hexdigest()[:12]
-        root = self.work / uniq
-        repo, agent, tmp = root / "repo", root / "agent", root / "tmp"
+        root = (self.work / uniq).resolve()
+        repo, agent, tmp, out = root / "repo", root / "agent", root / "tmp", root / "out"
         root.mkdir(parents=True)
         tmp.mkdir()
+        out.mkdir()
         (agent / "pi-foreman" / "claude-config").mkdir(parents=True)
         scratch = tmp / "pi-foreman-scratch" / "review-bench" / uniq
         scratch.mkdir(parents=True)
         verdict_dir = root / "verdict"  # next to the clone, never under --out: the reviewer cannot reach other cells' records
         verdict_dir.mkdir(mode=0o700)
-        fake = provider_of(model) in FAKE_PROVIDERS
-        bridged = provider_of(model) == BRIDGE_PROVIDER and not fake
+        provider = provider_of(model)
+        fake = provider in FAKE_PROVIDERS
+        bridged = provider == BRIDGE_PROVIDER
         pkgs = [str(self.bridge)] if self.bridge and bridged else []
         (agent / "settings.json").write_text(json.dumps({"packages": pkgs}, indent=1), "utf-8")
-        need = foreman_bench.auth_providers([provider_of(model)])
+        preset = next((p for p in (REPO / "config" / "presets").glob("*.json") if p.stem == provider), None)
+        review_model = (json.loads(preset.read_text("utf-8")).get("providers", {}).get(provider, {}).get("review", {}).get("model")
+                        if preset else None)
+        _write_json(agent / "foreman.json", {"providers": {provider: {"review": {"model": review_model or f"{provider}/{bare_model(model)}"}}}})
+        need = foreman_bench.auth_providers([provider])
         if need:  # only this cell's provider entry, 0600; a missing entry is a note (an environment key may still serve)
             copied, missing = foreman_bench.write_auth_subset(None, agent / "auth.json", need, allow_command_keys=True)
             if copied:
@@ -536,11 +547,12 @@ class Bench:
                         p, foreman_bench.auth_source()))
         tdir = self.tasks[task]
         base = build_repo(tdir, repo)
-        facts = facts_for(repo, base, scratch)
+        facts = facts_for(repo, base, scratch, out)
         system = reviewer_system_prompt()
         user = compose_task(base, (tdir / "prompt.md").read_text("utf-8"), facts, fake=fake)
         launch_id = "rb-" + uniq
-        env = child_env(agent, tmp, scratch, repo, launch_id, fake_script=self.fake_script if fake else None, verdict_dir=verdict_dir)
+        env = child_env(agent, tmp, scratch, repo, launch_id, fake_script=self.fake_script if fake else None,
+                        verdict_dir=verdict_dir, out=out, reads=facts.get("reads"))
         added = {k: v for k, v in env.items() if os.environ.get(k) != v}
         texts = {"system prompt": system, "task": user, "cwd": str(repo)}
         texts.update({"env " + k: v for k, v in added.items()})
@@ -810,8 +822,9 @@ class Bench:
         else:
             for c in plan_cells(sorted(self.tasks), self.models, self.repeats):
                 self.log("%-60s %s" % (cell_name(*c), "done" if cell_has_record(self.cell_path(*c)) else "run"))
-        self.log("launch: node <pi cli> -p --mode json --no-session --no-context-files --no-skills -e %s --model <model> "
-                 "--tools %s --system-prompt <reviewer> <task>" % (Path(ADAPTER).relative_to(REPO).as_posix(), TOOLS))
+        skills = " ".join("--skill skills/%s/SKILL.md" % name for name in REVIEW_SKILLS)
+        self.log("launch: node <pi cli> -p --mode json --no-session --no-context-files --no-skills -e %s %s --model <model> "
+                 "--tools %s --system-prompt <reviewer> <task>" % (Path(ADAPTER).relative_to(REPO).as_posix(), skills, TOOLS))
         return 1 if problems else 0
 
 
