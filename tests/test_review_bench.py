@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import shutil
 import stat
 import sys
@@ -18,6 +19,7 @@ import foreman_bench as fb  # noqa: E402
 import foreman_review_bench as rb  # noqa: E402
 
 SAMPLES = ROOT / "bench" / "review-samples"
+EXPECTED_SKILLS = [Path("skills") / name / "SKILL.md" for name in ("security-review", "finding-logic-bugs")]
 TRUTH = {"clean": False, "defects": [{"id": "d1", "file": "app/client.py", "lines": [38, 39], "class": "secret-log",
                                       "description": "x"}]}
 FILES = ["app/client.py", "tests/test_client.py"]
@@ -121,7 +123,10 @@ class Score(unittest.TestCase):
 class TaskDirs(unittest.TestCase):
     def test_samples_are_valid(self):
         tasks = rb.find_tasks(SAMPLES)
-        self.assertEqual([t.name for t in tasks], ["py-clean", "py-path-serve", "py-shell-filter", "py-token-log", "ts-shell"])
+        self.assertEqual([t.name for t in tasks], [
+            "py-clean", "py-path-serve", "py-shell-filter", "py-token-log", "ts-artifact-moss",
+            "ts-artifact-slate", "ts-queue-birch", "ts-queue-cedar", "ts-shell",
+        ])
         self.assertEqual({t.name: rb.validate_task(t) for t in tasks}, {t.name: [] for t in tasks})
 
     def test_invalid_task_dirs(self):
@@ -134,6 +139,16 @@ class TaskDirs(unittest.TestCase):
         bad = {"clean": False, "defects": [dict(TRUTH["defects"][0], **{"class": "typo", "lines": [9, 2]})]}
         errs = rb.truth_errors(bad)
         self.assertTrue(any("class 'typo'" in e for e in errs) and any("lines must be" in e for e in errs), errs)
+
+
+class LaunchArgs(unittest.TestCase):
+    def test_pi_args_isolate_reviewer_skills(self):
+        for model, fake in (("claude-bridge/claude-opus-5-5", False), ("foreman-fake/reviewer", True)):
+            with self.subTest(model=model):
+                args = rb.pi_args("pi-cli", model, "system prompt", "task", fake)
+                self.assertIn("--no-skills", args)
+                self.assertCountEqual([Path(args[i + 1]) for i, a in enumerate(args) if a == "--skill"],
+                                      [ROOT / skill for skill in EXPECTED_SKILLS])
 
 
 @unittest.skipUnless(HAVE_TOOLS, "needs node and git")
@@ -153,6 +168,43 @@ class Blind(unittest.TestCase):
         self.assertFalse(any("ground_truth" in p.name for p in Path(prep["repo"]).rglob("*")))
         self.assertIn("## Facts to rule on", prep["user"])  # the augment ran (the diff has facts)
         self.assertNotIn("Owner task text", prep["user"])
+
+    def test_judge_config_is_minimal_per_model(self):
+        task = SAMPLES / "ts-shell"
+        models = ["foreman-fake/reviewer:low", "claude-bridge/claude-opus-5-5:medium"]
+        bench = rb.Bench(Path(self.tmp) / "out", [task], models, work=Path(self.tmp) / "work")
+        for model, target in zip(models, ["foreman-fake/reviewer", "claude-bridge/claude-sonnet-5-5"], strict=True):
+            with self.subTest(model=model):
+                prep = bench.prepare(task.name, model, 1)
+                agent = Path(prep["env"]["PI_CODING_AGENT_DIR"])
+                config = json.loads((agent / "foreman.json").read_text("utf-8"))
+                self.assertEqual(config, {"providers": {rb.provider_of(model): {"review": {"model": target}}}})
+
+    def test_reads_binding_counts_diff_files(self):
+        t = Path(self.tmp) / "task"
+        (t / "base").mkdir(parents=True)
+        (t / "prompt.md").write_text("Review the text files.", "utf-8")
+        (t / "ground_truth.json").write_text('{"clean": true, "defects": []}', "utf-8")
+        for i in range(24):
+            (t / "base" / ("file%d.txt" % i)).write_text("before\n", "utf-8")
+        b = rb.Bench(Path(self.tmp) / "out", [t], ["foreman-fake/reviewer"], work=Path(self.tmp) / "work")
+        for count, allowance in ((3, None), (20, 64)):
+            with self.subTest(files=count):
+                (t / "diff.patch").write_text("".join(
+                    "diff --git a/{0} b/{0}\n--- a/{0}\n+++ b/{0}\n@@ -1 +1 @@\n-before\n+after\n".format("file%d.txt" % i)
+                    for i in range(count)), "utf-8")
+                prep = b.prepare(t.name, "foreman-fake/reviewer", 1)
+                binding = json.loads(prep["env"]["PI_SUBAGENT_EXTENSION_BINDINGS"])["pi-foreman/1"]
+                self.assertEqual(binding.get("reads"), allowance)
+                if allowance is None:
+                    self.assertNotIn("reads", binding)
+
+    def test_relative_work_path_resolves_before_preparing_cell(self):
+        task = SAMPLES / "py-clean"
+        with contextlib.chdir(self.tmp):
+            bench = rb.Bench(Path("results"), [task], ["foreman-fake/reviewer"], work=Path("work"))
+            prep = bench.prepare(task.name, "foreman-fake/reviewer", 1)
+            self.assertEqual(prep["root"].parent, (Path(self.tmp) / "work").resolve())
 
     def test_violations_are_found(self):
         tree = Path(self.tmp) / "tree"
@@ -194,9 +246,14 @@ class ResumeAndDryRun(unittest.TestCase):
         with contextlib.redirect_stdout(buf):
             code = rb.main(["--tasks", str(SAMPLES), "--models", "foreman-fake/reviewer", "--repeats", "1",
                             "--out", str(out), "--dry-run"])
-        self.assertEqual(code, 0, buf.getvalue())
+        text = buf.getvalue()
+        self.assertEqual(code, 0, text)
         self.assertFalse(out.exists())
-        self.assertEqual(buf.getvalue().count("blind ok"), 5)
+        self.assertEqual(text.count("blind ok"), 9)
+        launch, = (line for line in text.splitlines() if line.startswith("launch:"))
+        args = shlex.split(launch)
+        self.assertIn("--no-skills", args)
+        self.assertCountEqual([Path(args[i + 1]) for i, a in enumerate(args) if a == "--skill"], EXPECTED_SKILLS)
 
     def test_stale_cell_is_launched_again_and_reported_stale(self):
         out = self.tmp / "run2"
@@ -217,6 +274,88 @@ class ResumeAndDryRun(unittest.TestCase):
 
 @unittest.skipUnless(HAVE_TOOLS and pi_cli(), "needs node, git and the Pi CLI")
 class FakeCell(unittest.TestCase):
+    def test_cell_judge_clears_and_refuses_judge_first_commands(self):
+        with tempfile.TemporaryDirectory() as work:
+            tmp = Path(work)
+            script, calls = tmp / "script.json", tmp / "calls.log"
+            model = "foreman-fake/reviewer:low"
+            bench = rb.Bench(tmp / "result", [SAMPLES / "py-clean"], [model], timeout=120,
+                             work=tmp / "work", pi_cli=pi_cli(), fake_script=script)
+            bench.cells_dir.mkdir(parents=True)
+            for rep, verdict in enumerate(("clear", "refuse"), 1):
+                with self.subTest(verdict=verdict):
+                    cell = ("py-clean", model, rep)
+                    prep = bench.prepare(*cell)
+                    prep["env"]["FOREMAN_FAKE_CALLS"] = str(calls)
+                    calls.write_text("", "utf-8")
+                    (prep["repo"] / "preload.mjs").write_text("", "utf-8")
+                    (prep["repo"] / "probe.test.mjs").write_text("console.log('judge probe ran');\n", "utf-8")
+                    command = "node --import ./preload.mjs --test ./probe.test.mjs"
+                    # The judge uses the same model and replay tag as the reviewer, with no prior turns.
+                    # The first response supplies the reviewer's tool call and the judge's verdict text.
+                    steps = [{"tools": [{"name": "bash", "arguments": {"command": command}}],
+                              "text": json.dumps({"verdict": verdict, "reason": f"scripted {verdict}"})},
+                             {"tools": [verdict_call("pass")]}, {"text": "done"}]
+                    script.write_text(json.dumps({"reviewer": {"review-bench": steps}}), "utf-8")
+                    with mock.patch.object(bench, "prepare", return_value=prep):
+                        rec = bench.run_cell(*cell)
+                    self.assertEqual(rec["status"], "ok", rec.get("error"))
+                    events = (prep["root"] / "events.jsonl").read_text("utf-8").splitlines()
+                    result, = [e for line in events if (e := json.loads(line)).get("type") == "tool_execution_end"
+                               and e.get("toolName") == "bash"]
+                    if verdict == "clear":
+                        self.assertFalse(result["isError"], result["result"])
+                        self.assertEqual(result["result"]["structuredContent"]["exit_code"], 0)
+                        self.assertIn("judge probe ran", json.dumps(result["result"]))
+                    else:
+                        self.assertTrue(result["isError"], result["result"])
+                        self.assertIn("scripted refuse", json.dumps(result["result"]))
+                    usage = prep["root"] / "agent" / "pi-foreman" / "state" / "usage" / "review-bench.jsonl"
+                    judge_calls = sum(json.loads(line).get("role") == "classifier"
+                                      for line in usage.read_text("utf-8").splitlines())
+                    self.assertEqual(judge_calls, 1)
+                    # Only the reviewer's turns enter the bench's usage rows, not the judge reply.
+                    self.assertEqual(rec["usage"]["requests"], len(calls.read_text("utf-8").splitlines()) - judge_calls)
+
+    def test_fake_cell_writes_and_runs_its_output_probe(self):
+        with tempfile.TemporaryDirectory() as work:
+            tmp = Path(work)
+            script = tmp / "script.json"
+            task = tmp / "task"
+            shutil.copytree(SAMPLES / "ts-shell", task)
+            bench = rb.Bench(tmp / "result", [task], ["foreman-fake/reviewer"], repeats=1,
+                             timeout=120, work=tmp / "work", pi_cli=pi_cli(), fake_script=script)
+            bench.cells_dir.mkdir(parents=True)
+            cell = (task.name, "foreman-fake/reviewer", 1)
+            prep = bench.prepare(*cell)
+            prep["env"]["FOREMAN_FAKE_SYSTEM"] = str(prep["root"])
+            probe = prep["root"] / "out" / "probe.test.mjs"
+            code = ("import assert from 'node:assert/strict';\nimport { test } from 'node:test';\n"
+                    "import { nextVersion } from '../repo/src/release.ts';\n"
+                    "test('probe reached the runner', () => assert.equal(nextVersion('v1.2.3', 'patch'), 'v1.2.4'));\n")
+            steps = [{"tools": [{"name": "write", "arguments": {"path": probe.as_posix(), "content": code}}]},
+                     {"tools": [{"name": "bash", "arguments": {"command": "node --test " + shlex.quote(probe.as_posix())}}]},
+                     {"tools": [verdict_call("pass")]}, {"text": "done"}]
+            script.write_text(json.dumps({"*": {"review-bench": steps}}), "utf-8")
+            with mock.patch.object(bench, "prepare", return_value=prep):
+                record = bench.run_cell(*cell)
+            self.assertEqual(record["status"], "ok", record.get("error"))
+            events = [json.loads(row) for row in (prep["root"] / "events.jsonl").read_text("utf-8").splitlines()]
+            results = {e["toolName"]: e for e in events if e.get("type") == "tool_execution_end"}
+            for name in ("write", "bash"):
+                self.assertIn(name, results, record["stderr_tail"])
+                self.assertFalse(results[name]["isError"], results[name]["result"])
+            self.assertEqual(probe.read_text("utf-8"), code)
+            self.assertEqual(results["bash"]["result"]["structuredContent"]["exit_code"], 0)
+            self.assertIn("probe reached the runner", json.dumps(results["bash"]["result"]))
+            system, = prep["root"].glob("reviewer-*.txt")
+            for name in ("security-review", "finding-logic-bugs"):
+                self.assertIn(f"<name>{name}</name>", system.read_text("utf-8"))
+            binding = json.loads(prep["env"]["PI_SUBAGENT_EXTENSION_BINDINGS"])["pi-foreman/1"]
+            self.assertEqual(Path(binding["out"]), probe.parent)
+            self.assertIn(str(probe.parent), prep["user"])
+            self.assertIn("node --test <path>", prep["user"])
+
     def test_one_cell_on_the_fake_provider(self):
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, str(tmp), True)
@@ -422,6 +561,19 @@ AUTH = {"github-copilot": {"type": "oauth", "refresh": "ghu_refreshtoken_value",
         "other": {"type": "api_key", "key": "sk-other-secret-value"},
         "cmd": {"type": "api_key", "key": "!op read thing"},
         "rot": {"type": "oauth", "refresh": "rot_refresh_value", "access": "rot_access_value", "expires": 1}}
+
+
+class BridgePins(unittest.TestCase):
+    def test_bridge_install_pins_pi_1_11_compatible_pair(self):
+        with tempfile.TemporaryDirectory() as work:
+            cache = Path(work)
+            with (mock.patch.dict(os.environ, {"FOREMAN_REVIEW_BENCH_CACHE": work, "FOREMAN_REVIEW_BENCH_BRIDGE": ""}),
+                  mock.patch.object(rb.shutil, "which", return_value="npm"),
+                  mock.patch.object(rb.subprocess, "run", return_value=mock.Mock(returncode=0)) as install):
+                self.assertEqual(rb.bridge_dir(), (cache / "node_modules" / "pi-claude-bridge").resolve())
+                install.assert_called_once()
+                self.assertEqual(install.call_args.args[0][-2:],
+                                 ["pi-claude-bridge@0.13.4", "@anthropic-ai/claude-agent-sdk@0.3.321"])
 
 
 class AnyProviderReview(unittest.TestCase):

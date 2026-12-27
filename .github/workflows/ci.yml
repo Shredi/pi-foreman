@@ -62,7 +62,7 @@ jobs:
         if: runner.os == 'Linux'
         run: npx tsc --noEmit -p tsconfig.json
   test-macos:
-    # The macOS leg is three shards that run at once, split like test-windows. Shard 1/3 runs the python, installer and herdr-app mod tests; the adapter tests (extensions/core-adapter/test/*.test.ts and test/retired/*.test.ts, the files `npm run test:node` runs) are split over shards 2/3 and 3/3 with node's --test-shard (deterministic, by file order).
+    # The macOS leg is three shards that run at once. Shard 1/3 runs the python, installer and herdr-app mod tests; the adapter tests (extensions/core-adapter/test/*.test.ts and test/retired/*.test.ts, the files `npm run test:node` runs) are split over shards 2/3 and 3/3 with node's --test-shard (deterministic, by file order).
     # The node steps run under the spawn guard (no npm, no titled node process; scripts/foreman_test_run.mjs, which forwards --test-shard to node; the lock is off in CI). Limit 50 min, as test-windows, until shard timings are measured.
     # Not on pull_request: GitHub often assigns no macOS runner for hours. It runs on push to main and release branches, manual dispatch and nightly; ci-ok accepts its skip on pull_request only.
     if: github.event_name != 'pull_request'
@@ -102,15 +102,16 @@ jobs:
         if: matrix.shard != '1/3'
         run: node scripts/foreman_test_run.mjs --import ./extensions/core-adapter/test/_hermetic-env.mjs --test-shard=${{ matrix.adapter-shard }} "extensions/core-adapter/test/*.test.ts" "extensions/core-adapter/test/retired/*.test.ts"
   test-windows:
-    # The Windows leg is three shards that run at once. Shard 1/3 runs the python, herdr, installer and shim steps; the adapter tests are split over shards 2/3 and 3/3 with node's --test-shard (deterministic, by file order).
-    # Measured over two runs: shard 1/3 13 to 16 min, 2/3 18 to 20 min, 3/3 15 to 24 min; the limit is about twice the slowest shard.
+    # The Windows leg is four shards that run at once. Shard 1/4 runs the python, herdr, installer and shim steps; the adapter tests are split over shards 2/4, 3/4 and 4/4 with node's --test-shard (deterministic, by file order).
+    # With two adapter shards, the slowest took up to 46 min on main. The new shard times are not yet measured; the limit stays at 50 min.
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {shard: "1/3"}
-          - {shard: "2/3", adapter-shard: "1/2"}
-          - {shard: "3/3", adapter-shard: "2/2"}
+          - {shard: "1/4"}
+          - {shard: "2/4", adapter-shard: "1/3"}
+          - {shard: "3/4", adapter-shard: "2/3"}
+          - {shard: "4/4", adapter-shard: "3/3"}
     name: test (windows-latest, ${{ matrix.shard }})
     runs-on: windows-latest
     timeout-minutes: 50
@@ -131,19 +132,19 @@ jobs:
       - name: install bundled packages (pi-subagents, intercom)
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: python unit tests
-        if: matrix.shard == '1/3'
+        if: matrix.shard == '1/4'
         run: python -m unittest discover -s tests -v
       - name: herdr-app mod model tests
-        if: matrix.shard == '1/3'
+        if: matrix.shard == '1/4'
         run: node --test "integrations/herdr-app/pi-foreman/*.test.mjs" "integrations/herdr-app/pi-foreman-plan/*.test.mjs"
       - name: installer tests (dry-run, idempotent second run, remove)
-        if: matrix.shard == '1/3'
+        if: matrix.shard == '1/4'
         run: node --import ./tests/installer/_hermetic-env.mjs --test "tests/installer/*.test.mjs"
       - name: adapter tests (one Windows shard)
-        if: matrix.shard != '1/3'
+        if: matrix.shard != '1/4'
         run: node --import ./extensions/core-adapter/test/_hermetic-env.mjs --test --test-shard=${{ matrix.adapter-shard }} "extensions/core-adapter/test/*.test.ts"
       - name: ledger shims on Windows (cmd and PowerShell)
-        if: matrix.shard == '1/3'
+        if: matrix.shard == '1/4'
         shell: pwsh
         run: |
           $proj = Join-Path $env:RUNNER_TEMP 'shim-proj'

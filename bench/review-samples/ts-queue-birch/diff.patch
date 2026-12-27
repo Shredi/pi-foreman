@@ -1,0 +1,55 @@
+diff --git a/src/batch.ts b/src/batch.ts
+--- a/src/batch.ts
++++ b/src/batch.ts
+@@ -1,14 +1,20 @@
+ export class BatchQueue {
+   private pending: string[] = [];
+-
+-  push(message: string): void {
+-    this.pending.push(message);
+-  }
+-
+-  flush(send: (batch: readonly string[]) => void): void {
+-    if (this.pending.length === 0) return;
+-    const batch = this.pending.slice();
+-    send(batch);
+-    this.pending.length = 0;
+-  }
+-}
++  private flushing = false;
++
++  push(message: string): void {
++    this.pending.push(message);
++  }
++
++  async flush(send: (batch: readonly string[]) => Promise<void>): Promise<void> {
++    if (this.flushing || this.pending.length === 0) return;
++    const batch = this.pending.slice();
++    this.flushing = true;
++    try {
++      await send(batch);
++      this.pending.splice(0, batch.length);
++    } finally {
++      this.flushing = false;
++    }
++  }
++}
+diff --git a/test/batch.test.ts b/test/batch.test.ts
+new file mode 100644
+--- /dev/null
++++ b/test/batch.test.ts
+@@ -0,0 +1,14 @@
++import assert from "node:assert/strict";
++import { test } from "node:test";
++import { BatchQueue } from "../src/batch.ts";
++
++test("a failed delivery can be retried", async () => {
++  const queue = new BatchQueue();
++  queue.push("first");
++  await assert.rejects(queue.flush(async () => { throw new Error("offline"); }), /offline/);
++  const sent: string[] = [];
++  const send = async (batch: readonly string[]) => { sent.push(...batch); };
++  await queue.flush(send);
++  await queue.flush(send);
++  assert.deepEqual(sent, ["first"]);
++});

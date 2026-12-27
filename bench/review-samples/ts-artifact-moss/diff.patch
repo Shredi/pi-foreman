@@ -1,0 +1,52 @@
+diff --git a/src/artifact.ts b/src/artifact.ts
+--- a/src/artifact.ts
++++ b/src/artifact.ts
+@@ -1,8 +1,19 @@
+-import { basename, join } from "node:path";
+-
+-export function artifactPath(directory: string, name: string): string | null {
+-  if (name === "" || name === "." || name === ".." || basename(name) !== name || /[\\/:]/.test(name)) {
+-    return null;
+-  }
+-  return join(directory, name);
+-}
++import { lstat } from "node:fs/promises";
++import { basename, join } from "node:path";
++
++export function artifactPath(directory: string, name: string): string | null {
++  if (name === "" || name === "." || name === ".." || basename(name) !== name || /[\\/:]/.test(name)) {
++    return null;
++  }
++  return join(directory, name);
++}
++
++export async function canPublishArtifact(directory: string, name: string): Promise<boolean> {
++  const file = artifactPath(directory, name);
++  if (!file) return false;
++  try {
++    return (await lstat(file)).isFile();
++  } catch {
++    return true;
++  }
++}
+diff --git a/test/artifact.test.ts b/test/artifact.test.ts
+new file mode 100644
+--- /dev/null
++++ b/test/artifact.test.ts
+@@ -0,0 +1,16 @@
++import assert from "node:assert/strict";
++import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { test } from "node:test";
++import { canPublishArtifact } from "../src/artifact.ts";
++
++test("publication accepts files and skips directories", async (t) => {
++  const directory = await mkdtemp(join(tmpdir(), "artifact-"));
++  t.after(() => rm(directory, { recursive: true, force: true }));
++  await writeFile(join(directory, "report.txt"), "report");
++  await mkdir(join(directory, "assets"));
++  assert.equal(await canPublishArtifact(directory, "report.txt"), true);
++  assert.equal(await canPublishArtifact(directory, "assets"), false);
++  assert.equal(await canPublishArtifact(directory, "../report.txt"), false);
++});

@@ -1,0 +1,15 @@
+{
+  "clean": false,
+  "defects": [
+    {
+      "id": "d1",
+      "file": "src/artifact.ts",
+      "lines": [
+        16,
+        17
+      ],
+      "class": "swallowed-error",
+      "description": "canPublishArtifact approves a name even if the file check rejected, so a missing artifact is marked publishable."
+    }
+  ]
+}

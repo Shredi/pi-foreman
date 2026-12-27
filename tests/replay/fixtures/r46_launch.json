@@ -16,9 +16,9 @@
  "builder": {
   "r46reads": [
    { "tools": [ { "name": "read", "arguments": { "path": "a.txt" } } ] },
-   { "tools": [ { "name": "read", "arguments": { "path": "a.txt" } } ] },
-   { "tools": [ { "name": "read", "arguments": { "path": "a.txt" } } ] },
-   { "tools": [ { "name": "read", "arguments": { "path": "a.txt" } } ] },
+   { "tools": [ { "name": "read", "arguments": { "path": "b.txt" } } ] },
+   { "tools": [ { "name": "read", "arguments": { "path": "c.txt" } } ] },
+   { "tools": [ { "name": "read", "arguments": { "path": "d.txt" } } ] },
    { "tools": [ { "name": "bash", "arguments": { "command": "echo tests" } } ] },
    { "text": "Files changed: none" }
   ],

@@ -1,4 +1,4 @@
-// Windows only: Pi's REAL getShellConfig (no fake) through scriptShell, runScript and resolveBgShell. CI runs it in test (windows-latest).
+// Windows only: Pi's REAL getShellConfig (no fake) through scriptShell, runScript and resolveBgShell. CI runs it in a test-windows adapter shard.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";

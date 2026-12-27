@@ -1,23 +1,26 @@
-// Child read budget (ceremony.childReads.<role>.{warn,deny}); pure logic, index.ts wires it into
-// tool_call / tool_result for child sessions only (the foreman has budget.ts ReadBudget).
+// Child read budget (ceremony.childReads.<role>.{warn,deny,max}); index.ts wires it into
+// tool_call / tool_result (the foreman has budget.ts ReadBudget).
 //
-// Counted: read, grep, find, ls and read-only bash, by distinct top-level call id. A builder's
-// test, build or git-write bash call is never counted. At warn the result carries a notice;
+// Counted: read, grep, find, ls and read-only bash, by distinct top-level call id. Repeats
+// leave the count after delivery, but still count toward max. A builder's test, build or
+// git-write bash call is never counted. At warn the result carries a notice;
 // above deny the call is refused and the child is told to return its report with what it has
 // (`STATUS: stuck` if it cannot finish: ladder trigger b). A builder is told to write the code instead (its
 // texts never say "return your report"). A role without limits has no budget: the coded defaults (reviewer)
 // apply only when `ceremony.childReads` is absent from the config altogether; a builder has none unless configured.
+import type { ToolCallEvent, ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import { get, type Json } from "./config.ts";
 import { PACK_READ_TOOL_NAMES } from "./gitpack.ts";
 import { topLevelId } from "./budget.ts";
 import { isReadOnlySed } from "./sedread.ts";
+import { denyFields, type TraceWriter } from "./trace.ts";
 
 export interface ChildLimits {
   warn: number;
   deny: number;
   /** Set by the caller (index.ts) for the texts; childReadLimits never sets it. */
   role?: string;
-  /** The role's max reads (roleReadMax), set by the caller for the deny text; childReadLimits never sets it. */
+  /** The role's total cap (roleReadMax), set by the caller; childReadLimits never sets it. */
   max?: number;
 }
 
@@ -119,26 +122,106 @@ export type ChildReadDecision =
   | { kind: "warn"; count: number; text: string }
   | { kind: "deny"; count: number; reason: string };
 
+const MAX_DELIVERED_CHARS = 8_000_000;
+
 export class ChildReads {
   private ids = new Set<string>();
+  private allowed = new Set<string>();
+  private delivered = new Set<string>();
+  private deliveredChars = 0;
 
   get count(): number {
     return this.ids.size;
+  }
+
+  settle(toolName: string, toolCallId: string, text: string, isError: boolean): boolean {
+    if (topLevelId(toolCallId) !== toolCallId) return false;
+    const lines = text.split("\n").map((line) => line.trim()).filter(Boolean);
+    let chars = 0;
+    let fresh = 0;
+    for (const line of lines) {
+      chars += line.length;
+      if (!this.delivered.has(line)) fresh += line.length;
+    }
+    for (const line of lines) {
+      if (this.deliveredChars + line.length > MAX_DELIVERED_CHARS || this.delivered.has(line)) continue;
+      this.delivered.add(line);
+      this.deliveredChars += line.length;
+    }
+    return CHILD_READ_TOOLS.has(toolName) && !isError && chars > 0 && fresh * 10 <= chars && this.ids.delete(toolCallId);
   }
 
   check(toolName: string, toolCallId: string, input: unknown, limits: ChildLimits | null): ChildReadDecision {
     if (!limits || !CHILD_READ_TOOLS.has(toolName)) return { kind: "allow" };
     if (toolName === "bash" && !isReadOnlyBash((input as { command?: unknown } | null)?.command)) return { kind: "allow" };
     const top = topLevelId(toolCallId);
-    if (this.ids.has(top)) return { kind: "allow" };
+    if (this.allowed.has(top)) return { kind: "allow" };
     const n = this.ids.size + 1;
     if (n > limits.deny) {
       if (limits.role === "builder") return { kind: "deny", count: n - 1, reason: `pi-foreman: [child_read_budget_exceeded] ${n - 1} read calls (limit ${limits.deny}). Further reads are refused. Make your edits now with what you know. If you cannot edit without more reads, end with STATUS: stuck and say what is missing.${allowanceSentence(limits)}` };
       return { kind: "deny", count: n - 1, reason: `pi-foreman: [child_read_budget_exceeded] ${n - 1} read calls (limit ${limits.deny}). Stop reading: return your report now with what you have. If you cannot finish, start it with "STATUS: stuck" and say what is missing.${allowanceSentence(limits)}` };
     }
+    if (limits.max !== undefined && this.allowed.size >= limits.max) {
+      const count = this.allowed.size;
+      const reason = `pi-foreman: [child_read_budget_exceeded] ${count} read calls (maximum ${limits.max}). All read calls count toward this maximum, repeats included. No higher allowance is possible.`;
+      const next = limits.role === "builder"
+        ? " Make your edits now with what you know. If you cannot edit without more reads, end with STATUS: stuck and say what is missing."
+        : ' Stop reading: return your report now with what you have. If you cannot finish, start it with "STATUS: stuck" and say what is missing.';
+      return { kind: "deny", count, reason: reason + next };
+    }
     this.ids.add(top);
+    this.allowed.add(top);
     if (n >= limits.warn && limits.role === "builder") return { kind: "warn", count: n, text: `pi-foreman: read budget ${n} of ${limits.deny} read calls. Stop reading and write the code now with what you know; at ${limits.deny} further reads are refused.` };
     if (n >= limits.warn) return { kind: "warn", count: n, text: `pi-foreman: read budget ${n} of ${limits.deny} read calls; ${limits.deny - n} left. Continue the task; at ${limits.deny} further reads are refused.` };
     return { kind: "allow" };
+  }
+}
+
+interface ChildReadSession {
+  isChild: boolean;
+  config: { config: Json };
+  usage: { line: { role: string } };
+  childReads: ChildReads;
+  readNotices: Map<string, string>;
+  childReadWarns: Map<string, { count: number; allowance: number }>;
+  trace: Pick<TraceWriter, "emit"> | null;
+}
+
+/** Child read gate; undefined lets the call go on. */
+export function childReadCheck(s: ChildReadSession | undefined, event: ToolCallEvent, reads: number | undefined) {
+  if (!s?.isChild) return undefined;
+  const { toolName, toolCallId, input } = event;
+  const role = s.usage.line.role;
+  const found = childReadLimits(s.config.config, role, reads);
+  if (!found) return undefined;
+  const limits = { ...found, role, max: roleReadMax(s.config.config, role) };
+  const d = s.childReads.check(toolName, toolCallId, input, limits);
+  if (d.kind === "warn") {
+    const top = topLevelId(toolCallId);
+    // Put the notice on the outer result, never into file text a script gets from a nested read.
+    s.readNotices.set(top, d.text);
+    s.childReadWarns.set(top, { count: d.count, allowance: limits.deny });
+  } else if (d.kind === "deny") {
+    s.trace?.emit({ event: "child_read_budget", count: d.count, action: "deny", allowance: limits.deny, ...denyFields(d.reason, toolName, input, role) });
+    return { block: true as const, reason: d.reason };
+  }
+  return undefined;
+}
+
+/** Settle delivered text and the pending warning before the adapter takes the notice. */
+export function childReadResult(s: ChildReadSession | undefined, event: ToolResultEvent, reads: number | undefined): void {
+  if (!s?.isChild) return;
+  const role = s.usage.line.role;
+  const limits = childReadLimits(s.config.config, role, reads);
+  if (!limits) return;
+  const id = event.toolCallId;
+  const text = event.content.map((c) => (c.type === "text" ? c.text : "")).join("\n");
+  const warn = s.childReadWarns.get(id);
+  s.childReadWarns.delete(id);
+  if (s.childReads.settle(event.toolName, id, text, event.isError)) {
+    s.readNotices.delete(id);
+    s.trace?.emit({ event: "child_read_budget", role, count: s.childReads.count, action: "repeat", allowance: limits.deny });
+  } else if (warn) {
+    s.trace?.emit({ event: "child_read_budget", role, action: "warn", ...warn });
   }
 }
