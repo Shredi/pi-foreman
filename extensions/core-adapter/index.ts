@@ -5044,14 +5044,14 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           return denied(`judge:${danger.name}`, "classifier", `${guard ? `${guard.reason} ` : ""}${judgeRefusalText(judged.cause === "owner" ? "model" : judged.cause, judged.reason)}`);
         }
         const writeLabel = (n: string): boolean => n === "danger-write-outside" || n === "danger-unknown-write-target";
+        // a secret name or a cut list on the line does not open the refusal to an ask; next to that label, the unknown program is the same words read as a command behind the program (`dd if=a of="$X/my dir/.env"`)
+        const unreadableWrite = gs.isChild && labels.some(writeLabel) && labels.every((n) => writeLabel(n) || n === "danger-login-file" || (n === "danger-unknown-program" && labels.includes("danger-login-file")));
         if (judged.cause === "owner") {
-          if (gs.isChild && judged.class === "outside-write" && labels.every(writeLabel)) {
-            return refused("danger-write-outside", "rule", unreadableWriteText(judged.reason, role === "builder" && roots?.roundReadOnly !== true, roots), null);
-          }
+          if (unreadableWrite && judged.class === "outside-write") return refused("danger-write-outside", "rule", unreadableWriteText(judged.reason, role === "builder" && roots?.roundReadOnly !== true, roots), null);
           return decideByDialog(gs, ctx, rt, resolved, { ...base, cause: `${cause} (judge: ${judged.class})`, classifierReason: judged.reason, dangerName: danger.name });
         }
         // A child's unreadable write keeps its special refusal. For other model refusals the repeat stop runs before the limit may reserve an ask.
-        if (gs.isChild && labels.includes("danger-write-outside") && labels.every(writeLabel)) {
+        if (unreadableWrite && labels.includes("danger-write-outside")) {
           const result = refused("danger-write-outside", "rule", unreadableWriteText(judged.reason, role === "builder" && roots?.roundReadOnly !== true, roots), judged.cause === "model" ? "write-outside" : null);
           if (judged.cause === "model") gs.judgeLimit.refuse(false);
           return result;
