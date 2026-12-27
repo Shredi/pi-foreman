@@ -45,6 +45,8 @@ const FOLDER_LIMIT = 16;
 const CHANGE_LIMIT = 256;
 /** The most paths one text may hold (`@a,b,c`) before its check is left to the judge. */
 const PATH_LIMIT = 64;
+/** The most distinct extra (folder, path) pairs one gate call looks up. */
+const LOOKUP_LIMIT = 4096;
 /** The longest file name every supported file system takes. */
 const NAME_BYTES = 255;
 
@@ -312,46 +314,54 @@ function diskOf(env: DiskEnv) {
   const relative = (p: string): boolean => !px.isAbsolute(p) && !(plat === "win32" && /^[A-Za-z]:/.test(p));
   /** `p` below `base`, `..` left as written: the system follows a link before it steps to the parent. */
   const join = (base: string, p: string): string => (/[\\/]$/.test(base) ? base + p : base + px.sep + p);
-  return { plat, px, real, spell, exists, spellings, relative, join };
+  return { plat, px, real, spell, exists, spellings, relative, join, disk: !env.resolver };
 }
 type Disk = ReturnType<typeof diskOf>;
 
 /** The existing folders the recorded words may lead to; `doubt`: one of them leaves the known folder of a later segment open. */
-function foldFolders(folders: Folder[], d: Disk): { list: string[]; cut: boolean; doubt: boolean } {
-  const list: string[] = [];
-  let cut = false;
-  let doubt = false;
+interface Folded {
+  list: string[];
+  cut: boolean;
+  doubt: boolean;
+}
+
+function foldFolder({ from, text, again }: Folder, d: Disk, prev: Folded): Folded {
+  const list = [...prev.list];
+  let { cut, doubt } = prev;
   const add = (p: string): void => {
     if (list.includes(p) || !d.exists(p)) return;
     if (list.length < FOLDER_LIMIT) list.push(p);
     else cut = true;
   };
-  for (const { from, text, again } of folders) {
-    if (again) doubt = true;
-    for (const p of d.spellings(text)) {
-      if (!d.px.isAbsolute(p) && !d.relative(p)) continue;
-      const bases = d.px.isAbsolute(p) ? [null] : [...new Set([...(from === null ? [] : [from]), ...list])];
-      for (const base of bases) {
-        const lex = base === null ? d.px.normalize(p) : d.px.resolve(base, p);
-        // `./`: a folder really named `~` is read too
-        const phys = physicalTarget(d.plat, base, base === null ? p : `./${p}`, d.real);
-        add(lex);
-        if (phys === null || d.spell(phys) === d.spell(lex)) continue;
-        // a shell or a program that follows the link before `..` is somewhere else than the text says
-        doubt = true;
-        add(phys);
-      }
+  if (again) doubt = true;
+  for (const p of d.spellings(text)) {
+    if (!d.px.isAbsolute(p) && !d.relative(p)) continue;
+    const bases = d.px.isAbsolute(p) ? [null] : [...new Set([...(from === null ? [] : [from]), ...list])];
+    for (const base of bases) {
+      const lex = base === null ? d.px.normalize(p) : d.px.resolve(base, p);
+      // `./`: a folder really named `~` is read too
+      const phys = physicalTarget(d.plat, base, base === null ? p : `./${p}`, d.real);
+      add(lex);
+      if (phys === null || d.spell(phys) === d.spell(lex)) continue;
+      // a shell or a program that follows the link before `..` is somewhere else than the text says
+      doubt = true;
+      add(phys);
     }
   }
   return { list, cut, doubt };
 }
 
-/** `foldFolders`, once per gate call: a line with many commands asks for the same folders each time. The last change names the list, because it is recorded behind the same ones in every copy. */
-function foldOnce(folders: Folder[], env: DiskEnv, d: Disk): ReturnType<typeof foldFolders> {
-  const done = memoLookup(`folders:${d.plat}:${env.home}`, () => new Map<Folder, ReturnType<typeof foldFolders>>());
-  const last = folders[folders.length - 1];
-  const known = done.get(last) ?? foldFolders(folders, d);
-  done.set(last, known);
+/** Resume at the last folded change: a Folder has the same predecessors in every slice and trial copy. */
+function foldOnce(folders: Folder[], count: number, env: DiskEnv, d: Disk): Folded {
+  const done = memoLookup(`folders:${d.plat}:${env.home}`, () => new Map<Folder, Folded>());
+  let i = count;
+  let known: Folded | undefined;
+  while (i > 0 && !(known = done.get(folders[i - 1]))) i--;
+  known ??= { list: [], cut: false, doubt: false };
+  for (; i < count; i++) {
+    known = foldFolder(folders[i], d, known);
+    done.set(folders[i], known);
+  }
   return known;
 }
 
@@ -364,12 +374,12 @@ interface Places {
 function placesOf(argv: readonly string[], cwd: string | null, env: DiskEnv, d: Disk): Places {
   const f = factsOf.get(argv);
   const count = !f?.folders ? 0 : f.late ? f.folders.length : f.count ?? 0;
-  const outside = (dir: string): boolean => !lexUnder(d.plat, env.cwd, dir) && realPlace(d.plat, env.cwd, dir, d.spell) === null;
+  const outside = (dir: string): boolean => !lexUnder(d.plat, env.cwd, dir) && realPlace(d.plat, env.cwd, dir, d.spell, d.disk) === null;
   const known = cwd !== null && outside(cwd) ? [{ dir: cwd, outside: true }] : [];
   // only a word with `..` or a later `-C` can put a known folder in doubt
   const unsure = cwd === null || !!f?.late;
   if (!f?.folders || count === 0 || !(unsure || f.folders[count - 1].unsure)) return { list: known, cut: false };
-  const { list, cut: full, doubt } = foldOnce(f.folders.slice(0, Math.min(count, CHANGE_LIMIT)), env, d);
+  const { list, cut: full, doubt } = foldOnce(f.folders, Math.min(count, CHANGE_LIMIT), env, d);
   const cut = full || count > CHANGE_LIMIT;
   if (!unsure && !doubt) return { list: known, cut };
   return { list: [...known, ...list.filter((dir) => dir !== cwd).map((dir) => ({ dir, outside: outside(dir) }))], cut };
@@ -409,10 +419,22 @@ interface Found {
 }
 
 /** What the text-like word `n` names: itself, when the disk says that it is a file or a part the shell replaces hides that, and the files behind an `@` in it. Null: more than the gate checks. */
-function filesIn(n: WordName, bases: string[], d: Disk): Found[] | null {
+function filesIn(n: WordName, bases: string[], d: Disk, charge: (dir: string, word: string) => boolean): Found[] | null | "spent" {
   const paths = pathsIn(n.text);
   if (paths === null) return null;
-  const there = (p: string): boolean => d.spellings(p).some((q) => (d.px.isAbsolute(q) ? d.exists(q) : d.relative(q) && bases.some((b) => d.exists(d.join(b, q)))));
+  const there = (p: string): boolean | "spent" => {
+    for (const q of d.spellings(p)) {
+      if (d.px.isAbsolute(q)) {
+        if (d.exists(q)) return true;
+      } else if (d.relative(q)) {
+        for (const b of bases) {
+          if (!charge(b, q)) return "spent";
+          if (d.exists(d.join(b, q))) return true;
+        }
+      }
+    }
+    return false;
+  };
   let open = false;
   const files: Found[] = [];
   for (const p of paths) {
@@ -423,7 +445,9 @@ function filesIn(n: WordName, bases: string[], d: Disk): Found[] | null {
     if (k < 0) {
       // nothing in `p` reads like text (`@sub/f; x`): it counts by itself, the text around it does not
       const unsure = hidden(n, p, p.length);
-      if (unsure || there(p)) files.push({ text: p, unsure });
+      const found = unsure || there(p);
+      if (found === "spent") return found;
+      if (found) files.push({ text: p, unsure });
       continue;
     }
     // the path up to its last component that looks like text
@@ -435,7 +459,9 @@ function filesIn(n: WordName, bases: string[], d: Disk): Found[] | null {
     const leaf = part.slice(bounds[k] + 1);
     // a new file: its folder is enough, unless no file can have such a name
     const parent = k === bounds.length - 2 && k > 0 && !/[\r\n\0]/.test(leaf) && Buffer.byteLength(leaf) <= NAME_BYTES ? p.slice(0, bounds[k] + 1) : null;
-    if (there(part) || (parent !== null && there(parent))) return [{ text: n.text, unsure: false }];
+    const found = there(part) || (parent !== null && there(parent));
+    if (found === "spent") return found;
+    if (found) return [{ text: n.text, unsure: false }];
   }
   return open ? [{ text: n.text, unsure: true }, ...files] : files;
 }
@@ -459,8 +485,9 @@ export interface TargetFacts {
  * The checks of each word of a segment: the word as written first, then each name the shell makes of it, from the segment's folder and from every folder it may be in.
  * `cut`: a list of names or folders reached its limit, so what stands behind it was not checked.
  */
-export function operandChecks(seg: { argv: string[]; cwd: string | null }, env: DiskEnv): (w: string, i: number, target?: TargetFacts) => { checks: OperandCheck[]; cut: boolean } {
+export function operandChecks(seg: { argv: string[]; cwd: string | null }, env: DiskEnv): (w: string, i: number, target?: TargetFacts) => { checks: OperandCheck[]; cut: boolean } | "spent" | "nested-at" {
   const d = diskOf(env);
+  const pairs = memoLookup("operand-pairs", () => ({ count: 0, paths: new Map<string, Set<string>>() }));
   const names = factsOf.get(seg.argv)?.names;
   const places = new Map<string | null, Places>();
   const placesAt = (cwd: string | null): Places => {
@@ -470,6 +497,16 @@ export function operandChecks(seg: { argv: string[]; cwd: string | null }, env: 
   };
   return (w, i, target) => {
     const at = seg.cwd ?? null;
+    const charge = (dir: string, word: string): boolean => {
+      if (dir === at || target?.dup) return true;
+      let paths = pairs.paths.get(dir);
+      if (paths?.has(word)) return true;
+      if (pairs.count === LOOKUP_LIMIT) return false;
+      if (!paths) pairs.paths.set(dir, (paths = new Set()));
+      paths.add(word);
+      pairs.count++;
+      return true;
+    };
     const own = target ? target.names : names?.[i];
     // the shell opens a redirect in its own folder, not in the one of `env -C` or `git -C`; the look from the folder of the segment stays beside it
     const place = placesAt(target?.cwd === undefined ? at : target.cwd);
@@ -491,18 +528,25 @@ export function operandChecks(seg: { argv: string[]; cwd: string | null }, env: 
     for (const n of [written, ...(own?.list ?? [])]) {
       // a word that is not literal keeps its quotes in `w`: only its names say whether it is a file
       const isFile = target || !dataWord(n.text) || FORM_LIST.test(n.text);
-      const found = isFile ? [{ text: n.text, unsure: false }] : n === written && own ? [] : filesIn(n, bases, d);
+      const found = isFile ? [{ text: n.text, unsure: false }] : n === written && own ? [] : filesIn(n, bases, d, charge);
+      if (found === "spent") return found;
       if (found === null) many = true;
       for (const { text, unsure } of found ?? []) {
         const whole = text === n.text;
         add({ word: text, cwd: at, whole, unsure });
         if (target?.cwd) add({ word: text, cwd: target.cwd, whole, unsure });
         if (place.list.length === 0) continue;
-        const paths = new Set(linkWords(text));
+        const links = linkWords(text);
+        if (links.cut) return "nested-at";
+        if (d.plat !== "win32" && links.list.every((p) => p.startsWith("/"))) continue;
+        const paths = new Set(links.list);
         const list = new Set(atFiles(text));
         // a long list is read name by name, each one once: its text would be read again in every folder, and for every name of a brace list around it
         const split = list.size > 1 && (walked += paths.size) > limit;
-        if (!split) for (const { dir } of place.list) add({ word: text, cwd: dir, whole, unsure });
+        if (!split) for (const { dir } of place.list) {
+          if (!charge(dir, text)) return "spent";
+          add({ word: text, cwd: dir, whole, unsure });
+        }
         // a write target may be a new file; a word with an open part, or as written, only counts when it exists
         const sure = !!target && !target.read && n.opens.length === 0 && !(n === written && own);
         const look: string[] = [];
@@ -516,6 +560,7 @@ export function operandChecks(seg: { argv: string[]; cwd: string | null }, env: 
         }
         for (const { dir, outside } of place.list) {
           for (const p of look) {
+            if (!charge(dir, p)) return "spent";
             const abs = d.join(dir, p);
             // behind the limit only a path with the name of a secret is looked up, so that it stays refused
             if (!lookups.has(p) && !maybeSecret(d.px.normalize(abs))) continue;

@@ -3,6 +3,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { shortNameSpellings } from "./pathnorm.ts";
 
 export const SECRET_DIRS = /(^|\/)(\.ssh|\.gnupg|\.aws|\.azure|\.config\/gcloud|\.config\/gh|\.kube\/config|\.docker\/config\.json|\.git-credentials|\.netrc|_netrc|\.npmrc|\.pypirc|\.password-store|\.anthropic|\.m2\/settings\.xml|Library\/Keychains|\.local\/share\/keyrings|Microsoft\/Credentials|Microsoft\/Protect|Library\/Cookies)(\/|$)/i;
 /** The key-file name globs (`config/secret-paths.json`, also read by scripts/foreman_sync.py); unreadable: the inline list, which fails closed. */
@@ -87,7 +88,64 @@ function flagValue(w: string): string[] {
 /** The paths directly inside a word: the files of its `@file` or form value, and its flag value. */
 export const wordFiles = (w: string): string[] => [...atFiles(w), ...flagValue(w)];
 
+const AT_LIMIT = 256;
+
+/** Walk `atFiles` in order, entering each word before its files and leaving it after them. `null`: another level exists past the limit. */
+function* atLevels(word: string, normalise: (w: string) => string = (w) => w): Generator<{ word: string; text: string; enter: boolean } | null> {
+  const todo: { word: string; depth: number; text?: string }[] = [{ word, depth: 0 }];
+  const seen = new Map<string, number>();
+  while (todo.length > 0) {
+    const { word, depth, text } = todo.pop()!;
+    if (text !== undefined) {
+      yield { word, text, enter: false };
+      continue;
+    }
+    if (depth > AT_LIMIT) {
+      yield null;
+      return;
+    }
+    if ((seen.get(word) ?? -1) >= depth) continue;
+    seen.set(word, depth);
+    const spelling = normalise(word);
+    yield { word, text: spelling, enter: true };
+    todo.push({ word, depth, text: spelling });
+    const files = atFiles(spelling);
+    for (let i = files.length - 1; i >= 0; i--) todo.push({ word: files[i], depth: depth + 1 });
+  }
+}
+
+/** Test the inner names first. The floor supplies the read exceptions and the auth file's real spellings. */
+export function secretNameMatch(word: string, env: { platform?: string; segCwd?: string | null }, slash: (p: string) => string, except: (p: string) => boolean, auth: (p: string) => boolean): { x: string; word: string } | "cut" | null {
+  for (const step of atLevels(word, (w) => slash(w.replace(/^(["'])(.*)\1$/, "$2")))) {
+    if (step === null) return "cut";
+    if (step.enter) continue;
+    const w = step.text;
+    const m = /^-{1,2}[\w-]+=(.+)$/.exec(w);
+    const x = m ? m[1] : w;
+    const pathLike = x.includes("/") || x.startsWith("~");
+    const bareEnv = !pathLike && ENV_BARE.test(x) && !ENV_EXEMPT.test(x);
+    if (pathLike && except(x)) continue;
+    let bad = bareEnv || (pathLike && (GIT_CONFIG_FILE.test(x) || SECRET_DIRS.test(x) || SECRET_FILE.test(x) || SECRET_EXTRA.test(x) || (ENV_FILE.test(x) && !ENV_EXEMPT.test(x))));
+    const shorts = pathLike ? shortNameSpellings(env.platform ?? process.platform, x, SECRET_NAMES) : [];
+    if (!bad) bad = shorts.some((s) => GIT_CONFIG_FILE.test(s) || SECRET_DIRS.test(s) || SECRET_EXTRA.test(s));
+    // A parent component can spell a system secret even though the unnormalised text does not.
+    if (!bad && pathLike && !x.startsWith("~") && !/[$`]/.test(x)) {
+      const lex = x.startsWith("/") ? path.posix.normalize(x) : env.segCwd ? path.posix.resolve(slash(env.segCwd), x) : null;
+      if (lex !== null && lex !== x && SECRET_SYSTEM.test(lex)) bad = true;
+    }
+    if (!bad && pathLike) for (const v of [x, ...shorts]) if (auth(v)) bad = true;
+    if (bad) return { x, word: step.word };
+  }
+  return null;
+}
+
 /** The paths a word may hold for the link check: the word itself, the file of an `@file` or form value, and the value of `--flag=path`, `NAME=path` and `-fpath`. */
-export function linkWords(w: string): string[] {
-  return [w, ...atFiles(w).flatMap(linkWords), ...flagValue(w)];
+export function linkWords(w: string): { list: string[]; cut: boolean } {
+  const list: string[] = [];
+  for (const step of atLevels(w)) {
+    if (step === null) return { list, cut: true };
+    if (step.enter) list.push(step.word);
+    else for (const value of flagValue(step.word)) list.push(value);
+  }
+  return { list, cut: false };
 }

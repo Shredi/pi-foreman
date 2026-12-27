@@ -266,3 +266,40 @@ test("the dotgit config file is a secret path (remote URLs may embed tokens); th
   assert.equal(pathFloors({ path: ".gitignore" }, env, "read"), null);
   assert.equal(pathFloors({ path: "docs/git/config" }, env, "read"), null);
 });
+
+const copyPolicy = ".workflow/permissions.json";
+for (const [command, rule] of [
+  ["cp -rt/elsewhere/dst src", "floor-overwrite-outside"],
+  ["cp -rt /elsewhere/dst src", "floor-overwrite-outside"],
+  ["cp -r -t /elsewhere/dst src", "floor-overwrite-outside"],
+  ["cp -r --target-directory /elsewhere/dst src", "floor-overwrite-outside"],
+  ["cp -r --target=/elsewhere/dst src", "floor-overwrite-outside"],
+  ["cp -r src /elsewhere/dst --suf bak", "floor-overwrite-outside"],
+  ["cp src /elsewhere/dst -S bak", null],
+  [`cp x ${copyPolicy} -rS bak`, "floor-policy-file"],
+  ["cp -r src /elsewhere/dst -Stail", "floor-overwrite-outside"],
+  ["cp -r -- src local -t /elsewhere/dst bak", null],
+  ["cp -r -- src /elsewhere/dst -t", "floor-overwrite-outside"],
+  ["cp -r src /elsewhere/dst -S local --", "floor-overwrite-outside"],
+  ["rsync -a src /elsewhere/dst --exclude skip", "floor-overwrite-outside"],
+  ["rsync -a src /elsewhere/dst --bwlimit 10", "floor-overwrite-outside"],
+  ["rsync -a src /elsewhere/dst -ve ssh", "floor-overwrite-outside"],
+  ["rsync -a -- src local --exclude /elsewhere/dst bak", null],
+  ["rsync -- --exclude /elsewhere/dst", "floor-overwrite-outside"],
+  ["rsync -a -t /elsewhere/src", null],
+  ["rsync /elsewhere/src --exclude local", null],
+  [`rsync -t src ${copyPolicy} --exclude skip`, "floor-policy-file"],
+  [`rsync -t src ${copyPolicy}`, "floor-policy-file"],
+  [`cp -rt./dst ${copyPolicy}`, "floor-policy-file"],
+  [`cp -r -t ./dst ${copyPolicy}`, null],
+  ["cp -r src sub --exclude x", null],
+  ["cp -r /elsewhere/src -v ./dst", null],
+  ["rsync -a /elsewhere/src --progress ./dst", null],
+  ["rsync -a src /elsewhere/dst --not-a-value-option local", null],
+  ["rsync -a src ./dst --bwlimit /elsewhere/value", "floor-overwrite-outside"],
+  ["rsync -a --delete /elsewhere/listing", "floor-delete-outside"],
+  ["cp /outside/.netrc dst", "floor-secret-path"],
+  ["rsync /outside/.netrc dst", "floor-secret-path"],
+] as const) test(`copy target: ${command}`, () => {
+  assert.deepEqual([false, true].map((child) => floor(command, { ...env, platform: "linux", child })), [rule, rule], "main, builder");
+});
