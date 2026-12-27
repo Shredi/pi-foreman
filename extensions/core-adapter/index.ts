@@ -70,7 +70,7 @@ import { BUNDLED_PACKAGE_ROOTS, collectOrientation } from "./orient.ts";
 import type { PiRoots } from "./orient.ts";
 import { applyRootsBlock } from "./childbrief.ts";
 import { ExplorerBrief } from "./builderbrief.ts";
-import { ChildReads, childReadLimits, noteLaunchReadAllowance, roleReadMax } from "./childreads.ts";
+import { ChildReads, childReadCheck, childReadResult, noteLaunchReadAllowance } from "./childreads.ts";
 import { bgWaitLocations, coordinationCall, launchLocations, inRecorded, noticeLocations, isReadCall, ReadBudget, topLevelId, READ_CLASS, readLimits, recordFiles } from "./budget.ts";
 import { roleToolDenied } from "./roledeny.ts";
 import { McpChild, configuredServers, searchableOf } from "./mcpchild.ts";
@@ -664,6 +664,7 @@ interface Session {
   budget: ReadBudget;
   /** Read-budget warn notices by tool call id, added to the result. */
   readNotices: Map<string, string>;
+  childReadWarns: Map<string, { count: number; allowance: number }>;
   /** Child result locations from structured places only (budget.ts); a `read` of one or below one is exempt from the budget. */
   childFiles: Set<string>;
   /** Pi's truncated bash output logs (`details.fullOutputPath`) of this session's own bash calls (roundsurface.ts bashOutputLogs). */
@@ -1503,6 +1504,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       claimsHinted: new Set<string>(),
       budget: new ReadBudget(),
       readNotices: new Map(),
+      childReadWarns: new Map(),
       childFiles: new Set(),
       bashLogs: new Set(),
       ledgerBash: new Set(),
@@ -4033,23 +4035,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     return undefined;
   }
 
-  /** Child read budget (childreads.ts): children only; undefined = let the call go on. */
-  function childReadCheck(s: Session | undefined, toolName: string, callId: string, input: unknown) {
-    if (!s || !s.isChild) return undefined;
-    const role = s.usage.line.role;
-    const found = childReadLimits(s.config.config, role, launchBinding?.reads);
-    const limits = found ? { ...found, role, max: roleReadMax(s.config.config, role) } : null;
-    const d = s.childReads.check(toolName, callId, input, limits);
-    if (d.kind === "warn") {
-      s.readNotices.set(topLevelId(callId), d.text); // a read nested in a codemode script: the notice goes on the outer result, never into the file text the script gets
-      s.trace?.emit({ event: "child_read_budget", role, count: d.count, action: "warn", allowance: limits?.deny });
-    } else if (d.kind === "deny") {
-      s.trace?.emit({ event: "child_read_budget", count: d.count, action: "deny", allowance: limits?.deny, ...denyFields(d.reason, toolName, input, role) });
-      return { block: true as const, reason: d.reason };
-    }
-    return undefined;
-  }
-
   // Knob 3 launch-wait (launchwait.ts): held launch results, released by run end, supervisor request, abort or timeout.
   const launchWaits = new LaunchWaits();
   const steerWatches = new Map<string, SteerWatch>();
@@ -5466,7 +5451,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (sup) return sup;
     const rb = readBudgetCheck(sessionFor(ctx), ctx, event.toolName, event.toolCallId, event.input, fileCall);
     if (rb) return rb;
-    const crb = childReadCheck(sessionFor(ctx), event.toolName, event.toolCallId, event.input);
+    const crb = childReadCheck(sessionFor(ctx), event, launchBinding?.reads);
     if (crb) return crb;
     if (event.toolName === INTERCOM_TOOL) {
       try {
@@ -5554,7 +5539,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       let folderNote = "";
       let primaryBuilder = false;
       let launchMcp: string[] | undefined;
-      let launchFlags: { reads?: number; install?: boolean; parts?: number } = {}, wholeChangeReads = false;
+      let launchFlags: { reads?: number; install?: boolean; parts?: number } = {}, wholeChangeReads = false, itemReviewReads = false;
       /** The valid claim-check launches of this call (claimcheck.ts): the explorer entry and the plan versions it names. */
       let claimLaunch: ClaimLaunch | undefined;
       let takenOccasions = new Map<Record<string, unknown>, LaunchOccasion>();
@@ -5677,8 +5662,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         launchFlags = flags.entries.get(input) ?? {};
         const flagRole = singleLaunchRole(input);
         const readOcc = !s.isChild && flagRole === "reviewer" && launchFlags.reads === undefined ? launchOccasion(input, takenOccasions.get(input), input.reason) : null;
-        wholeChangeReads = !!readOcc && "occasion" in readOcc && (readOcc.occasion === "pre-pr" || readOcc.occasion === "high-stakes");
-        if (flagRole && !wholeChangeReads) launchFlags.reads = noteLaunchReadAllowance(s.config.config, flagRole, { reads: launchFlags.reads, files: sized.entries.get(input)?.size?.files.length }, mcpNotes);
+        const readKind = readOcc && "occasion" in readOcc ? readOcc.occasion : null;
+        wholeChangeReads = readKind === "pre-pr" || readKind === "high-stakes";
+        itemReviewReads = readKind === "item" || readKind === "second-opinion";
+        if (flagRole && !wholeChangeReads && !itemReviewReads) launchFlags.reads = noteLaunchReadAllowance(s.config.config, flagRole, { reads: launchFlags.reads, files: sized.entries.get(input)?.size?.files.length }, mcpNotes);
         roleSnapshot = await currentRoles(s, ctx);
         const resolution = actionOf(input) === "resume" && !s.isChild ? await liveReviewerRoles(s, ctx, roleSnapshot) : roleSnapshot;
         const allowWorkflow = get(s.config.config, "safety.subagents.allowWorkflow") === true;
@@ -6288,14 +6275,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           const configured = get(s.config.config, "safety.ops.baseBranch");
           return reviewBaseOf(dir, { baseBranch: typeof configured === "string" ? configured : null });
         };
-        if (wholeChangeReads) {
-          const dir = hsLaunch?.root ?? await rootOf(hsDirOf(ctx, input, input));
-          const files = dir ? await wholeChangeFileCount(dir, hsLaunch ? hsLaunch.base : await reviewFacts.mergeBase(dir)) : undefined;
-          launchFlags.reads = noteLaunchReadAllowance(s.config.config, "reviewer", { files }, mcpNotes);
-        }
         await noteCheckouts(s, reviewFacts.builderDirs(input, ctx.cwd));
         await reviewFacts.noteBuilders(input, ctx.cwd);
         // `diffBase` of a reviewer launch: an ancestor of HEAD, else the launch is refused with the reason; it pins the entry's diff base
+        let diffBase: string | null = null;
         for (const [e, raw] of takenDiffBases) {
           if (typeof e.agent !== "string" || !REVIEW_ROLES.includes(e.agent)) continue;
           // a high-stakes or pre-pr review covers the whole change from the merge-base: a narrower base would contradict its task line
@@ -6310,6 +6293,18 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             return { block: true, reason: `pi-foreman: launch refused [diff_base_invalid]: ${r.error}. Fix: name a commit that is an ancestor of HEAD, or leave diffBase out.` };
           }
           reviewFacts.setStepBase(e, r.sha);
+          if (e === input) diffBase = r.sha;
+        }
+        if (wholeChangeReads) {
+          const dir = hsLaunch?.root ?? await rootOf(hsDirOf(ctx, input, input));
+          const files = dir ? await wholeChangeFileCount(dir, hsLaunch ? hsLaunch.base : await reviewFacts.mergeBase(dir)) : undefined;
+          launchFlags.reads = noteLaunchReadAllowance(s.config.config, "reviewer", { files }, mcpNotes);
+        } else if (itemReviewReads) {
+          const launchDir = hsDirOf(ctx, input, input);
+          const root = await rootOf(launchDir);
+          const changed = root ? await wholeChangeFileCount(root, diffBase ?? await reviewFacts.baseFor(launchDir) ?? await reviewFacts.baseFor(root) ?? await reviewFacts.mergeBase(root)) : undefined;
+          const files = Math.max(changed ?? 0, sized?.entries.get(input)?.size?.files.length ?? 0);
+          launchFlags.reads = noteLaunchReadAllowance(s.config.config, "reviewer", { files }, mcpNotes);
         }
         if (occasions.size > 0) {
           // Review bookkeeping to the run end (occasion.ts): occasion, shadow, model per entry; the files the findings are located in.
@@ -7772,6 +7767,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const linkedAfter = await guardNodeModulesLink(owner, ctx.cwd);
     const linkNote = [linkNotes.get(event.toolCallId), linkedAfter].filter((x, i, a): x is string => !!x && a.indexOf(x) === i).join("\n") || undefined;
     linkNotes.delete(event.toolCallId);
+    childReadResult(owner, event, launchBinding?.reads);
     const readNote = owner?.readNotices.get(event.toolCallId);
     owner?.readNotices.delete(event.toolCallId);
     const qHint = questionHints.get(event.toolCallId);

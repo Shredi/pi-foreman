@@ -293,7 +293,7 @@
       "id": "read-budgets",
       "area": "ceremony",
       "title": "Read budgets",
-      "purpose": "Reminds the foreman to delegate once its own reads pass a budget (never refuses a read; coordination calls do not count), and gives child roles their own read budgets. Whole-change pre-PR and high-stakes reviews scale by changed paths within the configured maximum.",
+      "purpose": "Reminds the foreman to delegate (never refuses a read; coordination calls do not count). Budgeted children regain allowance on repeat reads (at least 90% known line text), but all reads count toward the total cap. Single item, second-opinion, pre-PR and high-stakes reviews scale by changed paths unless reads is set.",
       "doc": "docs/ceremony.md#triage-and-delegation",
       "keys": ["ceremony.foremanReads", "ceremony.childReads"],
       "commands": ["/foreman budget"],
