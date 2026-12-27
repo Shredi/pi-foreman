@@ -73,12 +73,15 @@ async function withRig(kind: LinkKind, shape: Shape, f: (o: Rig) => Promise<void
 
 /**
  * Runs `f` while each `fs.writeSync` fails with EIO; once the file of the first failed write is closed (`discard` closes it before it looks and checks), `after`
- * runs, exactly once and for that file only. Gives whether `after` ran.
+ * runs, at most once and for that file only. Gives whether `after` returned. An error of `after` would be caught by `discard`, so it is kept and thrown here
+ * once both functions are restored, also when `f` failed.
  */
 function failingWrites(after: () => void, f: () => void): boolean {
   const { writeSync, closeSync } = nodeFs;
   let failed: number | null = null;
+  let tried = false;
   let ran = false;
+  let afterError: { error: unknown } | null = null;
   Object.assign(nodeFs, {
     writeSync: (fd: number) => {
       failed ??= fd;
@@ -86,18 +89,29 @@ function failingWrites(after: () => void, f: () => void): boolean {
     },
     closeSync: (fd: number) => {
       closeSync(fd);
-      if (fd !== failed || ran) return;
-      ran = true;
-      after();
+      if (fd !== failed || tried) return;
+      tried = true;
+      try {
+        after();
+        ran = true;
+      } catch (error) {
+        afterError = { error };
+      }
     },
   });
   syncBuiltinESMExports();
+  let fError: { error: unknown } | null = null;
   try {
     f();
+  } catch (error) {
+    fError = { error };
   } finally {
     Object.assign(nodeFs, { writeSync, closeSync });
     syncBuiltinESMExports();
   }
+  // The event's error wins over an error of `f`, which it may have caused.
+  const thrown = (afterError as { error: unknown } | null) ?? fError;
+  if (thrown) throw thrown.error;
   return ran;
 }
 
