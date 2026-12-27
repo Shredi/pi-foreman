@@ -152,6 +152,16 @@ function forest(dir: string): void {
 }
 same("rmtree with links inside", forest, (r) => r.rmtree("entry"), `shutil.rmtree("entry")`, null);
 same("rmtree of a missing folder", () => {}, (r) => r.rmtree("entry"), `shutil.rmtree("entry")`, "ENOENT");
+/** real/a/top with a file and a folder, and `ln`, a link (a junction on Windows) to `real`: the top is reached through it. */
+const linkedParent = (dir: string): void => {
+  fs.mkdirSync(path.join(dir, "real", "a", "top", "sub"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "real", "a", "top", "f"), "f");
+  const real = fs.realpathSync.native(dir); // a junction needs a full target; the spelling of the temp folder may differ from its real path
+  fs.symlinkSync(WIN ? path.join(real, "real") : "real", path.join(dir, "ln"), WIN ? "junction" : "dir");
+  fs.symlinkSync(WIN ? path.join(real, "real", "a") : "real/a", path.join(dir, "ln-a"), WIN ? "junction" : "dir");
+};
+same("rmtree through a linked parent", linkedParent, (r) => r.rmtree("ln-a/top"), `shutil.rmtree("ln-a/top")`, null);
+same("rmtree through a link higher up", linkedParent, (r) => r.rmtree("ln/a/top"), `shutil.rmtree("ln/a/top")`, null);
 same("rmtree of a file", (d) => make(d, "entry", "file"), (r) => r.rmtree("entry"), `shutil.rmtree("entry")`, "ENOTDIR");
 same("rmtree with a marked file inside", (d) => { fs.mkdirSync(path.join(d, "entry")); make(path.join(d, "entry"), "inner", "marked-file"); }, (r) => r.rmtree("entry"), `shutil.rmtree("entry")`, null);
 same("rmtree of an empty read-only folder", (d) => make(d, "entry", "read-only-folder"), (r) => r.rmtree("entry"), `shutil.rmtree("entry")`, WIN ? "EACCES" : null);

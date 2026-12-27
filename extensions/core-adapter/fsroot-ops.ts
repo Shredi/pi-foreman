@@ -12,8 +12,9 @@
 // Differences from Python that stay:
 // - Windows: a file that appears at the target between the check and the rename can be replaced.
 // - `rmtree` works by path (Node has no openat): like Python on Windows it checks each folder again before it lists it, but does not hold it open. Right before each
-//   unlink and rmdir it checks that the folder holding the entry is still the one it listed (one `lstat`). A folder swapped for a link between that check and the
-//   system call (one call apart) still lets that one call act behind the link: one entry of that name, or one empty folder, outside the root.
+//   unlink and rmdir it checks that the folder holding the entry is still the one it listed (one `lstat`; a link inside the root above the top must still be the
+//   same link to the same folder). A folder swapped for a link between that check and the system call (one call apart) still lets that one call act behind the
+//   link: one entry of that name, or one empty folder, outside the root.
 // - `copyExclusive` and `writeTempExclusive` after a failure remove the new file only when the folder at its path is still the one it was made in and the entry is
 //   still that file; otherwise the partial file stays and nothing else is touched (Python unlinks whatever the path names then).
 // - Windows `rmtree`: a folder with a foreign mark is refused at the top and never entered inside (Python walks into it when a driver answers): less is removed.
@@ -367,23 +368,39 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
 
   const topLink = (): Error => new Error("Cannot call rmtree on a symbolic link");
 
-  /** A folder of the walk and its identity when it was looked at; null: the folder above the root, which could not be looked at. */
-  type Held = { path: string; st: fs.BigIntStats } | null;
+  /** The same file by `ino` and `dev`. A file system without ids gives 0 for both: then only the kind is checked, as before. */
+  const sameId = (a: fs.BigIntStats, b: fs.BigIntStats): boolean => a.ino === b.ino && a.dev === b.dev;
+
   /**
-   * The check right before a delete in the walk: the folder that holds the entry is still the folder that was looked at, by one `lstat` of its path. A link,
-   * junction or mounted volume put in its place, or in the place of a folder above it, is another file and has another identity. A folder that is gone lets the
-   * delete fail as before.
+   * A folder and its identity when it was looked at. With `behind` the path is a link (allowed inside the root) at the time of the look: `st` is the link's own
+   * identity and `behind` the folder it led to. null: the folder above the root, which could not be looked at.
+   */
+  type Held = { path: string; st: fs.BigIntStats; behind?: fs.BigIntStats } | null;
+  /**
+   * The check right before a delete: the folder that holds the entry is still the folder that was looked at, by one `lstat` of its path (and a `stat` for a held
+   * link). A link, junction or mounted volume put in its place, or in the place of a folder above it, is another file and has another identity; a held link must
+   * be the same link and lead to the same folder. A folder that is gone lets the delete fail as before.
    */
   const sameFolder = (held: Held) => (): void => {
     if (!held) return;
     let now: fs.BigIntStats;
     try {
       now = fs.lstatSync(fsArg(held.path), { bigint: true });
+      if (held.behind) {
+        if (!now.isSymbolicLink() || !sameId(now, held.st)) throw topLink();
+        now = fs.statSync(fsArg(held.path), { bigint: true });
+      } else if (now.isSymbolicLink()) throw topLink();
     } catch (e) {
       if (isMissing(e)) return;
       throw e;
     }
-    if (now.isSymbolicLink() || !now.isDirectory() || now.ino !== held.st.ino || now.dev !== held.st.dev) throw topLink();
+    if (!now.isDirectory() || !sameId(now, held.behind ?? held.st)) throw topLink();
+  };
+
+  /** The folder that holds the entry of a call (the folder above the top of `rmtree`, the folder of a new file); a link there is held with the folder it leads to. */
+  const holdFolder = (dir: string): NonNullable<Held> => {
+    const st = fs.lstatSync(fsArg(dir), { bigint: true });
+    return st.isSymbolicLink() ? { path: dir, st, behind: fs.statSync(fsArg(dir), { bigint: true }) } : { path: dir, st };
   };
 
   /** Creates a file at a free name. An exclusive create on Windows follows a dangling link: any entry there is refused first. */
@@ -397,7 +414,7 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
   const madeAt = (abs: string, fd: number): Made => {
     const made: Made = { parent: null, file: null };
     try {
-      made.parent = { path: path.dirname(abs), st: fs.lstatSync(fsArg(path.dirname(abs)), { bigint: true }) };
+      made.parent = holdFolder(path.dirname(abs));
     } catch { /* unknown: `discard` removes nothing */ }
     try {
       const st = fs.fstatSync(fd, { bigint: true });
@@ -607,7 +624,7 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
       c.note({ op: "rmtree", path: c.normalized(p) });
       let above: Held = null;
       try {
-        above = { path: path.dirname(abs), st: fs.lstatSync(fsArg(path.dirname(abs)), { bigint: true }) };
+        above = holdFolder(path.dirname(abs));
       } catch { /* only the folder above the root can fail here: the root's own real path, never a link */ }
       await removeTree(abs, st!, above, step);
     },
