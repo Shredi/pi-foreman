@@ -245,7 +245,7 @@
       "id": "bench",
       "area": "ops",
       "title": "Benchmark",
-      "purpose": "Measures harness changes over Harbor tasks in local Docker, and reviewer models over planted-defect diffs with `foreman bench review`.",
+      "purpose": "Measures harness changes over Harbor tasks in local Docker, and reviewer models over planted-defect diffs with `foreman bench review`. Review cells get the reviewer skills, changed-path read allowance, probe output folder and permission judge.",
       "doc": "docs/bench.md#running",
       "keys": [],
       "commands": ["foreman bench", "foreman bench review", "foreman bench review-table"],
