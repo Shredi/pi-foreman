@@ -52,7 +52,7 @@ test("12: after a high-stakes FAIL in a checkout, a fix and a fresh normal PASS 
 });
 
 test("12: the same cwd, fix and fresh normal PASS clear a high-stakes FAIL (git)", async (t) => {
-  const { a } = await setup(t);
+  const { a } = await setup(t, { realGit: true });
   await builder(a);
   await review(a);
   await hsRun(a, "FAIL");

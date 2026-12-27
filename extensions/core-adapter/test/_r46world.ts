@@ -52,8 +52,8 @@ export interface WorldOpts {
   sent?: { message: { customType: string; content: string }; options: unknown }[];
   /** Replaces the owner-tagged test-run stop calls (testrunowner.ts); by default the test preload's no-op. */
   testRunStopper?: TestRunStopper;
-  /** Use real Git when the world contains a repository. The empty .git placeholder does not count. */
-  git?: "real";
+  /** Use real Git or answer simple gitask questions from the world’s repository files. Default: "none". */
+  git?: "real" | "files";
 }
 
 export function world(t: { after(fn: () => void | Promise<void>): void }, o: WorldOpts = {}) {

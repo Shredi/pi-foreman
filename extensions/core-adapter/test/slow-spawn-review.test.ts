@@ -16,7 +16,7 @@ test("a slow git does not make a reviewer launched right after a high-stakes FAI
   const shim = fs.mkdtempSync(path.join(os.tmpdir(), "pf-slow-git-"));
   t.after(() => rmTestTmp(shim));
   fs.writeFileSync(path.join(shim, "git"), `#!/bin/sh\nsleep 0.25\nexec ${real} "$@"\n`, { mode: 0o755 });
-  const { w, a } = await setup(t, { onMain: true });
+  const { w, a } = await setup(t, { onMain: true, realGit: true });
   w.state.answer = "allow once";
   const wt = worktree(w, "gone");
   commitIn(wt, "src/a/x.ts");

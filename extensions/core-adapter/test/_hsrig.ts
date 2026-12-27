@@ -3,9 +3,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { countsForItems, occasionOf } from "../occasion.ts";
 import { REVIEW_ROLES } from "../rounds.ts";
+import { gitTemplate } from "./_git-template.ts";
 import { patientSpawner } from "./_light-spawner.ts";
 import { tick, world } from "./_r46world.ts";
 import { legacySpec, type RecSpec } from "./_verdict-rig.ts";
@@ -18,6 +20,13 @@ type Settle = { entries?: { customType?: string; content?: string }[] } | undefi
 
 export const MODEL = "fake/hs";
 export const git = (cwd: string, ...a: string[]) => execFileSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...a], { encoding: "utf8" }).trim();
+const seedTemplate = gitTemplate(os.tmpdir, (dir) => {
+  git(dir, "init", "-q", "-b", "main");
+  fs.writeFileSync(path.join(dir, ".gitignore"), ".workflow/\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-q", "-m", "seed");
+  return git(dir, "rev-parse", "HEAD");
+});
 const ledger = (tier: string) => `# Ledger: x\nTier: ${tier}\n\n- [x] 1. item\n- [x] V. fresh-eyes verification passed\n`;
 
 export interface SetupOpts {
@@ -32,6 +41,8 @@ export interface SetupOpts {
   noOwner?: boolean;
   /** No real repository: the world keeps its `.git` placeholder and its default without Git, `seed` is ""; `remote` and `onMain` have no effect. */
   noRepo?: boolean;
+  /** Route every gitask question to real Git instead of reading simple answers from files. */
+  realGit?: boolean;
   /** More options of the world (e.g. a handoff dir and a parent: a session opened by another session). */
   world?: Record<string, unknown>;
   /** Runs on the seeded checkout before the session starts (a checkout that is already dirty). */
@@ -40,13 +51,16 @@ export interface SetupOpts {
 
 export async function setup(t: Parameters<typeof world>[0], o: SetupOpts = {}) {
   const tier = o.tier ?? "standard";
-  const w = world(t, { spawner: patientSpawner(), ...o.world, git: o.noRepo ? undefined : "real", ceremony: { default: tier, highStakes: { model: MODEL }, ...o.ceremony } });
+  const w = world(t, { spawner: patientSpawner(), ...o.world, git: o.noRepo ? undefined : o.realGit ? "real" : "files", ceremony: { default: tier, highStakes: { model: MODEL }, ...o.ceremony } });
+  let seed = "";
   if (!o.noRepo) {
-    fs.rmSync(path.join(w.project, ".git"), { recursive: true });
-    git(w.project, "init", "-q", "-b", "main");
-    fs.writeFileSync(path.join(w.project, ".gitignore"), ".workflow/\n");
-    git(w.project, "add", "-A");
-    git(w.project, "commit", "-q", "-m", "seed");
+    const copy = seedTemplate.copy();
+    seed = copy.built;
+    const dotGit = path.join(w.project, ".git");
+    fs.rmSync(dotGit, { recursive: true });
+    fs.renameSync(path.join(copy.root, ".git"), dotGit);
+    fs.renameSync(path.join(copy.root, ".gitignore"), path.join(w.project, ".gitignore"));
+    fs.rmdirSync(copy.root);
   }
   const root = fs.realpathSync.native(path.join(w.project, ".."));
   if (o.remote && !o.noRepo) {
@@ -62,7 +76,13 @@ export async function setup(t: Parameters<typeof world>[0], o: SetupOpts = {}) {
   cfg.presence = { enabled: false };
   Object.assign(cfg, o.cfg);
   fs.writeFileSync(cfgFile, JSON.stringify(cfg));
-  if (!o.onMain && !o.noRepo) git(w.project, "checkout", "-q", "-b", "feature");
+  if (!o.noRepo) {
+    if (!o.onMain) {
+      fs.writeFileSync(path.join(w.project, ".git", "refs", "heads", "feature"), `${seed}\n`);
+      fs.writeFileSync(path.join(w.project, ".git", "HEAD"), "ref: refs/heads/feature\n");
+    }
+    assert.equal(git(w.project, "status", "--porcelain"), "", "the copied checkout starts clean");
+  }
   o.before?.(w.project);
   const a = await w.adapter("startup");
   if (!o.noOwner) {
@@ -74,7 +94,8 @@ export async function setup(t: Parameters<typeof world>[0], o: SetupOpts = {}) {
     assert.equal(await a.review("PASS"), null);
     assert.equal((await a.checkpoint()).decision, "approve");
   }
-  return { w, a, root, seed: o.noRepo ? "" : git(w.project, "rev-parse", "HEAD") };
+  // A before hook may add its own baseline commits; the caller expects that starting HEAD.
+  return { w, a, root, seed: !o.noRepo && o.before ? git(w.project, "rev-parse", "HEAD") : seed };
 }
 
 /** A worktree of the repo of `w` on a new branch off HEAD; `own`: with a commit of its own. */
