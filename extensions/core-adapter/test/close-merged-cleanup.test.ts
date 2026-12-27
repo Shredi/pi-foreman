@@ -818,6 +818,16 @@ test("the copied git link files are rewritten in both the native and the forward
   assert.equal(posix, "gitdir: /tmp/copy/x\n");
 });
 
+test("rewriteRoot preserves escaped, native and forward-slash Windows config URLs", () => {
+  const from = String.raw`C:\Users\example\template`;
+  const to = String.raw`C:\Users\example\copy`;
+  const config = (...urls: string[]) => `[remote "origin"]\n${urls.map((url) => `\turl = ${url}\n`).join("")}`;
+  const original = config(String.raw`C:\\Users\\example\\template\\origin.git`, `${from}\\origin.git`, "C:/Users/example/template/origin.git");
+  const expected = config(String.raw`C:\\Users\\example\\copy\\origin.git`, `${to}\\origin.git`, "C:/Users/example/copy/origin.git");
+  assert.equal(rewriteRoot(original, from, to, "\\", false), expected);
+  assert.equal(rewriteRoot(original.toLowerCase(), from, to, "\\", true), expected);
+});
+
 test("writeLinkFile replaces an existing longer file: the read-back is the new text alone", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pf-linkfile-"));
   try {

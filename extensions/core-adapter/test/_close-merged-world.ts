@@ -58,18 +58,20 @@ process.on("exit", () => {
   if (template) fs.rmSync(template.root, { recursive: true, force: true });
 });
 
-/** Every spelling of an absolute path that git may write: native separators and forward slashes (Windows git writes `C:/x`). */
+/** Native and forward-slash path spellings in Git output (Windows git writes `C:/x`). */
 const spellings = (p: string, sep: string): string[] => [...new Set([p, p.split(sep).join("/")])];
+// Git config doubles backslashes. Match that spelling first, with matching source and target slots.
+const gitFileSpellings = (p: string, sep: string): string[] => sep === "\\"
+  ? [p.replaceAll("\\", "\\\\"), p, p.split(sep).join("/")]
+  : spellings(p, sep);
 const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** `text` with `from` replaced by `to` in each spelling, the replacement in the matching spelling (case-insensitive on Windows: drive letter). */
 function rewriteRoot(text: string, from: string, to: string, sep: string = path.sep, ci: boolean = process.platform === "win32"): string {
-  let out = text;
-  const target = spellings(to, sep);
-  spellings(from, sep).forEach((s, i) => {
-    out = out.replace(new RegExp(escapeRe(s), ci ? "gi" : "g"), () => target[Math.min(i, target.length - 1)]);
-  });
-  return out;
+  const alternatives = gitFileSpellings(from, sep).map((s) => `(${escapeRe(s)})`).join("|");
+  const target = gitFileSpellings(to, sep);
+  return text.replace(new RegExp(alternatives, ci ? "gi" : "g"), (_match: string, ...groups: unknown[]) =>
+    target[groups.findIndex((g) => typeof g === "string")]);
 }
 
 /** Rewrites a copied git link file. The copy keeps the template's attributes: git for Windows marks a worktree's `.git` file hidden, and a truncating open (`w`) of such an existing file fails with EPERM, so the file is removed and written new. */
@@ -90,7 +92,7 @@ function world(lite = false) {
     fs.cpSync(template.root, root, { recursive: true, preserveTimestamps: true });
     for (const f of [path.join(repo, ".git", "config"), path.join(repo, ".git", "worktrees", "feat", "gitdir"), path.join(wt, ".git")]) {
       const text = rewriteRoot(fs.readFileSync(f, "utf8"), template.root, root);
-      for (const s of spellings(template.root, path.sep)) {
+      for (const s of gitFileSpellings(template.root, path.sep)) {
         const hit = process.platform === "win32" ? text.toLowerCase().includes(s.toLowerCase()) : text.includes(s);
         assert.ok(!hit, `${f} still points at the template (${s})`);
       }

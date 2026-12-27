@@ -55,6 +55,16 @@ function roundWatches() {
   return new PrWatches({ send: () => undefined, trace: () => undefined, idle: () => true, now: () => 0, intervalMs: () => 1000, timers: { set: () => 0, clear: () => undefined }, fresh: async () => "merged", child: () => true });
 }
 
+test("the copied world's origin points inside that world", () => {
+  const w = world();
+  try {
+    const origin = git(w.repo, "remote", "get-url", "origin");
+    assert.equal(path.relative(w.root, origin), "origin.git", origin);
+  } finally {
+    w.cleanup();
+  }
+});
+
 test("two PRs opened here, one unwatched and re-armed: close names and removes both worktrees", async () => {
   const w = world();
   try {
