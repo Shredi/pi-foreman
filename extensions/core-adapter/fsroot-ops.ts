@@ -11,7 +11,9 @@
 //
 // Differences from Python that stay:
 // - Windows: a file that appears at the target between the check and the rename can be replaced.
-// - `rmtree` works by path (Node has no openat): like Python on Windows it checks each folder again before it lists it, but does not hold it open.
+// - `rmtree` works by path (Node has no openat): like Python on Windows it checks each folder again before it lists it, but does not hold it open. Right before each
+//   unlink and rmdir it checks that the folder holding the entry is still the one it listed (one `lstat`). A folder swapped for a link between that check and the
+//   system call (one call apart) still lets that one call act behind the link: one entry of that name, or one empty folder, outside the root.
 // - Windows `rmtree`: a folder with a foreign mark is refused at the top and never entered inside (Python walks into it when a driver answers): less is removed.
 // - Windows `copyExclusive` and `writeTempExclusive`: any existing entry at the target is EEXIST; Python creates the missing target of a dangling link.
 // - Windows, an entry access is denied to: `lstat`, `scandir` and `rmtree` refuse with EACCES where Python takes the facts from the listing; it always counts as there.
@@ -318,11 +320,12 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
   /** The read-only mark of a Windows entry: libuv takes it off and deletes, Python's calls refuse. */
   const readOnly = (st: fs.BigIntStats | null): st is fs.BigIntStats => win && st !== null && (st.mode & 0o200n) === 0n;
 
-  /** `os.unlink` for an entry already looked at. */
-  const unlinkAt = (abs: string, { st, link }: Look): void => {
+  /** `os.unlink` for an entry already looked at; `checkParent` runs directly before each system call that deletes. */
+  const unlinkAt = (abs: string, { st, link }: Look, checkParent?: () => void): void => {
     if (win && st) {
       if (readOnly(st) && !st.isDirectory()) throw errnoError("EACCES", "unlink", abs);
       if (link && !st.isFile()) {
+        checkParent?.();
         try {
           fs.rmdirSync(abs); // a folder link, a junction or a mounted volume: takes the entry, never what lies behind it
           return;
@@ -331,6 +334,7 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
         }
       }
     }
+    checkParent?.();
     fs.unlinkSync(fsArg(abs));
   };
 
@@ -387,18 +391,38 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
   };
   const topLink = (): Error => new Error("Cannot call rmtree on a symbolic link");
 
+  /** A folder of the walk and its identity when it was looked at; null: the folder above the root, which could not be looked at. */
+  type Held = { path: string; st: fs.BigIntStats } | null;
+  /**
+   * The check right before a delete in the walk: the folder that holds the entry is still the folder that was looked at, by one `lstat` of its path. A link,
+   * junction or mounted volume put in its place, or in the place of a folder above it, is another file and has another identity. A folder that is gone lets the
+   * delete fail as before.
+   */
+  const sameFolder = (held: Held) => (): void => {
+    if (!held) return;
+    let now: fs.BigIntStats;
+    try {
+      now = fs.lstatSync(fsArg(held.path), { bigint: true });
+    } catch (e) {
+      if (isMissing(e)) return;
+      throw e;
+    }
+    if (now.isSymbolicLink() || !now.isDirectory() || now.ino !== held.st.ino || now.dev !== held.st.dev) throw topLink();
+  };
+
   /** Python's order: on POSIX the files of a folder, then its folders from the last to the first; on Windows (`os.walk` bottom-up) its folders, then its files. */
-  const removeTree = async (top: string, topSt: fs.BigIntStats, step: () => void | Promise<void>): Promise<void> => {
-    type Todo = { dir: string; seen: Look | null } | { rmdir: string } | { files: ReturnType<typeof children> };
-    const stack: Todo[] = [...(win ? [{ rmdir: top }] : []), { dir: top, seen: { st: topSt, link: false } }];
+  const removeTree = async (top: string, topSt: fs.BigIntStats, above: Held, step: () => void | Promise<void>): Promise<void> => {
+    type Todo = { dir: string; seen: Look | null; parent: Held } | { rmdir: string; parent: Held } | { files: ReturnType<typeof children>; parent: Held };
+    const stack: Todo[] = [...(win ? [{ rmdir: top, parent: above }] : []), { dir: top, seen: { st: topSt, link: false }, parent: above }];
     for (let todo = stack.pop(); todo; todo = stack.pop()) {
       try {
         if ("rmdir" in todo) {
           await step();
-          rmdirAt(todo.rmdir);
+          rmdirAt(todo.rmdir, sameFolder(todo.parent));
           continue;
         }
         let files: ReturnType<typeof children>;
+        let holder = todo.parent;
         if ("files" in todo) files = todo.files;
         else {
           const { dir, seen } = todo;
@@ -408,16 +432,19 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
           const all = children(dir);
           const dirs = all.filter((e) => e.folder);
           files = all.filter((e) => !e.folder);
+          holder = { path: dir, st: now };
+          const parent = holder;
           if (win) {
-            stack.push({ files }, ...dirs.map((d) => ({ rmdir: d.path })).reverse(), ...dirs.map((d) => ({ dir: d.path, seen: d.seen })).reverse());
+            stack.push({ files, parent }, ...dirs.map((d) => ({ rmdir: d.path, parent })).reverse(), ...dirs.map((d) => ({ dir: d.path, seen: d.seen, parent })).reverse());
             continue;
           }
-          stack.push({ rmdir: dir }, ...dirs.map((d) => ({ dir: d.path, seen: d.seen })));
+          stack.push({ rmdir: dir, parent: todo.parent }, ...dirs.map((d) => ({ dir: d.path, seen: d.seen, parent })));
         }
+        const check = sameFolder(holder);
         for (const f of files) {
           await step();
           try {
-            unlinkAt(f.path, f.seen ?? (win ? look(f.path) : { st: null, link: false }));
+            unlinkAt(f.path, f.seen ?? (win ? look(f.path) : { st: null, link: false }), check);
           } catch (e) {
             gone(e);
           }
@@ -551,7 +578,11 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
       if (link) throw topLink();
       if (!st!.isDirectory()) throw errnoError("ENOTDIR", "scandir", abs);
       c.note({ op: "rmtree", path: c.normalized(p) });
-      await removeTree(abs, st!, step);
+      let above: Held = null;
+      try {
+        above = { path: path.dirname(abs), st: fs.lstatSync(fsArg(path.dirname(abs)), { bigint: true }) };
+      } catch { /* only the folder above the root can fail here: the root's own real path, never a link */ }
+      await removeTree(abs, st!, above, step);
     },
   };
 }
