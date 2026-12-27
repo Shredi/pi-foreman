@@ -141,9 +141,10 @@ export class ChildFloats {
     // Cancel a watchdog on a genuine close, but not a newer click already in flight or an auto-close
     // caused by the viewer disappearing while the child is still alive.
     if (!earlyExit && viewerRequest(v).isCurrent(s)) s.seqByChild[child]++;
-    s.viewers[token] = { ...v, state: "closing", killIssued: viewerPresent, watch: earlyExit ? v.watch : null };
+    const killIssued = viewerPresent && v.createdBoot === s.bootId;
+    s.viewers[token] = { ...v, state: "closing", killIssued, watch: earlyExit ? v.watch : null };
     save(s);
-    if (viewerPresent) {
+    if (killIssued) {
       try { run("terminal.kill", { terminal: v.viewer }); }
       catch { patch(token, { killIssued: false }); }
     }

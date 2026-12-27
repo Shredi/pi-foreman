@@ -17,7 +17,7 @@ const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "pf-re
 const CHILD = "0a1b2c3d-0000-4000-8000-0123456789ab";
 const rpc = (type: string, terminal: string, data: unknown) => ({ jsonrpc: "2.0", method: "event", params: { type, terminal, seq: 1, data } });
 
-type Reply = { code: number; body?: unknown };
+type Reply = { code: number; body?: Record<string, unknown> };
 
 function rig() {
   const dir = fs.mkdtempSync(path.join(root, "agent-"));
@@ -42,7 +42,7 @@ function rig() {
     if (args[0] === "rm") return res({ code: rmCode.v });
     if (args[0] !== "get") return res({});
     const r = state.get(state.gets++);
-    return res({ code: r.code, stdout: Buffer.from(JSON.stringify(r.body ?? {})), stderr: r.code ? JSON.stringify({ error: { kind: "not_found", message: "no terminal" } }) : "" });
+    return res({ code: r.code, stdout: Buffer.from(JSON.stringify({ name: "fm-b2c3d-0000-4000-8000-0-6789ab", ...r.body })), stderr: r.code ? JSON.stringify({ error: { kind: "not_found", message: "no terminal" } }) : "" });
   };
   let line: ((l: string) => void) | undefined;
   const timers: { fn: () => void; ms: number; live: boolean }[] = [];

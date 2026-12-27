@@ -181,6 +181,8 @@ export interface SafeOpsDeps {
   verifiedMerge?(ctx: ExtensionContext, path: string): Promise<{ sha: string; branch: string } | undefined>;
   /** `worktree_remove`: the remote-tracking refs of the session's standing checkouts and pushed branches (containrefs.ts); empty when there are none. */
   containRefs?(ctx: ExtensionContext): Promise<string[]>;
+  /** `worktree_add`: record the new worktree in the session manifest after a successful creation. */
+  recordWorktree?(ctx: ExtensionContext, worktree: { path: string; branch: string }): Promise<void>;
   /** `worktree_remove`: the registry's verdict for the worktree at `path`: a session still uses it (refused) or the folder its `.workflow/` is copied to. */
   workflowArchive?(ctx: ExtensionContext, path: string): { kind: "in_use"; label: string } | { kind: "unreadable" } | { kind: "archive"; dir: string };
 }
@@ -246,6 +248,16 @@ export function registerSafeOps(pi: Pick<ExtensionAPI, "registerTool">, deps: Sa
         }
         if (outcome.kind === "ran") {
           s.trace({ event: "safe_op", toolFamily: t.op, decision: "ran" });
+          if (t.op === "worktree_add" && deps.recordWorktree) {
+            const { path, branch } = outcome.result;
+            if (typeof path === "string" && typeof branch === "string") {
+              try {
+                await deps.recordWorktree(ctx, { path, branch });
+              } catch (e) {
+                s.trace({ event: "manifest_record_failed", kind: "worktree", error: e instanceof Error ? e.message : String(e) });
+              }
+            }
+          }
           return { content: [{ type: "text" as const, text: `${t.name}: done. ${summary(outcome.result)}` }], details: { decision: "ran", result: outcome.result } };
         }
         if (outcome.kind === "precondition") {

@@ -8,7 +8,7 @@ import { spawn as nodeSpawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { cleanArchivePath, cleanArchiveText, disposableArchiveSummary } from "./archive-report.ts";
-import type { SelfFinish } from "./close.ts";
+import type { CloseReport, SelfFinish } from "./close.ts";
 import type { SafeOpOutcome } from "./safeops.ts";
 import type { PrKey } from "./prhost.ts";
 
@@ -29,6 +29,10 @@ export interface SelfFinishDeps {
   sinceMs?: number;
   /** scripts/foreman_close.py through the Python runner (the check); the stdout JSON. */
   closeScript: (args: string[]) => Promise<string>;
+  /** Worktrees recorded in this session's manifest, including removed entries. */
+  manifestWorktrees?: () => readonly Worktree[];
+  /** The handovers of this close report, for naming only. */
+  handover?: CloseReport["handover"];
   /** Detached start of `foreman_close.py selfclean ...` (the cleanup). */
   spawnCleanup: (args: string[]) => void;
   pid: number;
@@ -113,6 +117,23 @@ function pathKey(p: string): string {
   return process.platform === "win32" ? r.replace(/\\/g, "/").toLowerCase() : r;
 }
 
+/** Worktrees of this session, including those already removed. Dropped paths are not part of the close report. */
+export function readCleanupWorktrees(stateDir: string, sessionId: string): Worktree[] {
+  const sid = sessionId.replace(/[^A-Za-z0-9_-]/g, "");
+  if (!sid) return [];
+  try {
+    const m = JSON.parse(fs.readFileSync(path.join(stateDir, "sessions", sid, "manifest.json"), "utf8")) as { entries?: unknown; dropped?: unknown };
+    if (!Array.isArray(m.entries)) return [];
+    const dropped = new Set((Array.isArray(m.dropped) ? m.dropped : []).filter((p): p is string => typeof p === "string").map(pathKey));
+    return m.entries.flatMap((e: { kind?: unknown; path?: unknown; branch?: unknown } | null) => (
+      e?.kind === "worktree" && typeof e.path === "string" && path.isAbsolute(e.path) && !dropped.has(pathKey(e.path))
+        ? [{ path: e.path, branch: typeof e.branch === "string" && e.branch ? e.branch : null }] : []
+    ));
+  } catch {
+    return [];
+  }
+}
+
 /** `d` is `k` or below it; only a separator valid on the platform counts (on POSIX a `\` is a name character). */
 export function isInside(d: string, k: string): boolean {
   return d === k || d.startsWith(k + "/") || (process.platform === "win32" && d.startsWith(k + "\\"));
@@ -188,6 +209,8 @@ interface TargetFinish {
   archive?: string;
   args?: string[];
   duplicate?: boolean;
+  namedPath?: string;
+  alreadyRemoved?: boolean;
 }
 
 const removalLine = (r: Removal): string => `cleanup: worktree ${cleanArchiveText(r.worktree)} and branch ${cleanArchiveText(r.branch)} are removed after this session exits (result: ${cleanArchiveText(r.out)})`;
@@ -225,18 +248,22 @@ export async function selfFinishForClose(d: SelfFinishDeps, fallback: number, cr
 export async function selfFinish(d: SelfFinishDeps, pr: number | readonly number[]): Promise<SelfFinish> {
   const keyed = typeof pr !== "number";
   const numbers = keyed ? pr : [pr];
-  if (!numbers.length) return { lines: [] };
+  if (!numbers.length && !d.manifestWorktrees) return { lines: [] };
+  const manifest = d.manifestWorktrees?.() ?? [];
   const batch = numbers.length > 1;
   const checked = new Map<string, { target: Worktree; archive?: string; removing: boolean }>();
+  const named = new Set<string>();
   const lines: string[] = [];
   let args: string[] = [];
   let kept = false;
   for (const n of numbers) {
-    const result = await checkTarget(d, n, args, keyed, batch ? checked : undefined);
-    const { checked: target, archive, duplicate } = result;
+    const result = await checkTarget(d, n, args, keyed, manifest, named, batch ? checked : undefined);
+    const { checked: target, archive, duplicate, namedPath, alreadyRemoved } = result;
     if (result.args) args = result.args;
     if (target) checked.set(pathKey(target.path), { target, archive, removing: !!result.args });
-    if (!result.args && !duplicate) kept = true;
+    const reported = namedPath ?? target?.path;
+    if (reported) named.add(pathKey(reported));
+    if (!result.args && !duplicate && !alreadyRemoved) kept = true;
     if (batch && result.lines.length > 1) lines.push(`PR #${n}:`, ...result.lines);
     else if (batch && result.lines.length) lines.push(`PR #${n}: ${result.lines[0]}`);
     else lines.push(...result.lines);
@@ -248,6 +275,26 @@ export async function selfFinish(d: SelfFinishDeps, pr: number | readonly number
     const branch = await d.git(["symbolic-ref", "--short", "-q", "HEAD"]);
     lines.push(...(await snapshotOnly(d, root, branch ?? "HEAD")).lines);
   }
+  if (d.manifestWorktrees) {
+    // These are report lines only. The targets and the removal arguments were fixed above.
+    const wts = parseWorktrees(await d.git(["worktree", "list", "--porcelain"]));
+    const root = worktreeRoot(d.cwd, wts);
+    const own = root ? wts.slice(1).find((w) => samePath(root, w.path)) : undefined;
+    const handovers = new Map(d.handover?.map(({ path, reason }) => [pathKey(path), reason]));
+    const absent: string[] = [];
+    for (const w of own ? [...manifest, own] : manifest) {
+      const key = pathKey(w.path);
+      if (named.has(key)) continue;
+      named.add(key);
+      const p = cleanArchiveText(w.path);
+      const reason = handovers.get(key);
+      if (!fs.existsSync(w.path)) absent.push(p);
+      else if (reason === undefined) lines.push(`worktree ${p} stays (not checked)`);
+      else if (w.branch) lines.push(`worktree ${p} and branch ${cleanArchiveText(w.branch)} stay (${cleanArchiveText(reason)})`);
+      else lines.push(`worktree ${p} stays (${cleanArchiveText(reason)})`);
+    }
+    if (absent.length) lines.push(`no longer on disk: ${absent.join(", ")}`);
+  }
   const archives = [...checked.values()].map(({ target }) => target);
   const resultTarget = (file: string) => {
     const root = worktreeRoot(file, archives);
@@ -255,7 +302,8 @@ export async function selfFinish(d: SelfFinishDeps, pr: number | readonly number
   };
   return {
     lines,
-    ...(batch ? { prs: [...numbers], kept } : {}),
+    kept,
+    ...(batch ? { prs: [...numbers] } : {}),
     ...(args.length ? { spawn: () => d.spawnCleanup(args), keepResult: (file: string) => {
       const hit = resultTarget(file);
       return hit?.removing ? keepResult(file, hit.target.path, d.handoff) : file;
@@ -267,7 +315,7 @@ export async function selfFinish(d: SelfFinishDeps, pr: number | readonly number
   };
 }
 
-async function checkTarget(d: SelfFinishDeps, n: number, previous: string[], keyed: boolean, checked?: ReadonlyMap<string, unknown>): Promise<TargetFinish> {
+async function checkTarget(d: SelfFinishDeps, n: number, previous: string[], keyed: boolean, manifest: readonly Worktree[], named: ReadonlySet<string>, checked?: ReadonlyMap<string, unknown>): Promise<TargetFinish> {
   const batch = checked !== undefined;
   const status = await d.status(n).catch((err: unknown) => {
     if (!batch) throw err;
@@ -290,6 +338,12 @@ async function checkTarget(d: SelfFinishDeps, n: number, previous: string[], key
     const w = wts.find((x) => x.branch === headRef);
     branch = headRef;
     if (!w) {
+      const removed = manifest.find((m) => m.branch === headRef && !fs.existsSync(m.path));
+      if (removed) {
+        if (named.has(pathKey(removed.path))) return { lines: [], duplicate: true };
+        const snap = batch ? [] : (await snapshotOnly(d, root, cwdBranch ?? headRef)).lines;
+        return { lines: [...snap, `cleanup: worktree ${cleanArchiveText(removed.path)} is already removed`], namedPath: removed.path, alreadyRemoved: true };
+      }
       const headLabel = cleanArchiveText(headRef);
       if (batch) return { lines: [`head branch ${headLabel} is not checked out in a worktree of this repository; nothing is removed; the user checks the branch location before removing anything`] };
       const lines = [`merged fact: not verified (PR #${n} head branch ${headLabel} is not checked out in a worktree of this repository)`];
@@ -302,7 +356,7 @@ async function checkTarget(d: SelfFinishDeps, n: number, previous: string[], key
         ? `worktree ${rootLabel} and branch ${cleanArchiveText(cwdBranch)} are never removed; branch ${headLabel} is checked out in no worktree and nothing is done with it; there is nothing for the user to do with them`
         : `worktree ${rootLabel} stays; branch ${headLabel} is checked out in no worktree and nothing is done with it; the user ${PRECONDITIONS}`;
       lines.push(...snap.lines, `cleanup: not started; nothing is removed: ${kept}`);
-      return { lines };
+      return { lines, namedPath: root };
     }
     target = w.path;
   }
@@ -317,7 +371,7 @@ async function checkTarget(d: SelfFinishDeps, n: number, previous: string[], key
       const snap = (await snapshotOnly(d, root, "HEAD")).lines;
       return { lines: [...snap, `cleanup: not started (worktree ${targetLabel} is the main checkout and has no branch checked out); nothing is removed: worktree ${targetLabel} is never removed; there is nothing for the user to do with it`] };
     }
-    return { lines: [`cleanup: not started (the worktree ${targetLabel} has no branch checked out); nothing is removed: worktree ${targetLabel} stays; the user checks out the round's branch in it, then ${PRECONDITIONS}`] };
+    return { lines: [`cleanup: not started (the worktree ${targetLabel} has no branch checked out); nothing is removed: worktree ${targetLabel} stays; the user checks out the round's branch in it, then ${PRECONDITIONS}`], namedPath: target };
   }
   const branchLabel = cleanArchiveText(branch);
   const lines: string[] = [];

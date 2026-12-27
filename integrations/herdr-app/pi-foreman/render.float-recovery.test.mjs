@@ -336,6 +336,35 @@ test('the mount ack marks seen before the watchdog even if the user promptly cli
   assert.equal(record(), undefined);
 });
 
+for (const byButton of [false, true]) for (const own of [false, true]) {
+  test(`adopted viewer: ${byButton ? '× button' : 'bar close'} leaves ${own ? 'matching' : 'foreign'} terminal for label-checked reap`, async () => {
+    const { boot, cx, hc, advance } = setup();
+    const viewer = 't10';
+    const entry = { token: 'old', gen: 1, child: 't2', viewer, state: 'active', mounted: true, bootId: 'old', createdBoot: 'old', signalPath: floatSignalPath('/app', 'old') };
+    world.shared[KEY] = { bootId: 'old', seqByChild: { t2: 1 }, viewers: { old: entry }, activeByChild: { t2: 'old' } };
+    const terminal = { address: viewer, state: 'live', labels: labels(own ? 'old' : 'other') };
+    world.terminals.push(terminal);
+    hc.set(viewer, terminal);
+    boot();
+    const bar = boot({ view: 'child-page-bar', child: 't2', token: 'old', gen: 1, overlay: 'ov1' });
+    assert.equal(record().bootId, world.shared[KEY].bootId, 'the bar adopted the window');
+    if (byButton) {
+      bar.render(cx).kids.find(x => x.props.id === 'child-page-close').props.on_click({}, cx);
+      assert.deepEqual(world.closed, ['ov1']);
+    }
+    bar.close(cx);
+    assert.deepEqual(kills(), [], 'close must not kill from the snapshot');
+    assert.equal(record().killIssued, false);
+    await advance(3000);
+    assert.deepEqual(gets(), [['get', viewer, '--json']]);
+    assert.deepEqual(kills(), own ? [['terminal.kill', { terminal: viewer }]] : []);
+    assert.deepEqual(coreKills(), []);
+    hc.delete(viewer);
+    await advance(100);
+    assert.equal(record(), undefined);
+  });
+}
+
 test('button close with a stale snapshot leaves the verified core kill to the sidebar', async () => {
   const { boot, cx, hc, advance } = setup();
   const sidebar = boot();

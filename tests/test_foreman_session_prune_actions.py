@@ -100,6 +100,53 @@ class PruneActions(unittest.TestCase):
         self.assertEqual(self.calls, [("rm", "t9-child")])
         self.assertTrue(self.stored()["reaped"])
 
+    def test_scoped_prune_does_not_read_or_reap_foreign_closed_children(self):
+        wt, handoff = self.worktree()
+        foreign = entry("theirs", "closed", parent="other", cwd=str(wt), handoff=str(handoff), worktreePending=True)
+        orphan = entry("orphan", "closed", reaped=True, cwd=str(wt), handoff=str(handoff), worktreePending=True)
+        rows = [entry("mine", "closed", parent="me"), foreign, orphan, entry("done", "closed", reaped=True)]
+        fs.write_registry(self.adir, {"sessions": rows})
+        for row in rows[:2]:
+            self.addresses[row["hc"]["address"]] = {"state": "finished", "name": fs.hc_name(row["child"])}
+
+        def run(*extra):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(fs.main(["prune", "--parent-id", "me", "--agent-dir", str(self.adir), *extra]), 0)
+            return [line for line in out.getvalue().splitlines() if line.startswith("skipped ")]
+
+        with mock.patch.object(fs, "hc_terminal_info", wraps=fs.hc_terminal_info) as read, \
+                mock.patch.object(fs, "decide_closed_worktree", wraps=fs.decide_closed_worktree) as worktree, \
+                mock.patch.object(fs, "write_registry", wraps=fs.write_registry) as write:
+            preview = run("--dry-run")
+            self.assertEqual(fs.read_registry(self.adir)["sessions"], rows)
+            self.assertEqual(self.calls, [])
+            write.assert_not_called()
+            actual = run()
+            self.assertEqual(actual, preview)
+            self.assertEqual(actual, ["skipped %s  %s  %s" % (child, child, fs.SKIPPED_NOTE) for child in ("theirs", "orphan")])
+            self.assertEqual([call.args[1] for call in read.call_args_list], ["t9-mine", "t9-mine"])
+            worktree.assert_not_called()
+            write.assert_called_once()
+        self.assertEqual(self.calls, [("rm", "t9-mine")])
+        self.assertEqual(fs.read_registry(self.adir)["sessions"], [dict(rows[0], reaped=True), *rows[1:]])
+        self.assertTrue((wt / ".workflow" / "notes.md").is_file())
+        self.assertFalse((handoff / "workflow").exists())
+
+    def test_all_plain_shell_list_and_reap_leave_closed_cleanup_unscoped(self):
+        for argv, current in ((["prune", "--all", "--parent-id", "me"], "me"), (["prune"], ""),
+                              (["list", "--json"], "me"), (["reap"], "me")):
+            with self.subTest(argv=argv):
+                self.calls.clear()
+                self.seed(entry("theirs", "closed", parent="other"), "finished")
+                out, err = io.StringIO(), io.StringIO()
+                with mock.patch.dict(os.environ, {"PI_INTERCOM_SESSION_ID": current, "PI_INTERCOM_STABLE_ID": ""}), \
+                        redirect_stdout(out), redirect_stderr(err):
+                    self.assertEqual(fs.main([*argv, "--agent-dir", str(self.adir)]), 0)
+                self.assertEqual(self.calls, [("rm", "t9-theirs")])
+                self.assertTrue(self.stored()["reaped"])
+                self.assertNotIn("skipped", out.getvalue() + err.getvalue())
+
     def test_remote_finished_removal_and_close(self):
         self.seed(self.remote(), "finished")
         text = self.preview()
@@ -161,13 +208,13 @@ class PruneActions(unittest.TestCase):
     def ready_shell(self):
         self.seed(self.remote(closeTriedAt=1, closedSeenAt=NOW - fs.WATCHER_REAP_WAIT - 5, closedSeenSeq=4,
                               attach={"address": "t3"}), "live", labels={"fm.notice": "4:closed:-:0"})
-        self.addresses["t3"] = {"state": "live"}
+        self.addresses["t3"] = {"state": "live", "name": fs.hc_attach_name("alpha", "child")}
 
     def test_prune_helpers_keep_their_callable_signatures(self):
         signatures = {
             "settle_close_attempts": "(adir, out, explicit=False, owner=None, skipped=None)",
             "prune_remote_terminals": "(adir, out=None, owner=None, skipped=None)",
-            "reap_local_closed": "(adir, out=None)",
+            "reap_local_closed": "(adir, out=None, owner=None, skipped=None)",
             "settle_live": "(adir, s, info, now, hc, leftover, failed, out)",
         }
         for name, signature in signatures.items():
