@@ -250,16 +250,17 @@ def sweep(cwd, cfg, state, sid, dry_run=False):
             continue
         path = os.path.normpath(path)  # git prints `/` on Windows too
         real = os.path.realpath(path)
+        shown = safe_ops.clean_path_text(path)
         if any(o != real and safe_ops.is_inside(o, real) for o in listed):
-            lines.append("skipped: %s%s%s" % (path, SEP, "nested_worktree"))
+            lines.append("skipped: %s%s%s" % (shown, SEP, "nested_worktree"))
             continue
         above = safe_ops.git_dirs_above(os.path.dirname(real))
         if above and above[0] != os.path.realpath(main_dir) and held_by_gitlink(above[0], real):
             # another checkout holds this one as a submodule (a worktree an outside tool nested): it is not ours to remove
-            lines.append("skipped: %s%s%s" % (path, SEP, "nested_worktree"))
+            lines.append("skipped: %s%s%s" % (shown, SEP, "nested_worktree"))
             continue
         if not any(safe_ops.is_inside(d, real) for d in conv):
-            lines.append("off-convention: %s" % path)
+            lines.append("off-convention: %s" % shown)
         listed_branch = w.get("branch") if isinstance(w.get("branch"), str) else ""
         reason, chk = None, None
         reason = branch_reason(listed_branch[len("refs/heads/"):] if listed_branch.startswith("refs/heads/") else None)
@@ -288,16 +289,18 @@ def sweep(cwd, cfg, state, sid, dry_run=False):
                 reason = "nested_checkouts (%s)" % ", ".join(nested[:3])
                 chk = None
         if reason is None and dry_run:
-            lines.append("would remove: %s" % path)
+            lines.append("would remove: %s" % shown)
             continue
         if reason is None:
             try:
                 safe_ops.remove_worktree(chk)
-                lines.append("removed: %s" % path)
+                lines.append("removed: %s" % shown)
                 continue
+            except safe_ops.WorktreeRemains as exc:
+                reason = str(exc)
             except (safe_ops.ActionError, subprocess.SubprocessError, OSError) as exc:
                 reason = "remove_failed (%s)" % str(exc)[:80]
-        lines.append("skipped: %s%s%s" % (path, SEP, reason))
+        lines.append("skipped: %s%s%s" % (shown, SEP, safe_ops.clean_path_text(reason)))
     return lines or ["no linked worktrees"]
 
 

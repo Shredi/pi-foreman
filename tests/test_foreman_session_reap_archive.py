@@ -1,6 +1,7 @@
 """D247: the closed-child reaper copies the worktree's `.workflow/` into `<handoff>/workflow` before it removes the worktree."""
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
@@ -9,9 +10,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import foreman_session as fsn
+import safe_ops
 
 
 CHILD = "00000000-0000-0000-0000-0000000000c1"
@@ -56,6 +59,28 @@ class ReapArchiveTest(unittest.TestCase):
         self.assertTrue(self.wt.exists())
         self.assertIsNotNone(fsn.remove_closed_worktree(self.adir, self.entry, []))
         self.assertEqual([p.name for p in self.hand.iterdir()], ["workflow"])
+
+    def test_the_archive_preview_cleans_the_handoff_path(self):
+        handoff = self.hand / "round-\u202e\u2028"
+        handoff.mkdir()
+        self.entry["handoff"] = str(handoff)
+        plan, reason = fsn.decide_closed_worktree(self.adir, self.entry, [], [])
+        self.assertIsNone(reason)
+        out = io.StringIO()
+        fsn.run_reap_actions(plan, self.entry, out)
+        self.assertIn(f".workflow/ to {self.hand / 'round-??' / 'workflow'}", out.getvalue())
+
+    def test_the_archive_refusal_is_not_truncated(self):
+        self.entry["handoff"] = str(self.hand)
+        names = [f"{n}-{'x' * 105}.md" for n in range(3)]
+        for name in names:
+            (self.wt / ".workflow" / name).write_bytes(b"xx")
+        with mock.patch.object(safe_ops, "SNAPSHOT_CAP", 1):
+            why = fsn.remove_closed_worktree(self.adir, self.entry, [])
+        self.assertIsNotNone(why)
+        self.assertTrue(all(name in why for name in names), why)
+        self.assertTrue(why.endswith("; nothing was removed"), why)
+        self.assertTrue(self.wt.exists())
 
     def test_no_handoff_dir_keeps_the_worktree(self):
         self.assertEqual(fsn.remove_closed_worktree(self.adir, self.entry, []), "no handoff dir for the .workflow/ archive")
