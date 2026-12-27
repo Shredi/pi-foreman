@@ -48,13 +48,13 @@ class Snapshot(unittest.TestCase):
         self.repo = self.tmp / "repo"
         self.repo.mkdir()
         g(self.repo, "init", "-q", "-b", "main")
-        (self.repo / "README").write_text("x\n")
-        (self.repo / ".gitignore").write_text(".workflow/\n")
+        (self.repo / "README").write_text("x\n", encoding="utf-8")
+        (self.repo / ".gitignore").write_text(".workflow/\n", encoding="utf-8")
         g(self.repo, "add", ".")
         g(self.repo, "commit", "-q", "-m", "init")
         self.wt = self.tmp / "wt"
         g(self.repo, "worktree", "add", "-q", "-b", "feat", str(self.wt))
-        (self.wt / "f.txt").write_text("feature\n")
+        (self.wt / "f.txt").write_text("feature\n", encoding="utf-8")
         g(self.wt, "add", "f.txt")
         g(self.wt, "commit", "-q", "-m", "feature")
         self.tip = g(self.wt, "rev-parse", "HEAD")
@@ -62,7 +62,7 @@ class Snapshot(unittest.TestCase):
         g(self.repo, "commit", "-q", "-m", "feature (squash)")
         self.src = self.wt / ".workflow"
         self.src.mkdir()
-        (self.src / "LEDGER.md").write_text("# l\n")
+        (self.src / "LEDGER.md").write_text("# l\n", encoding="utf-8")
         self.handoff = self.tmp / "handoff"
         self.handoff.mkdir()
 
@@ -107,28 +107,48 @@ class Snapshot(unittest.TestCase):
         self.assertEqual(len(snap["leftOut"]), 2)
 
     def test_over_the_cap_files_are_left_out_and_named(self):
-        self.put("big.bin", b"\0" * (17 * MIB))
+        self.put("big.bin", b"\0" * 32)
         self.put("small.md", b"s\n")
-        code, out = self.selfclean("--verified-merged", self.tip, "--archive", str(self.handoff / "workflow"))
+        with mock.patch.object(fcl, "SNAPSHOT_CAP", 16):
+            code, out = self.selfclean("--verified-merged", self.tip, "--archive", str(self.handoff / "workflow"))
         self.assertEqual(out["archived"], 2)
-        self.assertEqual(out["leftOut"], ["1 files over the 16 MiB cap: big.bin"])
+        self.assertEqual(out["leftOut"], ["1 files over the 64 MiB cap: big.bin"])
         self.assertTrue((self.handoff / "workflow" / "small.md").is_file())
         self.assertFalse((self.handoff / "workflow" / "big.bin").exists())
 
     def test_the_cap_is_shared_by_both_snapshots_of_one_close(self):
-        self.put("a.bin", b"\0" * (10 * MIB))
+        self.put("a.bin", b"\0" * 10)
         other = self.tmp / "other"
-        self.put("b.bin", b"\0" * (10 * MIB), root=other / ".workflow")
-        budget = [fcl.SNAPSHOT_CAP]
+        self.put("b.bin", b"\0" * 10, root=other / ".workflow")
+        budget = [18]
         first = fcl.archive_workflow(str(self.wt), str(self.handoff / "w1"), budget=budget)
         second = fcl.archive_workflow(str(other), str(self.handoff / "w2"), budget=budget)
         self.assertEqual((first["files"], second["files"]), (2, 0))
-        self.assertEqual(second["leftOut"], ["1 files over the 16 MiB cap: b.bin"])
+        self.assertEqual(second["leftOut"], ["1 files over the 64 MiB cap: b.bin"])
+
+    def test_bound_ledger_group_survives_disposable_budget_spent_by_first_snapshot(self):
+        self.put("node_modules/pkg/data", b"x" * 16)
+        other = self.tmp / "other"
+        ledger = self.put("bound/round.md", b"ledger", root=other / ".workflow")
+        self.put("bound/round.done.md", b"done", root=other / ".workflow")
+        self.put("bound/round.log", b"log", root=other / ".workflow")
+        self.put("unbound.log", b"omit", root=other / ".workflow")
+        patterns = ["node_modules/", "bound/", "*.log"]
+        budget = [64]
+        dest = self.handoff / "workflow-cwd"
+        with mock.patch.object(fcl.safe_ops, "SNAPSHOT_CAP", 64), mock.patch.object(fcl.safe_ops, "SNAPSHOT_DISPOSABLE_CAP", 16):
+            (self.src / "LEDGER.md").unlink()
+            first = fcl.archive_workflow(str(self.wt), str(self.handoff / "workflow"), budget=budget, patterns=patterns)
+            second = fcl.archive_workflow(str(other), str(dest), ledger=str(ledger), budget=budget, patterns=patterns)
+        self.assertEqual(first["bytes"], 16)
+        self.assertEqual(second["leftOut"], [])
+        self.assertEqual(second["leftOutDisposable"], [".workflow/unbound.log"])
+        self.assertEqual(tree_files(dest), ["bound/round.done.md", "bound/round.log", "bound/round.md"])
 
     def test_no_symlink_is_followed_or_copied(self):
         outside = self.tmp / "outside"
         outside.mkdir()
-        (outside / "secret.txt").write_text("secret\n")
+        (outside / "secret.txt").write_text("secret\n", encoding="utf-8")
         try:
             os.symlink(str(outside / "secret.txt"), str(self.src / "link-file"))
             os.symlink(str(outside), str(self.src / "link-dir"), target_is_directory=True)
@@ -148,7 +168,7 @@ class Snapshot(unittest.TestCase):
         self.put("scratch/new.md", b"new\n", root=main_wf)
         for rel in ("LEDGER-x.md", "scratch/old.md"):
             os.utime(main_wf / rel, (old, old))
-        (self.state / "fable-orch-model-child-1.json").write_text(json.dumps({"ledger": str(ledger)}))
+        (self.state / "fable-orch-model-child-1.json").write_text(json.dumps({"ledger": str(ledger)}), encoding="utf-8")
         code, out = self.selfclean("--verified-merged", self.tip, "--archive", str(self.handoff / "workflow"),
                                    "--session-cwd", str(self.repo), "--since", str(time.time() - 60))
         self.assertEqual(tree_files(self.handoff / "workflow-cwd"), ["LEDGER-x.md", "scratch/new.md"])
@@ -204,8 +224,9 @@ class Snapshot(unittest.TestCase):
         self.assertEqual(snap["leftOut"], ["1 unreadable or special entries"])
 
     def test_something_left_out_of_a_linked_worktree_keeps_it(self):
-        self.put("big.bin", b"\0" * (17 * MIB))
-        code, out = self.selfclean("--verified-merged", self.tip, "--archive", str(self.handoff / "workflow"))
+        self.put("big.bin", b"\0" * 32)
+        with mock.patch.object(fcl, "SNAPSHOT_CAP", 16):
+            code, out = self.selfclean("--verified-merged", self.tip, "--archive", str(self.handoff / "workflow"))
         self.assertEqual((code, out["ok"], out["reason"]), (3, False, "ignored_files"))
         self.assertTrue(self.wt.is_dir())
 

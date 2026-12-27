@@ -31,10 +31,10 @@ import { spawn } from "node:child_process";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { cleanArchiveText } from "./archive-report.ts";
 import { parseAskHeader } from "./childask.ts";
-import { applyRemoteNotice, parseRemoteNotice } from "./remotesession.ts";
+import { applyRemoteNotice, parseRemoteNotice, type RemoteNotice } from "./remotesession.ts";
 import { HANDOFF_REPORTS } from "./reportsimport.ts";
-import type { RemoteNotice } from "./remotesession.ts";
 import { readRegistry, writeRegistry } from "./session.ts";
 import type { SessionEntry } from "./session.ts";
 
@@ -992,7 +992,6 @@ export class RemoteWatcher {
       return true;
     });
   }
-
   /** One notice, fetched from `fetchFile` (a per-seq queue copy or the kind's file). True when it was applied. */
   private async notice(w: Watched, a: Extract<Action, { type: "notice" }>, fetchFile: string): Promise<boolean> {
     const remote = remotePath(w, FILES[a.kind]); // the contract line names the handoff dir's own file
@@ -1076,8 +1075,9 @@ export class RemoteWatcher {
         .catch(() => undefined);
     }
     const done = wake as { kind: string; path: string };
-    // a result names the close command (the address form); the path part is cut first so the line survives the 300-character cut of `foreman_wait`
-    const text = done.kind === "result" ? `${done.path.slice(0, Math.max(0, 300 - CLOSE_LINE(w).length)).trimEnd()}${CLOSE_LINE(w)}` : done.kind === "plan" || done.kind === "ask" ? `${done.path.slice(0, Math.max(0, 300 - ATTACH_LINE(w).length)).trimEnd()}${ATTACH_LINE(w)}` : done.path;
+    const hint = done.kind === "result" ? CLOSE_LINE(w) : done.kind === "plan" || done.kind === "ask" ? ATTACH_LINE(w) : done.kind === "closed" && done.path && buf && /^## Merge cleanup\r?$/m.test(buf.toString("utf8")) ? " (cleanup: see Merge cleanup there)" : "";
+    const shown = hint ? done.path.slice(0, Math.max(0, 300 - hint.length)).trimEnd() : done.path;
+    const text = `${done.kind === "closed" ? cleanArchiveText(shown) : shown}${hint}`;
     this.d.notify?.(`pi-foreman session ${w.label}@${w.machine}: ${done.kind}${text ? ` ${text}` : ""}`, "info");
     this.d.wake(w.label, done.kind, text, w.machine);
     if (a.kind === "result" || a.kind === "update" || a.kind === "closed") await this.fetchReports(w);

@@ -39,6 +39,24 @@ test("refreshArchive copies the appended result over its archive copy; other fil
   assert.equal(fs.readFileSync(victim, "utf8"), "keep", "a link at the destination is never written through");
 });
 
+test("refreshArchive never follows a linked ancestor of a result's archive copy", (t) => {
+  const d = tmp(t);
+  const wt = path.join(d, "wt");
+  const archive = path.join(d, "handoff", "workflow");
+  const result = path.join(wt, ".workflow", "nested", "result.md");
+  const outside = path.join(d, "outside");
+  fs.mkdirSync(path.dirname(result), { recursive: true });
+  fs.mkdirSync(archive, { recursive: true });
+  fs.mkdirSync(outside);
+  fs.writeFileSync(result, "## Merge cleanup\n");
+  const victim = path.join(outside, "result.md");
+  fs.writeFileSync(victim, "untouched\n");
+  try { fs.symlinkSync(outside, path.join(archive, "nested"), process.platform === "win32" ? "junction" : "dir"); }
+  catch { t.skip("directory links unavailable"); return; }
+  refreshArchive(result, wt, archive);
+  assert.equal(fs.readFileSync(victim, "utf8"), "untouched\n");
+});
+
 test("the close flow refreshes the archive after the merge-cleanup append", async (t) => {
   const d = tmp(t);
   const file = path.join(d, "wt", ".workflow", "result.md");

@@ -1362,10 +1362,10 @@ export class PrWatches {
     return [...this.merged];
   }
 
-  /** The merged PR this session opened with pr_create (the newest when several); else the newest watched by number (an older entry knows no creation); undefined: none. A PR watched by number never beats the one the session opened. The list order of `mergedPrs` is not touched. */
-  ownMergedPr(): PrKey | undefined {
-    return this.mergedCreatedKeys.at(-1) ?? this.mergedOwnKeys.at(-1);
-  }
+  mergedCreatedPrs(): PrKey[] { return this.mergedCreatedKeys.slice().reverse(); } // newest first
+
+  /** Newest merged PR opened here, else the newest one watched by number. */
+  ownMergedPr(): PrKey | undefined { return this.mergedCreatedKeys.at(-1) ?? this.mergedOwnKeys.at(-1); }
 
   /** Whether the merged PR number `n` was opened by this session or watched by number (false: a bare pr_watch, an older entry, or not remembered). */
   mergedOwn(n: number): boolean {
