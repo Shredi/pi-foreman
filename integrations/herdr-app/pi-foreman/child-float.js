@@ -7,6 +7,8 @@ import { floatSignalPath, floatViewerArgv, platformOf } from "./opener.js";
 import { sameTerminal, termId } from "./logic.js";
 
 const KEY = "pi-foreman.floatOwner";
+// Copies share this module. Unlike Herdr's shared store and localStorage, it is not persisted.
+let liveBoot;
 const GRACE = 3000;
 const ORPHAN_IO_GRACE = 20000; // Bound recovery of abandoned host I/O, not live page requests.
 const STEP = 100;
@@ -75,6 +77,7 @@ export class ChildFloats {
     this.inherited = new Set(Object.keys(s.viewers));
     this.bootId = s.bootId = randomUUID();
     save(s);
+    liveBoot = this.bootId;
     if (this.inherited.size) cx.spawn(async (cx) => {
       await cx.sleep(GRACE);
       if (state().bootId !== this.bootId) return;
@@ -141,9 +144,10 @@ export class ChildFloats {
     // Cancel a watchdog on a genuine close, but not a newer click already in flight or an auto-close
     // caused by the viewer disappearing while the child is still alive.
     if (!earlyExit && viewerRequest(v).isCurrent(s)) s.seqByChild[child]++;
-    s.viewers[token] = { ...v, state: "closing", killIssued: viewerPresent, watch: earlyExit ? v.watch : null };
+    const killIssued = viewerPresent && !!liveBoot && v.createdBoot === liveBoot;
+    s.viewers[token] = { ...v, state: "closing", killIssued, watch: earlyExit ? v.watch : null };
     save(s);
-    if (viewerPresent) {
+    if (killIssued) {
       try { run("terminal.kill", { terminal: v.viewer }); }
       catch { patch(token, { killIssued: false }); }
     }

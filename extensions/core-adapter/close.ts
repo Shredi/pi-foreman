@@ -24,7 +24,7 @@
 // run foreman_sync.py, write a stub result when the file is still missing, then ctx.shutdown().
 // The close turn passes the permission system, triage gate and drift checks like any other turn.
 // A session that watches an open PR refuses the close (`PR #n open and watched`); with a watch held, request/closeTurn first run
-// one fresh pr_status per watched PR (phase `refreshing`). A session never closes itself on a PR merge: a merge only gives
+// one fresh pr_status per watched PR and per unchecked PR opened here (phase `refreshing`). A session never closes itself on a PR merge: a merge only gives
 // mergeNotifier's notice (pane, once to the intercom parent). A child that saw its watched PR merged (CloseDeps.mergedPr) runs the
 // self-finish (cleanup checks, detached cleanup, selffinish.ts, docs/close.md) when a close of any source comes (the parent's,
 // a remote parent's, the owner's `/foreman close`).
@@ -221,10 +221,12 @@ export interface CloseDeps {
   releasePane?: () => Promise<boolean>;
   /** True when no PR tracker runs on this host (the PR feed is off, or the last store read was `down`): a watch then cannot refuse the close. */
   prTrackerOff?: () => boolean;
-  /** One fresh pr_status per watched PR; a merged or closed one ends its watch. Awaited before a close refuses on a watch. */
+  /** A fresh pr_status per watch and per unwatched PR opened here and not yet known to be merged. */
   refreshWatched?: () => Promise<void>;
+  /** Whether there is an unwatched PR to refresh. It cannot refuse the close. */
+  unwatchedCreated?: () => boolean;
   /** The checks of the self-finish (after the report and markClosed); the lines for result.md and the parent, and the last step (detached cleanup). */
-  selfFinish?: (req: CloseRequest) => Promise<SelfFinish>;
+  selfFinish?: (req: CloseRequest, report?: CloseReport | null) => Promise<SelfFinish>;
   /** A child foreman session: the number of the watched PR it saw merged (the watch's merged event or a pre-close status), else null. A close from any source then runs the self-finish for it. */
   mergedPr?: () => number | null;
   /** Whether the merged PR `n` was opened by this session or watched by its number; only the refused-cleanup reply names the PR then. Absent: not own. */
@@ -456,10 +458,10 @@ export class CloseFlow {
   }
 
   private holdsWatch(): boolean {
-    return !!this.d.refreshWatched && (this.d.watchedPrs?.().length ?? 0) > 0;
+    return !!this.d.refreshWatched && ((this.d.watchedPrs?.().length ?? 0) > 0 || this.d.unwatchedCreated?.() === true);
   }
 
-  /** One fresh pr_status per watched PR (a lookup that fails keeps the watch). */
+  /** Refresh watched and unwatched PRs; a lookup that fails keeps an existing watch. */
   private async fresh(): Promise<void> {
     try {
       await this.d.refreshWatched?.();
@@ -469,8 +471,8 @@ export class CloseFlow {
   }
 
   /**
-   * Start a close (validated source and path). While a watch is held this first runs a fresh pr_status per watched PR
-   * (phase `refreshing`, so a second close is refused as in progress) and returns a promise; with no watch it is synchronous.
+   * Start a close (validated source and path). If there are PRs to check, this first refreshes them (phase `refreshing`,
+   * so a second close is refused as in progress) and returns a promise; without a lookup it is synchronous.
    * `inRun`: the run that carries the request is already starting (before_agent_start of a triggerTurn run), so it is
    * the close turn and no close prompt is sent; the caller awaits the promise before it claims the run.
    */
@@ -650,7 +652,7 @@ export class CloseFlow {
     if (selfReq?.pr) {
       let fin: SelfFinish;
       try {
-        fin = this.d.selfFinish ? await this.d.selfFinish(selfReq) : { lines: ["cleanup: not started (no self-finish)"] };
+        fin = this.d.selfFinish ? await this.d.selfFinish(selfReq, report) : { lines: ["cleanup: not started (no self-finish)"] };
       } catch (err) {
         fin = { lines: [`cleanup: not started (${cleanArchiveText(err instanceof Error ? err.message : String(err))})`] };
       }
@@ -678,7 +680,7 @@ export class CloseFlow {
       } catch {
         // best effort: the archive keeps the earlier copy
       }
-      const kept = fin.kept || !spawn;
+      const kept = fin.kept ?? !spawn;
       this.d.notify(fin.lines.join("\n"), kept ? "warning" : "info");
       if (spawn && fin.keepResult) {
         try {
@@ -783,10 +785,12 @@ export interface CloseSession {
   remoteReply?: (kind: "closed" | "refused", arg?: string) => void | Promise<unknown>;
   /** The numbers of the PRs this session watches; a close is refused while one is open. */
   watchedPrs?: () => number[];
-  /** One fresh pr_status per watched PR (merged or closed ones end their watch). */
+  /** Refresh watched and unwatched PRs before close (see CloseDeps.refreshWatched). */
   refreshWatched?: () => Promise<void>;
+  /** Whether there is an unwatched PR to refresh (see CloseDeps.unwatchedCreated). */
+  unwatchedCreated?: () => boolean;
   /** Self-finish of a close after a merge: verify, archive `.workflow/`, check the worktree; the lines and the detached cleanup (see SelfFinish). */
-  selfFinish?: (ctx: ExtensionContext, req: CloseRequest) => Promise<SelfFinish>;
+  selfFinish?: (ctx: ExtensionContext, req: CloseRequest, report?: CloseReport | null) => Promise<SelfFinish>;
   /** The number of the watched PR this child session saw merged, else null (see CloseDeps.mergedPr). */
   mergedPr?: () => number | null;
   /** Whether the merged PR `n` is the session's own (see CloseDeps.mergedOwn). */
@@ -823,7 +827,8 @@ export function registerClose(
       ceremonyNote: s.ceremonyNote,
       watchedPrs: s.watchedPrs,
       refreshWatched: s.refreshWatched,
-      selfFinish: s.selfFinish ? (req) => s.selfFinish!(holder.ctx, req) : undefined,
+      unwatchedCreated: s.unwatchedCreated,
+      selfFinish: s.selfFinish ? (req, report) => s.selfFinish!(holder.ctx, req, report) : undefined,
       mergedPr: s.mergedPr,
       mergedOwn: s.mergedOwn,
       reviewRounds: s.reviewRounds,

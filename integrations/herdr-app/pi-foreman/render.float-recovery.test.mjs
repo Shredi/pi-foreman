@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { register } from 'node:module';
 
 register('./stubs-hooks.mjs', import.meta.url);
-const { world } = await import('./stubs.mjs');
+const { exec, world } = await import('./stubs.mjs');
 const { default: Mod } = await import('./main.js');
 const { floatSignalPath } = await import('./opener.js');
 const KEY = 'pi-foreman.floatOwner';
@@ -334,6 +334,88 @@ test('the mount ack marks seen before the watchdog even if the user promptly cli
   assert.equal(world.shared[SEEN]?.['local:/show/child|plan'], seenAtMount);
   assert.deepEqual(gc(), gcCalls);
   assert.equal(record(), undefined);
+});
+
+for (const byButton of [false, true]) for (const own of [false, true]) {
+  test(`adopted viewer: ${byButton ? '× button' : 'bar close'} leaves ${own ? 'matching' : 'foreign'} terminal for label-checked reap`, async () => {
+    const { boot, cx, hc, advance } = setup();
+    const viewer = 't10';
+    const entry = { token: 'old', gen: 1, child: 't2', viewer, state: 'active', mounted: true, bootId: 'old', createdBoot: 'old', signalPath: floatSignalPath('/app', 'old') };
+    world.shared[KEY] = { bootId: 'old', seqByChild: { t2: 1 }, viewers: { old: entry }, activeByChild: { t2: 'old' } };
+    const terminal = { address: viewer, state: 'live', labels: labels(own ? 'old' : 'other') };
+    world.terminals.push(terminal);
+    hc.set(viewer, terminal);
+    boot();
+    const bar = boot({ view: 'child-page-bar', child: 't2', token: 'old', gen: 1, overlay: 'ov1' });
+    assert.equal(record().bootId, world.shared[KEY].bootId, 'the bar adopted the window');
+    if (byButton) {
+      bar.render(cx).kids.find(x => x.props.id === 'child-page-close').props.on_click({}, cx);
+      assert.deepEqual(world.closed, ['ov1']);
+    }
+    bar.close(cx);
+    assert.deepEqual(kills(), [], 'close must not kill from the snapshot');
+    assert.equal(record().killIssued, false);
+    await advance(3000);
+    assert.deepEqual(gets(), [['get', viewer, '--json']]);
+    assert.deepEqual(kills(), own ? [['terminal.kill', { terminal: viewer }]] : []);
+    assert.deepEqual(coreKills(), []);
+    hc.delete(viewer);
+    await advance(100);
+    assert.equal(record(), undefined);
+  });
+}
+
+for (const restart of ['missing boot', 'storage only', 'restored by begin', 'persisted shared']) {
+  test(`pre-sidebar close (${restart}) leaves a recycled terminal for label-checked reap`, async t => {
+    const { boot, cx, hc, advance } = setup();
+    const storage = new Map();
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+      getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value),
+    } });
+    t.after(() => previous ? Object.defineProperty(globalThis, 'localStorage', previous) : Reflect.deleteProperty(globalThis, 'localStorage'));
+    boot().openFrom(child, page, cx); await tick();
+    const v = record();
+    const saved = JSON.parse(JSON.stringify(world.shared));
+    assert.equal(JSON.parse(storage.get(KEY)).viewers[v.token].createdBoot, v.createdBoot);
+    if (restart === 'missing boot') {
+      delete saved[KEY].bootId;
+      saved[KEY].viewers[v.token].createdBoot = null;
+    }
+    world.shared = restart === 'storage only' || restart === 'restored by begin' ? {} : saved;
+    const terminal = { address: v.viewer, state: 'live', labels: labels('recycled') };
+    world.terminals[world.terminals.findIndex(t => t.address === v.viewer)] = terminal;
+    hc.set(v.viewer, terminal);
+    // A restart reloads the module even when the host can restore saved shared values or localStorage.
+    const { ChildFloats } = await import(`./child-float.js?restart=${encodeURIComponent(restart)}`);
+    const floats = new ChildFloats({ gcViewers: async () => {} }, args => exec('hc', args), () => true);
+    if (restart === 'restored by begin') {
+      floats.begin('t3');
+      assert.equal(world.shared[KEY].bootId, v.createdBoot, 'begin copied the stale boot from localStorage');
+    }
+    const beforeClose = gets().length;
+    floats.close({ child: v.child, token: v.token, gen: v.gen }, true);
+    assert.deepEqual(kills(), [], 'close must not kill from the snapshot');
+    assert.equal(record().state, 'closing');
+    assert.equal(record().killIssued, false);
+    floats.start(cx, () => {});
+    await advance(3000);
+    assert.deepEqual(gets().slice(beforeClose), [['get', v.viewer, '--json']]);
+    assert.deepEqual([kills(), coreKills()], [[], []]);
+    assert.equal(record(), undefined);
+  });
+}
+
+test('current-boot bar close kills its viewer immediately without waiting for a label read', async () => {
+  const { boot, cx } = setup();
+  boot().openFrom(child, page, cx); await tick();
+  const v = record();
+  const bar = boot(world.overlays[0].layout.children[0].content.props);
+  const beforeClose = gets();
+  bar.close(cx);
+  assert.deepEqual(kills(), [['terminal.kill', { terminal: v.viewer }]]);
+  assert.deepEqual(gets(), beforeClose);
+  assert.equal(record().killIssued, true);
 });
 
 test('button close with a stale snapshot leaves the verified core kill to the sidebar', async () => {

@@ -37,6 +37,9 @@ import { applyRemoteNotice, parseRemoteNotice, type RemoteNotice } from "./remot
 import { HANDOFF_REPORTS } from "./reportsimport.ts";
 import { readRegistry, writeRegistry } from "./session.ts";
 import type { SessionEntry } from "./session.ts";
+import { closeAttach, reap } from "./remotewatch-cleanup.ts";
+
+export { hcAttachName, hcName } from "./remotewatch-cleanup.ts";
 
 export type LiveState = "blocked" | "working" | "idle" | "done" | "lost";
 export type NoticeKind = "plan" | "result" | "update" | "ask" | "closed";
@@ -808,68 +811,8 @@ export class RemoteWatcher {
     for (const a of actions) this.enqueue(() => this.handle(a));
   }
 
-  /** One `hc get` of the remote terminal: finished, gone (not_found), live with its foreground name, or unknown (error). */
-  private async peek(address: string): Promise<{ s: "finished" | "gone" | "live" | "unknown"; fg?: unknown; notice?: unknown }> {
-    const r = await this.hc(["get", address, "--json"], GET_TIMEOUT_MS, this.abort.signal);
-    if (r.code === 3 && notFound(r.stderr)) return { s: "gone" };
-    if (r.code !== 0) return { s: "unknown" };
-    try {
-      const o = objOf(JSON.parse(r.stdout.toString("utf8")));
-      if (o?.state === "finished") return { s: "finished" };
-      if (o?.state === "live") return { s: "live", fg: objOf(o.foreground)?.name, notice: objOf(o.labels)?.["fm.notice"] };
-    } catch {
-      // unreadable reply: keep polling
-    }
-    return { s: "unknown" };
-  }
-
   private sleep(ms: number): Promise<void> {
     return new Promise((res) => void this.timer(res, ms));
-  }
-
-  /**
-   * After `closed` (the notice with number `seq` was applied): poll until the terminal is finished, then `hc rm`. At the bound a shell in
-   * the foreground is killed first; any other program only when the read at the bound still carries the closed label with `seq` (so it
-   * is the session that reported itself closed); without it the terminal is reported and left. Returns true when the terminal is gone
-   * or was removed. Residual risk: where a terminal tool reports the child's detached cleanup as the foreground program and the cleanup
-   * takes longer than the wait, a worktree and a branch stay behind, and `foreman worktree sweep` removes them (checked on one
-   * platform by experiment: the tool reported the foreground job, not the detached process).
-   */
-  private async reap(w: Watched, seq: number): Promise<boolean> {
-    const address = w.address;
-    // `hc rm` is checked: one retry after a poll interval, then the leftover is reported (prune removes it later)
-    const rm = async (): Promise<boolean> => {
-      for (let i = 0; i < 2 && !this.stopped; i++) {
-        const r = await this.hc(["rm", address], 10_000, this.abort.signal);
-        if (r.code === 0 || (r.code === 3 && notFound(r.stderr))) return true;
-        if (i === 0) await this.sleep(REAP_POLL_MS);
-      }
-      if (!this.stopped) this.d.notify?.(`remote terminal ${address} is finished but \`hc rm\` failed; left alone (\`foreman session prune\` or \`hc rm ${address}\` removes it)`, "warning");
-      return false;
-    };
-    let last: { s: string; fg?: unknown; notice?: unknown } = { s: "unknown" };
-    for (let i = 0; i <= REAP_POLLS && !this.stopped; i++) {
-      last = await this.peek(address);
-      if (last.s === "gone") return true;
-      if (last.s === "finished") return rm();
-      if (i < REAP_POLLS) await this.sleep(REAP_POLL_MS);
-    }
-    if (this.stopped) return false;
-    const shell = isShellName(last.fg);
-    const parsed = parseNoticeLabel(last.notice);
-    const labelled = parsed?.kind === "closed" && parsed.seq === seq;
-    if (last.s === "live" && (shell || labelled)) {
-      await this.hc(["kill", address], 10_000, this.abort.signal);
-      if (!shell) this.d.notify?.(`ended ${typeof last.fg === "string" ? strip(last.fg).slice(0, 64) : "the foreground program"} in ${address} after the session closed`, "warning");
-      for (let i = 0; i < REAP_KILL_POLLS && !this.stopped; i++) {
-        await this.sleep(REAP_POLL_MS);
-        const k = await this.peek(address);
-        if (k.s === "gone") return true;
-        if (k.s === "finished") return rm();
-      }
-    }
-    this.d.notify?.(`remote terminal ${address} is still ${last.s} after the session closed; left alone (remove it with \`hc rm ${address}\` once pi has exited)`, "warning");
-    return false;
   }
 
   private async pollOne(child: string): Promise<void> {
@@ -1064,11 +1007,19 @@ export class RemoteWatcher {
       return false;
     }
     commit(this.state, w.child, a.seq);
-    // the local `hc attach` terminal of the session ends with it (best effort; `--rm` removes it once it exits)
-    if (typeof attach === "string" && attach) void this.hc(["kill", attach], 10_000, this.abort.signal).catch(() => undefined);
-    // the remote terminal (`--keep`) outlives pi: remove it once pi has exited (never killed while pi is still closing)
     if (a.kind === "closed") {
-      void this.reap(w, a.seq)
+      const cleanup = {
+        hc: (...args: Parameters<HcRun>) => this.hc(...args),
+        signal: () => this.abort.signal,
+        sleep: (ms: number) => this.sleep(ms),
+        notify: (message: string, level: "warning") => this.d.notify?.(message, level),
+        objOf, notFound, strip, isShellName, parseNoticeLabel,
+        getTimeoutMs: GET_TIMEOUT_MS, pollMs: REAP_POLL_MS, polls: REAP_POLLS, killPolls: REAP_KILL_POLLS,
+      };
+      // the local `hc attach` terminal of the session ends with it (best effort; `--rm` removes it once it exits)
+      if (typeof attach === "string" && attach && attach !== w.address) void closeAttach(cleanup, w, attach).catch(() => undefined);
+      // the remote terminal (`--keep`) outlives pi: remove it once pi has exited (never killed while pi is still closing)
+      void reap(cleanup, w, a.seq)
         .then((removed) => {
           if (removed) this.update(w.child, (e) => ((e.reaped = true), true));
         })

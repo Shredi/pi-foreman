@@ -1,0 +1,10 @@
+[
+  ["Alpha", "fm-demo-abc123", "fm-demo-abc123", "fm-alpha-demo-c123"],
+  ["build-01", "fm-abcdefghijklmnopqrstuv-----tail-012345", "fm-abcdefghijklmnopqrstuv-012345", "fm-build-01-abcdefghijklmno-2345"],
+  ["A_Very_Long_Machine_With_A_Suffix", "fm-build-deadbe", "fm-build-deadbe", "fm-a_very_long_machine_wi-s-adbe"],
+  ["--Ünicode! /Kİ--", "fm---edge_case.1---abcdef", "fm-edge_case.1-abcdef", "fm-nicode---ki-edge_c-cdef"],
+  ["---", "fm--000001", "fm-session-000001", "fm-m-session-0001"],
+  ["abcdefghijklmnopqrstuv-", "fm-----123456", "fm-session-123456", "fm-abcdefghijklmnopqrstuv-s-3456"],
+  ["box", "fm-123456789012345678901-foo-987654", "fm-123456789012345678901-987654", "fm-box-12345678901234567890-7654"],
+  ["x🙂y", "fm-abcdefghijklmnopqrstu🙂z-abc123", "fm-abcdefghijklmnopqrstu🙂-abc123", "fm-x-y-abcdefghijklmnopqrst-c123"]
+]
