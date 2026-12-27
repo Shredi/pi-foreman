@@ -171,9 +171,11 @@ test("a duplicate failure event after a list edit does not re-add the failure or
   await choose(a, "openai/gpt-4o");
 });
 
-const repeatFixture = async (t: Parameters<typeof setup>[0], task: string) => {
-  const f = await fixture(t, ["router/auto", "openai/gpt-4o", "openai/sibling", "other/backup"]);
-  const cwd = worktree(f.w, "reviewed", true);
+const repeatFixture = async (t: Parameters<typeof setup>[0], task: string, noRepo = false) => {
+  const f = await fixture(t, ["router/auto", "openai/gpt-4o", "openai/sibling", "other/backup"], undefined, noRepo);
+  // Keep the reviewed directory distinct from the project: provider outages apply in both.
+  const cwd = noRepo ? path.join(f.root, "reviewed") : worktree(f.w, "reviewed", true);
+  if (noRepo) fs.mkdirSync(cwd);
   if (task.startsWith("[high-stakes]")) await build(f.a, {}, cwd);
   const start = (rig: Rig) => launch(rig, "reviewer", task, { cwd });
   const first = await start(f.a);
@@ -185,7 +187,7 @@ const resumeRun = (rig: Rig, id: string) => launch(rig, "reviewer", "Continue", 
 
 for (const task of ["Review item 1", "[pre-pr] Review the branch"]) {
   test(`${task}: a reload refuses the resume of the run`, async (t) => {
-    const { a, w, getAvailable, notices, start, first } = await repeatFixture(t, task);
+    const { a, w, getAvailable, notices, start, first } = await repeatFixture(t, task, true);
     outcome(a, first.id);
     await a.down();
     const rig = await w.adapter("reload");
@@ -203,7 +205,7 @@ for (const task of ["Review item 1", "[pre-pr] Review the branch", "[high-stakes
     const ending = highStakes ? "before and after reload" : "in process";
     test(`${task}: a ${label} failure on a repeated resume moves the next pick, ${ending}`, async (t) => {
       for (const reload of highStakes ? [false, true] : [false]) {
-        const { a, w, root, getAvailable, notices, start, first } = await repeatFixture(t, task);
+        const { a, w, root, getAvailable, notices, start, first } = await repeatFixture(t, task, !highStakes && label !== "safety");
         const failed = async (rig: Rig, id: string, file?: string, flags?: Record<string, unknown>) => {
           outcome(rig, id, file, flags);
           if (highStakes) await persisted(w, (hs) => hs?.incomplete?.runId === `run-${id}`);
@@ -295,9 +297,9 @@ for (const siblingPass of [false, true]) for (const kind of ["FAIL", "usage limi
   test(`high-stakes resume after reload keeps its ${kind} when ${siblingPass ? "a sibling passes during launch" : "no sibling intervenes"}`, async (t) => {
     const { a, w, root, getAvailable, notices } = await fixture(t, ["router/auto", "other/backup"]);
     const cwd = w.project;
-    const sibling = worktree(w, "sibling", true);
+    const sibling = siblingPass ? worktree(w, "sibling", true) : undefined;
     await build(a, {}, cwd);
-    await build(a, {}, sibling);
+    if (sibling) await build(a, {}, sibling);
     const first = await launch(a, "reviewer", "[high-stakes] A", { cwd });
     assert.equal(first.blocked, null);
     outcome(a, first.id);
@@ -305,7 +307,7 @@ for (const siblingPass of [false, true]) for (const kind of ["FAIL", "usage limi
     await a.down();
     const b = await w.adapter("reload");
     Object.assign(b.ctx.modelRegistry, { getAvailable });
-    const other = siblingPass ? await launch(b, "reviewer", "[high-stakes] B", { cwd: sibling, model: "other/backup", reason: "different checkout" }) : null;
+    const other = sibling ? await launch(b, "reviewer", "[high-stakes] B", { cwd: sibling, model: "other/backup", reason: "different checkout" }) : null;
     if (other) {
       assert.equal(other.blocked, null);
       assert.equal(other.input.model, "other/backup");

@@ -3,11 +3,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
 import { readLedgerPair } from "../ledgerpath.ts";
 import { donePathOf } from "../ledgerrules.ts";
 import { endWith } from "./_hsrig.ts";
+import { gitTemplate } from "./_git-template.ts";
 import { tick, world } from "./_r46world.ts";
 
 type Rig = Awaited<ReturnType<ReturnType<typeof world>["adapter"]>>;
@@ -27,21 +29,29 @@ const PR_TOOL = "create_pull_request";
 /** A builder launch that fires the review: risk tag `design` (the size is the sizing field the launch needs when sizing is on). */
 const TAGGED = { size: { files: ["src/a/big.ts"] }, risk: ["design"] };
 
+const seedTemplate = gitTemplate(os.tmpdir, (dir) => {
+  git(dir, "init", "-q", "-b", "main");
+  fs.writeFileSync(path.join(dir, ".gitignore"), ".workflow/\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-q", "-m", "seed");
+  git(dir, "checkout", "-q", "-b", "feature");
+});
+
 /** A standard-tier world over a real git repo (main, then work on a feature branch); a risk tag, tier heavy or the foreman fires the review, never the size. */
-async function setup(t: Parameters<typeof world>[0], model = MODEL, extra: Record<string, unknown> = {}) {
-  const w = world(t, { git: "real", ceremony: { default: "standard", ...extra } });
-  fs.rmSync(path.join(w.project, ".git"), { recursive: true });
-  git(w.project, "init", "-q", "-b", "main");
-  fs.writeFileSync(path.join(w.project, ".gitignore"), ".workflow/\n");
-  git(w.project, "add", "-A");
-  git(w.project, "commit", "-q", "-m", "seed");
+async function setup(t: Parameters<typeof world>[0], model = MODEL, extra: Record<string, unknown> = {}, gitMode: "real" | "files" = "files") {
+  const w = world(t, { git: gitMode, ceremony: { default: "standard", ...extra } });
+  const { root } = seedTemplate.copy();
+  const dotGit = path.join(w.project, ".git");
+  fs.rmSync(dotGit, { recursive: true });
+  fs.renameSync(path.join(root, ".git"), dotGit);
+  fs.renameSync(path.join(root, ".gitignore"), path.join(w.project, ".gitignore"));
+  fs.rmdirSync(root);
   const cfgFile = path.join(w.project, "..", "agent", "foreman.json");
   const cfg = JSON.parse(fs.readFileSync(cfgFile, "utf8")) as Record<string, unknown>;
   (cfg.providers as { fake: { roles: { reviewer: { model: string } } } }).fake.roles.reviewer.model = model;
   cfg.safety = { ops: { baseBranch: "main" } };
   cfg.presence = { enabled: false }; // an owner dialog must not depend on the host's idle state
   fs.writeFileSync(cfgFile, JSON.stringify(cfg));
-  git(w.project, "checkout", "-q", "-b", "feature");
   const a = await w.adapter("startup");
   await a.command("ceremony", "standard");
   await a.writeLedger("# Ledger: x\nTier: standard\n\n- [x] 1. item\n- [x] V. fresh-eyes verification passed\n");
@@ -98,7 +108,7 @@ const traces = async (w: World, event: string) => (await w.traceEvents()).filter
 /** A builder tagged `design`, then the normal pre-pr PASS: the risky change is built and reviewed. */
 const built = async (w: World, a: Rig) => {
   work(w);
-  await builder(a, TAGGED);
+  await builder(a, { ...TAGGED, cwd: w.project });
   await normal(a, "PASS");
 };
 
@@ -110,7 +120,7 @@ test("item 2/5: the launch refusals: not single, resume of a run, early, done", 
   work(f.w);
   const early = await launch(f.a, "reviewer", "[high-stakes] review");
   assert.match(early.blocked ?? "", /\[high_stakes_early\]/, "no normal PASS stands");
-  await builder(f.a);
+  await builder(f.a, { cwd: f.w.project });
   await normal(f.a, "PASS");
   f.w.state.answer = "allow once";
   const group = await launch(f.a, "reviewer", "ignored", { tasks: [{ agent: "reviewer", task: "[high-stakes] one" }, { agent: "reviewer", task: "two" }] });
@@ -157,7 +167,7 @@ test("item 2: no security or repeat-fail climb for the high-stakes entry, resear
   const { w, a } = await setup(t);
   work(w, "src/a/auth.ts", 100);
   fs.writeFileSync(path.join(w.project, "src/a/auth.ts"), `${lines(100)}eval(input)\n`);
-  await builder(a, TAGGED);
+  await builder(a, { ...TAGGED, cwd: w.project });
   await normal(a, "PASS");
   const s = await launch(a, "reviewer", "[high-stakes] [research] [fact-critical] review");
   assert.equal(s.blocked, null, String(s.blocked));
@@ -168,7 +178,7 @@ test("item 2: no security or repeat-fail climb for the high-stakes entry, resear
 test("item 1: all ordinary review occasions use the mapped reviewer model (item, [pre-pr], [plan-review], [second-opinion])", async (t) => {
   const { w, a } = await setup(t);
   work(w);
-  await builder(a);
+  await builder(a, { cwd: w.project });
   for (const task of ["review items 1", "[pre-pr] review the branch", "[plan-review] review x", "[second-opinion] advice"]) {
     const s = await launch(a, "reviewer", task);
     assert.equal(s.blocked, null, `${task}: ${s.blocked}`);
@@ -181,8 +191,10 @@ test("item 1: all ordinary review occasions use the mapped reviewer model (item,
 // ---------------------------------------------------------------- items 3, 4, 8: trigger, PR gate, finish gate
 
 test("item 4/8: a risky change: the PR gate refuses until the pass ran; the trigger is traced once; the PASS opens the gate and writes no normal review record", async (t) => {
-  const { w, a } = await setup(t);
-  await built(w, a);
+  const { w, a } = await setup(t, MODEL, {}, "real");
+  work(w);
+  await builder(a, TAGGED); // Keep the session folder in this end-to-end case.
+  await normal(a, "PASS");
   assert.equal(await pr(a), "", "a due review refuses nothing");
   assert.match(await prNote(a), /a \[high-stakes\] review is due \(risk tag design\); launch it if the change warrants it/);
   const fired = await traces(w, "review_stakes");
@@ -229,7 +241,7 @@ test("item 6: a FAIL: the PR gate and the finish gate hold, a normal reviewer wa
   const second = await launch(a, "reviewer", "[high-stakes] again");
   assert.match(second.blocked ?? "", /\[high_stakes_early\]/, "any head refused while a FAIL is uncleared");
   work(w, "src/a/fix.ts", 3);
-  await builder(a);
+  await builder(a, { cwd: w.project });
   const ok = await launch(a, "reviewer", "[pre-pr] review the branch");
   assert.equal(ok.blocked, null, String(ok.blocked));
   assert.match(String(ok.input.task), /\[pi-foreman high-stakes findings\]/);
