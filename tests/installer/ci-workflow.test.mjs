@@ -55,9 +55,41 @@ function allSuccess() {
   return Object.fromEntries(m[1].split(",").map((s) => [s.trim(), "success"]));
 }
 
+// These jobs use a block sequence for steps, with fields on the dash line or indented below it.
+function stepField(lines, key) {
+  const prefix = `        ${key}:`;
+  const start = lines.findIndex((line) => line.startsWith(prefix));
+  if (start < 0) return "";
+  const end = lines.findIndex((line, i) => i > start && /^ {8}\S/.test(line));
+  return [lines[start].slice(prefix.length), ...lines.slice(start + 1, end < 0 ? lines.length : end)].join("\n").trim();
+}
+
+function shardSteps(lines, ids) {
+  const start = lines.indexOf("    steps:");
+  assert.ok(start > 0, "steps missing");
+  const end = lines.findIndex((line, i) => i > start && /^ {0,4}[^\s#]/.test(line));
+  const steps = lines.slice(start + 1, end < 0 ? lines.length : end).join("\n").split(/^ {6}- /m).slice(1);
+  return steps.map((block) => {
+    const fields = (`        ${block}`).split("\n");
+    const condition = stepField(fields, "if").replace(/^\$\{\{\s*([\s\S]*?)\s*\}\}$/, "$1");
+    const label = stepField(fields, "name") || fields[0].trim();
+    let shards = condition ? undefined : ids;
+    if (/\bmatrix(?:\s*\.\s*shard\b|\s*\[\s*['"]shard['"]\s*\])/.test(condition)) {
+      const comparison = /^matrix\.shard\s*(==|!=)\s*'([^']+)'$/.exec(condition);
+      assert.ok(comparison, `${label}: unsupported shard condition: ${condition}`);
+      const [, op, id] = comparison;
+      assert.ok(ids.includes(id), `${label}: unknown shard ${id}`);
+      shards = ids.filter((shard) => op === "==" ? shard === id : shard !== id);
+    }
+    const adapterRef = /\bmatrix(?:\s*\.\s*adapter-shard\b|\s*\[\s*['"]adapter-shard['"]\s*\])/;
+    const usesAdapterShard = adapterRef.test(condition) || Array.from(fields.join("\n").matchAll(/\$\{\{([\s\S]*?)\}\}/g)).some(([, expr]) => adapterRef.test(expr));
+    return { label, run: stepField(fields, "run"), condition, shards, usesAdapterShard };
+  });
+}
+
 for (const [name, adapterCount] of [["test-windows", 3], ["test-macos", 2]]) {
   test(`${name} partitions adapter tests and routes steps to the right shards`, () => {
-    const lines = job(name);
+    const lines = job(name).filter((line) => !/^\s*#/.test(line)).map((line) => line.replace(/[ \t]+#.*$/, ""));
     const include = lines.indexOf("        include:");
     assert.ok(include > 0, "matrix include missing");
     const end = lines.findIndex((line, i) => i > include && /^ {0,8}\S/.test(line));
@@ -73,12 +105,26 @@ for (const [name, adapterCount] of [["test-windows", 3], ["test-macos", 2]]) {
     assert.deepEqual(adapterShards.sort(), shardIds(adapterCount), "adapter shard IDs must each occur once");
     assert.equal(nonAdapterLegs.length, 1, "exactly one non-adapter leg");
     assert.deepEqual(legs.map(({ shard }) => shard).sort(), shardIds(adapterCount + 1), "job shard IDs must each occur once");
-    for (const line of lines.filter((line) => /^\s+if:/.test(line))) {
-      for (const match of line.matchAll(/\bmatrix\.shard\s*(?:==|!=)\s*/g)) {
-        const value = /^(['"])([^'"]+)\1/.exec(line.slice(match.index + match[0].length));
-        assert.equal(value?.[2], nonAdapterLegs[0].shard, line.trim());
-      }
+    const steps = shardSteps(lines, legs.map(({ shard }) => shard));
+    const checkSuite = (command, ids, label = command) => {
+      const matches = steps.filter(({ run }) => run.includes(command));
+      assert.equal(matches.length, 1, `${label}: expected exactly one step`);
+      const [step] = matches;
+      assert.ok(step.shards, `${label}: cannot verify shard coverage for if: ${step.condition}`);
+      assert.deepEqual(step.shards, ids, `${label}: runs on wrong shards`);
+      return step;
+    };
+    const adapterGlob = "extensions/core-adapter/test/*.test.ts";
+    const adapterIds = legs.filter(({ adapterShard }) => adapterShard).map(({ shard }) => shard);
+    const adapter = checkSuite(adapterGlob, adapterIds, "adapter tests");
+    const adapterCommand = adapter.run.split("\n").find((line) => /^\s*node\s/.test(line) && line.includes(adapterGlob));
+    assert.match(adapterCommand ?? "", /\s--test-shard=\$\{\{\s*matrix\.adapter-shard\s*\}\}(?:\s|$)/, "adapter tests: must pass --test-shard=${{ matrix.adapter-shard }}");
+    for (const step of steps) {
+      if (step !== adapter) assert.ok(!step.usesAdapterShard, `${step.label}: only the adapter step may use matrix.adapter-shard`);
     }
+    const suites = ["python -m unittest discover", "integrations/herdr-app/", "tests/installer/*.test.mjs"];
+    if (name === "test-windows") suites.push("ledger.cmd");
+    for (const command of suites) checkSuite(command, [nonAdapterLegs[0].shard]);
   });
 }
 
