@@ -2,7 +2,7 @@
 // link inside the root, or lie behind one (`ln/a`). Undisturbed the call works as before; when the link is pointed elsewhere (inside or outside the root), when
 // the folder behind it is replaced, or when the link itself is made anew, the delete is refused and what lies at the other place stays (a link higher up made anew
 // to the same folder changes nothing: the delete completes). Each event happens from a
-// hook of the call (the `step` callback, `copyStat`, a faked write), never from a timed race.
+// hook of the call (the `step` callback, `copyStat`, a faked write or `lstat`), never from a timed race.
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import nodeFs from "node:fs";
@@ -162,3 +162,116 @@ for (const kind of (WIN ? ["junction", "dir"] : ["dir"]) as LinkKind[]) {
     }
   }
 }
+
+const KIND: LinkKind = WIN ? "junction" : "dir";
+
+/** Runs `f` while each `fs.lstatSync` first calls `hook` with the path and how often that path was looked at, this one included; gives the error of `f` or null. */
+async function onLstat(hook: (p: string, n: number) => void, f: () => Promise<void>): Promise<unknown> {
+  const { lstatSync } = nodeFs;
+  const seen = new Map<string, number>();
+  Object.assign(nodeFs, {
+    lstatSync: (p: fs.PathLike, o?: fs.StatSyncOptions) => {
+      const q = String(p);
+      const n = (seen.get(q) ?? 0) + 1;
+      seen.set(q, n);
+      hook(q, n);
+      return lstatSync(p, o);
+    },
+  });
+  syncBuiltinESMExports();
+  try {
+    return await f().then(() => null, (e: unknown) => e);
+  } finally {
+    Object.assign(nodeFs, { lstatSync });
+    syncBuiltinESMExports();
+  }
+}
+
+/** A folder `top` with the file `f` in `dir`; gives the folder. */
+const plantTop = (dir: string, text: string): string => {
+  const top = path.join(dir, "top");
+  fs.mkdirSync(top, { recursive: true });
+  fs.writeFileSync(path.join(top, "f"), text);
+  return top;
+};
+
+for (const shape of ["link", "higher"] as Shape[]) {
+  const label = shape === "link" ? "the link above the top" : "a link higher up";
+
+  test(`rmtree: ${label} pointed out of the root between the root's check and the first look: the root's second check refuses it before the walk, no rmtree note, nothing outside is removed`, async () => {
+    await withRig(KIND, shape, async ({ rootDir, held, real, r, effects, happen }) => {
+      const inside = plantTop(real, "inside");
+      const p = path.join(held, "top");
+      const abs = path.join(rootDir, p);
+      let victim = "";
+      const error = await onLstat((q, n) => {
+        if (q === abs && n === 1) happen("redirected outside", (d) => victim = plantTop(d, "victim"));
+      }, () => r.rmtree(p));
+      assert.ok(victim, "the link was pointed out at the first look");
+      assert.match((error as Error | null)?.message ?? "", /outside the sandbox/);
+      assert.deepEqual(ops(effects), [], "no removal is noted");
+      assert.equal(fs.readFileSync(path.join(victim, "f"), "utf8"), "victim");
+      assert.equal(fs.readFileSync(path.join(inside, "f"), "utf8"), "inside");
+    });
+  });
+
+  test(`rmtree: the top looked at outside the root through ${label}, the link pointed back before the root's second check: the walk's first look refuses the other top, both trees stay`, async () => {
+    await withRig(KIND, shape, async ({ rootDir, held, real, r, effects, happen }) => {
+      const inside = plantTop(real, "inside");
+      const p = path.join(held, "top");
+      const abs = path.join(rootDir, p);
+      let victim = "";
+      let out = false;
+      const error = await onLstat((q, n) => {
+        if (q === abs && n === 1) {
+          happen("redirected outside", (d) => victim = plantTop(d, "victim"));
+          out = true;
+        } else if (out && q === path.dirname(abs)) {
+          out = false;
+          happen("made anew", () => {}); // back to the folder in the root, before the folder above the top is held and the root checks again
+        }
+      }, () => r.rmtree(p));
+      assert.ok(victim && !out, "out at the first look, back at the next");
+      assert.equal((error as Error | null)?.message, "Cannot call rmtree on a symbolic link");
+      assert.deepEqual(ops(effects), ["rmtree"], "the walk began, as at 0d790547 for a top swapped before the walk");
+      assert.equal(fs.readFileSync(path.join(victim, "f"), "utf8"), "victim");
+      assert.equal(fs.readFileSync(path.join(inside, "f"), "utf8"), "inside");
+    });
+  });
+}
+
+/** Runs `f` on a file system without file ids: every bigint `lstat`, `stat` and `fstat` answers ino 0. */
+function withoutIds(f: () => void): void {
+  const saved = { lstatSync: nodeFs.lstatSync, statSync: nodeFs.statSync, fstatSync: nodeFs.fstatSync };
+  const noId = (st: unknown): unknown => typeof (st as fs.BigIntStats | undefined)?.ino === "bigint"
+    ? new Proxy(st as fs.BigIntStats, { get: (t, k) => (k === "ino" ? 0n : Reflect.get(t, k) as unknown) })
+    : st;
+  const wrap = <A extends unknown[]>(g: (...a: A) => unknown) => (...a: A): unknown => noId(g(...a));
+  Object.assign(nodeFs, {
+    lstatSync: wrap(saved.lstatSync as (...a: unknown[]) => unknown),
+    statSync: wrap(saved.statSync as (...a: unknown[]) => unknown),
+    fstatSync: wrap(saved.fstatSync as (...a: unknown[]) => unknown),
+  });
+  syncBuiltinESMExports();
+  try {
+    f();
+  } finally {
+    Object.assign(nodeFs, saved);
+    syncBuiltinESMExports();
+  }
+}
+
+test("copyExclusive fails on a file system without file ids, its folder link pointed out of the root onto a folder that holds a file of that name: the root's check refuses the removal, the file outside stays", async () => {
+  await withRig(KIND, "link", ({ rootDir, real, r, effects, happen }) => {
+    fs.writeFileSync(path.join(rootDir, "src"), "copied");
+    let victim = "";
+    r.copyStat = () => {
+      happen("redirected outside", (d) => fs.writeFileSync(victim = path.join(d, "dst"), "victim"));
+      throw new Error("no times");
+    };
+    withoutIds(() => assert.throws(() => r.copyExclusive("src", "ln/dst"), { message: "no times" }));
+    assert.equal(fs.readFileSync(victim, "utf8"), "victim");
+    assert.ok(fs.existsSync(path.join(real, "dst")), "the partial copy stays where it was made");
+    assert.deepEqual(ops(effects), ["write"], "no removal is noted");
+  });
+});

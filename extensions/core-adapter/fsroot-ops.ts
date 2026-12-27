@@ -14,7 +14,9 @@
 // - `rmtree` works by path (Node has no openat): like Python on Windows it checks each folder again before it lists it, but does not hold it open. Right before each
 //   unlink and rmdir it checks that the folder holding the entry is still the one it listed (one `lstat`; a link inside the root above the top must still be the
 //   same link to the same folder). A folder swapped for a link between that check and the system call (one call apart) still lets that one call act behind the
-//   link: one entry of that name, or one empty folder, outside the root.
+//   link: one entry of that name, or one empty folder, outside the root. Before the walk the root checks the path of the top again; a link on it pointed out
+//   at the first looks, back for that check and out again before the walk's first look (three swaps, each in the gap between two calls) still lets the walk run
+//   behind it.
 // - `copyExclusive` and `writeTempExclusive` after a failure remove the new file only when the folder at its path is still the one it was made in and the entry is
 //   still that file; otherwise the partial file stays and nothing else is touched (Python unlinks whatever the path names then).
 // - Windows `rmtree`: a folder with a foreign mark is refused at the top and never entered inside (Python walks into it when a driver answers): less is removed.
@@ -431,7 +433,8 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
   /**
    * Closes and removes a file this call created; the caller's error is the one to report. Right before the unlink the folder at the path must still be the one
    * the file was made in (by identity, so that a link to another folder, also one inside the root, is refused) and the entry the file made (another file put at
-   * its name stays). Otherwise nothing is removed and no removal is noted.
+   * its name stays). Last the root checks the path again: on a file system without file ids the identities hold only the kind, and a link on the path that was
+   * pointed out of the root would pass them. Otherwise nothing is removed and no removal is noted.
    */
   const discard = (fd: number | null, abs: string, p: string, made: Made): void => {
     c.note({ op: "write", path: c.normalized(p), blob: "", unknown: true });
@@ -443,6 +446,7 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
         if (!made.parent) throw new Error("the folder of the new file is unknown");
         sameFolder(made.parent)();
         if (made.file && !sameFileId(fs.lstatSync(fsArg(abs), { bigint: true }), made.file)) throw new Error("another file is at the name of the new file");
+        c.resolveEntry(p, true);
       });
       c.note({ op: "remove", path: c.normalized(p) });
     } catch { /* best effort, as in Python */ }
@@ -621,11 +625,14 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
       const { st, link } = look(abs);
       if (link) throw topLink();
       if (!st!.isDirectory()) throw errnoError("ENOTDIR", "scandir", abs);
-      c.note({ op: "rmtree", path: c.normalized(p) });
       let above: Held = null;
       try {
         above = holdFolder(path.dirname(abs));
       } catch { /* only the folder above the root can fail here: the root's own real path, never a link */ }
+      // The looks went by path after the root's check. The root checks the path again: a link on it pointed out of the root before or during the looks is
+      // refused here, before the note; one pointed back by now leaves the top that was looked at with another identity, which the walk's first look refuses.
+      c.resolveEntry(p, true);
+      c.note({ op: "rmtree", path: c.normalized(p) });
       await removeTree(abs, st!, above, step);
     },
   };
