@@ -55,6 +55,33 @@ function allSuccess() {
   return Object.fromEntries(m[1].split(",").map((s) => [s.trim(), "success"]));
 }
 
+for (const [name, adapterCount] of [["test-windows", 3], ["test-macos", 2]]) {
+  test(`${name} partitions adapter tests and routes steps to the right shards`, () => {
+    const lines = job(name);
+    const include = lines.indexOf("        include:");
+    assert.ok(include > 0, "matrix include missing");
+    const end = lines.findIndex((line, i) => i > include && /^ {0,8}\S/.test(line));
+    const rows = lines.slice(include + 1, end).filter((line) => /^ {10}- /.test(line));
+    const legs = rows.map((line) => {
+      const row = /^ {10}- \{shard: "(\d+\/\d+)"(?:, adapter-shard: "(\d+\/\d+)")?\}\s*$/.exec(line);
+      assert.ok(row, `unexpected matrix leg: ${line.trim()}`);
+      return { shard: row[1], adapterShard: row[2] };
+    });
+    const adapterShards = legs.flatMap(({ adapterShard }) => adapterShard ? [adapterShard] : []);
+    const nonAdapterLegs = legs.filter(({ adapterShard }) => !adapterShard);
+    const shardIds = (count) => Array.from({ length: count }, (_, i) => `${i + 1}/${count}`).sort();
+    assert.deepEqual(adapterShards.sort(), shardIds(adapterCount), "adapter shard IDs must each occur once");
+    assert.equal(nonAdapterLegs.length, 1, "exactly one non-adapter leg");
+    assert.deepEqual(legs.map(({ shard }) => shard).sort(), shardIds(adapterCount + 1), "job shard IDs must each occur once");
+    for (const line of lines.filter((line) => /^\s+if:/.test(line))) {
+      for (const match of line.matchAll(/\bmatrix\.shard\s*(?:==|!=)\s*/g)) {
+        const value = /^(['"])([^'"]+)\1/.exec(line.slice(match.index + match[0].length));
+        assert.equal(value?.[2], nonAdapterLegs[0].shard, line.trim());
+      }
+    }
+  });
+}
+
 test("test-macos has the job-level if that leaves it out on pull_request", () => {
   assert.ok(job("test-macos").includes("    if: github.event_name != 'pull_request'"));
 });
