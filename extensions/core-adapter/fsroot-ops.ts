@@ -14,6 +14,8 @@
 // - `rmtree` works by path (Node has no openat): like Python on Windows it checks each folder again before it lists it, but does not hold it open. Right before each
 //   unlink and rmdir it checks that the folder holding the entry is still the one it listed (one `lstat`). A folder swapped for a link between that check and the
 //   system call (one call apart) still lets that one call act behind the link: one entry of that name, or one empty folder, outside the root.
+// - `copyExclusive` and `writeTempExclusive` after a failure remove the new file only when the folder at its path is still the one it was made in and the entry is
+//   still that file; otherwise the partial file stays and nothing else is touched (Python unlinks whatever the path names then).
 // - Windows `rmtree`: a folder with a foreign mark is refused at the top and never entered inside (Python walks into it when a driver answers): less is removed.
 // - Windows `copyExclusive` and `writeTempExclusive`: any existing entry at the target is EEXIST; Python creates the missing target of a dangling link.
 // - Windows, an entry access is denied to: `lstat`, `scandir` and `rmtree` refuse with EACCES where Python takes the facts from the listing; it always counts as there.
@@ -22,7 +24,7 @@
 // - Copied times go through Node's float seconds: up to 2 microseconds off (`copyTimes`).
 import { randomInt } from "node:crypto";
 import * as fs from "node:fs";
-import { fileIdOf } from "./fileid.ts";
+import { fileIdOf, sameFileId } from "./fileid.ts";
 import type { Effect, FileRoot } from "./paritykit.ts";
 import { rawPath as path } from "./rawpath.ts";
 
@@ -363,32 +365,6 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
     }
   };
 
-  /** Creates a file at a free name. An exclusive create on Windows follows a dangling link: any entry there is refused first. */
-  const createNew = (abs: string, mode?: number): number => {
-    if (win && exists(abs)) throw errnoError("EEXIST", "open", abs);
-    return fs.openSync(fsArg(abs), "wx", mode);
-  };
-
-  /** Writes all of `data`: a write may take less than it was given. */
-  const writeAll = (fd: number, data: Uint8Array): void => {
-    for (let at = 0; at < data.length;) at += fs.writeSync(fd, data, at);
-  };
-
-  /** Closes and removes a file this call created; the caller's error is the one to report. */
-  const discard = (fd: number | null, abs: string, p: string): void => {
-    c.note({ op: "write", path: c.normalized(p), blob: "", unknown: true });
-    try {
-      if (fd !== null) fs.closeSync(fd);
-    } catch { /* the first error counts */ }
-    try {
-      unlinkAt(abs, look(abs));
-      c.note({ op: "remove", path: c.normalized(p) });
-    } catch { /* best effort, as in Python */ }
-  };
-
-  const gone = (e: unknown): void => {
-    if (codeOf(e) !== "ENOENT") throw e;
-  };
   const topLink = (): Error => new Error("Cannot call rmtree on a symbolic link");
 
   /** A folder of the walk and its identity when it was looked at; null: the folder above the root, which could not be looked at. */
@@ -408,6 +384,55 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
       throw e;
     }
     if (now.isSymbolicLink() || !now.isDirectory() || now.ino !== held.st.ino || now.dev !== held.st.dev) throw topLink();
+  };
+
+  /** Creates a file at a free name. An exclusive create on Windows follows a dangling link: any entry there is refused first. */
+  const createNew = (abs: string, mode?: number): number => {
+    if (win && exists(abs)) throw errnoError("EEXIST", "open", abs);
+    return fs.openSync(fsArg(abs), "wx", mode);
+  };
+
+  /** What a create made, looked at right after it: the folder that holds the new file (null: unknown) and the file (null: no id known). */
+  type Made = { parent: Held; file: fs.BigIntStats | null };
+  const madeAt = (abs: string, fd: number): Made => {
+    const made: Made = { parent: null, file: null };
+    try {
+      made.parent = { path: path.dirname(abs), st: fs.lstatSync(fsArg(path.dirname(abs)), { bigint: true }) };
+    } catch { /* unknown: `discard` removes nothing */ }
+    try {
+      const st = fs.fstatSync(fd, { bigint: true });
+      if (fileIdOf(st) !== null) made.file = st;
+    } catch { /* no id: `discard` checks the folder only */ }
+    return made;
+  };
+
+  /** Writes all of `data`: a write may take less than it was given. */
+  const writeAll = (fd: number, data: Uint8Array): void => {
+    for (let at = 0; at < data.length;) at += fs.writeSync(fd, data, at);
+  };
+
+  /**
+   * Closes and removes a file this call created; the caller's error is the one to report. Right before the unlink the folder at the path must still be the one
+   * the file was made in (by identity, so that a link to another folder, also one inside the root, is refused) and the entry the file made (another file put at
+   * its name stays). Otherwise nothing is removed and no removal is noted.
+   */
+  const discard = (fd: number | null, abs: string, p: string, made: Made): void => {
+    c.note({ op: "write", path: c.normalized(p), blob: "", unknown: true });
+    try {
+      if (fd !== null) fs.closeSync(fd);
+    } catch { /* the first error counts */ }
+    try {
+      unlinkAt(abs, look(abs), () => {
+        if (!made.parent) throw new Error("the folder of the new file is unknown");
+        sameFolder(made.parent)();
+        if (made.file && !sameFileId(fs.lstatSync(fsArg(abs), { bigint: true }), made.file)) throw new Error("another file is at the name of the new file");
+      });
+      c.note({ op: "remove", path: c.normalized(p) });
+    } catch { /* best effort, as in Python */ }
+  };
+
+  const gone = (e: unknown): void => {
+    if (codeOf(e) !== "ENOENT") throw e;
   };
 
   /** Python's order: on POSIX the files of a folder, then its folders from the last to the first; on Windows (`os.walk` bottom-up) its folders, then its files. */
@@ -520,6 +545,7 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
       const fin = fs.openSync(fsArg(src), fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
       try {
         let fout: number | null = createNew(dst);
+        const made = madeAt(dst, fout);
         let copied = 0;
         try {
           const chunk = Buffer.allocUnsafe(1024 * 1024);
@@ -533,7 +559,7 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
           fs.closeSync(fd);
           this.copyStat(from, to);
         } catch (e) {
-          discard(fout, dst, to);
+          discard(fout, dst, to, made);
           throw e;
         }
         if (c.recording) c.note({ op: "write", path: c.normalized(to), blob: c.blobOfBytes(fs.readFileSync(fsArg(dst))) });
@@ -559,13 +585,14 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
           if (codeOf(e) === "EEXIST" && tries < 100) continue;
           throw e;
         }
+        const made = madeAt(abs, fd);
         try {
           writeAll(fd, bytes);
           const done = fd;
           fd = null;
           fs.closeSync(done);
         } catch (e) {
-          discard(fd, abs, p);
+          discard(fd, abs, p, made);
           throw e;
         }
         c.note({ op: "write", path: c.normalized(p), blob: c.blobOfBytes(Buffer.from(bytes)) });
