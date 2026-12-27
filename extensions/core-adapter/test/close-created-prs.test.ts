@@ -1,9 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import path from "node:path";
 import { CloseFlow, type CloseDeps } from "../close.ts";
 import { registerPrPack } from "../gitpack.ts";
 import { latestWatches, PRWATCH_ENTRY, PrWatches, type PrWatchesDeps, type WatchSnapshot } from "../prwatch.ts";
 import type { PrKey } from "../prhost.ts";
+import { selfFinishForClose } from "../selffinish.ts";
 import { r11Rig } from "./_r11rig.ts";
 import { trackedTmp } from "./_tmpbase.ts";
 
@@ -59,6 +61,24 @@ test("legacy mergedCreated restores ownership without turning a number-only watc
   await w.refresh();
   assert.deepEqual(w.mergedCreatedPrs(), [K]);
   assert.equal(w.mergedOwn(L.n), true);
+});
+
+for (const field of ["host", "repo"] as const) test(`restored created PR with empty ${field} does not fall back to number-only cleanup`, async () => {
+  const key = { ...K, [field]: "" };
+  const { watches } = makeWatches();
+  watches.restore(latestWatches([entry({ watches: [], merged: [key], createdPrs: [key] })], SID));
+  const root = trackedTmp("pf-restored-created-pr-");
+  const cwd = path.join(root, "feat");
+  const fin = await selfFinishForClose({
+    cwd, handoff: root, stateDir: root, sessionId: SID, pid: 0, trusted: false,
+    git: async (a) => a[0] === "worktree" ? `worktree ${path.join(root, "repo")}\nbranch refs/heads/main\n\nworktree ${cwd}\nbranch refs/heads/feat\n` : "feat",
+    // The fallback would accept this worktree even without a verified PR merge.
+    status: async () => ({ kind: "error", message: "unavailable" }),
+    closeScript: async () => '{"ok":true}',
+    spawnCleanup: () => assert.fail("cleanup must not start"),
+  }, K.n, watches.mergedCreatedPrs(), async () => K);
+  assert.equal(fin.spawn, undefined);
+  assert.ok(fin.lines.some((line) => line.startsWith(`PR ${key.host}/${key.repo}#${K.n}: worktree not checked`)), fin.lines.join("\n"));
 });
 
 test("rememberMerged off does not retain unwatched created PRs", async () => {

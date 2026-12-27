@@ -124,7 +124,7 @@ export function readCleanupWorktrees(stateDir: string, sessionId: string): Workt
   try {
     const m = JSON.parse(fs.readFileSync(path.join(stateDir, "sessions", sid, "manifest.json"), "utf8")) as { entries?: unknown; dropped?: unknown };
     if (!Array.isArray(m.entries)) return [];
-    const dropped = new Set((Array.isArray(m.dropped) ? m.dropped : []).filter((p): p is string => typeof p === "string").map(pathKey));
+    const dropped = new Set((Array.isArray(m.dropped) ? m.dropped : []).filter((p): p is string => typeof p === "string" && path.isAbsolute(p)).map(pathKey));
     return m.entries.flatMap((e: { kind?: unknown; path?: unknown; branch?: unknown } | null) => (
       e?.kind === "worktree" && typeof e.path === "string" && path.isAbsolute(e.path) && !dropped.has(pathKey(e.path))
         ? [{ path: e.path, branch: typeof e.branch === "string" && e.branch ? e.branch : null }] : []
@@ -211,6 +211,7 @@ interface TargetFinish {
   duplicate?: boolean;
   namedPath?: string;
   alreadyRemoved?: boolean;
+  statusThrew?: boolean;
 }
 
 const removalLine = (r: Removal): string => `cleanup: worktree ${cleanArchiveText(r.worktree)} and branch ${cleanArchiveText(r.branch)} are removed after this session exits (result: ${cleanArchiveText(r.out)})`;
@@ -238,7 +239,7 @@ export async function selfFinishForClose(d: SelfFinishDeps, fallback: number, cr
   const fin = await selfFinish(d, created.length ? numbers : fallback);
   if (skipped.length) {
     fin.kept = true;
-    fin.prs = numbers;
+    fin.prs ??= numbers;
     for (const k of skipped) fin.lines.push(`PR ${k.host}/${k.repo}#${k.n}: worktree not checked (${repo ? "another repository" : "this session's repository could not be verified"}); the user checks in the PR's repository and ${PRECONDITIONS}`);
   }
   return fin;
@@ -256,9 +257,11 @@ export async function selfFinish(d: SelfFinishDeps, pr: number | readonly number
   const lines: string[] = [];
   let args: string[] = [];
   let kept = false;
+  let statusThrew = false;
   for (const n of numbers) {
     const result = await checkTarget(d, n, args, keyed, manifest, named, batch ? checked : undefined);
     const { checked: target, archive, duplicate, namedPath, alreadyRemoved } = result;
+    statusThrew ||= result.statusThrew === true;
     if (result.args) args = result.args;
     if (target) checked.set(pathKey(target.path), { target, archive, removing: !!result.args });
     const reported = namedPath ?? target?.path;
@@ -268,8 +271,8 @@ export async function selfFinish(d: SelfFinishDeps, pr: number | readonly number
     else if (batch && result.lines.length) lines.push(`PR #${n}: ${result.lines[0]}`);
     else lines.push(...result.lines);
   }
-  if (batch && !checked.size) {
-    // No target needs an archive slot, but still save the round's own notes as in a one-PR close.
+  if ((batch || statusThrew) && !checked.size) {
+    // No target was checked, but still save the round's own notes.
     const wts = parseWorktrees(await d.git(["worktree", "list", "--porcelain"]));
     const root = worktreeRoot(d.cwd, wts) ?? d.cwd;
     const branch = await d.git(["symbolic-ref", "--short", "-q", "HEAD"]);
@@ -303,7 +306,8 @@ export async function selfFinish(d: SelfFinishDeps, pr: number | readonly number
   return {
     lines,
     kept,
-    ...(batch ? { prs: [...numbers] } : {}),
+    // An empty list suppresses CloseFlow's reply heading based on the remembered merge.
+    ...(batch ? { prs: [...numbers] } : statusThrew ? { prs: [] } : {}),
     ...(args.length ? { spawn: () => d.spawnCleanup(args), keepResult: (file: string) => {
       const hit = resultTarget(file);
       return hit?.removing ? keepResult(file, hit.target.path, d.handoff) : file;
@@ -317,17 +321,22 @@ export async function selfFinish(d: SelfFinishDeps, pr: number | readonly number
 
 async function checkTarget(d: SelfFinishDeps, n: number, previous: string[], keyed: boolean, manifest: readonly Worktree[], named: ReadonlySet<string>, checked?: ReadonlyMap<string, unknown>): Promise<TargetFinish> {
   const batch = checked !== undefined;
-  const status = await d.status(n).catch((err: unknown) => {
-    if (!batch) throw err;
-    return null;
-  });
+  let status: SafeOpOutcome | null = null;
+  try {
+    status = await d.status(n);
+  } catch {
+    // A thrown lookup must not fall through to the cwd branch, even for a number-only close.
+  }
   const pr = status?.kind === "ran" ? status.result : null;
   const headRef = typeof pr?.headRefName === "string" && pr.headRefName ? pr.headRefName : null;
+  if (status === null || (batch && !headRef)) {
+    const head = batch ? "the PR head branch" : `the head branch of PR #${n}`;
+    return { lines: [`cleanup: not started (could not determine ${head}); the user checks the PR and ${PRECONDITIONS}`], statusThrew: status === null };
+  }
   const baseRef = typeof pr?.baseRef === "string" && pr.baseRef ? pr.baseRef : null;
   const cwdBranch = await d.git(["symbolic-ref", "--short", "-q", "HEAD"]);
   const wts = parseWorktrees(await d.git(["worktree", "list", "--porcelain"]));
   const root = worktreeRoot(d.cwd, wts);
-  if (batch && !headRef) return { lines: [`cleanup: not started (could not determine the PR head branch); the user checks the PR and ${PRECONDITIONS}`] };
   if (!root) {
     const snap = batch ? [] : (await snapshotOnly(d, d.cwd, cwdBranch ?? headRef ?? "HEAD")).lines;
     return { lines: [...snap, `cleanup: not started (the session cwd ${cleanArchiveText(d.cwd)} is in no worktree of this repository); nothing is removed; the user ${PRECONDITIONS}`] };
@@ -385,7 +394,7 @@ async function checkTarget(d: SelfFinishDeps, n: number, previous: string[], key
   }
   const tip = await d.git(["rev-parse", "--verify", "HEAD"], samePath(target, root) ? undefined : target);
   if (!tip) return { lines: [`cleanup: not started (the worktree ${targetLabel} has no commit checked out); nothing is removed: worktree ${targetLabel} and branch ${branchLabel} stay; the user commits the round's work in it; a later close then checks it again`], checked: found };
-  const fact = status ? await verifyMerged(async () => status, n, branch, tip) : { why: "pr_status failed" };
+  const fact = await verifyMerged(async () => status, n, branch, tip);
   if ("why" in fact) lines.push(`merged fact: not verified (${cleanArchiveText(fact.why)})${keyed ? "" : "; only a branch merged into the base is removed"}`);
   const common = ["selfclean", "--ws", target, "--branch", branch, "--state", d.stateDir, "--session", d.sessionId, ...("sha" in fact ? ["--verified-merged", fact.sha] : []), ...(d.trusted ? ["--trusted-project"] : [])];
   let out: CheckOut = {};
