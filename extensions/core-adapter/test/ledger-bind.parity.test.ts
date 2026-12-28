@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { spawnSync } from "node:child_process";
+import { runChildSync } from "./_childrun.ts";
 import { describe, test } from "node:test";
 import { ledgerCliTargets, main, toolFailed } from "../ledger-bind.ts";
 import { shlexSplit } from "../pyshlex.ts";
@@ -162,7 +162,7 @@ const STACK_JSON = "CPython checks the JSON nesting by stack size, not by a fixe
 /** True when the host Python checks the JSON nesting by stack size: 3.14 or newer, or Windows CPython (measured: 3.13.17 on Windows loads a marker 5000 levels deep). */
 const stackBasedJson = (py: { executable: string }): boolean => {
   if (process.platform === "win32") return true;
-  const r = spawnSync(py.executable, ["-I", "-c", "import sys;print(sys.version_info[:2] >= (3, 14))"], { encoding: "utf8" });
+  const r = runChildSync(py.executable, ["-I", "-c", "import sys;print(sys.version_info[:2] >= (3, 14))"], { encoding: "utf8" });
   return r.stdout.trim() === "True";
 };
 describe("ledger_bind.py parity", () => {
@@ -367,7 +367,7 @@ describe("ledger_cli_targets / shlex parity", () => {
   test("a corpus of command lines, POSIX and Windows lexers", async (t) => {
     const py = await needPython(t);
     if (!py) return;
-    const r = spawnSync(py.executable, ["-I", "-c", CODE, SCRIPTS_DIR], { input: JSON.stringify(COMMANDS), encoding: "utf8" });
+    const r = runChildSync(py.executable, ["-I", "-c", CODE, SCRIPTS_DIR], { input: JSON.stringify(COMMANDS), encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
     const expected = JSON.parse(r.stdout) as unknown[][];
     const bad: string[] = [];
@@ -403,7 +403,7 @@ describe("ledger_cli_targets / shlex parity", () => {
       "    out.append(row)",
       "sys.stdout.write(json.dumps(out))",
     ].join("\n");
-    const r = spawnSync(py.executable, ["-I", "-c", code], { input: JSON.stringify(COMMANDS), encoding: "utf8" });
+    const r = runChildSync(py.executable, ["-I", "-c", code], { input: JSON.stringify(COMMANDS), encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
     const expected = JSON.parse(r.stdout) as unknown[][];
     const bad: string[] = [];
@@ -461,7 +461,7 @@ describe("generated command lines (seeded): ledger_cli_targets and the whole bin
     ].join("\n");
     const cmds: string[] = [];
     for (let seed = 1; seed <= SEEDS; seed++) for (let k = 0; k < 25; k++) cmds.push(gen(seed * 1000 + k));
-    const r = spawnSync(py.executable, ["-I", "-c", code, SCRIPTS_DIR], { input: JSON.stringify(cmds), encoding: "utf8", maxBuffer: 1 << 26 });
+    const r = runChildSync(py.executable, ["-I", "-c", code, SCRIPTS_DIR], { input: JSON.stringify(cmds), encoding: "utf8", maxBuffer: 1 << 26 });
     assert.equal(r.status, 0, r.stderr);
     const expected = JSON.parse(r.stdout) as unknown[][];
     const bad: string[] = [];

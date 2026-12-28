@@ -1,6 +1,6 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { runChildSync } from "./_childrun.ts";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -33,7 +33,7 @@ function rig(on: boolean): { agent: string; py: string; env: NodeJS.ProcessEnv }
   return { agent, py, env };
 }
 const run = (cmd: string, args: string[], env: NodeJS.ProcessEnv) => {
-  const r = spawnSync(cmd, args, { env, encoding: "utf8" });
+  const r = runChildSync(cmd, args, { env, encoding: "utf8" });
   return { code: r.status, lines: r.stdout.split(/\r?\n/).filter(Boolean) };
 };
 const HOOK = path.join(PKG, "scripts", "parity_hook.py");

@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { spawnSync } from "node:child_process";
+import { runChildSync } from "./_childrun.ts";
 import { describe, test } from "node:test";
 import { runConfigWith, configCommand, PACKAGE_ROOT } from "../foreman-config-cli.ts";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
@@ -419,7 +419,7 @@ const hostVersion = new Map<string, string>();
 function hostSkip(py: { executable: string }): string | null {
   let v = hostVersion.get(py.executable);
   if (v === undefined) {
-    const r = spawnSync(py.executable, ["-I", "-c", "import sys\nprint('%d.%d.%d' % sys.version_info[:3])"], { encoding: "utf8" });
+    const r = runChildSync(py.executable, ["-I", "-c", "import sys\nprint('%d.%d.%d' % sys.version_info[:3])"], { encoding: "utf8" });
     v = r.stdout.trim();
     hostVersion.set(py.executable, v);
   }

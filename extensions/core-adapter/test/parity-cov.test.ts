@@ -1,6 +1,7 @@
 // Static line and branch analysis of scripts/parity_cov.mjs: hand counts, calibration against real sys.monitoring BRANCH events, report classes, --corpus, not-followed list.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { runChildSync } from "./_childrun.ts";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
@@ -197,7 +198,7 @@ test("calibration: every real BRANCH event is in the static table and every fixt
   const file = fs.realpathSync(dir) + path.sep + "fixture.py";
   fs.writeFileSync(file, FIXTURE);
   const stat = staticAnalysis(py.executable, file) as Stat;
-  const r = spawnSync(py.executable, ["-X", "utf8", "-I", "-c", OBSERVE, file], { encoding: "utf8" });
+  const r = runChildSync(py.executable, ["-X", "utf8", "-I", "-c", OBSERVE, file], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
   const observed = JSON.parse(r.stdout) as [string, number, number, number][];
   assert.ok(observed.length > 40, "the fixture raised BRANCH events");

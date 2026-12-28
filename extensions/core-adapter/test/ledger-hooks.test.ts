@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { spawnSync } from "node:child_process";
+import { runChildSync } from "./_childrun.ts";
 import { describe, test } from "node:test";
 import { main as bindMain } from "../ledger-bind.ts";
 import { main as guardMain } from "../ledger-guard-write.ts";
@@ -110,7 +110,7 @@ describe("latency: the guard on a large ledger stays far below the 5 s guard tim
       const py = await needPython(t);
       if (!py) return;
       const p0 = performance.now();
-      const pr = spawnSync(py.executable, ["-I", path.join(SCRIPTS, "ledger_guard_write.py")], { input: stdin, env: { ...env, PATH: process.env.PATH ?? "" }, cwd: f.base, encoding: "utf8" });
+      const pr = runChildSync(py.executable, ["-I", path.join(SCRIPTS, "ledger_guard_write.py")], { input: stdin, env: { ...env, PATH: process.env.PATH ?? "" }, cwd: f.base, encoding: "utf8" });
       const pyMs = performance.now() - p0;
       assert.equal(pr.stdout, r.stdout.replace(new RegExp(f.base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "g"), f.base));
       console.log(`guard latency, 20000-line ledger: ts ${tsMs.toFixed(0)} ms, python ${pyMs.toFixed(0)} ms (timeout ${GUARD_TIMEOUT_MS} ms)`);
@@ -125,7 +125,7 @@ describe("pyjson and pypath against Python", () => {
   test("json.dumps(json.loads(x)) agrees", async (t) => {
     const py = await needPython(t);
     if (!py) return;
-    const r = spawnSync(py.executable, ["-I", "-c", "import sys, json\nsys.stdout.write(json.dumps([json.dumps(json.loads(x)) for x in json.load(sys.stdin)]))"], { input: JSON.stringify(VALUES), encoding: "utf8" });
+    const r = runChildSync(py.executable, ["-I", "-c", "import sys, json\nsys.stdout.write(json.dumps([json.dumps(json.loads(x)) for x in json.load(sys.stdin)]))"], { input: JSON.stringify(VALUES), encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
     const expected = JSON.parse(r.stdout) as string[];
     VALUES.forEach((v, i) => assert.equal(pyDumps(pyJsonModel(v)), expected[i], v));
@@ -134,7 +134,7 @@ describe("pyjson and pypath against Python", () => {
     const py = await needPython(t);
     if (!py) return;
     const xs = [0.1, 1, 100, 1e15, 1e16, 1.5e16, 123456789.123, 1e-4, 1e-5, 1.2345e-7, 5e-324, 1.7976931348623157e308, 2 ** 53, 0.30000000000000004, 1 / 3];
-    const r = spawnSync(py.executable, ["-I", "-c", "import sys, json\nsys.stdout.write(json.dumps([repr(float(x)) for x in json.load(sys.stdin)]))"], { input: JSON.stringify(xs), encoding: "utf8" });
+    const r = runChildSync(py.executable, ["-I", "-c", "import sys, json\nsys.stdout.write(json.dumps([repr(float(x)) for x in json.load(sys.stdin)]))"], { input: JSON.stringify(xs), encoding: "utf8" });
     const expected = JSON.parse(r.stdout) as string[];
     xs.forEach((x, i) => assert.equal(pyFloatRepr(x), expected[i], String(x)));
   });
@@ -152,7 +152,7 @@ describe("pyjson and pypath against Python", () => {
     ].join("\n");
     // the live Python of the host is the oracle: on a Windows host ntpath.normcase is the LCMapStringEx branch (no table made on another OS stands in for it)
     const env = { HOME: "/h/me", USERPROFILE: "C:\\Users\\me", USERNAME: "me", ...(process.platform === "win32" ? { SystemRoot: process.env.SystemRoot ?? "" } : {}) };
-    const r = spawnSync(py.executable, ["-I", "-c", code], { input: JSON.stringify(inputs), encoding: "utf8", env });
+    const r = runChildSync(py.executable, ["-I", "-c", code], { input: JSON.stringify(inputs), encoding: "utf8", env });
     assert.equal(r.status, 0, r.stderr);
     const expected = JSON.parse(r.stdout) as Record<string, unknown[][]>;
     for (const [name, platform] of [["posix", "linux"], ["nt", "win32"]] as const) {

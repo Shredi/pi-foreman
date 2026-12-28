@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { spawnSync } from "node:child_process";
+import { runChildSync } from "./_childrun.ts";
 import { describe, test } from "node:test";
 import { main, resolveTarget } from "../ledger-cli.ts";
 import { decodeUtf8Strict, pyCRecursionLimit, pyIntParse, pyJsonLoads, PyUncaught } from "../pytext.ts";
@@ -65,7 +65,7 @@ const WIN = process.platform === "win32" ? "POSIX-only case (a Windows path or C
 const STACK_JSON = "CPython 3.14+ checks the JSON nesting by stack size, not by a fixed count: known parity exception (the port models the 3.13 count)";
 /** True when the host Python is 3.14 or newer (stack-based recursion check in the json scanner). */
 const stackBasedJson = (py: { executable: string }): boolean => {
-  const r = spawnSync(py.executable, ["-I", "-c", "import sys;print(sys.version_info[:2] >= (3, 14))"], { encoding: "utf8" });
+  const r = runChildSync(py.executable, ["-I", "-c", "import sys;print(sys.version_info[:2] >= (3, 14))"], { encoding: "utf8" });
   return r.stdout.trim() === "True";
 };
 
@@ -322,7 +322,7 @@ describe("decoder error texts", () => {
       const py = await needPython(tt);
       if (!py) return;
       const code = "import sys\ntry:\n    bytes.fromhex(sys.argv[1]).decode('utf-8')\n    sys.stdout.write('ok')\nexcept UnicodeDecodeError as e:\n    sys.stdout.write(str(e))";
-      const r = spawnSync(py.executable, ["-I", "-c", code, hex], { encoding: "utf8" });
+      const r = runChildSync(py.executable, ["-I", "-c", code, hex], { encoding: "utf8" });
       let ours = "ok";
       try {
         decodeUtf8Strict(Buffer.from(hex, "hex"));
@@ -351,7 +351,7 @@ describe("known parity exception: file mode of a read-only ledger", () => {
     const a = mk();
     const b = mk();
     try {
-      const r = spawnSync(py.executable, ["-X", "utf8", "-E", "-s", SCRIPT, "-f", a.file, "note", "1", "x"], { encoding: "utf8" });
+      const r = runChildSync(py.executable, ["-X", "utf8", "-E", "-s", SCRIPT, "-f", a.file, "note", "1", "x"], { encoding: "utf8" });
       assert.equal(r.status, 0, r.stderr);
       const io: PortIo = {
         spawn: async () => {
@@ -430,7 +430,7 @@ describe("generated lines (seeded): ITEM_RE, ID_RE and the item-limit check agai
     if (!py) return;
     const lines: string[] = [];
     for (let seed = 1; seed <= SEEDS; seed++) for (let i = 0; i < 100; i++) lines.push(genRegexLine(seed, i));
-    const r = spawnSync(py.executable, ["-X", "utf8", "-I", "-c", BATCH, SCRIPTS_DIR], { input: JSON.stringify(lines), encoding: "utf8", maxBuffer: 1 << 28 });
+    const r = runChildSync(py.executable, ["-X", "utf8", "-I", "-c", BATCH, SCRIPTS_DIR], { input: JSON.stringify(lines), encoding: "utf8", maxBuffer: 1 << 28 });
     assert.equal(r.status, 0, r.stderr);
     const want = JSON.parse(r.stdout) as { item: unknown; id: unknown; len: string | null }[];
     assert.equal(want.length, lines.length);
@@ -475,7 +475,7 @@ describe("ledger files that are no valid text (bytes written to both trees): the
         const a = mk();
         const b = mk();
         try {
-          const r = spawnSync(py.executable, liveArgv(MAIN_FLAGS[0]!, { python: { script: SCRIPT }, main }, ["-f", "LEDGER-x.md", ...cmd]), { cwd: a, encoding: "utf8" });
+          const r = runChildSync(py.executable, liveArgv(MAIN_FLAGS[0]!, { python: { script: SCRIPT }, main }, ["-f", "LEDGER-x.md", ...cmd]), { cwd: a, encoding: "utf8" });
           const io: PortIo = { spawn: async () => { throw new Error("no spawn"); }, fs: createFileRoot(b, { cwd: b }), now: () => 0, stdin: "", env: {}, cwd: b, fetch: async () => { throw new Error("no fetch"); } };
           const out = await main(["-f", "LEDGER-x.md", ...cmd], io);
           assert.deepEqual({ exit: out.exit, stdout: out.stdout, stderr: out.stderr }, { exit: r.status, stdout: r.stdout, stderr: r.stderr });
@@ -504,7 +504,7 @@ describe("ledger files that are no valid text (bytes written to both trees): the
     const a = mk();
     const b = mk();
     try {
-      const r = spawnSync(py.executable, liveArgv(MAIN_FLAGS[0]!, { python: { script: SCRIPT }, main }, ["-f", "LEDGER-x.md", "status"]), { cwd: a, encoding: "utf8" });
+      const r = runChildSync(py.executable, liveArgv(MAIN_FLAGS[0]!, { python: { script: SCRIPT }, main }, ["-f", "LEDGER-x.md", "status"]), { cwd: a, encoding: "utf8" });
       const io: PortIo = { spawn: async () => { throw new Error("no spawn"); }, fs: createFileRoot(b, { cwd: b }), now: () => 0, stdin: "", env: {}, cwd: b, fetch: async () => { throw new Error("no fetch"); } };
       const out = await main(["-f", "LEDGER-x.md", "status"], io);
       assert.deepEqual({ exit: out.exit, stdout: out.stdout, stderr: out.stderr }, { exit: r.status, stdout: r.stdout, stderr: r.stderr });
@@ -541,7 +541,7 @@ describe("save failure path (ledger.py lines 134-139: os.replace fails): Python 
     const a = mk();
     const b = mk();
     try {
-      const r = spawnSync(py.executable, ["-X", "utf8", "-I", "-c", SNIP, SCRIPTS_DIR], { cwd: a, encoding: "utf8" });
+      const r = runChildSync(py.executable, ["-X", "utf8", "-I", "-c", SNIP, SCRIPTS_DIR], { cwd: a, encoding: "utf8" });
       assert.equal(r.status, 0, r.stderr);
       const norm = (text: string, dir: string): string => normDir(nl(text), dir).replace(/\.ledger-[a-z0-9_]{8}\.tmp/g, "<tmp>");
       const real = createFileRoot(b, { cwd: b });
@@ -578,7 +578,7 @@ async function sideBySide(
   const b = mk();
   const norm = (text: string, dir: string): string => normDir(nl(text), dir).replace(/\.ledger-[a-z0-9_]{8}\.tmp/g, "<tmp>");
   try {
-    const r = spawnSync(py.executable, liveArgv(MAIN_FLAGS[0]!, { python: { script: SCRIPT }, main }, o.argv(a)), { cwd: a, encoding: "utf8", env: o.env?.(a) ?? {} });
+    const r = runChildSync(py.executable, liveArgv(MAIN_FLAGS[0]!, { python: { script: SCRIPT }, main }, o.argv(a)), { cwd: a, encoding: "utf8", env: o.env?.(a) ?? {} });
     const io: PortIo = { spawn: async () => { throw new Error("no spawn"); }, fs: createFileRoot(b, { cwd: b }), now: () => 0, stdin: "", env: o.env?.(b) ?? {}, cwd: b, fetch: async () => { throw new Error("no fetch"); } };
     const out = await main(o.argv(b), io);
     return { py: { exit: r.status, stdout: norm(r.stdout, a), stderr: norm(r.stderr, a) }, ts: { exit: out.exit, stdout: norm(out.stdout, b), stderr: norm(out.stderr, b) } };
@@ -779,7 +779,7 @@ describe("revision 8: only the errors Python catches become `ledger: msg`", () =
 // ---- revision round 2 ----
 
 const pyOut = (py: { executable: string }, code: string, input?: string): string => {
-  const r = spawnSync(py.executable, ["-X", "utf8", "-I", "-c", code], { encoding: "utf8", input, maxBuffer: 1 << 28 });
+  const r = runChildSync(py.executable, ["-X", "utf8", "-I", "-c", code], { encoding: "utf8", input, maxBuffer: 1 << 28 });
   assert.equal(r.status, 0, r.stderr);
   return nl(r.stdout);
 };
@@ -846,7 +846,7 @@ describe("revision 2.2: abspath joins like posixpath.join, then normpath", () =>
       fs.writeFileSync(path.join(d, "LEDGER-x.md"), SHORT_LEDGER);
       fs.writeFileSync(path.join(d, "fable-orch-model-s1.json"), JSON.stringify({ ledger: `${d.slice(1)}/LEDGER-x.md` }));
       const env = { CLAUDE_CODE_SESSION_ID: "s1", TMPDIR: d };
-      const r = spawnSync(py.executable, liveArgv(MAIN_FLAGS[0]!, { python: { script: SCRIPT }, main }, ["status"]), { cwd: "/", encoding: "utf8", env });
+      const r = runChildSync(py.executable, liveArgv(MAIN_FLAGS[0]!, { python: { script: SCRIPT }, main }, ["status"]), { cwd: "/", encoding: "utf8", env });
       const io: PortIo = { spawn: async () => { throw new Error("no spawn"); }, fs: createFileRoot(d, { cwd: "/" }), now: () => 0, stdin: "", env, cwd: "/", fetch: async () => { throw new Error("no fetch"); } };
       const out = await main(["status"], io);
       assert.equal(r.status, 0, r.stderr);
@@ -987,7 +987,7 @@ describe("revision 2.5: a write that fails after the temp file exists names no f
     const a = mk();
     const b = mk();
     try {
-      const r = spawnSync(py.executable, ["-X", "utf8", "-I", "-c", SNIP, SCRIPTS_DIR], { cwd: a, encoding: "utf8" });
+      const r = runChildSync(py.executable, ["-X", "utf8", "-I", "-c", SNIP, SCRIPTS_DIR], { cwd: a, encoding: "utf8" });
       assert.equal(r.status, 0, r.stderr);
       assert.equal(nl(r.stderr), "ledger: [Errno 28] No space left on device\n");
       const real = createFileRoot(b, { cwd: b });
@@ -1042,7 +1042,7 @@ describe("known parity exception: Unicode 16 digits", () => {
         return;
       }
       assert.equal(dec, "False");
-      const r = spawnSync(py.executable, ["-X", "utf8", "-I", SCRIPT, "-f", "LEDGER-x.md", "note", GURUNG, "n"], { cwd: d, encoding: "utf8" });
+      const r = runChildSync(py.executable, ["-X", "utf8", "-I", SCRIPT, "-f", "LEDGER-x.md", "note", GURUNG, "n"], { cwd: d, encoding: "utf8" });
       assert.equal(r.status, 2); // Python 15.1: not a number for argparse's item check
       assert.match(r.stderr, /item must be a number or V/);
     } finally {
@@ -1302,7 +1302,7 @@ describe("ledger-slim Phase 1B: .done.md split, lazy sweep, cross-file lookup, a
       const out = runLedger(["-f", "LEDGER-x.md", "note", "1", "post note"], { fs: createFileRoot(d, { cwd: d }), env: {}, cwd: d });
       assert.equal(out.exit, 0, out.stderr);
       assert.equal(fs.statSync(livePath).mtimeMs, beforeMtime);
-      const pyRes = spawnSync(py.executable, ["-X", "utf8", "-E", "-s", SCRIPT, "-f", "LEDGER-x.md", "note", "1", "another"], { cwd: d, encoding: "utf8" });
+      const pyRes = runChildSync(py.executable, ["-X", "utf8", "-E", "-s", SCRIPT, "-f", "LEDGER-x.md", "note", "1", "another"], { cwd: d, encoding: "utf8" });
       assert.equal(pyRes.status, 0, pyRes.stderr);
       assert.equal(fs.statSync(livePath).mtimeMs, beforeMtime);
     } finally {

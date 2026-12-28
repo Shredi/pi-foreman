@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { spawnSync } from "node:child_process";
+import { runChildSync } from "./_childrun.ts";
 import { HOOK_PATH, hookArgv, parityDir, pythonArgvFor, recordFlag } from "../parityflag.mjs";
 import * as parityflag from "../parityflag.mjs";
 import { pythonArgv, PY_FLAGS } from "../python.ts";
@@ -96,7 +96,7 @@ test("recorded call loads the hook as a module: its bytecode cache is written ne
   fs.copyFileSync(HOOK_PATH, hook);
   const script = path.join(scriptDir, "toy.py");
   fs.writeFileSync(script, 'print("ok")\n');
-  const r = spawnSync(py.executable, pythonArgvFor(d, PY_FLAGS, script, [], { hookPath: hook }), { cwd: scriptDir, encoding: "utf8", input: "", env: hookEnv(d) });
+  const r = runChildSync(py.executable, pythonArgvFor(d, PY_FLAGS, script, [], { hookPath: hook }), { cwd: scriptDir, encoding: "utf8", input: "", env: hookEnv(d) });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout.replace(/\r\n/g, "\n"), "ok\n");
   const cache = path.join(copyDir, "__pycache__");
@@ -114,8 +114,8 @@ test("recorded call from a cwd with a stray json.py and parity_hook.py: same ans
   fs.writeFileSync(script, 'import json\nprint(json.dumps({"a": 1}))\n');
   const on = agentDir("2999-01-01");
   const off = agentDir(null);
-  const plain = spawnSync(py.executable, pythonArgvFor(off, PY_FLAGS, script, []), { cwd, encoding: "utf8", input: "" });
-  const rec = spawnSync(py.executable, pythonArgvFor(on, PY_FLAGS, script, []), { cwd, encoding: "utf8", input: "", env: hookEnv(on) });
+  const plain = runChildSync(py.executable, pythonArgvFor(off, PY_FLAGS, script, []), { cwd, encoding: "utf8", input: "" });
+  const rec = runChildSync(py.executable, pythonArgvFor(on, PY_FLAGS, script, []), { cwd, encoding: "utf8", input: "", env: hookEnv(on) });
   assert.equal(plain.stdout.replace(/\r\n/g, "\n"), '{"a": 1}\n');
   assert.equal(rec.status, plain.status, rec.stderr);
   assert.equal(rec.stdout, plain.stdout);
