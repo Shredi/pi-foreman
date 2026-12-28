@@ -2,6 +2,7 @@
 // List B is skip-only: a program that reads or only reports, in the forms its option table names. Any other option or form is not classified (fail closed).
 // A glob operand of a read program inside the folder the line runs in is a read operand; so is a here-document fed to one.
 import { LIST_READ } from "./effects.ts";
+import { psDoubleQuote, psSingleQuote, psTypographicDash, psWhiteSpace } from "./pschars.ts";
 import type { ShellSegment } from "./shellast.ts";
 
 const NUM = /^\d+(\.\d+)?[smhd]?$/;
@@ -111,6 +112,7 @@ export function psSkipOnlyOk(seg: ShellSegment, secret: (path: string) => boolea
   if (!opts.includes("-noprofile") || opts.some((w, i) => (w !== "-noprofile" && w !== "-noninteractive") || opts.indexOf(w) !== i)) return false;
   const line = a.slice(cmd + 1).join(" ");
   if (PS_BAD_LINE.test(line)) return false;
+  for (const c of line) if (c > "\x7f" && (psSingleQuote(c) || psDoubleQuote(c) || psTypographicDash(c) || psWhiteSpace(c))) return false;
   const words = line.split(/\s+/).filter(Boolean);
   const name = words[0]?.toLowerCase();
   const rest = words.slice(1);

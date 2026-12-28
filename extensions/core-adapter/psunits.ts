@@ -2,21 +2,42 @@
 // script a shell unit carries. floors.ts splits a line of the powershell tool into the units its `bash.deny` patterns are matched against (psUnitTexts).
 
 import { baseName } from "./patternargs.ts";
+import { psDoubleQuote, psSingleQuote, psTypographicDash, psWhiteSpace } from "./pschars.ts";
 
 export interface Parsed {
   pipelines: string[][][];
-  /** The operator that ended each pipeline: `&&`, `||`, `&`, `;` (also newline), `(`/`)`, `` ` ``, `{`/`}`, or `end`. */
+  /** The operator that ended each pipeline: `&&`, `||`, `&`, `.`, `;` (also newline), `(`/`)`, `` ` ``, `{`/`}`, or `end`. */
   seps: string[];
   subs: string[];
+  /** The legacy PowerShell reading may differ from the PowerShell character rules. */
+  differs?: true;
 }
 
 export type PsSource = { src: string; parsed: Parsed };
 
-function matchParen(src: string, open: number): number {
+const singleQuote = (c?: string): boolean => c === "'";
+const doubleQuote = (c?: string): boolean => c === '"';
+const lineEnd = (c?: string): boolean => c === "\r" || c === "\n";
+
+/** Find the end of a PowerShell string while skipping doubled delimiters and expandable-string escapes. */
+function psQuoteEnd(src: string, open: number, single: boolean): number {
+  const closes = single ? psSingleQuote : psDoubleQuote;
+  let i = open + 1;
+  for (; i < src.length; i++) {
+    if (closes(src[i])) {
+      if (!closes(src[i + 1])) break;
+      i++;
+    } else if (!single && src[i] === "`") i++;
+  }
+  return i;
+}
+
+function matchParen(src: string, open: number, exact: boolean): number {
   let depth = 0;
   for (let i = open; i < src.length; i++) {
     const c = src[i];
-    if (c === "\\") i++;
+    if (c === (exact ? "`" : "\\")) i++;
+    else if (exact && (psSingleQuote(c) || psDoubleQuote(c))) i = psQuoteEnd(src, i, psSingleQuote(c));
     else if (c === "'") {
       const j = src.indexOf("'", i + 1);
       if (j < 0) return src.length;
@@ -31,20 +52,27 @@ function matchParen(src: string, open: number): number {
 }
 
 /** Inner text of `$( )` and backtick substitutions, also inside double quotes (never inside single quotes). */
-function substitutions(src: string, shell: "posix" | "powershell"): string[] {
+function substitutions(src: string, shell: "posix" | "powershell", exact: boolean): string[] {
   const out: string[] = [];
+  const single = exact ? psSingleQuote : singleQuote;
+  const double = exact ? psDoubleQuote : doubleQuote;
   let inDq = false;
   for (let i = 0; i < src.length; i++) {
     const c = src[i];
     if (c === "\\" && shell === "posix") i++;
     else if (c === "`" && shell === "powershell") i++;
-    else if (c === '"') inDq = !inDq;
-    else if (c === "'" && !inDq) {
-      const j = src.indexOf("'", i + 1);
-      if (j < 0) break;
-      i = j;
+    else if (double(c)) {
+      if (exact && inDq && double(src[i + 1])) i++;
+      else inDq = !inDq;
+    } else if (single(c) && !inDq) {
+      if (exact) i = psQuoteEnd(src, i, true);
+      else {
+        const j = src.indexOf("'", i + 1);
+        if (j < 0) break;
+        i = j;
+      }
     } else if (c === "$" && src[i + 1] === "(") {
-      const end = matchParen(src, i + 1);
+      const end = matchParen(src, i + 1, exact);
       out.push(src.slice(i + 2, end));
     } else if (c === "`" && shell === "posix") {
       const j = src.indexOf("`", i + 1);
@@ -107,8 +135,20 @@ export function unitHasRedirect(unit: string[]): boolean {
   return REDIRECTS.has(unit);
 }
 
-/** pipelines -> units -> words (quotes removed). */
-export function parseShell(src: string, shell: "posix" | "powershell" = "posix"): Parsed {
+/** pipelines -> units -> words (quotes removed). PowerShell defaults to the legacy reading; exact adds the native character rules. */
+export function parseShell(src: string, shell: "posix" | "powershell" = "posix", exact = false): Parsed {
+  const posix = shell === "posix";
+  exact &&= !posix;
+  let differs = false;
+  if (!posix && !exact) for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    if ((c > "\x7f" && (psSingleQuote(c) || psDoubleQuote(c) || psWhiteSpace(c))) || c === "\v" || c === "\f" || (c === "\r" && src[i + 1] !== "\n")) {
+      differs = true;
+      break;
+    }
+  }
+  const single = exact ? psSingleQuote : singleQuote;
+  const double = exact ? psDoubleQuote : doubleQuote;
   const pipelines: string[][][] = [];
   const seps: string[] = [];
   let units: string[][] = [];
@@ -166,16 +206,29 @@ export function parseShell(src: string, shell: "posix" | "powershell" = "posix")
   const add = (s: string): void => {
     cur = (cur ?? "") + s;
   };
-  const posix = shell === "posix";
   let pipeOpen = false;
   for (let i = 0; i < src.length; i++) {
     const c = src[i];
+    const next = src[i + 1];
+    const space = exact ? psWhiteSpace(c) : c === " " || c === "\t";
+    const comment = c === "#" && cur === null && (i === 0 || (exact
+      ? psWhiteSpace(src[i - 1]) || lineEnd(src[i - 1]) || /[;&|()]/.test(src[i - 1])
+      : /\s|[;&|()]/.test(src[i - 1])));
     pos = i;
     if (cur === null) wordStart = i;
-    if (c !== " " && c !== "\t" && c !== "\r" && c !== "\n" && c !== "|") pipeOpen = false;
+    if (!space && !lineEnd(c) && c !== "|" && !(exact && comment)) pipeOpen = false;
     if (c === (posix ? "\\" : "`")) {
-      if (src[i + 1] === "\n") i++;
-      else if (i + 1 < src.length) add(src[++i]);
+      if (next === "\n") i++;
+      else if (exact && next === "\r" && src[i + 2] === "\n") i += 2;
+      else if (!posix && (cur === null || cur.endsWith("=")) && (exact ? psWhiteSpace(next) || next === "\r" : next === " " || next === "\t")) {
+        if (exact) {
+          flush();
+          i++;
+        } else {
+          differs = true;
+          add(src[++i]);
+        }
+      } else if (i + 1 < src.length) add(src[++i]);
     } else if (!posix && c === "\\") add(c);
     else if (posix && c === "$" && src[i + 1] === "'") {
       const [text, end] = ansiC(src, i + 2);
@@ -183,26 +236,45 @@ export function parseShell(src: string, shell: "posix" | "powershell" = "posix")
       i = end;
     } else if (posix && c === "$" && src[i + 1] === '"') {
       // $"..." (locale translation): the double-quoted string follows
-    } else if (c === "'") {
+    } else if (!exact && c === "'") {
       const j = src.indexOf("'", i + 1);
+      if (!posix && j >= 0 && single(src[j + 1])) differs = true;
       const end = j < 0 ? src.length : j;
       add(src.slice(i + 1, end));
       i = end;
-    } else if (c === '"') {
+    } else if ((exact && single(c)) || double(c)) {
+      const closes = single(c) ? single : double;
+      const expandable = closes === double;
       let j = i + 1;
       let s = "";
-      while (j < src.length && src[j] !== '"') {
-        if (src[j] === (posix ? "\\" : "`") && j + 1 < src.length && (posix ? '"\\$`\n'.includes(src[j + 1]) : true)) j++;
-        else if (src[j] === "$" || (posix && src[j] === "`")) wordLive = true;
+      while (j < src.length) {
+        if (closes(src[j])) {
+          if (!closes(src[j + 1])) break;
+          if (!exact) {
+            if (!posix) differs = true;
+            break;
+          }
+          j++;
+        } else if (expandable) {
+          if (src[j] === (posix ? "\\" : "`") && j + 1 < src.length && (posix ? '"\\$`\n'.includes(src[j + 1]) : true)) j++;
+          else if (src[j] === "$" || (posix && src[j] === "`")) wordLive = true;
+        }
         s += src[j++];
       }
       add(s);
       i = j;
       cur = cur ?? "";
-    } else if (c === " " || c === "\t" || c === "\r") flush();
-    else if (c === "\n" && pipeOpen && cur === null && words.length === 0) continue; // `a |\nb`: one pipeline
-    else if (c === "\n" || c === ";") endPipe(";");
-    else if (c === "&" && src[i + 1] === ">" && posix) {
+    } else if (space || (c === "\r" && (!exact || next === "\n"))) flush();
+    else if (lineEnd(c) && pipeOpen && cur === null && words.length === 0) continue; // a line end after a pipe continues the pipeline
+    else if (lineEnd(c) || c === ";") endPipe(";");
+    else if (!posix && c === "." && (cur === null || cur.endsWith("=")) && (next === "$" || singleQuote(next) || doubleQuote(next) ||
+      (psWhiteSpace(next) && (cur !== null || words.length === 0 || words.at(-1)?.endsWith("="))))) {
+      if (exact) endPipe(".");
+      else {
+        differs = true;
+        add(c);
+      }
+    } else if (c === "&" && src[i + 1] === ">" && posix) {
       // `&>file` / `&>>file`: both streams to a file
       flush();
       redirNext = true;
@@ -232,8 +304,8 @@ export function parseShell(src: string, shell: "posix" | "powershell" = "posix")
       // `>&2`, `<&-`, `<&3`: an fd dup or close, its operand is no word of the command and `&` is no background operator
       if ((c === ">" || (posix && c === "<")) && src[i + 1] === "&") i++;
       else if (c === ">" && posix && src[i + 1] === "|") i++;
-    } else if (c === "#" && cur === null && (i === 0 || /\s|[;&|()]/.test(src[i - 1]))) {
-      while (i < src.length && src[i] !== "\n") i++;
+    } else if (comment) {
+      while (i < src.length && !(src[i] === "\n" || (exact && src[i] === "\r"))) i++;
       i--;
     } else {
       if (c === "$") wordLive = true;
@@ -242,7 +314,7 @@ export function parseShell(src: string, shell: "posix" | "powershell" = "posix")
   }
   pos = src.length;
   endPipe("end");
-  return { pipelines, seps, subs: substitutions(src, shell) };
+  return { pipelines, seps, subs: substitutions(src, shell, exact), ...(differs ? { differs: true } : {}) };
 }
 
 export const WRAPPERS = new Set(["sudo", "doas", "env", "command", "builtin", "exec", "nohup", "time", "nice", "ionice", "timeout", "stdbuf", "setsid", "xargs", "watch", "chroot"]);
@@ -301,12 +373,29 @@ export function innerScript(core: string[]): { script: string; shell: "posix" | 
  * A PowerShell line with an en dash, em dash or horizontal bar (U+2013..U+2015) at the start of a word read as the `-` PowerShell takes
  * it for (`Remove-Item \u2013Recurse`, `Set-Item \u2013Path $p`), so parameter, rule and path checks see the parameter.
  */
-export function psDashes(s: string): string {
-  return s.replace(/(?<=(?:^|[\s;|({}=,&!])[-\u2013\u2014\u2015]*)[\u2013\u2014\u2015]/g, "-");
+export function psDashes(s: string, exact = true): string {
+  let out = "";
+  let runStart = 0;
+  let from = 0;
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === "-") continue;
+    if (!psTypographicDash(s[i])) runStart = i + 1;
+    else if (runStart === 0 || /[\s;|({}=,&!]/.test(s[runStart - 1]) || (exact && psWhiteSpace(s[runStart - 1]))) {
+      out += s.slice(from, i) + "-";
+      from = i + 1;
+    }
+  }
+  return from ? out + s.slice(from) : s;
 }
 
 /** `${env:USERPROFILE}` as `$env:USERPROFILE`: the braces would split the word in the PowerShell parse (same variable). */
 export const psProfile = (s: string): string => s.replace(/\$\{env:USERPROFILE\}(?=[\\/])/gi, "$env:USERPROFILE");
+
+/** The PowerShell callers share their existing pre-lexer normalizations, including backtick-CRLF as backtick-LF. */
+export function psSource(text: string, exact = false): PsSource {
+  const src = psProfile(psDashes(text, exact)).replace(/`\r\n/g, "`\n");
+  return { src, parsed: parseShell(src, "powershell", exact) };
+}
 
 /**
  * The texts the old layer matched its `bash.deny` patterns against for a line of the powershell tool (its text part):
@@ -315,15 +404,23 @@ export const psProfile = (s: string): string => s.replace(/\$\{env:USERPROFILE\}
  * the command of a `-exec`. `units` keeps the core words; `sources` keeps the text that the PowerShell word spans index.
  */
 export function psUnitTexts(rawCommand: string, units?: string[][], sources?: PsSource[]): string[] {
-  const command = psDashes(rawCommand);
+  const command = psDashes(rawCommand, false);
   const out: string[] = [command.trim(), command.trim().replace(/\s+/g, " ")];
-  // as the old collect(): a PowerShell source gets the dash and profile normalisations, a posix script its own rules and none of them;
-  // a backtick before CRLF is read as before LF (deliberately stricter than the old layer, which let `gh `<CRLF>auth token` through)
-  const collect = (src0: string, shell: "posix" | "powershell", depth: number): void => {
-    const src = shell === "powershell" ? psProfile(psDashes(src0)).replace(/`\r\n/g, "`\n") : src0;
-    const parsed = parseShell(src, shell);
-    if (shell === "powershell") sources?.push({ src, parsed });
-    for (const inner of parsed.subs) if (depth < MAX_DEPTH) collect(inner, shell, depth + 1);
+  const pending: Array<{ src: string; depth: number }> = [];
+  const seen = Array.from({ length: MAX_DEPTH + 1 }, () => ({ posix: new Set<string>(), powershell: new Set<string>() }));
+  const collect = (src: string, shell: "posix" | "powershell", depth: number, added = false): void => {
+    const texts = seen[depth][shell];
+    const repeated = texts.has(src);
+    if (added && repeated) return;
+    texts.add(src);
+    const source = shell === "powershell" ? psSource(src) : { src, parsed: parseShell(src, shell) };
+    if (source.parsed.differs && !repeated) pending.push({ src: source.src, depth });
+    visitSource(source, shell, depth, added);
+  };
+  const visitSource = (source: PsSource, shell: "posix" | "powershell", depth: number, added: boolean): void => {
+    const { parsed } = source;
+    if (shell === "powershell") sources?.push(source);
+    for (const inner of parsed.subs) if (depth < MAX_DEPTH) collect(inner, shell, depth + 1, added);
     const visit = (allWords: string[]): void => {
       let lead = 0;
       while (lead < allWords.length && LEAD_KEYWORDS.has(allWords[lead])) lead++;
@@ -333,7 +430,7 @@ export function psUnitTexts(rawCommand: string, units?: string[][], sources?: Ps
       out.push(...v.texts);
       if (shell === "powershell") units?.push(v.core);
       const inner = innerScript(v.core);
-      if (inner && depth < MAX_DEPTH) collect(inner.script, inner.shell, depth + 1);
+      if (inner && depth < MAX_DEPTH) collect(inner.script, inner.shell, depth + 1, added);
       const exec = v.core.findIndex((x) => x === "-exec" || x === "-execdir" || x === "-ok" || x === "-okdir");
       if (exec >= 0 && depth < MAX_DEPTH) {
         const rest = v.core.slice(exec + 1);
@@ -347,5 +444,7 @@ export function psUnitTexts(rawCommand: string, units?: string[][], sources?: Ps
     }
   };
   collect(command, "powershell", 0);
+  // Finish the legacy tree first, so repeated legacy sources keep their order and only additional visits are deduplicated.
+  for (const { src, depth } of pending) visitSource(psSource(src, true), "powershell", depth, true);
   return out;
 }
