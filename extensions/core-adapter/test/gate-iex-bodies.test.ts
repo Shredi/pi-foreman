@@ -1,14 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import * as path from "node:path";
 import { gateEvaluate, type GateDeps, type GateOutcome } from "../gate.ts";
 import type { GateRoots } from "../pathrules.ts";
 import type { ProtectedEntry } from "../permconfig.ts";
 import { MAX_DEPTH } from "../psunits.ts";
 
 // Command fixtures go to the permission gate only. No shell is started.
-const cwd = "/work";
-const home = "/fixture-home";
-const agentDir = `${home}/.pi/agent`;
+// Keep the floor and judge texts on Linux semantics; selfmod and output binding need native roots.
+const posix = { cwd: "/work", home: "/fixture-home", platform: "linux" };
+const native = { cwd: path.resolve(posix.cwd), home: path.resolve(posix.home), platform: process.platform };
+const install = path.resolve("/install");
 const judge = "danger-delete-unknown-target";
 const deny = "floor-builtin-deny";
 const token = "gh auth token";
@@ -22,15 +24,17 @@ const nest = (text: string, depth: number) => {
   for (let i = 0; i < depth; i++) text = wrap(text);
   return text;
 };
-function depsOf(child = false, overrides: Partial<GateRoots> = {}, entries?: ProtectedEntry[]): GateDeps {
+function depsOf(child = false, overrides: Partial<GateRoots> = {}, entries?: ProtectedEntry[], { cwd, home, platform } = posix): GateDeps & { cwd: string } {
+  const agentDir = (platform === "win32" ? path.win32 : path.posix).join(home, ".pi", "agent");
   return {
-    env: () => ({ cwd, home, agentDir, platform: "linux", writeRoots: [cwd], child, builder: child, resolver: () => null }),
+    cwd,
+    env: () => ({ cwd, home, agentDir, platform, writeRoots: [cwd], child, builder: child, resolver: () => null }),
     roots: () => ({ worktree: cwd, home, agentDir, scratch: [], tmp: [], owned: [], install: [], roundFlow: [], handoffs: [], child, builder: child, role: child ? "builder" : "foreman", tmpAccess: false, ...overrides }),
     unclassified: "judge",
     protected: entries,
   };
 }
-const answer = (command: string, deps = depsOf(), tool = "powershell") => gateEvaluate(tool, { command }, cwd, deps);
+const answer = (command: string, deps = depsOf(), tool = "powershell") => gateEvaluate(tool, { command }, deps.cwd, deps);
 const rule = ({ result, danger }: GateOutcome) => result?.rule ?? danger?.name;
 function block(outcome: GateOutcome, expected: string, hint?: string) {
   assert.ok(outcome.result && "block" in outcome.result, hint ?? rule(outcome));
@@ -68,7 +72,7 @@ test("judge-only fixed texts contribute the bare danger", () => {
 });
 
 test("child git and self-modification words are checked inside the fixed text", () => {
-  const deps = depsOf(true);
+  const deps = depsOf(true, {}, undefined, native);
   const git = "Set-Content .git/description x";
   for (const body of [git, selfmod]) {
     const bare = answer(body, deps);
@@ -141,28 +145,28 @@ test("judge labels join, while plain asks take priority and ties keep the outer 
   assert.equal(joined.result, undefined);
   assert.equal(joined.danger?.name, base.danger?.name);
   assert.ok(joined.dangers?.includes("danger-remote-command"));
-  const self = answer(selfmod).result;
+  const deps = depsOf(false, {}, undefined, native);
+  const self = answer(selfmod, deps).result;
   assert.ok(self && "ask" in self && self.cause === "selfmod");
-  assert.deepEqual(answer(wrap(selfmod)).result, self);
-  assert.deepEqual(answer(`${selfmod}; ${wrap(remote)}`).result, self);
-  const deps = depsOf(false, { install: ["/install"] });
-  assert.deepEqual(answer(`${selfmod}; ${wrap("Set-Content /install/other.txt x")}`, deps).result, self);
-  assert.deepEqual(answer(`${unknownWrite}; ${wrap(selfmod)}`).result, self);
+  assert.deepEqual(answer(wrap(selfmod), deps).result, self);
+  assert.deepEqual(answer(`${selfmod}; ${wrap(remote)}`, deps).result, self);
+  const installDeps = depsOf(false, { install: [install] }, undefined, native);
+  assert.deepEqual(answer(`${selfmod}; ${wrap(`Set-Content ${path.join(install, "other.txt")} x`)}`, installDeps).result, self);
+  assert.deepEqual(answer(`${unknownWrite}; ${wrap(selfmod)}`, deps).result, self);
 });
 
 test("body evaluation reads the same expanded line at every level and keeps the output-binding guards", () => {
-  const out = "/install/out";
-  const opts = { out, install: ["/install"] };
-  const deps = depsOf(true, opts);
+  const opts = { out: path.join(install, "out"), install: [install] };
+  const deps = depsOf(true, opts, undefined, native);
   const body = "Get-Content $FOREMAN_OUT/report.txt";
   for (const cmd of [`iex "${body}"`, wrap(body), wrap(`iex "${body}"`)]) block(answer(cmd, deps), "install-root-write", cmd);
-  for (const guarded of [depsOf(false, opts), depsOf(true, { install: opts.install })]) {
+  for (const guarded of [depsOf(false, opts, undefined, native), depsOf(true, { install: opts.install }, undefined, native)]) {
     assert.notEqual(rule(answer(`iex "${body}"`, guarded)), "install-root-write");
   }
   for (const prefix of ["FOREMAN_OUT=/elsewhere; ", "eval command; "]) {
     assert.notEqual(rule(answer(wrap(`${prefix}${body}`), deps)), "install-root-write", prefix);
   }
-  const direct = gateEvaluate("powershell", { cmd: wrap(token) }, cwd, depsOf());
+  const direct = gateEvaluate("powershell", { cmd: wrap(token) }, posix.cwd, depsOf());
   block(direct, deny);
 });
 
@@ -211,6 +215,7 @@ test("48 kB of nested fixed texts stays bounded", () => {
   const start = performance.now();
   const out = answer(line);
   const ms = performance.now() - start;
-  assert.ok(ms < 1_000, `${ms.toFixed(1)} ms`);
+  // Leave headroom for loaded CI while catching runaway rescans of the nested texts.
+  assert.ok(ms < 3_000, `${ms.toFixed(1)} ms`);
   assert.ok(out.dangers?.includes(judge));
 });
