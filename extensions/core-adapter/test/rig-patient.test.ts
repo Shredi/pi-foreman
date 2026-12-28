@@ -124,7 +124,7 @@ function slowHead(t: { after(fn: () => void): void }): { slow(on: boolean): void
 }
 
 test("slow HEAD: a read of over 2 s at the repeated launch does not make passed work look changed", posixOnly, async (t) => {
-  const s = await setup(t);
+  const s = await setup(t, { realGit: true });
   await build(s.a);
   const head = slowHead(t);
   head.slow(true);
@@ -135,7 +135,7 @@ test("slow HEAD: a read of over 2 s at the repeated launch does not make passed 
 });
 
 test("slow HEAD: a read of over 2 s at the PASS mark of the run end does not make passed work look changed", posixOnly, async (t) => {
-  const s = await setup(t);
+  const s = await setup(t, { realGit: true });
   await end(s.a, await launch(s.a, "builder", "build the widget"), "builder", "done");
   const review = await launch(s.a, "reviewer", "[pre-pr] review the branch");
   const head = slowHead(t);
@@ -150,7 +150,7 @@ test("slow HEAD: a read of over 2 s at the PASS mark of the run end does not mak
 });
 
 test("slow HEAD: a new commit after the PASS still lets the review through", posixOnly, async (t) => {
-  const s = await setup(t);
+  const s = await setup(t, { realGit: true });
   await build(s.a);
   git(s.w.project, "commit", "-q", "--allow-empty", "-m", "same tree, new commit"); // HEAD is the only signal
   const head = slowHead(t);

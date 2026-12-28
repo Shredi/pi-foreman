@@ -3,9 +3,10 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { branch, topLevel, topLevelSync } from "../gitask.ts";
+import { branch, shortHead, topLevel, topLevelSync } from "../gitask.ts";
 import { answerForTest, useGit } from "./_gitask.ts";
 import { isolateGitEnvForFile } from "./_gitask-env.ts";
+import { answerFromFiles } from "./_gitfiles.ts";
 import { r11Rig } from "./_r11rig.ts";
 import { rmTestTmp } from "./_tmpbase.ts";
 
@@ -21,6 +22,11 @@ function temp(t: TestContext): string {
 function init(dir: string): void {
   fs.mkdirSync(dir, { recursive: true });
   execFileSync("git", ["init", "-q", "--initial-branch=rig", "--template="], { cwd: dir, timeout: MS, windowsHide: true });
+}
+
+function seed(dir: string): void {
+  init(dir);
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "seed", "--allow-empty"], { cwd: dir, timeout: MS, windowsHide: true });
 }
 
 test("end reports every caught violation, including a parent HEAD and a .git file", async (t) => {
@@ -204,6 +210,62 @@ test("simultaneous roots can use different modes without registering teardown ca
   } finally {
     real();
     none();
+  }
+});
+
+// The files seam opts out in the presence of the discovery/config overrides used by this file's other cases.
+function withoutFixtureGitEnv(): () => void {
+  const saved = ["GIT_CEILING_DIRECTORIES", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"].map((key) => [key, process.env[key]] as const);
+  for (const [key] of saved) delete process.env[key];
+  return () => { for (const [key, value] of saved) if (value !== undefined) process.env[key] = value; };
+}
+
+test("the nearest files root answers, falls through to real git, and gives the outer root back on teardown", async (t) => {
+  const root = temp(t);
+  const repo = path.join(root, "repo");
+  seed(repo);
+  const restore = withoutFixtureGitEnv();
+  const none = useGit(t, root, "none");
+  try {
+    const files = useGit(t, repo, "files");
+    try {
+      assert.deepEqual(answerForTest("branch", repo), { ok: true, out: "rig\n" });
+      assert.equal(answerForTest("shortHead", repo), null);
+      assert.deepEqual(await branch(repo, MS), { ok: true, out: "rig\n" });
+      const real = execFileSync("git", ["rev-parse", "--short", "HEAD"], { cwd: repo, encoding: "utf8", timeout: MS, windowsHide: true });
+      assert.deepEqual(shortHead(repo, MS), { ok: true, out: real });
+    } finally {
+      files();
+    }
+    fs.rmSync(path.join(repo, ".git"), { recursive: true });
+    assert.deepEqual(answerForTest("topLevel", repo), { ok: false, status: 128 });
+  } finally {
+    restore();
+    none();
+  }
+});
+
+test("files reads HEAD again after the branch ref and defers if it changed", (t) => {
+  const cwd = fs.realpathSync.native(temp(t));
+  seed(cwd);
+  const head = path.join(cwd, ".git", "HEAD");
+  const ref = path.join(cwd, ".git", "refs", "heads", "rig");
+  const reads: string[] = [];
+  const read = fs.readFileSync;
+  const mock = t.mock.method(fs, "readFileSync", (...args: Parameters<typeof read>) => {
+    if (args[0] === head) {
+      reads.push("HEAD");
+      if (reads.length > 1) return "ref: refs/heads/changed\n";
+    } else if (args[0] === ref) reads.push("ref");
+    return read(...args);
+  });
+  const restore = withoutFixtureGitEnv();
+  try {
+    assert.equal(answerFromFiles("head", cwd), null);
+    assert.deepEqual(reads, ["HEAD", "ref", "HEAD"]);
+  } finally {
+    mock.mock.restore();
+    restore();
   }
 });
 

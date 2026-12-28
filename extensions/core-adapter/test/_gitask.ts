@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { setGitAnswerForTest, type GitAnswer } from "../gitask.ts";
+import { answerFromFiles } from "./_gitfiles.ts";
 
-type Mode = "none" | "real";
+type Mode = "none" | "real" | "files";
 type Question = Parameters<NonNullable<Parameters<typeof setGitAnswerForTest>[0]>>[0];
 type Root = { dir: string; mode: Mode; violations: string[] };
 const roots = new Set<Root>();
@@ -38,7 +39,7 @@ function repositoryPath(dir: string): string {
 }
 
 // Also called by the helper's tests to exercise a question not yet exposed by gitask.ts.
-export function answerForTest(question: string, cwd: string): GitAnswer | null {
+export function answerForTest(question: string, cwd: string, arg?: string): GitAnswer | null {
   if (!roots.size) return null;
   const dir = nativePath(cwd);
   const scanDir = repositoryPath(dir);
@@ -48,6 +49,7 @@ export function answerForTest(question: string, cwd: string): GitAnswer | null {
     if (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel) && (!root || root.dir.length <= candidate.dir.length)) root = candidate;
   }
   if (!root || root.mode === "real") return null;
+  if (root.mode === "files") return answerFromFiles(question, cwd, arg);
 
   const fail = (reason: string): never => {
     const message = `gitask ${question} in ${cwd}: ${reason}; use git: "real"`;

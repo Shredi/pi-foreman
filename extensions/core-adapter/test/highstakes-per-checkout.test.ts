@@ -254,7 +254,7 @@ test("T7: a high-stakes FAIL in B does not refuse a high-stakes launch in A, als
 });
 
 test("T7: the report's order: B builder, PASS, high-stakes FAIL; then A builder, PASS, high-stakes launch (cwd the checkout, then a subdirectory)", async (t) => {
-  const s = await setup(t);
+  const s = await setup(t, { realGit: true });
   s.w.state.answer = "allow once";
   const A = worktree(s.w, "wta");
   const B = worktree(s.w, "wtb");

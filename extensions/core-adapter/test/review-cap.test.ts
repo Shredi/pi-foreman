@@ -43,7 +43,7 @@ function checkUntrusted(rendered: string) {
 
 test("cap: distinct FAILs stop, latest paste mapping survives reload, fork and two owner prompts, next verdict replaces it", async (t) => {
   const sent: { message: { customType: string; content: string }; options: unknown }[] = [];
-  const { w, a, seed } = await setup(t, { world: { sent } });
+  const { w, a, seed } = await setup(t, { realGit: true, world: { sent } });
   assert.match(await status(a), /open review answers\nnone/);
   await review(a, w.project, fail("first defect"));
   assert.equal(await builder(a, w.project), "");
@@ -84,7 +84,7 @@ test("cap: distinct FAILs stop, latest paste mapping survives reload, fork and t
 });
 
 test("cap: reload drains a second FAIL still waiting for Git", { timeout: 30000 }, async (t) => {
-  const { w, a } = await setup(t);
+  const { w, a } = await setup(t, { realGit: true });
   await review(a, w.project, fail("first defect"));
   const second = await launch(a, "reviewer", "[pre-pr] review the branch", { cwd: w.project });
   assert.equal(second.blocked, null);

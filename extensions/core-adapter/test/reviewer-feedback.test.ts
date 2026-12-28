@@ -342,7 +342,7 @@ for (const siblingPass of [false, true]) for (const kind of ["FAIL", "usage limi
 test("a high-stakes resume refused by a later guard leaves no admission snapshot", async (t) => {
   let refuse = false;
   const spawn = patientSpawner();
-  const { a, w } = await setup(t, { world: { spawner: (...args: Parameters<typeof spawn>) => {
+  const { a, w } = await setup(t, { realGit: true, world: { spawner: (...args: Parameters<typeof spawn>) => {
     if (refuse && args[1].some((a) => a.endsWith("ledger_guard_spawn.py"))) return Promise.resolve({ code: 0, stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "fixture later guard" } }), stderr: "", timedOut: false });
     return spawn(...args);
   } } });

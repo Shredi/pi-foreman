@@ -9,7 +9,7 @@ import * as path from "node:path";
 import { emptyState, readyOverride, prRefusal, type HsRun, type HsState } from "../highstakes.ts";
 import { buildCeremonyState, CEREMONY_ENTRY } from "../planstate.ts";
 import { prGateRefusal, type ReviewRecord } from "../reviews.ts";
-import { commitIn, git, pr, setup, worktree } from "./_hsrig.ts";
+import { build, commitIn, git, hsRun, pr, setup, worktree } from "./_hsrig.ts";
 
 const A = "/w/a";
 const B = "/w/b";
@@ -80,4 +80,16 @@ test("adapter: a FAIL that ran in a sibling worktree does not hold a PR from the
   assert.equal(await pr(b), "", "the session checkout: the FAIL ran elsewhere");
   assert.match(await pr(b, { head: "sib~1" }), /\[pr_refused:high_stakes_failed\][\s\S]*checkout .*sib/, "a branch whose commit was reviewed in the FAIL's checkout");
   assert.match(await pr(b, { head: "sib" }), /\[pr_refused:/, "the failed head and the unreviewed tip");
+});
+
+test("the default PR checks the current branch's remote head even when a sibling high-stakes FAIL is out of scope", async (t) => {
+  const { w, a } = await setup(t);
+  const sib = worktree(w, "sib", true);
+  await build(a, {}, w.project);
+  await build(a, {}, sib);
+  await hsRun(a, "FAIL", sib);
+  assert.equal(await pr(a), "", "the sibling FAIL alone does not hold the current branch's PR");
+  commitIn(sib, "unreviewed.ts");
+  git(w.project, "update-ref", "refs/remotes/origin/feature", git(sib, "rev-parse", "HEAD"));
+  assert.match(await pr(a), /\[pr_refused:stale_review\]/, "the unreviewed remote head of the attached branch still holds the PR");
 });
