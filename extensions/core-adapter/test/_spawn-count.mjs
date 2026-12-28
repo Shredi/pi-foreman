@@ -132,6 +132,7 @@ function checkGitStarts(code) {
   try { rel = path.relative(fs.realpathSync.native(root), fs.realpathSync.native(script)); } catch { return; }
   if (!rel || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return;
   const file = rel.split(path.sep).join("/");
+  if (process.env.CI && root === GIT_STARTS_ROOT) writeStderr(`git-starts-tally ${file} ${gitStarts}\n`);
   const passed = code === 0 && !process.exitCode;
   if (recording) {
     fs.writeFileSync(path.join(recording, `${process.pid}.json`), JSON.stringify({ file, count: gitStarts, passed }));
