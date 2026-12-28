@@ -18,10 +18,10 @@ const hsOf = (w: World) => (w.ceremonyEntries().at(-1)?.data as { highStakes?: {
 /** The checkout the incomplete run was launched in: a bare launch runs in the session folder (D118), not in the project. */
 const runCheckout = (w: World): string => (hsOf(w)?.incomplete as { cwd?: string } | undefined)?.cwd ?? w.project;
 
-async function standing(t: Parameters<typeof setup>[0], opts?: Pick<NonNullable<Parameters<typeof setup>[1]>, "world" | "realGit">) {
+async function standing(t: Parameters<typeof setup>[0], { sessionFolder = false, ...opts }: Pick<NonNullable<Parameters<typeof setup>[1]>, "world" | "realGit"> & { sessionFolder?: boolean } = {}) {
   const r = await setup(t, { onMain: true, ...opts });
   r.w.state.answer = "allow once";
-  await build(r.a, sized(["design"]));
+  await build(r.a, sized(["design"]), sessionFolder ? undefined : r.w.project);
   return r;
 }
 
@@ -98,7 +98,7 @@ test("a high-stakes resume after reload says it takes no items in the message an
 });
 
 test("a run incomplete in a checkout that is not the session's resumes there: its verdict keeps that checkout's head", async (t) => {
-  const { w, a } = await standing(t, { realGit: true });
+  const { w, a } = await standing(t, { realGit: true, sessionFolder: true });
   const wt = worktree(w, "other");
   commitIn(wt, "src/a/y.ts");
   await build(a, {}, wt); // a normal PASS stands in that checkout
@@ -112,25 +112,25 @@ test("a run incomplete in a checkout that is not the session's resumes there: it
 });
 
 test("a resume is refused when the head moved, the tree changed, the run had a verdict, or a high-stakes run is still running", async (t) => {
-  const moved = await standing(t);
+  const moved = await standing(t, { sessionFolder: true });
   const m = await incompleteRun(moved.a, moved.w);
   commitIn(runCheckout(moved.w), "src/a/z.ts");
   const mr = await resume(moved.a, m);
   assert.match(mr.blocked ?? "", /\[high_stakes_resume\].*head moved/);
   assert.equal(hsOf(moved.w)?.incomplete, undefined, "a head change ends the incomplete run");
 
-  const tree = await standing(t, { world: { realSnapshot: true } });
+  const tree = await standing(t, { world: { realSnapshot: true }, sessionFolder: true });
   const tr = await incompleteRun(tree.a, tree.w);
   fs.writeFileSync(`${runCheckout(tree.w)}/src-dirty.txt`, "dirty\n");
   const trr = await resume(tree.a, tr);
   assert.match(trr.blocked ?? "", /\[high_stakes_resume\].*work tree changed/);
 
-  const done = await standing(t);
+  const done = await standing(t, { sessionFolder: true });
   const verdict = await hsRun(done.a, "FAIL");
   const dr = await resume(done.a, verdict);
   assert.match(dr.blocked ?? "", /\[high_stakes_resume\].*not the incomplete high-stakes run/);
 
-  const live = await standing(t);
+  const live = await standing(t, { sessionFolder: true });
   const running = await launch(live.a, "reviewer", "[high-stakes] review the whole change");
   assert.equal(running.blocked, null);
   const lr = await resume(live.a, running);

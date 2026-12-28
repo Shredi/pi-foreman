@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import childProcess, { execFileSync } from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { test, type TestContext } from "node:test";
 import { roundWorktrees } from "../roundsurface.ts";
@@ -11,36 +12,57 @@ import { folderSlug, primaryCheckout, FETCH_TIMEOUT_MS } from "../sessionfolder.
 import { tick, world } from "./_r46world.ts";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 import { r11Rig, reviewAllowOpts } from "./_r11rig.ts";
+import { BARE_ORIGIN_OFF, gitTemplate } from "./_git-template.ts";
 
 type Rig = Awaited<ReturnType<ReturnType<typeof world>["adapter"]>>;
 
 const git = (cwd: string, ...a: string[]) => execFileSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...a], { encoding: "utf8" }).trim();
 
+type Origin = "ahead" | "broken" | "none";
+const originTemplate = (origin: Origin) => gitTemplate(os.tmpdir, (root) => {
+  const project = path.join(root, "project");
+  fs.mkdirSync(project);
+  git(project, "init", "-q", "-b", "main");
+  fs.writeFileSync(path.join(project, ".gitignore"), ".workflow/\n");
+  git(project, "add", "-A");
+  git(project, "commit", "-q", "-m", "seed");
+  if (origin === "none") return "";
+  const bare = path.join(root, "origin.git");
+  git(root, "init", "-q", "--bare", "-b", "main", bare);
+  for (const [k, v] of BARE_ORIGIN_OFF) git(root, "--git-dir", bare, "config", k, v);
+  git(project, "remote", "add", "origin", bare);
+  git(project, "push", "-q", "origin", "main");
+  git(project, "remote", "set-head", "origin", "main");
+  const other = path.join(root, "other");
+  git(root, "clone", "-q", bare, other);
+  fs.writeFileSync(path.join(other, "newer.txt"), "newer\n");
+  git(other, "add", "-A");
+  git(other, "commit", "-q", "-m", "newer");
+  git(other, "push", "-q", "origin", "main");
+  const originTip = git(other, "rev-parse", "HEAD");
+  rmTestTmp(other);
+  if (origin === "broken") git(project, "remote", "set-url", "origin", path.join(root, "gone.git"));
+  return originTip;
+});
+const templates = { none: originTemplate("none"), ahead: originTemplate("ahead"), broken: originTemplate("broken") };
+
 /** A standard-tier world over a real repo on `main`; `origin` (a bare repo) gets one commit more than the local `main`. */
-async function setup(t: Parameters<typeof world>[0], o: { origin?: "ahead" | "broken" | "none"; tier?: string; linked?: boolean; child?: boolean; remote?: boolean; headless?: boolean } = {}) {
-  const w = world(t, { git: "real", ceremony: { default: o.tier ?? "standard" }, headless: o.headless ?? false });
-  const root = path.join(w.project, "..");
-  fs.rmSync(path.join(w.project, ".git"), { recursive: true });
-  git(w.project, "init", "-q", "-b", "main");
-  fs.writeFileSync(path.join(w.project, ".gitignore"), ".workflow/\n");
-  git(w.project, "add", "-A");
-  git(w.project, "commit", "-q", "-m", "seed");
-  let originTip = "";
-  if (o.origin === "ahead" || o.origin === "broken") {
-    const bare = path.join(root, "origin.git");
-    git(root, "init", "-q", "--bare", "-b", "main", bare);
-    git(w.project, "remote", "add", "origin", bare);
-    git(w.project, "push", "-q", "origin", "main");
-    git(w.project, "remote", "set-head", "origin", "main");
-    const other = path.join(root, "other");
-    git(root, "clone", "-q", bare, other);
-    fs.writeFileSync(path.join(other, "newer.txt"), "newer\n");
-    git(other, "add", "-A");
-    git(other, "commit", "-q", "-m", "newer");
-    git(other, "push", "-q", "origin", "main");
-    originTip = git(other, "rev-parse", "HEAD");
-    if (o.origin === "broken") git(w.project, "remote", "set-url", "origin", path.join(root, "gone.git"));
+async function setup(t: Parameters<typeof world>[0], o: { origin?: Origin; tier?: string; linked?: boolean; child?: boolean; remote?: boolean; headless?: boolean; realGit?: boolean } = {}) {
+  const w = world(t, { git: o.realGit ? "real" : "files", ceremony: { default: o.tier ?? "standard" }, headless: o.headless ?? false });
+  const root = path.dirname(w.project);
+  const origin = o.origin ?? "none";
+  const copy = templates[origin].copy();
+  const project = path.join(copy.root, "project");
+  const dotGit = path.join(w.project, ".git");
+  fs.rmSync(dotGit, { recursive: true });
+  fs.renameSync(path.join(project, ".git"), dotGit);
+  fs.renameSync(path.join(project, ".gitignore"), path.join(w.project, ".gitignore"));
+  if (origin !== "none") {
+    fs.renameSync(path.join(copy.root, "origin.git"), path.join(root, "origin.git"));
+    // The template relinks to copy.root; the world moves the copy into its own root.
+    git(w.project, "remote", "set-url", "origin", path.join(root, origin === "ahead" ? "origin.git" : "gone.git"));
   }
+  rmTestTmp(copy.root);
   if (o.linked) {
     // the session's folder is a linked worktree of another checkout: its .git file replaces the project's
     const linked = path.join(root, "linked");
@@ -53,7 +75,7 @@ async function setup(t: Parameters<typeof world>[0], o: { origin?: "ahead" | "br
   await a.writeLedger(`# Ledger: x\nTier: ${o.tier ?? "standard"}\n\n- [ ] 1. item\n`);
   const stateDir = path.join(root, "agent", "pi-foreman", "state");
   const slug = `s-${(a.ctx.sessionManager.getSessionId() as string).slice(0, 8)}`;
-  return { w, a, root, originTip, stateDir, slug, sid: a.ctx.sessionManager.getSessionId() as string };
+  return { w, a, root, originTip: copy.built, stateDir, slug, sid: a.ctx.sessionManager.getSessionId() as string };
 }
 
 /** A launch through the adapter; `input` is what the hooks left of it, `note` the text the result gained. */
@@ -77,7 +99,7 @@ test("folderSlug: the session name lowercased, other runs as `-`, 40 characters,
 });
 
 test("D118: the first builder launch without cwd at standard gets a new worktree from the fetched default branch; a second launch reuses it; the manifest holds it", async (t) => {
-  const { w, a, originTip, stateDir, slug, sid } = await setup(t, { origin: "ahead" });
+  const { w, a, originTip, stateDir, slug, sid } = await setup(t, { origin: "ahead", realGit: true });
   const first = await builder(a);
   assert.equal(first.blocked, null, String(first.blocked));
   const cwd = String(first.input.cwd);
@@ -138,7 +160,7 @@ test("D118: the trivial tier is untouched", async (t) => {
 });
 
 test("D118: a session in a linked worktree is untouched", async (t) => {
-  const { w, a } = await setup(t, { linked: true });
+  const { w, a } = await setup(t, { linked: true, realGit: true });
   assert.equal(await primaryCheckout(w.project), null, "a linked worktree is not a primary checkout");
   const r = await builder(a);
   assert.equal(r.blocked, null, String(r.blocked));
@@ -152,7 +174,7 @@ test("primaryCheckout: the top of a primary checkout, null outside git", async (
 });
 
 test("D118: a session folder under a reload is reused (a second adapter over the same session file)", async (t) => {
-  const { w, a } = await setup(t);
+  const { w, a } = await setup(t, { realGit: true });
   const first = await builder(a);
   const cwd = String(first.input.cwd);
   await a.down();
@@ -617,7 +639,7 @@ test("refresh: another repository's linked worktree on the same path and branch 
 });
 
 test("refresh adapter: failed fetch with no cached ref is a launch note, not a refusal", async (t) => {
-  const { w, a, root } = await setup(t, { origin: "ahead" });
+  const { w, a, root } = await setup(t, { origin: "ahead", realGit: true });
   const created = await builder(a);
   assert.equal(created.blocked, null);
   fs.renameSync(path.join(root, "origin.git"), path.join(root, "offline.git"));

@@ -59,7 +59,7 @@ test("a touch-up builder in A (docs only) withdraws A's revision, not B's", asyn
 
 test("a rework marker stales every checkout", async (t) => {
   const { a, w, b } = await two(t, { world: { handoff: true } });
-  await build(a);
+  await build(a, {}, w.project);
   await build(a, {}, b);
   await tick(300);
   assert.equal(await settle(a), "");
