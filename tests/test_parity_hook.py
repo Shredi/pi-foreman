@@ -1906,6 +1906,65 @@ class Replay(Base):
         self.assertEqual(day, dt.datetime.fromtimestamp(epoch).date().isoformat())
         self.assertEqual(c, "datetime.date(2020, 1, 2) True")
 
+    def test_replay_wall_clock_stays_at_the_recorded_millisecond(self):
+        import datetime as dt
+        src = (
+            "import datetime, time\n"
+            "def show():\n"
+            "    print(time.time(), time.time_ns())\n"
+            "    print(datetime.datetime.now().isoformat(), datetime.datetime.utcnow().isoformat(),\n"
+            "          datetime.datetime.today().isoformat(), datetime.date.today().isoformat())\n"
+            "start = time.monotonic()\n"
+            "show()\n"
+            "end = time.perf_counter() + 0.02\n"
+            "while time.perf_counter() < end:\n"
+            "    pass\n"
+            "show()\n"
+            "print(time.monotonic() > start)\n"
+        )
+        p = self.script("s.py", src, "pkg")
+        r = self.replay(p, self.manifest())
+        self.assertEqual(r.returncode, 0, r.stderr)
+        epoch = dt.datetime.fromisoformat(self.CLOCK.replace("Z", "+00:00"))
+        local = dt.datetime.fromtimestamp(epoch.timestamp())
+        lines = ["1767323045.678 1767323045678000000", " ".join((
+            local.isoformat(), epoch.replace(tzinfo=None).isoformat(), local.isoformat(), local.date().isoformat(),
+        ))]
+        self.assertEqual(r.stdout.splitlines(), lines * 2 + ["True"])
+
+    def test_replay_sleep_waits_and_advances_only_on_success(self):
+        src = (
+            "import time\n"
+            "start = time.time_ns()\n"
+            "real_start = time.perf_counter()\n"
+            "time.sleep(0.05)\n"
+            "print(time.time_ns() - start, time.perf_counter() - real_start >= 0.05)\n"
+            "for delay in (-1, 'invalid'):\n"
+            "    before = time.time_ns()\n"
+            "    try:\n"
+            "        time.sleep(delay)\n"
+            "    except (ValueError, TypeError) as e:\n"
+            "        print(type(e).__name__, time.time_ns() - before)\n"
+            "start = time.time_ns()\n"
+            "end = time.time() + 0.1\n"
+            "while time.time() < end:\n"
+            "    time.sleep(0.02)\n"
+            "print(time.time_ns() - start)\n"
+            "start = time.time_ns()\n"
+            "time.sleep(1.5e-9)\n"
+            "print(time.time_ns() - start)\n"
+            "class Zero:\n"
+            "    def __index__(self):\n"
+            "        return 0\n"
+            "start = time.time_ns()\n"
+            "time.sleep(Zero())\n"
+            "print(time.time_ns() - start)\n"
+        )
+        p = self.script("s.py", src, "pkg")
+        r = self.replay(p, self.manifest())
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), ["50000000 True", "ValueError 0", "TypeError 0", "100000000", "2", "0"])
+
     def test_observed_record_is_unmasked_and_the_corpus_untouched(self):
         p = self.script("s.py", "print('password=hunter22abcdef')\nopen('f.txt', 'w').write('token=zebra7zebra7')\n", "pkg")
         r = self.replay(p, self.manifest())

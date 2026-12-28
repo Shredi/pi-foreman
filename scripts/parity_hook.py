@@ -2479,11 +2479,20 @@ def _install_replay_audit(rec, allowed, exact):
 
 def _shift_clock(epoch_ms):
     import datetime
+    import operator
     import time
-    real_ns, real_dt, real_date = time.time_ns, datetime.datetime, datetime.date
-    delta_ns = epoch_ms * 1_000_000 - real_ns()
-    time.time_ns = lambda: real_ns() + delta_ns
-    time.time = lambda: (real_ns() + delta_ns) / 1e9
+    real_sleep, real_dt, real_date = time.sleep, datetime.datetime, datetime.date
+    clock_ns = epoch_ms * 1_000_000
+
+    def sleep(seconds):
+        nonlocal clock_ns
+        real_sleep(seconds)
+        duration = seconds if isinstance(seconds, float) else operator.index(seconds)
+        clock_ns += round(duration * 1e9)
+
+    time.time_ns = lambda: clock_ns
+    time.time = lambda: clock_ns / 1_000_000_000
+    time.sleep = sleep
 
     class _DT(real_dt):
         @classmethod
