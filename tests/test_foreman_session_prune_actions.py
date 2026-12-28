@@ -178,6 +178,9 @@ class PruneActions(unittest.TestCase):
             ("", {"parent": ""}, True), ("", {"parent": None}, True), (42, {"parent": 42}, True),
             ("me", {"parent": ""}, True), ("me", {"parent": None}, True), ("me", {}, True),
             ("me", {"parent": 42}, True), ("me", {"parent": "me"}, False),
+            (" \t ", {"parent": " \t "}, True), ("me", {"parent": " \t "}, True),
+            ("me", {"parent": " me "}, True), (" me ", {"parent": "me"}, True),
+            (" me ", {"parent": " me "}, False),
             (None, {}, False), (None, {"parent": "other"}, False),
         ):
             with self.subTest(owner=owner, row=row):

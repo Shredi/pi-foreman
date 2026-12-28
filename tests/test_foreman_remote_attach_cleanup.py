@@ -45,6 +45,37 @@ class KillAttachTest(unittest.TestCase):
                 self.assertEqual([call.args[0][1:] for call in calls.call_args_list], expected)
                 self.assert_notice(err.getvalue(), reason)
 
+    def test_attach_address_shape_for_direct_cleanup_and_prune_plan(self):
+        info = json.dumps({"state": "live", "name": NAME}).encode()
+        for address, valid in (("--all", False), ("a/b/c", False), ("x@y", False), ("-a/t3", False),
+                               ("a/", False), ("/t3", False), ("a/" + "x" * 65, False),
+                               ("t3", True), ("alpha/t3", True)):
+            row = dict(ENTRY, attach={"address": address})
+            get, kill = ["get", address, "--json"], ["kill", address]
+            for plan in (False, True):
+                with self.subTest(address=address, plan=plan):
+                    preview, err = io.StringIO(), io.StringIO()
+                    with mock.patch.object(fsn, "hc_bin", return_value="fake-hc"), \
+                            mock.patch.object(fsn.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, info, b"")) as calls, \
+                            contextlib.redirect_stderr(err):
+                        if plan:
+                            actions = fsn.decide_attach_action("fake-hc", row, "alpha/t9", after=None)
+                            fsn.run_reap_actions(actions, row, preview)
+                            fsn.run_reap_actions(actions, row)
+                        else:
+                            fsn.kill_attach(row)
+                    expected = ([get, get, kill] if plan else [get, kill]) if valid else []
+                    self.assertEqual([call.args[0][1:] for call in calls.call_args_list], expected)
+                    if valid:
+                        self.assertEqual(err.getvalue(), "")
+                        if plan:
+                            self.assertIn("would kill attach terminal", preview.getvalue())
+                    else:
+                        note = "attach terminal %s stays: invalid address" % address
+                        self.assertIn(note, err.getvalue())
+                        if plan:
+                            self.assertIn("would keep: " + note, preview.getvalue())
+
     def assert_notice(self, text, reason):
         if reason is None:
             self.assertEqual(text, "")
