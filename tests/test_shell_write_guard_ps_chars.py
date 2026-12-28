@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-import shell_write_guard as swg  # noqa: E402
+import shell_write_guard as swg
 
 
 class PowerShellCharacterGaps(unittest.TestCase):

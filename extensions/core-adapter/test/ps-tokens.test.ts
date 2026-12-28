@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { isDeepStrictEqual } from "node:util";
 import { parseShell, psUnitTexts, WORD_SPANS } from "../psunits.ts";
 
 interface ParserRow {
@@ -76,16 +77,21 @@ foreach ($line in $lines) {
 
 for (const exe of process.platform === "win32" ? ["pwsh", "powershell"] : ["pwsh"]) {
   test(`${exe}: live parse-only oracle agrees with the PowerShell ${fixture.version} fixture`, (t) => {
-    const rows = fixture.rows.filter((r) => exe !== "powershell" || !r.ps7Only);
+    const rows = fixture.rows
+      .map(({ ps7Only, ...expected }, i) => ({ number: i + 1, ps7Only, expected }))
+      .filter(({ ps7Only }) => exe !== "powershell" || !ps7Only);
     const proc = spawnSync(exe, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", oracle], {
-      input: JSON.stringify(rows.map((r) => r.line)), encoding: "utf8", timeout: 30_000, windowsHide: true,
+      input: JSON.stringify(rows.map(({ expected }) => expected.line)), encoding: "utf8", timeout: 30_000, windowsHide: true,
     });
     if ((proc.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return t.skip(`${exe} is not on PATH`);
     assert.ifError(proc.error);
     assert.equal(proc.status, 0, proc.stderr);
     const actual: ParserRow[] = proc.stdout.trimEnd().split(/\r?\n/).map((s) => JSON.parse(s));
     assert.equal(actual.length, rows.length);
-    for (const [i, { line, cmds, errs, tokens }] of rows.entries()) assert.deepEqual(actual[i], { line, cmds, errs, tokens }, `parser row ${fixture.rows.indexOf(rows[i]) + 1}`);
+    const differences = rows.flatMap(({ number, expected }, i) => isDeepStrictEqual(actual[i], expected) ? [] : [
+      `parser row ${number}: expected ${JSON.stringify(expected)}; actual ${JSON.stringify(actual[i])}`,
+    ]);
+    assert.equal(differences.length, 0, differences.join("\n"));
   });
 }
 

@@ -448,7 +448,7 @@
     {"line":"aa && .'bb'","cmds":[{"op":"Unknown","words":["aa"]},{"op":"Dot","words":["bb"]}],"errs":0,"tokens":["Identifier:0-2","AndAnd:3-5","Dot:6-7","StringLiteral:7-11","EndOfInput:12-12"],"ps7Only":true},
     {"line":"aa;.'bb' c","cmds":[{"op":"Unknown","words":["aa"]},{"op":"Dot","words":["bb","c"]}],"errs":0,"tokens":["Identifier:0-2","Semi:2-3","Dot:3-4","StringLiteral:4-8","Identifier:9-10","EndOfInput:11-11"]},
     {"line":"aa\n.'bb' c","cmds":[{"op":"Unknown","words":["aa"]},{"op":"Dot","words":["bb","c"]}],"errs":0,"tokens":["Identifier:0-2","NewLine:2-3","Dot:3-4","StringLiteral:4-8","Identifier:9-10","EndOfInput:11-11"]},
-    {"line":"aa &.'bb'","cmds":[{"op":"Unknown","words":["aa"]},{"op":"Dot","words":["bb"]}],"errs":0,"tokens":["Identifier:0-2","Ampersand:3-4","Dot:4-5","StringLiteral:5-9","EndOfInput:10-10"]},
+    {"line":"aa &.'bb'","cmds":[{"op":"Unknown","words":["aa"]},{"op":"Dot","words":["bb"]}],"errs":0,"tokens":["Identifier:0-2","Ampersand:3-4","Dot:4-5","StringLiteral:5-9","EndOfInput:10-10"],"ps7Only":true},
     {"line":"throw .'aa' b","cmds":[{"op":"Dot","words":["aa","b"]}],"errs":0,"tokens":["Throw:0-5","Dot:6-7","StringLiteral:7-11","Identifier:12-13","EndOfInput:14-14"]},
     {"line":"@(.'aa' b)","cmds":[{"op":"Dot","words":["aa","b"]}],"errs":0,"tokens":["AtParen:0-2","Dot:2-3","StringLiteral:3-7","Identifier:8-9","RParen:9-10","EndOfInput:11-11"]},
     {"line":"$(.'aa' b)","cmds":[{"op":"Dot","words":["aa","b"]}],"errs":0,"tokens":["DollarParen:0-2","Dot:2-3","StringLiteral:3-7","Identifier:8-9","RParen:9-10","EndOfInput:11-11"]},
