@@ -7,11 +7,20 @@ import { withLookupCache } from "../pathnorm.ts";
 import { realDefault, realPlace, realSpelling } from "../pathrules.ts";
 import { trackedTmp } from "./_tmpbase.ts";
 
+function distinctDotSpaceParts(room: number): string {
+  let body = "";
+  for (let i = 0; ; i++) {
+    const next = `\\p${i}${i % 2 ? " " : "."}\\.`;
+    if (body.length + next.length > room) return body;
+    body += next;
+  }
+}
+
 test("bound the native Windows gate on drive-less folder changes with raw dot parts", {
   skip: process.platform !== "win32" && "needs native Windows filesystem look-ups",
-  // 45 sizes/shapes with three whole-gate samples and one isolated realPlace sample each.
+  // 54 size/shape combinations with three whole-gate samples and one isolated realPlace sample each.
   // Growth retries add only whole-gate samples, at most two sets for a failing pair.
-  timeout: 180_000,
+  timeout: 216_000,
 }, (t) => {
   const base = fs.realpathSync.native(trackedTmp("pf-win-path-walk-"));
   const wt = path.join(base, "work");
@@ -39,10 +48,12 @@ test("bound the native Windows gate on drive-less folder changes with raw dot pa
       ["back-in-session", `${raw}\\outside`, "\\..\\work", "\\a\\.\\.."],
       ["trailing-dot-folder", raw, "", "\\existing.\\\\sub\\..\\.."],
       ["trailing-separator-file-link", raw, "", "\\file-link\\\\sub\\..\\.."],
-    ]) {
+      ["missing-head-distinct-dot-space", `${raw}\\missing`, "", distinctDotSpaceParts],
+    ] as const) {
       const atFor = (kb: number): string => {
         const room = 1000 * kb - head.length - tail.length;
-        return head + part.repeat(Math.floor(room / part.length)) + "\\.".repeat(Math.floor((room % part.length) / 2)) + tail;
+        const body = typeof part === "string" ? part.repeat(Math.floor(room / part.length)) : part(room);
+        return head + body + "\\.".repeat(Math.floor((room - body.length) / 2)) + tail;
       };
       const runFor = (at: string) => {
         const command = `cd '${at.replaceAll("'", "'\\''")}' && cat f`;
