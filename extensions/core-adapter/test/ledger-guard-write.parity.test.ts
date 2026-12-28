@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { spawnSync } from "node:child_process";
+import { runChildSync } from "./_childrun.ts";
 import { describe, test } from "node:test";
 import { mulberry32 } from "./_prng.ts";
 import { main, overLimit } from "../ledger-guard-write.ts";
@@ -230,7 +230,7 @@ describe("generated texts (seeded): over_limit and the whole guard against Pytho
         pairs.push([a, rnd() < 0.5 ? a + genText(rnd) : genText(rnd)]);
       }
     }
-    const r = spawnSync(py.executable, ["-I", "-c", code, path.dirname(SCRIPT)], { input: JSON.stringify(pairs), encoding: "utf8", maxBuffer: 1 << 26 });
+    const r = runChildSync(py.executable, ["-I", "-c", code, path.dirname(SCRIPT)], { input: JSON.stringify(pairs), encoding: "utf8", maxBuffer: 1 << 26 });
     assert.equal(r.status, 0, r.stderr);
     const expected = JSON.parse(r.stdout) as unknown[];
     const bad: string[] = [];

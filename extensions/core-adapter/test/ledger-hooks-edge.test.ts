@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { spawnSync } from "node:child_process";
+import { runChildSync } from "./_childrun.ts";
 import { after, describe, test } from "node:test";
 import { main as bindMain } from "../ledger-bind.ts";
 import { main as guardMain } from "../ledger-guard-write.ts";
@@ -125,7 +125,7 @@ describe("stricter than Python: the session marker lies outside the io root (a t
     assert.match(r.stdout, /"permissionDecision": "deny".*session marker lies outside the root the harness can read \(for example on another drive\)/);
     const py = await needPython(t);
     if (!py) return;
-    const pr = spawnSync(py.executable, ["-I", GUARD], { input: stdin, cwd: w.base, env: { ...w.env, PATH: process.env.PATH ?? "" }, encoding: "utf8" });
+    const pr = runChildSync(py.executable, ["-I", GUARD], { input: stdin, cwd: w.base, env: { ...w.env, PATH: process.env.PATH ?? "" }, encoding: "utf8" });
     assert.equal(pr.stdout, "", "Python finds the marker and allows the bound ledger");
   });
   test("the item-limit check still comes first (Python's order)", async () => {
@@ -151,7 +151,7 @@ describe("stricter than Python: the session marker lies outside the io root (a t
     assert.equal(fs.readFileSync(w.markerFile, "utf8"), before);
     const py = await needPython(t);
     if (!py) return;
-    spawnSync(py.executable, ["-I", BIND], { input: bindPayload(), cwd: w.base, env: { ...w.env, PATH: process.env.PATH ?? "" }, encoding: "utf8" });
+    runChildSync(py.executable, ["-I", BIND], { input: bindPayload(), cwd: w.base, env: { ...w.env, PATH: process.env.PATH ?? "" }, encoding: "utf8" });
     assert.notEqual(fs.readFileSync(w.markerFile, "utf8"), before, "Python binds the ledger");
   });
 });
@@ -178,7 +178,7 @@ describe("stricter than Python: the session marker FILE is a link leading out of
   const run = async (w: ReturnType<typeof world>, stdin: string) => guardMain([], { ...guardedIo(w.base), stdin, env: w.env, cwd: w.base });
   const stdin = payload({ tool_input: { file_path: LED, content: "y" } });
   const oracle = (py: { executable: string }, w: ReturnType<typeof world>) =>
-    spawnSync(py.executable, ["-I", GUARD], { input: stdin, cwd: w.base, env: { ...w.env, PATH: process.env.PATH ?? "" }, encoding: "utf8" }).stdout;
+    runChildSync(py.executable, ["-I", GUARD], { input: stdin, cwd: w.base, env: { ...w.env, PATH: process.env.PATH ?? "" }, encoding: "utf8" }).stdout;
 
   test("the marker link leads to a marker binding ANOTHER ledger: deny with the plain reason (Python denies too)", async (t) => {
     if (process.platform === "win32") return t.skip("POSIX symlinks");
@@ -225,7 +225,7 @@ describe("parity exception: `~user` and `~` without HOME (the port has no user d
     assert.equal(px.expanduser("~/x", { HOME: "/h" }), "/h/x", "with HOME set `~` expands like Python");
     const py = await needPython(t);
     if (!py) return;
-    const r = spawnSync(py.executable, ["-I", "-c", "import os, sys; print(os.path.expanduser('~' + sys.argv[1] + '/x'))", user], { encoding: "utf8", env: { PATH: process.env.PATH ?? "" } });
+    const r = runChildSync(py.executable, ["-I", "-c", "import os, sys; print(os.path.expanduser('~' + sys.argv[1] + '/x'))", user], { encoding: "utf8", env: { PATH: process.env.PATH ?? "" } });
     assert.notEqual(r.stdout.trim(), `~${user}/x`, "Python expands the named user's home");
   });
   test("bind with `ledger -f ~user/...` or `~/...` without HOME: no bind, no crash, exit 0", async () => {

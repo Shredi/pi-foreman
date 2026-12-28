@@ -1,7 +1,7 @@
 // scripts/foreman_trust.py beside foreman-trust.ts: the same calls on equal folders, under both flag sets of foreman_session.py. runLive compares the answers and
 // every file; `@tree` adds kinds, modes and empty folders (the lock).
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { runChildSync } from "./_childrun.ts";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test, type TestContext } from "node:test";
@@ -43,10 +43,10 @@ test("parity_cov.mjs counts the lines of foreman_trust.py that the driver reache
   for (const d of [cwd, cover, none]) fs.mkdirSync(d);
   const c = libCase(base, "foreman_trust", table, [["grant", "a", "."]]);
   const flags = c.flagSets![1]!;
-  const run = spawnSync(py.executable, liveArgv(flags, c, c.argv!, cover), { cwd, input: c.stdin, encoding: "utf8", windowsHide: true });
+  const run = runChildSync(py.executable, liveArgv(flags, c, c.argv!, cover), { cwd, input: c.stdin, encoding: "utf8", windowsHide: true });
   assert.equal(run.status, 0, run.stderr);
   const report = (dir: string): { module: string; lines: { parity: number } } => {
-    const r = spawnSync(process.execPath, [path.join(SCRIPTS, "parity_cov.mjs"), "foreman_trust", "--from", `${none},${dir}`, "--json"], { encoding: "utf8", windowsHide: true });
+    const r = runChildSync(process.execPath, [path.join(SCRIPTS, "parity_cov.mjs"), "foreman_trust", "--from", `${none},${dir}`, "--json"], { encoding: "utf8", windowsHide: true });
     assert.equal(r.status, 0, r.stderr);
     return JSON.parse(r.stdout) as ReturnType<typeof report>;
   };

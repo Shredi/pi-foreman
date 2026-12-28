@@ -3,6 +3,7 @@
 // the live differential runner (Python vs TS `main`) and the no-direct-spawn check.
 // Not a test: the test glob matches only *.test.ts. The parts that start Python (live runner, `findPython`) go away in step 30.
 import { spawnSync } from "node:child_process";
+import { runChildSync } from "./_childrun.ts";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { TestContext } from "node:test";
@@ -84,7 +85,7 @@ const unidataOnce = new Map<string, string>();
 export function pyUnidataVersion(py: { executable: string }): string {
   let v = unidataOnce.get(py.executable);
   if (v === undefined) {
-    const r = spawnSync(py.executable, ["-X", "utf8", "-E", "-s", "-c", "import unicodedata;print(unicodedata.unidata_version)"], { encoding: "utf8" });
+    const r = runChildSync(py.executable, ["-X", "utf8", "-E", "-s", "-c", "import unicodedata;print(unicodedata.unidata_version)"], { encoding: "utf8" });
     v = r.status === 0 ? r.stdout.trim() : `unknown (exit ${r.status})`;
     unidataOnce.set(py.executable, v);
   }

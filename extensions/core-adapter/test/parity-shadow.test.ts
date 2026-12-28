@@ -4,7 +4,7 @@ import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { spawnSync } from "node:child_process";
+import { runChildSync } from "./_childrun.ts";
 import { HOOK_PATH } from "../parityflag.mjs";
 import { findDirectAccess, needPython } from "./_parity.ts";
 import { cleanup, mk, record, TOY_ECHO, TOY_RAND, world, writeScript, type World } from "./_shadow-world.ts";
@@ -333,7 +333,7 @@ describe("N4 revision 1: child cwd equal to the script folder, SystemExit/atexit
     if (failing) {
       // the script exits nonzero; `record` would throw, so run the hook directly
       const env: Record<string, string> = { PATH: process.env.PATH ?? "", HOME: w.home, TMPDIR: w.tmp, TEMP: w.tmp, TMP: w.tmp, PI_CODING_AGENT_DIR: w.agent };
-      spawnSync(py.executable, ["-B", HOOK_PATH, "record", "--dir", w.pdir, "--entry", "adapter", "--", path.join(w.scripts, `${module}.py`)], { cwd: w.cwd, env, encoding: "utf8", input: "" });
+      runChildSync(py.executable, ["-B", HOOK_PATH, "record", "--dir", w.pdir, "--entry", "adapter", "--", path.join(w.scripts, `${module}.py`)], { cwd: w.cwd, env, encoding: "utf8", input: "" });
       ref = listRecords(w.pdir, module)[0]!;
     } else {
       ref = record(py, w, module);

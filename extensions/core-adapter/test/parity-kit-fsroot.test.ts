@@ -1,7 +1,7 @@
 // Kit tests of the read-only and metadata calls of FileRoot (paritykit.ts): realpath, isFile, mtime, utime. The real file root on a throw-away directory;
 // FileRoot has one implementation (createFileRoot), the tests that wrap it check that the calls are part of the contract. realpath is compared with CPython's.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { runChildSync } from "./_childrun.ts";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, test, type TestContext } from "node:test";
@@ -180,7 +180,7 @@ describe("FileRoot.realpath", () => {
       const py = await needPython(t);
       if (!py || !links(f, t)) return;
       const inputs = ["f.txt", "d/./sub//", "ldir/in.txt", "ldir/new.md", "lfile", "dangling", "loop1", "lsub/../in.txt", "d/sub/up/in.txt", "nope/deeper/x.md", "f.txt/after", "LEDGER-dir.md", "ldir/../f.txt", "./d/../d/in.txt", "", "."];
-      const r = spawnSync(py.executable, ["-I", "-c", "import os,sys,json\nprint(json.dumps([os.path.realpath(x) for x in json.loads(sys.stdin.read())]))"], { input: JSON.stringify(inputs), cwd: f.root, encoding: "utf8" });
+      const r = runChildSync(py.executable, ["-I", "-c", "import os,sys,json\nprint(json.dumps([os.path.realpath(x) for x in json.loads(sys.stdin.read())]))"], { input: JSON.stringify(inputs), cwd: f.root, encoding: "utf8" });
       assert.equal(r.status, 0, r.stderr);
       const want = JSON.parse(r.stdout) as string[];
       assert.deepEqual(inputs.map((x) => f.fx.realpath(x)), want);
@@ -254,7 +254,7 @@ describe("FileRoot.mtime", () => {
       const py = await needPython(t);
       if (!py) return;
       fs.utimesSync(path.join(f.root, "f.txt"), 1700000000.123456, 1700000000.123456);
-      const r = spawnSync(py.executable, ["-I", "-c", "import os,sys;print(repr(os.path.getmtime(sys.argv[1])))", path.join(f.root, "f.txt")], { encoding: "utf8" });
+      const r = runChildSync(py.executable, ["-I", "-c", "import os,sys;print(repr(os.path.getmtime(sys.argv[1])))", path.join(f.root, "f.txt")], { encoding: "utf8" });
       assert.equal(r.status, 0, r.stderr);
       assert.equal(String(f.fx.mtime("f.txt")), r.stdout.trim());
     }));
@@ -535,7 +535,7 @@ describe("FileRoot: a dangling link is followed like the OS does (real directory
       fs.symlinkSync("l2", path.join(root, "l1"));
       fs.symlinkSync("b/y.txt", path.join(root, "l2"));
       const inputs = ["p/dl", "p/q/r/a/dl2", "b/dl2", "l1", "p/s/b/dl2"];
-      const r = spawnSync(py.executable, ["-I", "-c", "import os,sys,json\nprint(json.dumps([os.path.realpath(x) for x in json.loads(sys.stdin.read())]))"], { input: JSON.stringify(inputs), cwd: root, encoding: "utf8" });
+      const r = runChildSync(py.executable, ["-I", "-c", "import os,sys,json\nprint(json.dumps([os.path.realpath(x) for x in json.loads(sys.stdin.read())]))"], { input: JSON.stringify(inputs), cwd: root, encoding: "utf8" });
       assert.equal(r.status, 0, r.stderr);
       assert.deepEqual(inputs.map((x) => mk().realpath(x)), JSON.parse(r.stdout));
     }));
