@@ -38,7 +38,7 @@
     { "files": ["extensions/core-adapter/classifier.ts"], "rules": { "eslint/max-lines": ["error", { "max": 1198 }] } },
     { "files": ["extensions/core-adapter/configcore.ts"], "rules": { "eslint/max-lines": ["error", { "max": 1063 }] } },
     { "files": ["extensions/core-adapter/defaults.ts"], "rules": { "eslint/max-lines": ["error", { "max": 1518 }] } },
-    { "files": ["extensions/core-adapter/floors.ts"], "rules": { "eslint/max-lines": ["error", { "max": 2584 }] } },
+    { "files": ["extensions/core-adapter/floors.ts"], "rules": { "eslint/max-lines": ["error", { "max": 2615 }] } },
     { "files": ["extensions/core-adapter/index.ts"], "rules": { "eslint/max-lines": ["error", { "max": 10378 }] } },
     { "files": ["extensions/core-adapter/paritykit.ts"], "rules": { "eslint/max-lines": ["error", { "max": 1791 }] } },
     { "files": ["extensions/core-adapter/prwatch.ts"], "rules": { "eslint/max-lines": ["error", { "max": 1951 }] } },

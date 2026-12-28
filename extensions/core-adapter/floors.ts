@@ -21,7 +21,7 @@ import { targetFacts, unreadTarget, unresolvedList } from "./shellredirect.ts";
 import { SSH_ARG } from "./protected.ts";
 import { webOutputWords } from "./weboutput.ts";
 import { protectedMatch } from "./protectedmatch.ts";
-import { psUnitTexts } from "./psunits.ts";
+import { parseShell as lexPowerShell, psDashes, psUnitTexts, WORD_SPANS } from "./psunits.ts";
 import { redactCommand } from "./trace.ts";
 import { workspaceOf } from "./python.ts";
 
@@ -1104,7 +1104,8 @@ function secretTargets(word: string, env: FloorEnv, read: boolean, links: LinkCh
       // a public key stays readable, also when the home folder or `.ssh` itself is behind a link
       if (read && env.home && target.endsWith(".pub") && sshPublicKey(target, { ...env, home: px.dirname(spell(px.join(env.home, ".ssh"))) })) continue;
       const judged = lexUnder(plat, root, target) && secretName(root, env) !== null ? `./${slash(px.relative(root, target))}` : target;
-      if (secretName(judged, env, read)) out.push({ word: p, judged });
+      // A scratch read exemption in the segment folder cannot clear a name relative to the session root.
+      if (secretName(judged, env, read) || (judged !== target && secretName(judged, { ...env, segCwd: root }, read))) out.push({ word: p, judged });
     }
   }
   return out;
@@ -1133,13 +1134,15 @@ const PS_CD = new Set(["cd", "chdir", "sl", "set-location", "pushd", "push-locat
 const PS_DOWNLOAD = /\b(?:iwr|irm|curl|wget|invoke-webrequest|invoke-restmethod|downloadstring|downloadfile|start-bitstransfer|webclient)\b/i;
 const PS_ENCODED = /^-e(?:c|nc(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?$/i;
 
+// `${env:X}` is read as `$env:X` before lexing (the lexer cuts a braced name into a block).
+const psEnvNames = (line: string) => line.replace(/\$\{env:(\w+)\}/gi, "$$env:$1");
+
 /**
  * The PowerShell units of a line (the lexer of psunits.ts: one text per unit, the scripts of `pwsh -c` and `cmd /c` units and `$( )` substitutions included).
  * A text that still holds a separator is a whole-line or pipeline text, not a unit.
  */
 function psUnits(line: string, intact?: string[][]): string[][] {
-  // `${env:X}` is read as `$env:X` before lexing (the lexer cuts a braced name into a block); a text substitution, the lexer is unchanged
-  return psUnitTexts(line.replace(/\$\{env:(\w+)\}/gi, "$$env:$1"), intact).filter((t) => !/[;|&\n]/.test(t.replace(/'[^']*'|"[^"]*"/g, ""))).map((t) => t.trim().split(/\s+/).filter(Boolean)).filter((w) => w.length > 0);
+  return psUnitTexts(psEnvNames(line), intact).filter((t) => !/[;|&\n]/.test(t.replace(/'[^']*'|"[^"]*"/g, ""))).map((t) => t.trim().split(/\s+/).filter(Boolean)).filter((w) => w.length > 0);
 }
 
 /** The line is read through the PowerShell units: the powershell tool (one segment, program `powershell`) or a bash line with a `pwsh`, `powershell` or `cmd` segment. */
@@ -1176,11 +1179,20 @@ function iexBody(words: string[]): string | null {
   return /^"([^"`$]*)"$/.exec(arg)?.[1] ?? null;
 }
 
-/** Quoted arguments beside a parameter that the whole-argument check did not run. */
+/** The value attached to a single-dash `-Command` (or its abbreviation) with a colon. */
+function iexJoinedValue(word = ""): string | null {
+  const m = /^-([a-z]+):(.+)$/i.exec(word);
+  return m && "command".startsWith(m[1].toLowerCase()) ? m[2] : null;
+}
+
+const iexQuoteEnds = (piece: string, quote: string): boolean => quote === "'" ? piece.replaceAll("''", "").includes("'") : /(?:^|[^`])(?:``)*"/.test(piece);
+
+/** Quoted arguments beside or joined to a parameter that the whole-argument check did not run. */
 function extraIexBodies(words: string[], old: string | null): string[] {
   const first = words[1];
   if (first === "-S" || first === "-e" || first === "-r") return []; // Elixir
   const out: string[] = [];
+  const joined: string[] = [];
   let param = false;
   let start = -1;
   for (let i = 1; i < words.length; i++) {
@@ -1189,16 +1201,24 @@ function extraIexBodies(words: string[], old: string | null): string[] {
       if (w[0] === "'" || w[0] === '"') start = i;
       else {
         if (w.length > 1 && w[0] === "-" && w[1] !== "-") param = true;
+        const value = iexJoinedValue(w);
+        // Read ahead without consuming words: the existing scan may see another literal among them.
+        if (value !== null && (value[0] === "'" || value[0] === '"')) for (let end = i; end < words.length; end++) {
+          if (!iexQuoteEnds(end === i ? value.slice(1) : words[end], value[0])) continue;
+          const body = iexBody([words[0], value, ...words.slice(i + 1, end + 1)]);
+          if (body !== null && body !== old) joined.push(body);
+          break;
+        }
         continue;
       }
     }
     const piece = start === i ? w.slice(1) : w;
-    if (words[start][0] === "'" ? !piece.replaceAll("''", "").includes("'") : !/(?:^|[^`])(?:``)*"/.test(piece)) continue;
+    if (!iexQuoteEnds(piece, words[start][0])) continue;
     const body = iexBody([words[0], ...words.slice(start, i + 1)]);
     if (body !== null && body !== old) out.push(body);
     start = -1;
   }
-  return param ? out : [];
+  return param ? [...out, ...joined] : [];
 }
 
 /** The remover words of a unit: the operands (flags dropped; `-Path:x` and a comma list split) when it is a PowerShell or cmd delete with a recursive flag, else null. */
@@ -1362,13 +1382,20 @@ function unknownTargetDeletes(text: string, segments: ShellSegment[], env: Floor
 }
 
 /** The PowerShell and cmd forms of `unknownTargetDeletes`, read from the units of `text` (the literal string of an `iex` is read as units too). */
-function psUnknownDeletes(text: string, depth: number): UnknownDelete[] {
+function psUnknownDeletes(text: string, depth: number, original = depth === 0): UnknownDelete[] {
   const hits: UnknownDelete[] = [];
   const units = psUnits(text);
   const recursiveElsewhere = units.some((w) => w.slice(1).some(psRecurses));
   // the old check took any `cd` (`Set-Location`, `Push-Location` ...) as the end of a known directory: a relative target after one names a directory nobody can point at
   let moved = false;
   const literalBodies = new Set(units.filter((w) => /^(?:iex|invoke-expression)$/.test(base(w[0]))).map(iexBody).filter((b): b is string => b !== null));
+  // Only an original, standalone joined literal can vouch for a stripped view: the text views of multiple units and reconstructed scripts have lost that pairing.
+  const first = units[0];
+  const source = original && first && /^(?:iex|invoke-expression)$/.test(base(first[0])) && iexJoinedValue(first[1]) !== null ? psDashes(psEnvNames(text)).trim() : "";
+  const pipes = source && first.join(" ") === source.replace(/\s+/g, " ") ? lexPowerShell(source, "powershell").pipelines : [];
+  const spans = pipes.length === 1 && pipes[0].length === 1 ? WORD_SPANS.get(pipes[0][0]) : undefined;
+  const raw = spans?.length === 2 && spans[0][0] === 0 && spans[1][1] === source.length && /^(?:iex|invoke-expression)$/.test(base(source.slice(...spans[0]))) ? iexJoinedValue(source.slice(...spans[1]).replace(/\s+/g, " ")) : null;
+  const joinedLiteral = raw === null ? null : iexBody(["iex", raw]);
   for (const words of units) {
     const p = base(words[0]);
     const ops = psRecursiveDelete(words);
@@ -1396,11 +1423,15 @@ function psUnknownDeletes(text: string, depth: number): UnknownDelete[] {
     if (p === "iex" || p === "invoke-expression") {
       const body = iexBody(words);
       if (depth < MAX_DEPTH) for (const added of extraIexBodies(words, body)) hits.push(...psUnknownDeletes(added, depth + 1));
-      // the lexer also yields the unit with its quotes taken off: that is the literal string above, not a computed one
-      if (body === null && literalBodies.has(iexArgs(words).join(" "))) continue;
       if (body !== null) {
         if (depth < MAX_DEPTH) hits.push(...psUnknownDeletes(body, depth + 1));
-      } else if (iexArgs(words).length > 0 && !PS_DOWNLOAD.test(words.join(" "))) hits.push({ ...UNKNOWN_DELETE("iex of a computed string cannot be read", false), ask: true });
+      } else {
+        const args = iexArgs(words);
+        const value = args.length === 0 ? iexJoinedValue(words[1]) : null;
+        const joined = value === null ? null : [words[0], value, ...words.slice(2)];
+        const computed = args.length > 0 ? !literalBodies.has(args.join(" ")) : joined !== null && (joinedLiteral === null || (iexBody(joined) === null && joinedLiteral !== joined.slice(1).join(" ")));
+        if (computed && !PS_DOWNLOAD.test(words.join(" "))) hits.push({ ...UNKNOWN_DELETE("iex of a computed string cannot be read", false), ask: true });
+      }
     }
     if (PS_CD.has(p)) moved = true;
   }
@@ -1459,7 +1490,7 @@ function spacedRemove(word: string, seg: ShellSegment, env: FloorEnv): boolean {
 
 /** A PowerShell or cmd delete or disk command among the units of `text`: the old check read them in a remote command too. */
 function psRemoteKind(text: string): string | null {
-  if (psUnknownDeletes(text, 0).some((h) => h.floor || h.ask)) return "a PowerShell command that cannot be read";
+  if (psUnknownDeletes(text, 0, false).some((h) => h.floor || h.ask)) return "a PowerShell command that cannot be read";
   const diskRe = RAW.find((r) => r.name === "disk")!;
   const wipeRe = RAW.find((r) => r.name === "disk-wipe")!;
   for (const words of psUnits(text)) {
