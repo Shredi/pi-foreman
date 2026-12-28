@@ -33,3 +33,28 @@ for (const [command, want] of [
   ["iex -Command:'Get-Date'", "run"], ['iex -Command:"Get-Date"', "run"], ["iex -Command: 'Get-Date'", "run"],
   ["iex --command:$x", "run"], ["iex -cookie:$x", "run"], ["iex -:$x", "run"], ["iex -S mix", "run"],
 ] as const) test(`existing iex answers stay: ${command}`, () => assert.equal(verdict(command), want));
+
+for (const command of [
+  `iex -Command:"'$x'"; iex -Command:$x`,
+  "iex -Command:\"'`$x'\"; iex -Command:$x",
+  "iex -Command:`'$x`'; iex -Command:$x",
+  `iex -Command:"'Get-Date'"; iex -Command:Get-Date`,
+  `echo ok; iex -Command:"'$x'"`,
+  `iex -Command:$x; iex -Command:"'\`$x'"`,
+  `iex -Command:"'\`$x'"\niex -Command:$x`,
+  `echo ok\niex -Command:"'$x'"`,
+  `iex -Command:"'\`$x'" && iex -Command:$x`,
+  `iex -Command:"'\`$x'" | iex -Command:$x`,
+  `iex -Command:"'\`$x'"; echo ok; iex -Command:$x`,
+  `Invoke-Expression -c:"'\`$x'"; Invoke-Expression -c:$x`,
+  `pwsh -c 'iex -Command:"''\`$x''"; iex -Command:$x'`,
+  'pwsh -c \'iex -Command:"`"Get-Date`""; iex -Command:Get-Date\'',
+  `iex -Command:"'\`$x'"; iex -Command:"'$x'"`,
+  `{ iex -Command:"'$x'" }`,
+  `echo $(iex -Command:"'$x'")`,
+]) test(`joined iex needs original quotes to clear its own command: ${JSON.stringify(command)}`, () => assert.equal(verdict(command), JUDGE));
+
+test("a standalone joined literal can clear only its own stripped view", () => {
+  assert.equal(verdict(`iex -Command:"'Get-Date'"`), "run");
+  assert.equal(verdict("echo ok; iex -Command:'Get-Date'"), JUDGE);
+});
