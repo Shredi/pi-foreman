@@ -150,7 +150,6 @@ function checkGitStarts(code) {
   const { root = GIT_STARTS_ROOT, data = GIT_STARTS_DATA } = globalThis[GIT_STARTS] ?? {};
   const file = gitStartTally?.file ?? gitStartFile(root);
   if (!file) return;
-  if (process.env.CI && root === GIT_STARTS_ROOT) writeStderr(`git-starts-tally ${file} ${gitStarts}\n`);
   const passed = code === 0 && !process.exitCode;
   if (gitStartTally) {
     fs.writeFileSync(gitStartTally.tally, JSON.stringify({ file, count: gitStarts, passed }));
