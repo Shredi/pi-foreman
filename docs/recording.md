@@ -72,7 +72,7 @@ For each new record (a `"new": true` line of a corpus `index.jsonl`; the cursor 
 
    **Parent folders.** A folder that the run made must have had a parent, which the record does not name. The sandbox gets that parent as an empty folder. Left out: a parent that the run made itself, that lies outside the known roots or that the record names as a file, and every run that failed.
 
-   **Live values.** `foreman_pressure` reads the load and the free disk space from the machine at every run, so the numbers of `loadPerCore`, `load1PerCore` and `freeDiskGB` are not compared; a missing value, free memory, swap, the level and the reasons are. The sample's whole-second timestamp uses the recorded time during replay; only a sleep advances the replay clock. On Windows a sample is `skipped` with reason `ctypes`.
+   **Live values.** `foreman_pressure` reads the load and the free disk space from the machine at every run, so the numbers of `loadPerCore`, `load1PerCore` and `freeDiskGB` are not compared; a missing value, free memory, swap, the level and the reasons are. A sample is `unfaithful` if the real run crosses into the next second before reading its whole-second timestamp: the replay clock still shows the start of the run. On Windows a sample is `skipped` with reason `ctypes`.
 
    **Null device.** Opening the null device (`/dev/null`; for a Windows record also `nul` and `\\.\nul`) is no effect, in any module. Any other write without stored content is `skipped` with reason `unreadable-input`.
 
