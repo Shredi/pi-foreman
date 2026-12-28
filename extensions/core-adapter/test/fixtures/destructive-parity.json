@@ -305,7 +305,7 @@
 {"path":"ps-iex","tool":"powershell","line":"iex 'Remove-Item -Recurse $p'","was":{"foreman":"deny","child":"refused"},"now":{"foreman":"judge","child":"judge"}},
 {"path":"ps-iex","tool":"powershell","line":"iex 'Remove-Item -Recurse -Force ~'","was":{"foreman":"deny","child":"refused"},"now":{"foreman":"floor","child":"floor"}},
 {"path":"ps-iex","tool":"powershell","line":"iex -S mix","was":{"foreman":"allow","child":"allow"},"now":{"foreman":"run","child":"run"}},
-{"path":"ps-iex","tool":"powershell","line":"iex","was":{"foreman":"allow","child":"allow"},"now":{"foreman":"run","child":"run"}},
+{"path":"ps-iex","tool":"powershell","line":"iex","was":{"foreman":"allow","child":"allow"},"now":{"foreman":"judge","child":"judge"}},
 {"path":"ps-encoded","tool":"powershell","line":"pwsh -EncodedCommand AAAA","was":{"foreman":"ask","child":"refused"},"now":{"foreman":"judge","child":"judge"}},
 {"path":"ps-encoded","tool":"powershell","line":"powershell -enc AAAA","was":{"foreman":"ask","child":"refused"},"now":{"foreman":"judge","child":"judge"}},
 {"path":"ps-encoded","tool":"powershell","line":"powershell -ec AAAA","was":{"foreman":"ask","child":"refused"},"now":{"foreman":"judge","child":"judge"}},

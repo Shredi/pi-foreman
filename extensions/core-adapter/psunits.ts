@@ -10,6 +10,8 @@ export interface Parsed {
   subs: string[];
 }
 
+export type PsSource = { src: string; parsed: Parsed };
+
 function matchParen(src: string, open: number): number {
   let depth = 0;
   for (let i = open; i < src.length; i++) {
@@ -310,9 +312,9 @@ export const psProfile = (s: string): string => s.replace(/\$\{env:USERPROFILE\}
  * The texts the old layer matched its `bash.deny` patterns against for a line of the powershell tool (its text part):
  * the line as written and whitespace-collapsed, every pipeline joined, every unit (a leading keyword kept, then the variants: env assignments,
  * wrappers and the path prefix and `.exe` stripped), the units of each `$( )` substitution, the script of each `pwsh -c` / `cmd /c` unit, and
- * the command of a `-exec`. `units` also keeps the PowerShell core words intact for callers that need whole operands.
+ * the command of a `-exec`. `units` keeps the core words; `sources` keeps the text that the PowerShell word spans index.
  */
-export function psUnitTexts(rawCommand: string, units?: string[][]): string[] {
+export function psUnitTexts(rawCommand: string, units?: string[][], sources?: PsSource[]): string[] {
   const command = psDashes(rawCommand);
   const out: string[] = [command.trim(), command.trim().replace(/\s+/g, " ")];
   // as the old collect(): a PowerShell source gets the dash and profile normalisations, a posix script its own rules and none of them;
@@ -320,6 +322,7 @@ export function psUnitTexts(rawCommand: string, units?: string[][]): string[] {
   const collect = (src0: string, shell: "posix" | "powershell", depth: number): void => {
     const src = shell === "powershell" ? psProfile(psDashes(src0)).replace(/`\r\n/g, "`\n") : src0;
     const parsed = parseShell(src, shell);
+    if (shell === "powershell") sources?.push({ src, parsed });
     for (const inner of parsed.subs) if (depth < MAX_DEPTH) collect(inner, shell, depth + 1);
     const visit = (allWords: string[]): void => {
       let lead = 0;

@@ -13,7 +13,7 @@ function verdict(command: string): string {
 
 const JUDGE = "danger-delete-unknown-target";
 const DENY = "floor-rm-system";
-for (const command of ["iex -Command:$x", 'iex -Command:"$x"', "iex -c:$x", "iex -Command:Get-Date", "Invoke-Expression -CoM:$x"]) {
+for (const command of ["iex -Command:$x", 'iex -Command:"$x"', "iex -c:$x", "iex -Command:Get-Date", "Invoke-Expression -CoM:$x", "iex --command:$x", "iex -cookie:$x", "iex -:$x"]) {
   test(`joined unquoted or computed iex value goes to the judge: ${command}`, () => assert.equal(verdict(command), JUDGE));
 }
 for (const command of [
@@ -31,7 +31,7 @@ for (const [command, want] of [
   ["iex -Command:'echo a b'", JUDGE], ["iex -Command:'python -c x'", JUDGE],
   ["iex -Command:'echo ok; echo 2'", JUDGE], ["iex -Command:'Remove-Item -Recurse foo'", JUDGE],
   ["iex -Command:'Get-Date'", "run"], ['iex -Command:"Get-Date"', "run"], ["iex -Command: 'Get-Date'", "run"],
-  ["iex --command:$x", "run"], ["iex -cookie:$x", "run"], ["iex -:$x", "run"], ["iex -S mix", "run"],
+  ["iex -S mix", "run"],
 ] as const) test(`existing iex answers stay: ${command}`, () => assert.equal(verdict(command), want));
 
 for (const command of [
