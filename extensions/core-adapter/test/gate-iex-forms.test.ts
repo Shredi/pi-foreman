@@ -101,6 +101,35 @@ for (const [label, command] of [
   for (const child of [false, true]) assert.equal(verdict(command, child), RUN, child ? "builder" : "foreman");
 });
 
+// These PowerShell fixtures go only to gateEvaluate; they are never executed.
+const HOME_DELETE = "Remove-Item -Recurse ~";
+const UNKNOWN_DELETE = "Remove-Item -Recurse $target";
+const DENY = "floor-rm-system";
+const homeDelete = quote(HOME_DELETE);
+const multilineDelete = `Get-Date\n${HOME_DELETE}`;
+const quotedMultilineDelete = quote(multilineDelete);
+const unknownDelete = quote(UNKNOWN_DELETE);
+for (const [label, command, expected] of [
+  ["single-quoted multiline", `iex ${quotedMultilineDelete}`, DENY],
+  ["double-quoted multiline", `iex "${multilineDelete}"`, DENY],
+  ["multiline after a comment", `iex ${quote(`Get-Date # comment\n${HOME_DELETE}`)}`, DENY],
+  ["multiline behind an option with a value", `iex -EA Stop ${quotedMultilineDelete}`, DENY],
+  ["multiline joined to -Command", `iex -Command:${quotedMultilineDelete}`, DENY],
+  ["multiline in the second text", `iex ${LITERAL} ${quotedMultilineDelete}`, DENY],
+  ["nested multiline", `iex ${quote(`iex ${quotedMultilineDelete}`)}`, DENY],
+  ["spaced assignment", `$result = iex ${homeDelete}`, DENY],
+  ["joined assignment", `$result=iex ${homeDelete}`, DENY],
+  ["return", `return iex ${homeDelete}`, DENY],
+  ["dot with bare name", `. iex ${homeDelete}`, DENY],
+  ["dot with quoted name", `. 'iex' ${homeDelete}`, DENY],
+  ["escaped name with -Verbose", `i\`ex -Verbose ${homeDelete}`, DENY],
+  ["unknown target on the second line", `iex ${quote(`Get-Date\n${UNKNOWN_DELETE}`)}`, JUDGE],
+  ["unknown target behind assignment", `$result = iex ${unknownDelete}`, JUDGE],
+  ["unknown target behind return", `return iex ${unknownDelete}`, JUDGE],
+] as const) test(`fixed delete text: ${label}`, () => {
+  for (const child of [false, true]) assert.equal(verdict(command, child), expected, child ? "builder" : "foreman");
+});
+
 test("PowerShell sources preserve the text indexed by the original word spans", () => {
   const command = `Write-Output $(Get-Random); pwsh -c ${quote("Get-Date\nGet-Random")}`;
   const sources: PsSource[] = [];
