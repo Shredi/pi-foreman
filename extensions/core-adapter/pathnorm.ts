@@ -131,6 +131,8 @@ interface WinLexPrefix {
   lookups?: WinLookup[];
   ambiguous?: boolean;
   hasAlias?: boolean;
+  absent?: boolean;
+  possibleParentStep?: boolean;
 }
 
 type WinVisit = (end: number, real: string | null, unresolved: WinPrefix | null, linkAt: string | undefined, parentLong: () => string) => boolean | void;
@@ -138,8 +140,8 @@ type WinVisit = (end: number, real: string | null, unresolved: WinPrefix | null,
 /**
  * Walk the raw dirname prefixes root first (extra separators on the root itself do not name another entry).
  * DOS resolves interior separators and dot steps before opening the path. Share direct look-ups only on the
- * same case-exact component stack, final separator (none, `/` or `\`) and length slot. A plain miss can cut
- * descendants in its slot, except at a dot/space alias whose leaf and directory spellings can differ.
+ * same case-exact component stack, final separator (none, `/` or `\`) and length slot. A plain miss without
+ * dot/space aliases can also cut descendants across slots, stopping at a component made of only dots and spaces.
  * Fallback tails are not tied to these slots: extend the last successful raw prefix, even if a later `..`
  * pops a link or a look-up reaches its length limit. Only the exact resolved anchor text can be reused.
  */
@@ -194,16 +196,17 @@ export function walkWinDotAncestors(abs: string, real: Resolver, entry: (p: stri
       (lookups[slot] ??= {}).entry = "missing";
       lookup.entry = "missing";
     }
+    const belowAbsent = parent?.absent && !lex.possibleParentStep;
     let resolved: string | null = null;
-    if (lookup.entry !== "missing" && end <= LONGEST_WIN_PATH) {
+    if (!belowAbsent && lookup.entry !== "missing" && end <= LONGEST_WIN_PATH) {
       if (lookup.real === undefined) lookup.real = real(raw);
       resolved = lookup.real;
     }
-    if (resolved === null && lookup.entry === undefined && (end <= LONGEST_WIN_PATH || visit)) {
+    if (!belowAbsent && resolved === null && lookup.entry === undefined && (end <= LONGEST_WIN_PATH || visit)) {
       lookup.entry = entry(raw);
       if (lookup.entry === "link") lookup.linkAt = raw;
     }
-    if (sep && lookup.entry === "missing" && !lex.ambiguous && next && next[0] !== "." && next[0] !== "..") {
+    if (!belowAbsent && sep && lookup.entry === "missing" && !lex.ambiguous && next && next[0] !== "." && next[0] !== "..") {
       // A trailing miss doesn't establish that even the entry itself is absent. Probe the plain spelling
       // before cutting a subtree (including one in which every raw ancestor ends in a separator).
       let plainEnd = end;
@@ -216,6 +219,7 @@ export function walkWinDotAncestors(abs: string, real: Resolver, entry: (p: stri
         }
       }
     }
+    if (belowAbsent || (!lex.hasAlias && lookups[slot]?.entry === "missing")) lex.absent = true;
     const prevReal = lastReal;
     const prevTail: WinPrefix | null = lastTail;
     const prevEnd = priorEnd;
@@ -243,7 +247,7 @@ export function walkWinDotAncestors(abs: string, real: Resolver, entry: (p: stri
       let child = children.get(part);
       if (!child) {
         const ambiguous = /[. ]$/.test(part);
-        child = { parent: lex, ambiguous, hasAlias: lex.hasAlias || ambiguous };
+        child = { parent: lex, ambiguous, hasAlias: lex.hasAlias || ambiguous, possibleParentStep: ambiguous && !/[^. ]/.test(part) };
         children.set(part, child);
       }
       lex = child;
