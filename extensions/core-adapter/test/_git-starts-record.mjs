@@ -10,9 +10,25 @@ const self = new URL(import.meta.url);
 const recording = self.searchParams.get("recording");
 if (recording) globalThis[GIT_STARTS] = { root: self.searchParams.get("root"), data: self.searchParams.get("data"), recording };
 
+/**
+ * @param {"plain" | "raise" | "raise-named"} mode
+ * @param {number | undefined} previous
+ * @param {number} count
+ * @param {number} threshold
+ */
+export function nextGitStartRecord(mode, previous, count, threshold) {
+  if (mode === "plain") {
+    if (previous === undefined || count >= previous) return previous;
+    return gitStartLimit(count) > threshold ? count : undefined;
+  }
+  if (previous !== undefined) return Math.max(previous, count);
+  return count > threshold || (mode === "raise-named" && gitStartLimit(count) > threshold) ? count : undefined;
+}
+
 export function recordGitStarts({ root, data }, args) {
   const raise = args.includes("--raise");
   const files = args.filter((arg) => arg !== "--raise");
+  const mode = raise ? (files.length ? "raise-named" : "raise") : "plain";
   if (files.some((file) => file.startsWith("-"))) throw new Error(`Usage: ${GIT_STARTS_COMMAND} [--raise] [test files]`);
   const { default: threshold, files: old } = readGitStarts(data);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pf-git-starts-record-"));
@@ -43,16 +59,12 @@ export function recordGitStarts({ root, data }, args) {
         continue;
       }
       const previous = Object.hasOwn(old, file) ? old[file] : undefined;
-      const useful = gitStartLimit(count) > threshold;
-      if (previous === undefined && count <= threshold && !(raise && files.length > 0 && useful)) continue;
-      if (previous === undefined || count > previous) {
+      const record = nextGitStartRecord(mode, previous, count, threshold);
+      if (count > (previous ?? threshold) || (previous === undefined && record !== undefined)) {
         console.log(`${file}: ${count} git starts (was ${previous === undefined ? `default ${threshold}` : `record ${previous}`})${raise ? "" : "; unchanged, use --raise to record"}`);
-        if (raise) next.set(file, count);
-      } else if (useful) {
-        next.set(file, count);
-      } else {
-        next.delete(file);
       }
+      if (record === undefined) next.delete(file);
+      else next.set(file, record);
     }
     const updated = Object.fromEntries([...next.keys()].sort().map((file) => [file, next.get(file)]));
     if (JSON.stringify(old) !== JSON.stringify(updated)) {

@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { nextGitStartRecord } from "./_git-starts-record.mjs";
 import { gitStartLimit, readGitStarts } from "./_git-starts.mjs";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 
@@ -177,6 +178,68 @@ test("the note is silent for name, skip and only filters and for failed tests", 
   assert.doesNotMatch(r.out, /git starts note:/);
 });
 
+for (const [mode, previous, count, expected] of [
+  // Mode, previous record, measured count, next record (undefined means unlisted).
+  ["plain", undefined, 240, undefined],
+  ["plain", undefined, 241, undefined],
+  ["plain", undefined, 300, undefined],
+  ["plain", undefined, 301, undefined],
+  ["plain", undefined, 304, undefined],
+  ["plain", undefined, 600, undefined],
+  ["plain", 304, 240, undefined],
+  ["plain", 304, 241, 241],
+  ["plain", 304, 300, 300],
+  ["plain", 304, 301, 301],
+  ["plain", 304, 304, 304],
+  ["plain", 304, 600, 304],
+  ["plain", 500, 240, undefined],
+  ["plain", 500, 241, 241],
+  ["plain", 500, 300, 300],
+  ["plain", 500, 301, 301],
+  ["plain", 500, 304, 304],
+  ["plain", 500, 600, 500],
+  ["raise", undefined, 240, undefined],
+  ["raise", undefined, 241, undefined],
+  ["raise", undefined, 300, undefined],
+  ["raise", undefined, 301, 301],
+  ["raise", undefined, 304, 304],
+  ["raise", undefined, 600, 600],
+  ["raise", 304, 240, 304],
+  ["raise", 304, 241, 304],
+  ["raise", 304, 300, 304],
+  ["raise", 304, 301, 304],
+  ["raise", 304, 304, 304],
+  ["raise", 304, 600, 600],
+  ["raise", 500, 240, 500],
+  ["raise", 500, 241, 500],
+  ["raise", 500, 300, 500],
+  ["raise", 500, 301, 500],
+  ["raise", 500, 304, 500],
+  ["raise", 500, 600, 600],
+  ["raise-named", undefined, 240, undefined],
+  ["raise-named", undefined, 241, 241],
+  ["raise-named", undefined, 300, 300],
+  ["raise-named", undefined, 301, 301],
+  ["raise-named", undefined, 304, 304],
+  ["raise-named", undefined, 600, 600],
+  ["raise-named", 304, 240, 304],
+  ["raise-named", 304, 241, 304],
+  ["raise-named", 304, 300, 304],
+  ["raise-named", 304, 301, 304],
+  ["raise-named", 304, 304, 304],
+  ["raise-named", 304, 600, 600],
+  ["raise-named", 500, 240, 500],
+  ["raise-named", 500, 241, 500],
+  ["raise-named", 500, 300, 500],
+  ["raise-named", 500, 301, 500],
+  ["raise-named", 500, 304, 500],
+  ["raise-named", 500, 600, 600],
+] as const) {
+  test(`record decision: ${mode}, ${previous ?? "unlisted"}, ${count} starts`, () => {
+    assert.equal(nextGitStartRecord(mode, previous, count, 300), expected);
+  });
+}
+
 test("recording lowers useful records, removes the rest and only reports growth by default", (t) => {
   const f = fixture(t, { default: 6, files: { "down.test.mjs": 8, "gone.test.mjs": 7, "up.test.mjs": 7 } });
   for (const [file, n] of [["down", 5], ["gone", 4], ["new-useful", 6], ["new", 7], ["up", 8]]) f.write(`${file}.test.mjs`, `git(${n});`);
@@ -197,6 +260,28 @@ test("only --raise with selected files adds useful counts at or below the defaul
   const named = f.record(["--raise", ...selected]);
   assert.equal(named.status, 0, named.out);
   assert.deepEqual(f.records().files, { "above.test.mjs": 7, "below.test.mjs": 5, "default.test.mjs": 6 });
+});
+
+test("all-files --raise keeps lower counts from replacing or dropping records", (t) => {
+  const records = { default: 6, files: { "down.test.mjs": 8, "gone.test.mjs": 7 } };
+  const f = fixture(t, records);
+  f.write("down.test.mjs", "git(5);");
+  f.write("gone.test.mjs", "git(4);");
+  const r = f.record(["--raise"]);
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /9 .*across 2 test files.*\(0 failed;/);
+  assert.deepEqual(f.records(), records);
+});
+
+test("named --raise keeps a record of 304 at local counts of 300 and 1", (t) => {
+  const records = { default: 300, files: { "low.test.mjs": 304, "pressure.test.mjs": 304 } };
+  const f = fixture(t, records);
+  const pressure = f.write("pressure.test.mjs", `${REPEAT}\ngit(300);`);
+  const low = f.write("low.test.mjs", "git(1);");
+  const r = f.record(["--raise", pressure, low]);
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /301 .*across 2 test files.*\(0 failed;/);
+  assert.deepEqual(f.records(), records);
 });
 
 test("--raise records growth without hiding real failures or changing unrun files", (t) => {
