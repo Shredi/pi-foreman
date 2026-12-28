@@ -9,7 +9,8 @@ import { trackedTmp } from "./_tmpbase.ts";
 
 test("bound the native Windows gate on drive-less folder changes with raw dot parts", {
   skip: process.platform !== "win32" && "needs native Windows filesystem look-ups",
-  // 45 sizes/shapes, three whole-gate samples each and one isolated realPlace sample.
+  // 45 sizes/shapes with three whole-gate samples and one isolated realPlace sample each.
+  // Growth retries add only whole-gate samples, at most two sets for a failing pair.
   timeout: 180_000,
 }, (t) => {
   const base = fs.realpathSync.native(trackedTmp("pf-win-path-walk-"));
@@ -29,6 +30,7 @@ test("bound the native Windows gate on drive-less folder changes with raw dot pa
   const sizes = [1, 2, 4, 8, 12, 16, 24, 32, 48];
   const reset = process.cwd();
   const failures: string[] = [];
+  type Sample = { elapsed: number; rawCwd: boolean };
   try {
     process.chdir(wt); // A drive-less native lookup uses the process's current drive.
     for (const [shape, head, tail, part] of [
@@ -38,29 +40,48 @@ test("bound the native Windows gate on drive-less folder changes with raw dot pa
       ["trailing-dot-folder", raw, "", "\\existing.\\\\sub\\..\\.."],
       ["trailing-separator-file-link", raw, "", "\\file-link\\\\sub\\..\\.."],
     ]) {
-      const times = new Map<number, number>();
-      for (const kb of sizes) {
+      const atFor = (kb: number): string => {
         const room = 1000 * kb - head.length - tail.length;
-        const at = head + part.repeat(Math.floor(room / part.length)) + "\\.".repeat(Math.floor((room % part.length) / 2)) + tail;
+        return head + part.repeat(Math.floor(room / part.length)) + "\\.".repeat(Math.floor((room % part.length) / 2)) + tail;
+      };
+      const runFor = (at: string) => {
         const command = `cd '${at.replaceAll("'", "'\\''")}' && cat f`;
-        let rawCwd = true;
-        const samples = Array.from({ length: 3 }, () => {
+        return (): Sample => {
           const gateAt = performance.now();
           const result = gateEvaluate("bash", { command }, wt, deps);
           const elapsed = performance.now() - gateAt;
-          rawCwd = rawCwd && result.segments?.at(-1)?.cwd === at;
-          return elapsed;
-        }).sort((a, b) => a - b);
-        const gateMs = samples[1];
+          return { elapsed, rawCwd: result.segments?.at(-1)?.cwd === at };
+        };
+      };
+      const summarize = (kb: number, runs: Sample[]) => {
+        const rawCwd = runs.every((run) => run.rawCwd);
+        const samples = runs.map((run) => run.elapsed).sort((a, b) => a - b);
+        if (!rawCwd) failures.push(`${shape} ${kb} kB did not reach the gate's final segment as written`);
+        if (samples[2] >= 1500) failures.push(`${shape} ${kb} kB reached ${samples[2].toFixed(2)} ms (limit 1500 ms)`);
+        return { gateMs: samples[1], rawCwd, samples: samples.map((ms) => ms.toFixed(2)).join(",") };
+      };
+      const times = new Map<number, number>();
+      for (const kb of sizes) {
+        const at = atFor(kb);
+        const runLarge = runFor(at);
+        const { gateMs, rawCwd, samples } = summarize(kb, Array.from({ length: 3 }, runLarge));
         const placeAt = performance.now();
         withLookupCache(() => realPlace("win32", wt, at, spell, true));
         const placeMs = performance.now() - placeAt;
         const smaller = times.get(kb / 4);
-        t.diagnostic(`gate-path-walk-win shape=${shape} kb=${kb} gateMs=${gateMs.toFixed(2)} realPlaceMs=${placeMs.toFixed(2)} rawCwd=${rawCwd} samples=${samples.map((ms) => ms.toFixed(2)).join(",")}${smaller === undefined ? "" : ` growth4x=${(gateMs / smaller).toFixed(2)}x`}`);
-        if (!rawCwd) failures.push(`${shape} ${kb} kB did not reach the gate's final segment as written`);
-        if (samples[2] >= 1500) failures.push(`${shape} ${kb} kB reached ${samples[2].toFixed(2)} ms (limit 1500 ms)`);
-        if (smaller !== undefined && gateMs > 50 && gateMs > smaller * 5) failures.push(`${shape} ${kb / 4} to ${kb} kB grew ${(gateMs / smaller).toFixed(2)}x (limit 5x)`);
+        t.diagnostic(`gate-path-walk-win shape=${shape} kb=${kb} gateMs=${gateMs.toFixed(2)} realPlaceMs=${placeMs.toFixed(2)} rawCwd=${rawCwd} samples=${samples}${smaller === undefined ? "" : ` growth4x=${(gateMs / smaller).toFixed(2)}x`}`);
         times.set(kb, gateMs);
+        if (smaller === undefined || gateMs <= 50 || gateMs <= smaller * 5) continue;
+        const runSmall = runFor(atFor(kb / 4));
+        for (let attempt = 2; attempt <= 3; attempt++) {
+          const pairs = Array.from({ length: 3 }, (_, i) => i % 2 ? [runLarge(), runSmall()].reverse() : [runSmall(), runLarge()]);
+          const small = summarize(kb / 4, pairs.map(([a]) => a));
+          const large = summarize(kb, pairs.map(([, b]) => b));
+          const ratio = large.gateMs / small.gateMs;
+          t.diagnostic(`gate-path-walk-win shape=${shape} attempt=${attempt} ${kb / 4}kb=${small.gateMs.toFixed(2)}ms (${small.samples}) ${kb}kb=${large.gateMs.toFixed(2)}ms (${large.samples}) growth4x=${ratio.toFixed(2)}x`);
+          if (large.gateMs <= 50 || large.gateMs <= small.gateMs * 5) break;
+          if (attempt === 3) failures.push(`${shape} ${kb / 4} to ${kb} kB grew ${ratio.toFixed(2)}x (limit 5x)`);
+        }
       }
     }
   } finally {

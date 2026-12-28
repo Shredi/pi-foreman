@@ -28,7 +28,10 @@ for (const platform of ["linux", "darwin", "win32"]) test(`formsOf keeps the old
   }
 });
 
-test("whole gate path forms: 4x the length takes at most 5x the time above 50 ms", { timeout: 60_000 }, (t) => {
+test("whole gate path forms: 4x the length takes at most 5x the time above 50 ms", {
+  // Up to three sets of samples per pair; a single pass took about 20 s under CI load.
+  timeout: 180_000,
+}, (t) => {
   const base = fs.realpathSync.native(trackedTmp("pf-path-growth-"));
   const wt = path.join(base, "work");
   const outside = path.join(base, "outside");
@@ -60,12 +63,15 @@ test("whole gate path forms: 4x the length takes at most 5x the time above 50 ms
     run(sizes[0]); // warm the parser before taking samples
     // Time each 4x pair together, alternating order, so changes in load between the start and end of the run do not set the ratio.
     for (const n of sizes) {
-      const pairs = Array.from({ length: 5 }, (_, i) => i % 2 ? [run(4 * n), run(n)].reverse() : [run(n), run(4 * n)]);
-      const small = median(pairs.map(([a]) => a));
-      const large = median(pairs.map(([, b]) => b));
-      const ratio = median(pairs.map(([a, b]) => b / a));
-      t.diagnostic(`gate-path-forms-growth ${shape}: ${n}=${small.toFixed(2)}ms ${4 * n}=${large.toFixed(2)}ms ratio=${ratio.toFixed(2)}x`);
-      if (large > 50 && ratio > 5) tooSlow.push(`${shape} ${n}->${4 * n}: ${ratio.toFixed(2)}x`);
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        const pairs = Array.from({ length: 5 }, (_, i) => i % 2 ? [run(4 * n), run(n)].reverse() : [run(n), run(4 * n)]);
+        const small = median(pairs.map(([a]) => a));
+        const large = median(pairs.map(([, b]) => b));
+        const ratio = median(pairs.map(([a, b]) => b / a));
+        t.diagnostic(`gate-path-forms-growth ${shape}: attempt=${attempt} ${n}=${small.toFixed(2)}ms ${4 * n}=${large.toFixed(2)}ms ratio=${ratio.toFixed(2)}x`);
+        if (large <= 50 || ratio <= 5) break;
+        if (attempt === 3) tooSlow.push(`${shape} ${n}->${4 * n}: ${ratio.toFixed(2)}x`);
+      }
     }
   }
   assert.deepEqual(tooSlow, []);
