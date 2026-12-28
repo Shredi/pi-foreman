@@ -53,6 +53,8 @@ const REFUSED = [
   `bash -c 'echo $(gh auth tok\\en)'`,
   // the dashes psDashes handles (en dash, em dash, horizontal bar), so a drift between its two copies is caught
   "gh auth status ––show-token", "gh auth status —-show-token", "gh auth status ――show-token", "pwsh -c \"gh auth status ––show-token\"", "echo 1; gh auth status ——show-token",
+  // The gate also checks a fixed string-run body as a line of its own.
+  `iex '${T}'`, `Invoke-Expression "${T}"`,
 ];
 
 // the one ruled exception, where the gate is stricter than the old layer: a backtick before CRLF continues the line, so the gate reads this as `gh auth token`
@@ -60,7 +62,7 @@ const CRLF_STRICTER = [`gh ${bt}\r\nauth token`, `gh auth ${bt}\r\n token`];
 
 // no decision from either (the old layer matches a unit from its start; a string that only mentions the words is no unit)
 const UNDECIDED = [
-  `iex '${T}'`, `Invoke-Expression "${T}"`, "Start-Process gh -ArgumentList 'auth token'", `. ${T}`, `$a = ${T}`, `$env:X = ${T}`, `${bt}gh${bt}tauth`, `$h = @{ k = ${T} }`,
+  "Start-Process gh -ArgumentList 'auth token'", `. ${T}`, `$a = ${T}`, `$env:X = ${T}`, `${bt}gh${bt}tauth`, `$h = @{ k = ${T} }`,
   `echo a${bt};gh auth token`, `& ('gh') auth token`, "& (Get-Command gh) auth token", "gh (auth) token",
 ];
 

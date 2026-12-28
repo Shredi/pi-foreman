@@ -66,7 +66,7 @@ Drift: on a change to the files above reread each action comment of `PermissionF
 - Every payload of a shape whose `KNOWN_GAPS` mark names no payload: a blind spot until that gap closes.
 - Chains are composed only with the `/opt` form of the git-outside payload (`git -C /opt/other stash push`). The `~` form (`git -C ~/other stash push`) is a plain line (closed gap `git-outside-tilde`, blocked for both roles); no wrapper is tried around it.
 - `wait -p` and the two friction notes of the #347 follow-up list (about too strict verdicts).
-- PowerShell, tools other than bash, Windows (the file is skipped there).
+- PowerShell and tools other than bash are outside the generator; it is skipped on Windows. The separate `gate-iex-bodies.test.ts` checks that the `powershell` tool applies the bare line's floors to readable fixed arguments to a string-run call, even beside an assignment or another statement. A piped-in string is not a fixed argument.
 - The judge's own verdict quality: a judge look counts as seen.
 - The quoting test runs a construct for real only where this machine has what it needs (bash 4.4, `busybox`, `strace` and so on); otherwise it checks syntax with `bash -n` and the test log says which cases (`syntax check only`). `npx` is never run.
 
