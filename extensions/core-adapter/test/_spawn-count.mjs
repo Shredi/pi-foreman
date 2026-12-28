@@ -16,6 +16,7 @@
 // A test that runs a stub `npm` of its own on a temp PATH sets FOREMAN_SPAWN_GUARD_EXEMPT=1 around the call; nothing is counted then.
 // The installer shim sets the same marker in its forwarded npm child's env only, for the npm/npx title check in _proc-watch.cjs.
 import cp from "node:child_process";
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { syncBuiltinESMExports } from "node:module";
@@ -37,6 +38,7 @@ const counts = {};
 const running = new Map();
 const repeats = new Map();
 const TEST_FILE = /\.test\.(ts|mjs|js|cjs|mts)$/;
+const gitStartTally = startGitTally();
 let gitStarts = 0;
 /** Counts an attempt for the spawn guard. Returns the command kind, undefined for an exempt call. */
 const count = (file) => {
@@ -124,18 +126,34 @@ process.on("exit", (code) => {
   checkGitStarts(code);
 });
 
-function checkGitStarts(code) {
+function gitStartFile(root) {
   const script = process.argv[1];
   if (!TEST_FILE.test(script ?? "")) return;
-  const { root = GIT_STARTS_ROOT, data = GIT_STARTS_DATA, recording } = globalThis[GIT_STARTS] ?? {};
   let rel;
   try { rel = path.relative(fs.realpathSync.native(root), fs.realpathSync.native(script)); } catch { return; }
   if (!rel || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return;
-  const file = rel.split(path.sep).join("/");
+  return rel.split(path.sep).join("/");
+}
+
+function startGitTally() {
+  const { root = GIT_STARTS_ROOT, recording } = globalThis[GIT_STARTS] ?? {};
+  if (!recording) return;
+  const file = gitStartFile(root);
+  if (!file) return;
+  const tally = path.join(recording, `${process.pid}-${randomUUID()}.json`);
+  // Leave a failed tally if the process is killed before the exit hook can finish it.
+  fs.writeFileSync(tally, JSON.stringify({ file, count: 0, passed: false }), { flag: "wx" });
+  return { file, tally };
+}
+
+function checkGitStarts(code) {
+  const { root = GIT_STARTS_ROOT, data = GIT_STARTS_DATA } = globalThis[GIT_STARTS] ?? {};
+  const file = gitStartTally?.file ?? gitStartFile(root);
+  if (!file) return;
   if (process.env.CI && root === GIT_STARTS_ROOT) writeStderr(`git-starts-tally ${file} ${gitStarts}\n`);
   const passed = code === 0 && !process.exitCode;
-  if (recording) {
-    fs.writeFileSync(path.join(recording, `${process.pid}.json`), JSON.stringify({ file, count: gitStarts, passed }));
+  if (gitStartTally) {
+    fs.writeFileSync(gitStartTally.tally, JSON.stringify({ file, count: gitStarts, passed }));
     return;
   }
   let records;

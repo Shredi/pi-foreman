@@ -1,4 +1,4 @@
-// Only runScript in spawn-guard.test.ts loads this, before _spawn-count.mjs wraps the same calls.
+// spawn-guard.test.ts and git-starts.test.ts load this before _spawn-count.mjs wraps the same calls.
 import cp from "node:child_process";
 import fs, { writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";

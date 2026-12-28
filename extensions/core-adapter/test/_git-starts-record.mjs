@@ -22,13 +22,27 @@ export function recordGitStarts({ root, data }, args) {
     const wrapper = fileURLToPath(new URL("../../../scripts/foreman_test_run.mjs", self));
     const hermetic = new URL("./_hermetic-env.mjs", self).href;
     const selection = files.length ? files : ["*.test.*", "retired/*.test.*"].map((glob) => `${root.replaceAll(path.sep, "/").replace(/\/$/, "")}/${glob}`);
-    const result = spawnSync(process.versions.bun ? "node" : process.execPath, [wrapper, "--import", preload.href, "--import", hermetic, ...selection], { stdio: "inherit", windowsHide: true });
+    // A previous pass does not populate this recording directory, even if its name was used before.
+    const result = spawnSync(process.versions.bun ? "node" : process.execPath, [wrapper, "--import", preload.href, "--import", hermetic, ...selection], {
+      stdio: "inherit", windowsHide: true, env: { ...process.env, FOREMAN_TEST_REUSE: "0" },
+    });
     if (result.error) throw result.error;
-    const tallies = fs.readdirSync(dir).map((name) => JSON.parse(fs.readFileSync(path.join(dir, name), "utf8")));
+    const tallies = new Map();
+    for (const name of fs.readdirSync(dir)) {
+      const { file, count, passed } = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8"));
+      const prior = tallies.get(file);
+      tallies.set(file, { count: Math.max(count, prior?.count ?? 0), passed: passed && (prior?.passed ?? true) });
+    }
     const next = new Map(Object.entries(old));
-    for (const { file, count, passed } of tallies.sort((a, b) => a.file < b.file ? -1 : Number(a.file > b.file))) {
-      if (!passed) continue;
-      const previous = next.get(file);
+    let total = 0, failed = 0;
+    for (const file of [...tallies.keys()].sort((a, b) => a < b ? -1 : Number(a > b))) {
+      const { count, passed } = tallies.get(file);
+      total += count;
+      if (!passed) {
+        failed++;
+        continue;
+      }
+      const previous = Object.hasOwn(old, file) ? old[file] : undefined;
       if (count > (previous ?? threshold)) {
         console.log(`${file}: ${count} git starts (was ${previous === undefined ? `default ${threshold}` : `record ${previous}`})${raise ? "" : "; unchanged, use --raise to record"}`);
         if (raise) next.set(file, count);
@@ -42,7 +56,7 @@ export function recordGitStarts({ root, data }, args) {
     if (JSON.stringify(old) !== JSON.stringify(updated)) {
       fs.writeFileSync(data, JSON.stringify({ default: threshold, files: updated }, null, 2) + "\n");
     }
-    console.log(`git starts recorded: ${tallies.reduce((sum, { count }) => sum + count, 0)} across ${tallies.length} test files (${tallies.filter(({ passed }) => !passed).length} failed; records unchanged for those files)`);
+    console.log(`git starts recorded: ${total} (sum of per-file maxima) across ${tallies.size} test file${tallies.size === 1 ? "" : "s"} (${failed} failed; records unchanged for those files)`);
     return result.status ?? 1;
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
