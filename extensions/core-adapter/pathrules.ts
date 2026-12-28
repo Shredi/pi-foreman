@@ -280,6 +280,7 @@ export function realPlace(platform: string, cwd: string, at: string, spell: (p: 
   };
   let found: string | null = null;
   if (disk && nativeWinDotPath(platform, at)) {
+    // Containment depends only on the exact text and this call's fixed top.
     const knownPaths = new Map<string, boolean>();
     const directlyWithin = (p: string): boolean => {
       let hit = knownPaths.get(p);
@@ -287,8 +288,8 @@ export function realPlace(platform: string, cwd: string, at: string, spell: (p: 
       return hit;
     };
     const knownTails = new WeakMap<object, boolean>();
-    const links = new Map<string, string | null>();
-    const targets = new Map<string, string>();
+    const links = new Map<string, string | null>(); // exact spelling that succeeded in lstat
+    const targets = new Map<string, string>(); // exact absolute target after resolving from this visit's parent
     let rawWithin: boolean | undefined;
     walkWinDotAncestors(at, nativeResolver, winEntry, (end, real, unresolved, linkAt, parentLong) => {
       const a = at.slice(0, end);
@@ -308,13 +309,15 @@ export function realPlace(platform: string, cwd: string, at: string, spell: (p: 
       if (real !== null) {
         if (!directlyWithin(real)) return;
       } else if (!unresolved) {
-        // If no raw ancestor resolved, the old walk returns a raw prefix of `at` verbatim.
-        if (!(rawWithin ??= within(at)) || end < top.length || !within(a)) return;
+        // No resolved ancestor: the old walk returns the raw prefix. Slash folding only shortens it,
+        // but lowercase can expand a UTF-16 unit (e.g. İ -> i + combining dot).
+        if (!(rawWithin ??= within(at)) || 2 * end < top.length || !within(a)) return;
       } else {
-        // If a normalized parent already reaches the top's length, joining another component cannot change containment.
+        // These tails already have normalized separators. Folding can remove a final slash, so
+        // only inherit containment if the parent is long enough even without it.
         const pending = [];
         let p = unresolved;
-        while (!knownTails.has(p) && p.parent && p.parent.text.length >= top.length) {
+        while (!knownTails.has(p) && p.parent && p.parent.text.length - Number(p.parent.trailingSlash) >= top.length) {
           pending.push(p);
           p = p.parent;
         }

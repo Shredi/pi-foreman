@@ -69,10 +69,11 @@ test("native Windows raw dot paths match the pre-repair walk", {
 }, (t) => {
   const base = fs.realpathSync.native(trackedTmp("pf-win-dot-oracle-"));
   const p = (...parts: string[]): string => win.join(base, ...parts);
-  for (const dir of ["Work/sub", "out/nest/child", "existing", "x", "out/x"]) fs.mkdirSync(p(dir), { recursive: true });
+  for (const dir of ["Work/sub", "out/nest/child", "existing/child", "x", "out/x", "İ"]) fs.mkdirSync(p(dir), { recursive: true });
   fs.writeFileSync(p("file"), "file");
   fs.writeFileSync(p("Work/file"), "file");
   fs.symlinkSync(p("out/nest"), p("junction"), "junction");
+  fs.symlinkSync(p("out/nest"), p("outside-link"), "junction");
   fs.symlinkSync(p("Work"), p("session-alias"), "junction");
   fs.symlinkSync(p("Work/sub"), p("Work/inside-link"), "junction");
   fs.symlinkSync(p("Work/sub"), p("dir-link"), "dir");
@@ -98,28 +99,50 @@ test("native Windows raw dot paths match the pre-repair walk", {
   ];
   const depth = base.slice(win.parse(base).root.length).split("\\").filter(Boolean).length;
   const pad = (s: string, n: number): string => "\\.".repeat(n - depth - s.split(/[\\/]+/).filter(Boolean).length) + "\\" + s;
+  const beyond = (length: number, min: number): string => "\\.".repeat(Math.max(0, Math.ceil((min - length) / 2)));
   const random = mulberry32(221);
   const words = ["missing", "file", "child", "Sub", "..", ".", "junction", "session-alias", "dangling-in", "existing.", "existing "];
+  const special = ["existing.", "existing ", "junction", "junction.", "file", "file-link", "dangling-in", "dangling-out", "dir-link", "session-alias"];
+  const repeated = ["\\\\", "\\/", "/\\", "//"];
   const pick = <T>(a: readonly T[]): T => a[Math.floor(random() * a.length)];
+  const reviewCases = [
+    ["existing", "existing.\\\\sub\\..\\leaf"], ["out/nest", "outside-link.\\\\sub\\..\\missing"],
+    ["Work/file", "file-link\\\\sub\\..\\leaf"], ["existing", "existing.\\..\\existing.\\"],
+    ["Work/absent", "dangling-in\\\\sub\\.."],
+  ];
   const cases = [
     ...shapes.flatMap((s, i) => [pad(s, 31 + i % 2), pad(s, 33 + i % 3)]),
     ...Array.from({ length: 60 }, (_, i) => {
       const mix = pick(shapes).replace(/[\\/]$/, "") + Array.from({ length: 2 + i % 15 }, () => pick(["\\", "/", "\\/"]) + pick(words)).join("");
       return pad(mix, pick([34, 48, 72, 113])) + (i % 3 === 0 ? "\\" : "");
     }),
+    ...special.flatMap((name) => repeated.flatMap((sep) => [
+      pad(`${name}${sep}child\\..`, 42), // separator first, then plain
+      pad(`${name}\\..\\${name}${sep}child\\..`, 42), // plain first, then separator
+    ])),
+    ...["existing.", "existing ", "junction."].flatMap((name) => [261, 301].map((minimum) => {
+      const first = pad(`${name}\\child\\..\\..`, 42);
+      return first + beyond(base.length + first.length, minimum) + `\\${name}\\child\\..`;
+    })),
+    ...Array.from({ length: 40 }, (_, i) => {
+      const mix = pick(special) + Array.from({ length: 2 + i % 9 }, () => pick(repeated) + pick(words)).join("");
+      return pad(mix, pick([34, 48, 72, 113]));
+    }),
   ];
   const mismatch: string[] = [];
   let compared = 0;
   try {
     process.chdir(wt);
-    const facts = ["junction\\..\\x", "missing\\..\\existing", "file\\..\\existing", "dangling-in\\..\\existing", "existing.\\", "existing \\"];
-    t.diagnostic(`gate-path-walk-fact ${JSON.stringify(facts.map((rel) => {
-      const at = `${base}\\${rel}`;
-      return { rel, realpath: disk(() => fs.realpathSync.native(at)), lstat: disk(() => {
+    const fact = (rel: string, minimum = 0) => {
+      const at = base + beyond(base.length + 1 + rel.length, minimum) + `\\${rel}`;
+      return { rel, length: at.length, realpath: disk(() => fs.realpathSync.native(at)), lstat: disk(() => {
         const s = fs.lstatSync(at);
         return s.isSymbolicLink() ? "link" : s.isDirectory() ? "directory" : s.isFile() ? "file" : "other";
       }) };
-    }))}`);
+    };
+    const facts = ["junction\\..\\x", "missing\\..\\existing", "file\\..\\existing", "dangling-in\\..\\existing", "existing.\\", "existing \\"];
+    const longFacts = ["file\\", "file-link\\", "dangling-in\\", "junction\\", "existing.", "existing ", "existing.\\child"];
+    t.diagnostic(`gate-path-walk-fact ${JSON.stringify([...facts.map((rel) => fact(rel)), ...longFacts.flatMap((rel) => [0, 261, 301].map((minimum) => fact(rel, minimum)))])}`);
     const check = (cwd: string, at: string, label: string): void => withLookupCache(() => {
       for (const [kind, before, after] of [
         ["longForm", oldLong(at), longForm("win32", at, nativeResolver)],
@@ -136,7 +159,10 @@ test("native Windows raw dot paths match the pre-repair walk", {
     cases.push(tooLong);
     for (const [label, head] of [["drive", base], ["root-relative", driveLess]]) {
       for (const [i, rel] of cases.entries()) check(roots[i % roots.length], head + rel, `${label} case=${i}`);
+      for (const [root, rel] of reviewCases) check(p(root), head + pad(rel, 42), `${label} trailing separator`);
       check(wt, head + pad("session-alias\\inside-link\\leaf", 36), `${label} shortest ancestor wins`);
+      // A normalized missing tail under the real base reaches a longer, folded top (İ -> i + combining dot).
+      check(p("İ", "missing"), head + pad("İ\\missing\\child", 36), `${label} folded missing tail`);
     }
     for (const prefix of ["\\\\?\\", "\\\\.\\"]) check(wt, prefix + base + pad("dir-link\\..\\session-alias", 36), `device ${prefix}`);
   } finally { process.chdir(reset); }

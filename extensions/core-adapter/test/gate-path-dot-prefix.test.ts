@@ -1,10 +1,144 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { win32 as win } from "node:path";
 import * as pathnorm from "../pathnorm.ts";
+import { realPlace } from "../pathrules.ts";
 import { mulberry32 } from "./_prng.ts";
 
 const limit = 32_767;
+const lab = "C:\\Lab";
+const dotPad = "\\.".repeat(35);
+
+function checkRaw(abs: string, real: pathnorm.Resolver, entry: (p: string) => pathnorm.WinEntry): void {
+  const oldLong = (p: string): string => {
+    const tail: string[] = [];
+    for (let a = p; ; a = win.dirname(a)) {
+      const hit = real(a);
+      if (hit !== null) return win.join(hit, ...tail.reverse());
+      if (a === win.dirname(a)) return p;
+      tail.push(win.basename(a));
+    }
+  };
+  const actual = pathnorm.walkWinDotAncestors(abs, real, entry, (end, resolved, tail, linkAt) => {
+    const raw = abs.slice(0, end);
+    assert.equal(resolved, real(raw), `realpath: ${raw}`);
+    assert.equal(linkAt !== undefined, resolved === null && entry(raw) === "link", `lstat: ${raw}`);
+    if (linkAt !== undefined) assert.equal(entry(linkAt), "link");
+    assert.equal(resolved ?? tail?.text ?? raw, oldLong(raw), `long form: ${raw}`);
+  });
+  assert.equal(actual, oldLong(abs));
+}
+
+const trailingNames = new Map([
+  ["existing.", `${lab}\\existing`], ["outside-link.", "C:\\Outside"], ["file-link", "C:\\Outside\\file"],
+  ["mixed", `${lab}\\mixed`], ["mixed\\child", `${lab}\\mixed\\child`],
+]);
+function trailingReal(raw: string): string | null {
+  const p = win.resolve(raw);
+  if (p === "C:\\" || p === lab) return p;
+  if (raw.endsWith("\\")) return null;
+  return trailingNames.get(p.slice(lab.length + 1)) ?? null;
+}
+function trailingEntry(raw: string): pathnorm.WinEntry {
+  if (trailingReal(raw) !== null) return "other";
+  return win.resolve(raw) === `${lab}\\dangling-in` && !raw.endsWith("\\") ? "link" : "missing";
+}
+for (const rel of [
+  "existing.\\\\sub\\..\\leaf", "outside-link.\\\\sub\\..\\missing", "file-link\\\\sub\\..\\leaf",
+  "existing.\\..\\existing.\\", "dangling-in\\\\sub\\..", "mixed\\\\child", "mixed\\\\..\\mixed/",
+]) test(`win32 raw prefix keeps its separator: ${rel}`, () => {
+  checkRaw(`${lab}${dotPad}\\${rel}`, trailingReal, trailingEntry);
+});
+
+for (const shortExists of [true, false]) test(`win32 dot/space ancestry separates short and long raw visits (short exists: ${shortExists})`, () => {
+  const exists = (raw: string): boolean => (raw.length < 260) === shortExists;
+  const real = (raw: string): string | null => {
+    const p = win.resolve(raw);
+    if (p === "C:\\" || p === lab) return p;
+    if (exists(raw) && p === `${lab}\\edge.\\child\\grandchild`) return `${lab}\\Edge\\Child\\Grandchild`;
+    return null;
+  };
+  const entry = (raw: string): pathnorm.WinEntry => {
+    const p = win.resolve(raw);
+    if (p === `${lab}\\edge.\\child` && exists(raw)) return "link";
+    return real(raw) !== null ? "other" : "missing";
+  };
+  const below = "\\edge.\\child\\grandchild";
+  checkRaw(`${lab}${dotPad}${below}\\..\\..\\..${"\\.".repeat(132)}${below}`, real, entry);
+});
+
+test("win32 lstat is still checked on the far side of the raw realpath cutoff", () => {
+  const abs = `${lab}\\maybe${"\\.".repeat(16_400)}`;
+  const entry = (raw: string): pathnorm.WinEntry => raw.length > limit ? "link" : "missing";
+  let linkAt: string | undefined;
+  pathnorm.walkWinDotAncestors(abs, () => null, entry, (end, _r, _tail, link) => {
+    if (end === abs.length) linkAt = link;
+  });
+  assert.ok(linkAt && linkAt.length > limit);
+});
+
+test("Bun win32 lstat does not reuse a link across its raw byte limit", { skip: !process.versions.bun }, () => {
+  const first = `${lab}\\${"字".repeat(32_000)}\\..${"\\.".repeat(400)}\\link`;
+  const abs = `${first}\\..\\${"字".repeat(800)}\\..\\link`;
+  const fits = (p: string): boolean => Buffer.byteLength(p) < limit * 3 + 1;
+  assert.ok(first.length > limit && fits(first) && !fits(abs));
+  let linkAt: string | undefined;
+  pathnorm.walkWinDotAncestors(abs, () => null, (p) => p.endsWith("\\link") && fits(p) ? "link" : "other", (end, _r, _tail, link) => {
+    if (end === abs.length) linkAt = link;
+  });
+  assert.equal(linkAt, undefined);
+});
+
+test("Bun win32 drive-less visits do not reuse a link across the wide buffer limit", { skip: !process.versions.bun }, () => {
+  const volume = "C:";
+  const prefix = "\\Lab\\";
+  const suffix = "\\..\\link";
+  const first = prefix + "x".repeat(limit - volume.length - 1 - prefix.length - suffix.length) + suffix;
+  const abs = first + "\\.";
+  const cwd = Object.getOwnPropertyDescriptor(process, "cwd")!;
+  let linkAt: string | undefined;
+  try {
+    Object.defineProperty(process, "cwd", { ...cwd, value: () => lab });
+    pathnorm.walkWinDotAncestors(abs, () => null, (p) => (p.endsWith(suffix) || p.endsWith(`${suffix}\\.`)) && p.length + volume.length < limit ? "link" : "other", (end, _r, _tail, link) => {
+      if (end === abs.length) linkAt = link;
+    });
+  } finally { Object.defineProperty(process, "cwd", cwd); }
+  assert.equal(linkAt, undefined);
+});
+
+test("win32 missing cut stays bounded when every ancestor has an extra separator", () => {
+  const abs = `${lab}\\absent${"\\\\x".repeat(16_000)}`;
+  let probes = 0;
+  const result = pathnorm.walkWinDotAncestors(abs, trailingReal, (p) => { probes++; return trailingEntry(p); });
+  assert.equal(result, win.normalize(abs));
+  assert.equal(probes, 2, "the cut uses the absent node's plain spelling");
+});
+
+test("win32 realPlace compares the folded length of a raw prefix without a real anchor", () => {
+  const native = fs.realpathSync.native;
+  const lstat = fs.lstatSync;
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  const top = "C:\\İ";
+  const at = `${top}\\mapped${dotPad}\\leaf`;
+  // The parent cannot be opened, but its child maps elsewhere. Only the raw parent is inside top.
+  fs.realpathSync.native = ((raw: string) => {
+    if (win.resolve(raw) === `${top}\\mapped`) return "D:\\Elsewhere";
+    throw Object.assign(new Error("unavailable"), { code: "EACCES" });
+  }) as typeof native;
+  Object.assign(fs, { lstatSync: () => { throw Object.assign(new Error("unavailable"), { code: "EACCES" }); } });
+  syncBuiltinESMExports();
+  Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+  try {
+    assert.equal(realPlace("win32", "Z:\\alias", at, () => top, true), win.resolve(at));
+  } finally {
+    Object.defineProperty(process, "platform", platform);
+    fs.realpathSync.native = native;
+    Object.assign(fs, { lstatSync: lstat });
+    syncBuiltinESMExports();
+  }
+});
 
 test("win32 prefix walk preserves the old raw anchors with a seeded tree and bounded look-ups", () => {
   const { walkWinDotAncestors } = pathnorm;

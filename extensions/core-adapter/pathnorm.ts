@@ -124,25 +124,44 @@ export function winEntry(p: string): WinEntry {
 }
 
 interface WinPrefix { text: string; parent: WinPrefix | null; trailingSlash: boolean }
+interface WinLookup { real?: string | null; entry?: WinEntry; linkAt?: string }
 interface WinLexPrefix {
   parent: WinLexPrefix | null;
   children?: Map<string, WinLexPrefix>;
-  real?: string | null;
-  entry?: WinEntry;
-  linkAt?: string;
+  lookups?: WinLookup[];
   ambiguous?: boolean;
+  hasAlias?: boolean;
 }
 
 type WinVisit = (end: number, real: string | null, unresolved: WinPrefix | null, linkAt: string | undefined, parentLong: () => string) => boolean | void;
 
 /**
- * Visit exactly the raw dirname prefixes, root first. Native Windows resolves DOS dot parts before opening the path;
- * stack nodes share direct look-ups, not the fallback spelling. That spelling starts at the last successful *raw*
- * prefix, even if a later `..` pops a link or the raw look-up length reaches its limit.
+ * Walk the raw dirname prefixes root first (extra separators on the root itself do not name another entry).
+ * DOS resolves interior separators and dot steps before opening the path. Share direct look-ups only on the
+ * same case-exact component stack, final separator (none, `/` or `\`) and length slot. A plain miss can cut
+ * descendants in its slot, except at a dot/space alias whose leaf and directory spellings can differ.
+ * Fallback tails are not tied to these slots: extend the last successful raw prefix, even if a later `..`
+ * pops a link or a look-up reaches its length limit. Only the exact resolved anchor text can be reused.
  */
 export function walkWinDotAncestors(abs: string, real: Resolver, entry: (p: string) => WinEntry, visit?: WinVisit): string {
   const x = path.win32;
   const rootEnd = x.parse(abs).root.length;
+  // Bun validates the raw UTF-8 argument. For a leading separator it also encodes the
+  // path (with its current volume, if needed) into a wide buffer before DOS normalization.
+  const bun = process.versions.bun !== undefined;
+  const countBytes = bun && abs.length > LONGEST_WIN_PATH;
+  let rawBytes = countBytes ? Buffer.byteLength(abs.slice(0, rootEnd)) : 0;
+  let wideLimit = bun && /^[\\/]/.test(abs) ? LONGEST_WIN_PATH : Infinity;
+  if (rootEnd === 1 && wideLimit !== Infinity) {
+    try { wideLimit -= x.parse(process.cwd()).root.length - 1; } catch { /* No current volume to add. */ }
+  }
+  // Each length slot holds the three separator spellings. Node namespaces the resolved DOS path
+  // regardless of raw length; isolate MAX_PATH for dot/space aliases on other runtimes as well.
+  const lengthSlot = (node: WinLexPrefix, end: number, bytes: number): number => {
+    if (end >= wideLimit || bytes > 3 * LONGEST_WIN_PATH) return 9;
+    if (end > LONGEST_WIN_PATH) return 6;
+    return node.hasAlias && end >= 260 ? 3 : 0;
+  };
   const words = /[^\\/]+/g;
   words.lastIndex = rootEnd;
   // Only used for a real anchor and its parents. Missing descendants extend this chain without re-normalising it.
@@ -165,17 +184,37 @@ export function walkWinDotAncestors(abs: string, real: Resolver, entry: (p: stri
   for (let next = words.exec(abs); ; next = words.exec(abs)) {
     const end = part === null ? rootEnd : next ? next.index - 1 : abs.length;
     const raw = abs.slice(0, end);
-    if (lex.parent?.entry === "missing") lex.entry = "missing";
-    let resolved: string | null = null;
-    if (lex.entry !== "missing" && end <= LONGEST_WIN_PATH) {
-      if (lex.real === undefined) lex.real = real(raw);
-      resolved = lex.real;
+    if (countBytes) rawBytes += Buffer.byteLength(abs.slice(priorEnd, end));
+    const slot = lengthSlot(lex, end, rawBytes);
+    const sep = raw.endsWith("\\") ? 1 : raw.endsWith("/") ? 2 : 0;
+    const lookups = lex.lookups ??= [];
+    const lookup = lookups[slot + sep] ??= {};
+    const parent = lex.parent;
+    if (parent && !parent.ambiguous && parent.lookups?.[lengthSlot(parent, end, rawBytes)]?.entry === "missing") {
+      (lookups[slot] ??= {}).entry = "missing";
+      lookup.entry = "missing";
     }
-    if (resolved === null && lex.entry === undefined && (end <= LONGEST_WIN_PATH || visit)) {
-      const found = entry(raw);
-      // A trailing dot/space spelling can differ at the leaf and as a directory; do not prune below it.
-      lex.entry = found === "missing" && lex.ambiguous ? "other" : found;
-      if (found === "link") lex.linkAt = raw;
+    let resolved: string | null = null;
+    if (lookup.entry !== "missing" && end <= LONGEST_WIN_PATH) {
+      if (lookup.real === undefined) lookup.real = real(raw);
+      resolved = lookup.real;
+    }
+    if (resolved === null && lookup.entry === undefined && (end <= LONGEST_WIN_PATH || visit)) {
+      lookup.entry = entry(raw);
+      if (lookup.entry === "link") lookup.linkAt = raw;
+    }
+    if (sep && lookup.entry === "missing" && !lex.ambiguous && next && next[0] !== "." && next[0] !== "..") {
+      // A trailing miss doesn't establish that even the entry itself is absent. Probe the plain spelling
+      // before cutting a subtree (including one in which every raw ancestor ends in a separator).
+      let plainEnd = end;
+      while (plainEnd > rootEnd && (abs[plainEnd - 1] === "\\" || abs[plainEnd - 1] === "/")) plainEnd--;
+      if (plainEnd > rootEnd && lengthSlot(lex, plainEnd, rawBytes - (end - plainEnd)) === slot) {
+        const plain = lookups[slot] ??= {};
+        if (plain.real == null && plain.entry === undefined) {
+          plain.entry = entry(abs.slice(0, plainEnd));
+          if (plain.entry === "link") plain.linkAt = abs.slice(0, plainEnd);
+        }
+      }
     }
     const prevReal = lastReal;
     const prevTail: WinPrefix | null = lastTail;
@@ -194,7 +233,7 @@ export function walkWinDotAncestors(abs: string, real: Resolver, entry: (p: stri
         };
       }
     }
-    const stop = visit?.(end, resolved, lastTail, resolved === null ? lex.linkAt : undefined, () => prevReal === null ? (prevTail?.text ?? abs.slice(0, prevEnd)) : x.normalize(prevReal));
+    const stop = visit?.(end, resolved, lastTail, resolved === null ? lookup.linkAt : undefined, () => prevReal === null ? (prevTail?.text ?? abs.slice(0, prevEnd)) : x.normalize(prevReal));
     if (stop || !next) return resolved === null ? (lastTail?.text ?? raw) : x.normalize(resolved);
     priorEnd = end;
     part = next[0];
@@ -203,7 +242,8 @@ export function walkWinDotAncestors(abs: string, real: Resolver, entry: (p: stri
       const children = lex.children ??= new Map();
       let child = children.get(part);
       if (!child) {
-        child = { parent: lex, ambiguous: /[. ]$/.test(part) };
+        const ambiguous = /[. ]$/.test(part);
+        child = { parent: lex, ambiguous, hasAlias: lex.hasAlias || ambiguous };
         children.set(part, child);
       }
       lex = child;
