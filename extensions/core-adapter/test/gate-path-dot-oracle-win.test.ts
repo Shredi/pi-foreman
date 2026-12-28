@@ -69,7 +69,7 @@ test("native Windows raw dot paths match the pre-repair walk", {
 }, (t) => {
   const base = fs.realpathSync.native(trackedTmp("pf-win-dot-oracle-"));
   const p = (...parts: string[]): string => win.join(base, ...parts);
-  for (const dir of ["Work/sub", "out/nest/child", "existing/child", "x", "out/x", "İ"]) fs.mkdirSync(p(dir), { recursive: true });
+  for (const dir of ["Work/sub", "Work/existing", "out/nest/child", "out/nest/existing", "existing/child", "x", "out/x", "İ"]) fs.mkdirSync(p(dir), { recursive: true });
   fs.writeFileSync(p("file"), "file");
   fs.writeFileSync(p("Work/file"), "file");
   fs.symlinkSync(p("out/nest"), p("junction"), "junction");
@@ -88,6 +88,10 @@ test("native Windows raw dot paths match the pre-repair walk", {
     try { return show(read()); } catch (e) { return (e as NodeJS.ErrnoException).code ?? "error"; }
   };
   const spell = (s: string): string => realSpelling("win32", s, realDefault);
+  const missingDotSpace = [
+    "missing\\p0.\\p1 \\leaf", "missing\\.. \\existing", "missing\\...\\existing",
+    "missing\\p0.\\p1 \\..\\..\\..\\existing",
+  ];
   const shapes = [
     "missing\\leaf", "missing\\..\\existing", "existing", "out\\nest\\child", "file", "file\\..\\existing",
     "dir-link", "dir-link\\child", "dir-link\\..\\existing", "file-link", "file-link\\..\\existing",
@@ -97,11 +101,13 @@ test("native Windows raw dot paths match the pre-repair walk", {
     "session-alias", "session-alias\\sub", "session-alias\\missing\\..\\Sub", "dir-link\\..\\session-alias\\sub",
     "session-alias\\..\\out\\missing", "out/..\\session-alias/missing\\.\\",
   ];
+  const missingShapes = ["", "session-alias\\", "junction\\"].flatMap((head) => missingDotSpace.map((rel) => head + rel));
   const depth = base.slice(win.parse(base).root.length).split("\\").filter(Boolean).length;
   const pad = (s: string, n: number): string => "\\.".repeat(n - depth - s.split(/[\\/]+/).filter(Boolean).length) + "\\" + s;
   const beyond = (length: number, min: number): string => "\\.".repeat(Math.max(0, Math.ceil((min - length) / 2)));
   const random = mulberry32(221);
   const words = ["missing", "file", "child", "Sub", "..", ".", "junction", "session-alias", "dangling-in", "existing.", "existing "];
+  const missingWords = [...words, "p0.", "p1 ", "...", ".. ", ". ."];
   const special = ["existing.", "existing ", "junction", "junction.", "file", "file-link", "dangling-in", "dangling-out", "dir-link", "session-alias"];
   const repeated = ["\\\\", "\\/", "/\\", "//"];
   const pick = <T>(a: readonly T[]): T => a[Math.floor(random() * a.length)];
@@ -140,7 +146,7 @@ test("native Windows raw dot paths match the pre-repair walk", {
         return s.isSymbolicLink() ? "link" : s.isDirectory() ? "directory" : s.isFile() ? "file" : "other";
       }) };
     };
-    const facts = ["junction\\..\\x", "missing\\..\\existing", "file\\..\\existing", "dangling-in\\..\\existing", "existing.\\", "existing \\"];
+    const facts = ["junction\\..\\x", "missing\\..\\existing", "file\\..\\existing", "dangling-in\\..\\existing", "existing.\\", "existing \\", ...missingDotSpace];
     const longFacts = ["file\\", "file-link\\", "dangling-in\\", "junction\\", "existing.", "existing ", "existing.\\child"];
     t.diagnostic(`gate-path-walk-fact ${JSON.stringify([...facts.map((rel) => fact(rel)), ...longFacts.flatMap((rel) => [0, 261, 301].map((minimum) => fact(rel, minimum)))])}`);
     const check = (cwd: string, at: string, label: string): void => withLookupCache(() => {
@@ -156,8 +162,19 @@ test("native Windows raw dot paths match the pre-repair walk", {
     });
     const roots = [wt, p("Work/sub"), p("Work/absent"), p("out/absent"), p("out/nest"), p("existing")];
     const tooLong = `\\junction${(`\\${"n".repeat(2_000)}\\..`).repeat(17)}\\..\\existing`;
-    cases.push(tooLong);
+    cases.push(tooLong, ...missingShapes.flatMap((s, i) => [pad(s, 31 + i % 2), pad(s, 33 + i % 3)]));
+    for (const shape of missingShapes) {
+      const mix = shape + Array.from({ length: 8 }, () => pick(["\\", "/", ...repeated]) + pick(missingWords)).join("");
+      cases.push(pad(mix, pick([34, 48, 72, 113])));
+    }
+    // Long names cross the raw cutoff without thousands of ancestor probes in the leaf-first oracle.
+    const nested = Array.from({ length: 136 }, (_, i) => `\\p${i}${"n".repeat(240)}${i % 2 ? " " : "."}`).join("");
+    const popOut = `\\missing${nested}${"\\..".repeat(137)}`;
     for (const [label, head] of [["drive", base], ["root-relative", driveLess]]) {
+      assert.ok(head.length + popOut.length > 32_767);
+      for (const [target, leaf] of [["existing", "existing"], ["Work/sub", "dir-link"], ["Work/absent", "dangling-in"]]) {
+        check(p(target), `${head}${popOut}\\${leaf}`, `${label} beyond cutoff, back to ${leaf}`);
+      }
       for (const [i, rel] of cases.entries()) check(roots[i % roots.length], head + rel, `${label} case=${i}`);
       for (const [root, rel] of reviewCases) check(p(root), head + pad(rel, 42), `${label} trailing separator`);
       check(wt, head + pad("session-alias\\inside-link\\leaf", 36), `${label} shortest ancestor wins`);

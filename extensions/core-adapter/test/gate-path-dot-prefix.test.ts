@@ -71,9 +71,11 @@ for (const shortExists of [true, false]) test(`win32 dot/space ancestry separate
 
 test("win32 lstat is still checked on the far side of the raw realpath cutoff", () => {
   const abs = `${lab}\\maybe${"\\.".repeat(16_400)}`;
-  const entry = (raw: string): pathnorm.WinEntry => raw.length > limit ? "link" : "missing";
+  // Keep the parents present: a link cannot have a missing parent, even at a different raw length.
+  const real = (raw: string): string | null => raw === "C:\\" || raw === lab ? raw : null;
+  const entry = (raw: string): pathnorm.WinEntry => real(raw) !== null ? "other" : raw.length > limit ? "link" : "missing";
   let linkAt: string | undefined;
-  pathnorm.walkWinDotAncestors(abs, () => null, entry, (end, _r, _tail, link) => {
+  pathnorm.walkWinDotAncestors(abs, real, entry, (end, _r, _tail, link) => {
     if (end === abs.length) linkAt = link;
   });
   assert.ok(linkAt && linkAt.length > limit);
@@ -114,6 +116,58 @@ test("win32 missing cut stays bounded when every ancestor has an extra separator
   const result = pathnorm.walkWinDotAncestors(abs, trailingReal, (p) => { probes++; return trailingEntry(p); });
   assert.equal(result, win.normalize(abs));
   assert.equal(probes, 2, "the cut uses the absent node's plain spelling");
+});
+
+for (const visit of [false, true]) test(`win32 missing cut bounds distinct dot/space descendants (visit: ${visit})`, (t) => {
+  const body = Array.from({ length: 5_000 }, (_, i) => `\\pn${i}${i % 2 ? " " : "."}\\.`).join("");
+  const abs = `${lab}\\missing${body}`;
+  assert.ok(abs.length > limit);
+  let calls = 0;
+  const result = pathnorm.walkWinDotAncestors(abs, (p) => {
+    calls++;
+    return p === "C:\\" || p === lab ? p : null;
+  }, () => { calls++; return "missing"; }, visit ? () => {} : undefined);
+  assert.equal(result, win.normalize(abs));
+  t.diagnostic(`${abs.length} characters, ${calls} look-ups`);
+  assert.ok(calls <= 6, `expected at most six realpath and lstat calls combined; got ${calls}`);
+});
+
+test("win32 missing cut preserves raw anchors across dot/space steps in a seeded tree", () => {
+  const entries = new Map([
+    ["C:\\", "C:\\"], [lab, lab], [`${lab}\\existing`, `${lab}\\Existing`],
+    [`${lab}\\existing\\child`, `${lab}\\Existing\\Child`], [`${lab}\\link`, "C:\\Other"],
+  ]);
+  const canonical = (raw: string): string => {
+    const parts = win.resolve(raw).slice(3).split("\\").filter(Boolean);
+    const names: string[] = [];
+    for (const [i, part] of parts.entries()) {
+      // Model a dot/space spelling that acts as a step up only when used as a directory.
+      if (part === ".. " && i < parts.length - 1) names.pop();
+      else names.push(/[^. ]/.test(part) ? part.replace(/[. ]+$/, "") : part);
+    }
+    return `C:\\${names.join("\\")}`;
+  };
+  const real = (raw: string): string | null => entries.get(canonical(raw)) ?? null;
+  const entry = (raw: string): pathnorm.WinEntry =>
+    canonical(raw) === `${lab}\\dangling` ? "link" : real(raw) === null ? "missing" : "other";
+  const rand = mulberry32(65);
+  const parts = ["missing", "existing", "existing.", "existing ", "link", "dangling", "p0.", "p1 ", "...", ".. ", ". .", ".", ".."];
+  const pick = <T>(a: readonly T[]): T => a[Math.floor(rand() * a.length)];
+  const starts = ["missing\\p0.\\p1 ", "missing\\.. \\existing", "missing\\p0.\\p1 \\..\\..\\..\\existing", "existing.\\child"];
+  for (const start of starts) {
+    checkRaw(`${lab}${dotPad}\\${start}`, real, entry);
+    for (let i = 0; i < 20; i++) {
+      const tail = Array.from({ length: 1 + i }, () => pick(["\\", "//", "/\\"]) + pick(parts)).join("");
+      checkRaw(`${lab}${dotPad}\\${start}${tail}`, real, entry);
+    }
+  }
+});
+
+test("win32 an all-dot/space directory below a missing folder can lead back to an existing entry", () => {
+  const abs = `${lab}${dotPad}\\missing\\.. \\existing`;
+  const existing = `${lab}\\Existing`;
+  const real = (p: string): string | null => p === abs ? existing : p === "C:\\" || win.resolve(p) === lab ? win.resolve(p) : null;
+  checkRaw(abs, real, (p) => real(p) === null ? "missing" : "other");
 });
 
 test("win32 realPlace compares the folded length of a raw prefix without a real anchor", () => {
