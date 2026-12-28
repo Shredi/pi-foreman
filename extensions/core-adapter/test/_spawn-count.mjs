@@ -21,7 +21,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { syncBuiltinESMExports } from "node:module";
 import { types } from "node:util";
-import { GIT_STARTS, GIT_STARTS_COMMAND, GIT_STARTS_DATA, GIT_STARTS_ROOT, readGitStarts } from "./_git-starts.mjs";
+import { GIT_STARTS, GIT_STARTS_COMMAND, GIT_STARTS_DATA, GIT_STARTS_ROOT, gitStartLimit, readGitStarts } from "./_git-starts.mjs";
 
 const MAX_REPEATS = 150;
 const REASON = Symbol.for("pi-foreman.spawn-repeats-reason");
@@ -147,7 +147,7 @@ function startGitTally() {
 }
 
 function checkGitStarts(code) {
-  const { root = GIT_STARTS_ROOT, data = GIT_STARTS_DATA } = globalThis[GIT_STARTS] ?? {};
+  const { root = GIT_STARTS_ROOT, data = GIT_STARTS_DATA, platform = process.platform } = globalThis[GIT_STARTS] ?? {};
   const file = gitStartTally?.file ?? gitStartFile(root);
   if (!file) return;
   const passed = code === 0 && !process.exitCode;
@@ -164,11 +164,11 @@ function checkGitStarts(code) {
     return;
   }
   const record = Object.hasOwn(records.files, file) ? records.files[file] : undefined;
-  const limit = record === undefined ? records.default : Math.ceil(record * 1.25);
+  const limit = record === undefined ? records.default : gitStartLimit(record);
   if (gitStarts > limit) {
     if (passed) process.exitCode = 1;
     writeStderr(`git starts: ${file} started ${gitStarts} git children (limit ${limit}). Reduce starts first: use "files" mode, shared setup or noRepo where appropriate. If the starts are needed, run ${GIT_STARTS_COMMAND} --raise extensions/core-adapter/test/${file}\n`);
-  } else if (passed && gitStarts < record / 2 && !process.execArgv.some((arg) => /^--test-(name-pattern|skip-pattern|only)(=|$)/.test(arg))) {
+  } else if (platform !== "win32" && passed && gitStarts < record / 2 && !process.execArgv.some((arg) => /^--test-(name-pattern|skip-pattern|only)(=|$)/.test(arg))) {
     writeStderr(`git starts note: ${file} started ${gitStarts} git children (record ${record}); lower it with ${GIT_STARTS_COMMAND} extensions/core-adapter/test/${file}\n`);
   }
 }

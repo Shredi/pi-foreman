@@ -7,7 +7,7 @@ import path from "node:path";
 import { inspect } from "node:util";
 
 const params = new URL(import.meta.url).searchParams;
-if (params.has("gitRoot")) globalThis[Symbol.for("pi-foreman.git-starts")] = { root: params.get("gitRoot"), data: params.get("gitData") };
+if (params.has("gitRoot")) globalThis[Symbol.for("pi-foreman.git-starts")] = { root: params.get("gitRoot"), data: params.get("gitData"), platform: params.get("gitPlatform") ?? undefined };
 if (params.has("watchGitData")) {
   const original = fs.readFileSync;
   fs.readFileSync = function (file, ...args) {

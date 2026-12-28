@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { gitStartLimit, readGitStarts } from "./_git-starts.mjs";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 
 const ROOT = fileURLToPath(new URL(".", import.meta.url));
@@ -38,10 +39,11 @@ function fixture(t: { after: (fn: () => void) => void }, records: Records = { de
     if (r.error) throw r.error;
     return { status: r.status, out: r.stdout + r.stderr };
   };
-  const run = (code: string, file = "small.test.mjs", flags: string[] = [], replay = false) => {
+  const run = (code: string, file = "small.test.mjs", flags: string[] = [], replay = false, platform?: NodeJS.Platform) => {
     const preload = new URL("./_spawn-repeat-fixture.mjs", import.meta.url);
     preload.searchParams.set("gitRoot", root);
     preload.searchParams.set("gitData", data);
+    if (platform !== undefined) preload.searchParams.set("gitPlatform", platform);
     if (replay) preload.searchParams.set("replay", "1");
     return child(["--import", preload.href, "--import", COUNTER, ...flags, write(file, code)]);
   };
@@ -49,14 +51,24 @@ function fixture(t: { after: (fn: () => void) => void }, records: Records = { de
   return { dir, root, data, run, write, child, record, records: () => JSON.parse(fs.readFileSync(data, "utf8")) as Records };
 }
 
-test("committed git-start data is sorted and lists only existing test files with counts above 300", () => {
+test("committed git-start data is sorted and lists only existing test files with limits above the default", () => {
   const data = JSON.parse(fs.readFileSync(DATA, "utf8")) as Records;
   assert.equal(data.default, 300);
   assert.deepEqual(Object.keys(data.files), Object.keys(data.files).sort());
   for (const [file, count] of Object.entries(data.files)) {
-    assert.ok(Number.isSafeInteger(count) && count > data.default, file);
+    assert.ok(Number.isSafeInteger(count) && gitStartLimit(count) > data.default, file);
     assert.match(file, /^(?:[^/\\]+\/)*[^/\\]+\.test\.(?:ts|mjs)$/);
     assert.ok(fs.statSync(path.join(ROOT, file)).isFile(), file);
+  }
+});
+
+test("a record is valid only when its rounded limit exceeds the default", (t) => {
+  const { data } = fixture(t);
+  for (const count of [240, 240.5, 241, 300, 301]) {
+    const records = { default: 300, files: { "small.test.mjs": count } };
+    fs.writeFileSync(data, JSON.stringify(records));
+    if (count < 241) assert.throws(() => readGitStarts(data), /invalid default or file counts/);
+    else assert.deepEqual(readGitStarts(data), records);
   }
 });
 
@@ -137,32 +149,54 @@ test("the default scope reads the actual adapter data without a slot", (t) => {
   assert.match(r.out, /read actual git-start data/);
 });
 
-test("a passing test below half its record prints a single note", (t) => {
-  const r = fixture(t, { default: 2, files: { "small.test.mjs": 5 } }).run(TEST, undefined, ["--test"]);
+test("a passing Linux test below half its record prints a single note", (t) => {
+  const r = fixture(t, { default: 2, files: { "small.test.mjs": 5 } }).run(TEST, undefined, ["--test"], false, "linux");
   assert.equal(r.status, 0, r.out);
   assert.equal(r.out.match(/git starts note: .*small\.test\.mjs.*1 git children.*record 5.*_git-starts-record\.mjs/g)?.length, 1, r.out);
+});
+
+test("Windows suppresses the low-count note but still enforces the limit", (t) => {
+  const f = fixture(t, { default: 2, files: { "small.test.mjs": 5 } });
+  const low = f.run(TEST, undefined, ["--test"], false, "win32");
+  assert.equal(low.status, 0, low.out);
+  assert.doesNotMatch(low.out, /git starts note:/);
+  const over = f.run("git(8);", undefined, ["--test"], false, "win32");
+  assert.equal(over.status, 1, over.out);
+  assert.match(over.out, /8 git children \(limit 7\)/);
 });
 
 test("the note is silent for name, skip and only filters and for failed tests", (t) => {
   const f = fixture(t, { default: 2, files: { "small.test.mjs": 5 } });
   for (const flag of ["--test-name-pattern=runs", "--test-skip-pattern=other", "--test-only"]) {
-    const r = f.run(TEST, undefined, ["--test", flag]);
+    const r = f.run(TEST, undefined, ["--test", flag], false, "linux");
     assert.equal(r.status, 0, r.out);
     assert.doesNotMatch(r.out, /git starts note:/);
   }
-  const r = f.run(TEST + 'test("fails", () => { throw new Error("fixture failed"); });', undefined, ["--test"]);
+  const r = f.run(TEST + 'test("fails", () => { throw new Error("fixture failed"); });', undefined, ["--test"], false, "linux");
   assert.equal(r.status, 1, r.out);
   assert.doesNotMatch(r.out, /git starts note:/);
 });
 
-test("recording lowers and removes at the default but only reports growth by default", (t) => {
-  const f = fixture(t, { default: 2, files: { "down.test.mjs": 5, "gone.test.mjs": 4, "up.test.mjs": 3 } });
-  for (const [file, n] of [["down", 3], ["gone", 2], ["new", 3], ["up", 5]]) f.write(`${file}.test.mjs`, `git(${n});`);
+test("recording lowers useful records, removes the rest and only reports growth by default", (t) => {
+  const f = fixture(t, { default: 6, files: { "down.test.mjs": 8, "gone.test.mjs": 7, "up.test.mjs": 7 } });
+  for (const [file, n] of [["down", 5], ["gone", 4], ["new-useful", 6], ["new", 7], ["up", 8]]) f.write(`${file}.test.mjs`, `git(${n});`);
   const r = f.record();
   assert.equal(r.status, 0, r.out);
-  assert.match(r.out, /up\.test\.mjs.*5.*record 3/);
-  assert.match(r.out, /new\.test\.mjs.*3.*default 2/);
-  assert.deepEqual(f.records().files, { "down.test.mjs": 3, "up.test.mjs": 3 });
+  assert.match(r.out, /up\.test\.mjs.*8.*record 7/);
+  assert.match(r.out, /new\.test\.mjs.*7.*default 6/);
+  assert.deepEqual(f.records().files, { "down.test.mjs": 5, "up.test.mjs": 7 });
+});
+
+test("only --raise with selected files adds useful counts at or below the default", (t) => {
+  const f = fixture(t, { default: 6, files: {} });
+  const selected = [["below", 5], ["default", 6], ["not-useful", 4]].map(([file, n]) => f.write(`${file}.test.mjs`, `git(${n});`));
+  f.write("above.test.mjs", "git(7);");
+  const all = f.record(["--raise"]);
+  assert.equal(all.status, 0, all.out);
+  assert.deepEqual(f.records().files, { "above.test.mjs": 7 });
+  const named = f.record(["--raise", ...selected]);
+  assert.equal(named.status, 0, named.out);
+  assert.deepEqual(f.records().files, { "above.test.mjs": 7, "below.test.mjs": 5, "default.test.mjs": 6 });
 });
 
 test("--raise records growth without hiding real failures or changing unrun files", (t) => {

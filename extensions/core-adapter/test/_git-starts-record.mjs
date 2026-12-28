@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { GIT_STARTS, GIT_STARTS_COMMAND, GIT_STARTS_DATA, GIT_STARTS_ROOT, readGitStarts } from "./_git-starts.mjs";
+import { GIT_STARTS, GIT_STARTS_COMMAND, GIT_STARTS_DATA, GIT_STARTS_ROOT, gitStartLimit, readGitStarts } from "./_git-starts.mjs";
 
 const self = new URL(import.meta.url);
 const recording = self.searchParams.get("recording");
@@ -43,13 +43,15 @@ export function recordGitStarts({ root, data }, args) {
         continue;
       }
       const previous = Object.hasOwn(old, file) ? old[file] : undefined;
-      if (count > (previous ?? threshold)) {
+      const useful = gitStartLimit(count) > threshold;
+      if (previous === undefined && count <= threshold && !(raise && files.length > 0 && useful)) continue;
+      if (previous === undefined || count > previous) {
         console.log(`${file}: ${count} git starts (was ${previous === undefined ? `default ${threshold}` : `record ${previous}`})${raise ? "" : "; unchanged, use --raise to record"}`);
         if (raise) next.set(file, count);
-      } else if (count <= threshold) {
-        next.delete(file);
-      } else {
+      } else if (useful) {
         next.set(file, count);
+      } else {
+        next.delete(file);
       }
     }
     const updated = Object.fromEntries([...next.keys()].sort().map((file) => [file, next.get(file)]));
