@@ -64,13 +64,17 @@ function stepField(lines, key) {
   return [lines[start].slice(prefix.length), ...lines.slice(start + 1, end < 0 ? lines.length : end)].join("\n").trim();
 }
 
-function shardSteps(lines, ids) {
+function jobSteps(lines) {
   const start = lines.indexOf("    steps:");
-  assert.ok(start > 0, "steps missing");
+  if (start < 0) return [];
   const end = lines.findIndex((line, i) => i > start && /^ {0,4}[^\s#]/.test(line));
-  const steps = lines.slice(start + 1, end < 0 ? lines.length : end).join("\n").split(/^ {6}- /m).slice(1);
-  return steps.map((block) => {
-    const fields = (`        ${block}`).split("\n");
+  return lines.slice(start + 1, end < 0 ? lines.length : end).join("\n").split(/^ {6}- /m).slice(1)
+    .map((block) => (`        ${block}`).split("\n"));
+}
+
+function shardSteps(lines, ids) {
+  assert.ok(lines.includes("    steps:"), "steps missing");
+  return jobSteps(lines).map((fields) => {
     const condition = stepField(fields, "if").replace(/^\$\{\{\s*([\s\S]*?)\s*\}\}$/, "$1");
     const label = stepField(fields, "name") || fields[0].trim();
     let shards = condition ? undefined : ids;
@@ -87,7 +91,7 @@ function shardSteps(lines, ids) {
   });
 }
 
-for (const [name, adapterCount] of [["test-windows", 3], ["test-macos", 2]]) {
+for (const [name, adapterCount] of [["test-windows", 3], ["test-macos", 3]]) {
   test(`${name} partitions adapter tests and routes steps to the right shards`, () => {
     const lines = job(name).filter((line) => !/^\s*#/.test(line)).map((line) => line.replace(/[ \t]+#.*$/, ""));
     const include = lines.indexOf("        include:");
@@ -127,6 +131,22 @@ for (const [name, adapterCount] of [["test-windows", 3], ["test-macos", 2]]) {
     for (const command of suites) checkSuite(command, [nonAdapterLegs[0].shard]);
   });
 }
+
+test("only the two Windows Defender steps have continue-on-error", () => {
+  const defenderJobs = [];
+  for (const name of jobNames()) {
+    for (const fields of jobSteps(job(name))) {
+      const flag = fields.find((line) => /^ {8}continue-on-error[ \t]*:/.test(line));
+      if (fields.includes("        run: Set-MpPreference -DisableRealtimeMonitoring $true")) {
+        defenderJobs.push(name);
+        assert.match(flag ?? "", /^ {8}continue-on-error[ \t]*:[ \t]+true(?:[ \t]+#.*)?[ \t]*$/, `${name}: Defender step must have continue-on-error: true`);
+      } else {
+        assert.equal(flag, undefined, `${name}: ${fields[0].trim()} must not have continue-on-error`);
+      }
+    }
+  }
+  assert.deepEqual(defenderJobs.sort(), ["replay", "test-windows"]);
+});
 
 test("test-macos has the job-level if that leaves it out on pull_request", () => {
   assert.ok(job("test-macos").includes("    if: github.event_name != 'pull_request'"));
