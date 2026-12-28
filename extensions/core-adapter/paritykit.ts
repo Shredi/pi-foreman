@@ -3,10 +3,10 @@
 // and the temp-name map. The shadow worker uses it, so it imports nothing from test/; test/_parity.ts re-exports it and adds the live runner.
 import * as fs from "node:fs";
 import * as os from "node:os";
-import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { askPath, ClosedStep, createEntryOps, errnoCode, readPath, walkStat, winLook, winRealStep, type EntryOps } from "./fsroot-ops.ts";
 import { flagsArgv, isNullDeviceWrite, isObj, strOf } from "./parityhookjson.ts";
+import { rawPath as path } from "./rawpath.ts";
 import type { SpawnOptions, SpawnResult, Spawner } from "./spawn.ts";
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -165,7 +165,7 @@ export function encodeSurrogateEscapes(s: string): Buffer {
 }
 
 /** `os.fsdecode` on POSIX: valid UTF-8 is decoded, each other byte becomes the lone surrogate U+DC00 + byte (surrogateescape). */
-function fsdecode(b: Buffer): string {
+export function fsdecode(b: Buffer): string {
   const dec = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   let out = "";
   let i = 0;
@@ -492,7 +492,7 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
       const dir = fs.opendirSync(fsArg(readable(p)), { encoding: (win ? "utf8" : "buffer") as BufferEncoding });
       try {
         const names: string[] = [];
-        for (let e = dir.readSync(); e; e = dir.readSync()) names.push(Buffer.isBuffer(e.name) ? fsdecode(e.name) : e.name);
+        for (let e = dir.readSync(); e; e = dir.readSync()) names.push(Buffer.isBuffer(e) ? fsdecode(e) : Buffer.isBuffer(e.name) ? fsdecode(e.name) : e.name); // Bun: the bare name
         return names;
       } finally {
         dir.closeSync();
@@ -1149,11 +1149,11 @@ function belowRoot(p: string, root: string): boolean {
 export function tempMap(effects: readonly Effect[], tmpRoot: string, withProbes = false): TempMap {
   const names: string[] = [];
   const seen = new Set<string>();
-  // a probe (a file that did not exist, written and removed again: tempfile's writability check) has no net effect and is not numbered
+  // a probe (a file that did not exist, written and removed again: tempfile's writability check, marked by the recorder; `probeDir` of a port in a running replay) has no net effect and is not numbered
   const probes = new Set<string>();
   if (!withProbes) {
     effects.forEach((e, i) => {
-      if (e.op === "remove" && effects.slice(0, i).some((w) => w.op === "write" && w.path === e.path && w.unknown === true)) probes.add(keyOf(e.path));
+      if (e.op === "remove" && effects.slice(0, i).some((w) => w.op === "write" && w.path === e.path && (w.unknown === true || (/[\\/]tmp[a-z0-9_]{8}$/.test(w.path) && blobText(w.blob) === "blat")))) probes.add(keyOf(e.path));
     });
   }
   if (tmpRoot) {

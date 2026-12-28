@@ -108,7 +108,7 @@ function fnmatchPieces(text: string): { pieces: Piece[]; hasStar: boolean; start
  * expression, so no position falls inside a surrogate pair. Every piece is compiled before the first test, so an entry that cannot be compiled throws as the
  * one-expression form did, whatever the name is, and each caller ends that in a deny.
  */
-function fnmatch(name: string, pattern: string): boolean {
+export function fnmatch(name: string, pattern: string): boolean {
   const { pieces, hasStar, startStar, endStar } = fnmatchPieces(pattern);
   const res = pieces.map((p) => new RegExp(`^${p.src}$`, "su"));
   const cps = Array.from(name);

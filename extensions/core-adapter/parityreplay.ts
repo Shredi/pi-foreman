@@ -11,6 +11,7 @@ import {
   blobBytes,
   blobText,
   compareObserved,
+  createFileRoot,
   decodeBytes,
   finalState,
   fromHookRecord,
@@ -30,12 +31,18 @@ import {
   type Effect,
   type Observed,
   type ParityRecord,
+  type PortIo,
+  type PortMain,
+  type PortRun,
+  type RunOptions,
   type Sandbox,
   type TmpBase,
 } from "./paritykit.ts";
+import { isSandboxRefusal } from "./hookio.ts";
 import { blobsDir, dayText, idNoHashOf, loadRecordJson, type RecordRef } from "./paritycorpus.ts";
 import { moduleData, opOfRecord, testSeamsOn, PACKAGE_ROOT, portHash, portOf, pkgVersion, type ModuleData } from "./parity-ports.ts";
 import { resolvePython, type PythonInfo } from "./python.ts";
+import { pyPathFor } from "./pypath.ts";
 import { defaultSpawner } from "./spawn.ts";
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -446,6 +453,89 @@ export function markTempProbes(o: Observed, sandbox: Sandbox, record: ParityReco
   return { ...rest, writes, ops, effects: marked, ...(unknown.size > 0 ? { unknownWrites: unknown } : {}) };
 }
 
+/**
+ * Runs a port whose lookup of a program sees the folders of the host's PATH, as the Python replay does: the sandbox's file root refuses them, so a port that starts git
+ * would answer that there is none. Only this question leaves the sandbox; a start is still answered by the record.
+ */
+const withHostPrograms: NonNullable<RunOptions["run"]> = (main, argv, io) => {
+  const isExecutable = (p: string): boolean => {
+    try {
+      return io.fs.isExecutable!(p);
+    } catch (e) {
+      if (!isSandboxRefusal(e)) throw e;
+      try {
+        if (!fs.statSync(p).isFile()) return false;
+        fs.accessSync(p, fs.constants.X_OK);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  };
+  return main(argv, { ...io, fs: { ...io.fs, isExecutable } });
+};
+
+// As in ReplayRec._replay_git_remove: materialize the child's deletion, not a port effect.
+function projectGitRemove(program: string, args: readonly string[], cwd: string | undefined, io: PortIo): void {
+  const paths = pyPathFor(process.platform);
+  const name = paths.basename(program).toLowerCase();
+  if (name !== "git" && name !== "git.exe") return;
+  if (args[0] === "-c" && args[1] === "core.fsmonitor=false" && args[2] === "-c" && args[3] === "protocol.ext.allow=never" &&
+      args[4] === "-c" && args[5]?.startsWith("core.hooksPath=")) args = args.slice(6);
+  if (args.length !== 3 || args[0] !== "worktree" || args[1] !== "remove") return;
+  const sandbox = io.fs.root;
+  const raw = paths.join(paths.join(io.cwd, cwd ?? ""), args[2]!);
+  if (["", ".", ".."].includes(paths.basename(raw))) return;
+  const target = path.resolve(raw);
+  const rel = path.relative(paths.normcase(sandbox), paths.normcase(target));
+  if (!rel || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return;
+  const isReal = (p: string, want = p): boolean => paths.normcase(fs.realpathSync.native(p)) === paths.normcase(want);
+  try {
+    if (!isReal(raw, target)) return;
+    const disk = createFileRoot(sandbox); // no effect sink; on Windows lstat also checks the parent's reparse marks
+    if (disk.lstat!(target).kind !== "dir") return;
+    const pending = [{ at: target, expanded: false }];
+    while (pending.length) {
+      const { at, expanded } = pending.pop()!;
+      if (!isReal(path.dirname(at))) return;
+      const { kind } = disk.lstat!(at);
+      if (kind !== "dir") {
+        if (at === target || expanded) return;
+        disk.unlink!(at); // nested links are leaves, never traversed
+      } else {
+        if (!isReal(at)) return;
+        if (expanded) disk.rmdirEntry!(at, true);
+        else {
+          pending.push({ at, expanded: true });
+          for (const { name } of disk.scanNames!(at)) pending.push({ at: path.join(at, name), expanded: false });
+        }
+      }
+    }
+  } catch {
+    // Leave anything the checked walk could not remove for comparison.
+  }
+}
+
+/** Run a shadow port with matched child answers and their projected sandbox effects. */
+export function replayPortOnRecord(main: PortMain, record: ParityRecord, options: Pick<RunOptions, "base" | "volatile"> = {}): Promise<PortRun> {
+  return runPortOnRecord(main, record, {
+    ...options,
+    hostPath: true,
+    run: (port, argv, io) => {
+      let child = 0;
+      return withHostPrograms(port, argv, {
+        ...io,
+        spawn: async (program, args, opts) => {
+          const recorded = record.children[child++];
+          const answer = await io.spawn(program, args, opts);
+          if (recorded?.exit === 0 && !recorded.error && answer.code === 0) projectGitRemove(program, args, opts.cwd, io);
+          return answer;
+        },
+      });
+    },
+  });
+}
+
 /** One record, one outcome line. Never throws: a fault is a `skipped` line. */
 export async function shadowRecord(i: ShadowInput): Promise<OutcomeLine> {
   const started = Date.now();
@@ -501,7 +591,7 @@ export async function shadowRecord(i: ShadowInput): Promise<OutcomeLine> {
       const entry = portOf(i.ref.module);
       if (!entry) return done("skipped", true, { ...sn, reason: "no-port" });
       const main = await entry.load();
-      const pr = await runPortOnRecord(main, rec, { base: base2, hostPath: true, volatile: data.volatile });
+      const pr = await replayPortOnRecord(main, rec, { base: base2, volatile: data.volatile });
       try {
         const j = judge({
           record: rec,

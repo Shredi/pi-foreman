@@ -8,7 +8,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { HOOK_PATH, parityDir } from "../parityflag.mjs";
 import { main as cli } from "../parity-cli.ts";
-import { SAFE_OPS_NAMES, opOfRecord } from "../parity-ports.ts";
+import { SAFE_OPS_NAMES, opOfRecord, portHash } from "../parity-ports.ts";
 import { blobsDir, corpusDir, listRecords, shadowDir, type RecordRef } from "../paritycorpus.ts";
 import { emptyRecord, fromHookRecord } from "../paritykit.ts";
 import { shadowRecord, type OutcomeLine } from "../parityreplay.ts";
@@ -194,7 +194,8 @@ describe("a masked safe_ops record with harmless hidden values replays as faithf
       const before = filesBelow(r.pdir);
       const line = await shadow(r, ref, py);
       assert.equal(line.faithful, true, JSON.stringify(line));
-      assert.equal(line.reason, "no-port");
+      // the port gives the same answer, files and git calls; only the list of folder changes differs: Python removes its hooks folder in `atexit`, after the recorder stopped
+      assert.deepEqual([line.outcome, line.reason, line.divergedAt], ["unexplained", "ops", undefined], JSON.stringify(line));
       assert.equal(line.op, c.op);
       assert.equal(stored(r, ref).flags2.masked, true, "the stored record stays masked");
       assert.deepEqual(filesBelow(r.pdir), before, "the replay writes nothing below the parity folder");
@@ -370,9 +371,9 @@ describe("secrets", () => {
 });
 
 describe("counts per operation", () => {
-  test("safe_ops operations are named without a port; every other name is other", () => {
+  test("safe_ops operations of the port are named; every other name is other", () => {
     const op = (module: string, stdin: string): string => opOfRecord(module, { ...emptyRecord(), stdin });
-    for (const n of SAFE_OPS_NAMES) assert.equal(op("safe_ops", JSON.stringify({ op: n })), n);
+    for (const n of SAFE_OPS_NAMES) assert.equal(op("safe_ops", JSON.stringify({ op: n })), ["worktree_add", "commit_ci"].includes(n) ? "other" : n);
     for (const s of ['{"op":"pr_create"}', '{"op":"/x/y"}', '{"op":3}', "no json", ""]) assert.equal(op("safe_ops", s), "other", s);
     assert.equal(op("pr_ops", '{"op":"copy"}'), "other");
   });
@@ -386,7 +387,7 @@ describe("counts per operation", () => {
     const w = world();
     const line = (id: string, over: Partial<OutcomeLine>): OutcomeLine => ({
       v: 1, at: "2026-03-01T00:00:00.000Z", id: id.repeat(64), idNoHash: id, module: "safe_ops", op: "copy", recordDay: "2026-03-01", os: "linux",
-      scriptHash: "s", portHash: "none", pkgVersion: "0", outcome: "skipped", reason: "no-port", faithful: true, ms: 1, ...over,
+      scriptHash: "s", portHash: portHash("safe_ops"), pkgVersion: "0", outcome: "skipped", reason: "no-port", faithful: true, ms: 1, ...over,
     });
     for (const l of [
       line("a", { outcome: "masked", faithful: false, reason: undefined }),
@@ -402,7 +403,7 @@ describe("counts per operation", () => {
     const run = (...argv: string[]): Promise<number> => cli(argv, (s) => (o += s), (s) => (o += s), () => ({ agentDir: w.agent, now: new Date() }));
     assert.equal(await run("status", "--module", "safe_ops"), 0);
     const [head, ...ops] = o.trimEnd().split("\n");
-    assert.match(head!, /^safe_ops: port none; /);
+    assert.ok(head!.startsWith(`safe_ops: port ${portHash("safe_ops").slice(0, 8)}`), head);
     assert.deepEqual(ops, [
       "copy: faithful 1, masked 1, unfaithful 0, stale 0, skipped 0",
       "move: faithful 0, masked 0, unfaithful 1, stale 1, skipped 1",

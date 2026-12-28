@@ -360,6 +360,7 @@ describe("port registry and module data", () => {
       "ledger_guard_stop",
       "ledger_guard_write",
       "make_banner",
+      "safe_ops",
     ];
     const keys = Object.keys(mod.PORTS).sort();
     assert.deepEqual(keys.filter((k) => !SHIPPED.includes(k)), [], "no test leftover");

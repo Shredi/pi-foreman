@@ -5,11 +5,11 @@
 //
 // Exports (step 10 imports them with the core module): typeName, isDict, isList, isInt, isNum, orDict, get, orGet, items, pyList, pyJoin, clone, uncaughtOS,
 // P (pathlib join), pname, pparent, pparents, isFileP, isDirP, realpathP, cmpCodePoints.
-import * as path from "node:path";
 import { PyUncaught, PyOSError, PyUnicodeDecodeError, pyRepr } from "./pytext.ts";
 import { ValueError, type PyDict, type PyValue } from "./pyjson.ts";
 import { isDir, isFile, lexists, realpath, type CompatRoot } from "./fsroot-compat.ts";
 import { ntOpenName, ntpath, ntRealpathUnresolved } from "./pynorm.ts";
+import { rawPath as path } from "./rawpath.ts";
 
 export type V = PyValue;
 export type D = PyDict;
@@ -238,7 +238,7 @@ const realOpenName = (fs: CompatRoot, p: string): string => {
 };
 
 /** The name a Windows file root is asked for: Win32 trims trailing periods and spaces before it opens a name (`ntOpenName`), so the root, the links and the guards see the trimmed one. */
-const openName = (fs: CompatRoot, p: string): string => {
+export const openName = (fs: CompatRoot, p: string): string => {
   if (!/^[A-Za-z]:|\\/.test(fs.root) || !ntpath.isabs(p)) return p;
   const n = ntOpenName(p);
   if (n === null) throw new Error(`file access outside the sandbox: ${p}`); // a component of nothing but periods and spaces: refused like a path the root cannot place
@@ -304,7 +304,7 @@ export function isDirStrictP(fs: CompatRoot, p: string): boolean | null {
  */
 export function ntUnplaced(p: string, abspath: (p: string) => string): string | null {
   const n = ntpath.normpath(p);
-  const q = ntpath.isabs(n) ? n : ntpath.join(abspath("."), n);
+  const q = ntpath.isabs(n) ? n : ntpath.normpath(ntpath.join(abspath("."), n)); // `.` and `..` are left in `n`, and Node's answer has none
   if (!ntpath.isabs(q)) return null; // a drive-relative `D:x` joined onto another drive's cwd: the file root answers for it
   const r = path.win32.resolve("C:\\", q);
   if (r === q || (q.endsWith("\\") && ntpath.splitroot(q)[2] !== "" && r === q.slice(0, -1))) return null;

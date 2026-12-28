@@ -387,12 +387,17 @@ const WIN_TEXT: Record<string, [number, string]> = {
   EEXIST: [183, "Cannot create a file when that file already exists"],
   ENOTDIR: [267, "The directory name is invalid"],
 };
+/** EINVAL of a rename (a folder into itself). For other calls it can stand for more than one WinError. */
+const WIN_RENAME_EINVAL: [number, string] = [87, "The parameter is incorrect"];
+/** ENOENT of a mkdir: what is missing is a folder on the way (or it is a file), never the entry itself. Node has one code for both. */
+const WIN_MKDIR_ENOENT: [number, string] = [3, "The system cannot find the path specified"];
 
 /** The OSError Python would raise for a Node file-system error on `names` (the paths as the program passed them); other errors pass through unchanged. */
 export function pyOSError(e: unknown, names: string[], platform: string = process.platform): unknown {
-  const code = (e as NodeJS.ErrnoException | undefined)?.code;
+  const { code, syscall } = (e ?? {}) as NodeJS.ErrnoException;
   if (typeof code !== "string") return e;
-  const win = platform === "win32" ? WIN_TEXT[code] : undefined;
+  const win = platform !== "win32" ? undefined
+    : code === "EINVAL" && syscall === "rename" ? WIN_RENAME_EINVAL : code === "ENOENT" && syscall === "mkdir" ? WIN_MKDIR_ENOENT : WIN_TEXT[code];
   const posix = POSIX_TEXT[code];
   const errno = (os.constants.errno as Record<string, number>)[code];
   let label: string;

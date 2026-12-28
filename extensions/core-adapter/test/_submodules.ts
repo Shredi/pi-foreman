@@ -57,13 +57,12 @@ export function buildSubmoduleRig(base: string): SubmoduleRig {
   fs.mkdirSync(path.join(superproject, "libs"));
   gitIn(superproject, "clone", "-q", path.join(src, "a"), "libs/a");
   gitIn(superproject, "clone", "-q", path.join(src, "b"), "b");
-  let mods = "";
   for (const [p, n] of [["libs/a", "a"], ["b", "b"]]) {
     gitIn(superproject, "update-index", "--add", "--cacheinfo", `160000,${gitIn(path.join(superproject, p), "rev-parse", "HEAD")},${p}`);
-    mods += `[submodule "${p}"]\n\tpath = ${p}\n\turl = ${path.join(src, n)}\n`;
+    // git writes the file: a backslash of a Windows path must be escaped in it
+    for (const [key, value] of [["path", p], ["url", path.join(src, n)]]) gitIn(superproject, "config", "--file", ".gitmodules", `submodule.${p}.${key}`, value);
     gitIn(superproject, "config", `submodule.${p}.url`, path.join(src, n));
   }
-  fs.writeFileSync(path.join(superproject, ".gitmodules"), mods);
   gitIn(superproject, "add", ".gitmodules");
   gitIn(superproject, "commit", "-q", "-m", "submodules");
   gitIn(superproject, "submodule", "absorbgitdirs");
@@ -77,7 +76,7 @@ export function buildSubmoduleRig(base: string): SubmoduleRig {
   gitIn(tree, "clone", "-q", "--separate-git-dir", path.join(adminTree, "modules", "b"), path.join(src, "b"), "b");
   // `git submodule` writes core.worktree into the module's config; a plain clone does not
   const adminPlain = path.join(adminTree, "modules", "b");
-  gitIn(tree, "config", "--file", path.join(adminPlain, "config"), "core.worktree", path.relative(adminPlain, plainSub));
+  gitIn(tree, "config", "--file", path.join(adminPlain, "config"), "core.worktree", path.relative(adminPlain, plainSub).split(path.sep).join("/"));
 
   const adminB = path.join(superproject, ".git", "modules", "b");
   const stray = path.join(tree, "stray");

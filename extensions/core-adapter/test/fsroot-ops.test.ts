@@ -11,7 +11,7 @@ import { test, type TestContext } from "node:test";
 import * as compat from "../fsroot-compat.ts";
 import type { EntryOps } from "../fsroot-ops.ts";
 import { blobBytes, type Effect } from "../paritykit.ts";
-import { likeWindows, LOOKS, membersOn, mountedFake, NO_TARGET, notProven, refusedOn, rootAt, type Root } from "./_fsroot.ts";
+import { type Fake, likeWindows, LOOKS, membersOn, mountedFake, NO_TARGET, notProven, refusedOn, rootAt, type Root } from "./_fsroot.ts";
 import { needPython } from "./_parity.ts";
 import { codeOf, inTemp, inTempAsync, make, NotProven, PY_KIND, py, tree, usePython, volumeOf, WIN, withMountAsync, withOwnDisk, type Json, type Kind } from "./_oskinds.ts";
 
@@ -68,6 +68,53 @@ for (const kind of [...KINDS, "read-only-file", "read-only-folder", "read-only-f
 }
 same("unlink a missing entry", () => {}, (r) => r.unlink("entry"), `os.unlink("entry")`, "ENOENT");
 same("rmdir a missing entry", () => {}, (r) => r.rmdirEntry("entry"), `os.rmdir("entry")`, "ENOENT");
+
+test("rmdirEntry with a checked parent refuses a redirect within the file root", async () => {
+  await inTempAsync(async (tmp) => {
+    const dir = fs.realpathSync.native(tmp);
+    const outside = path.join(dir, "outside");
+    const victim = path.join(outside, "entry");
+    fs.mkdirSync(victim, { recursive: true });
+    fs.symlinkSync(outside, path.join(dir, "parent"), WIN ? "junction" : "dir");
+    const r = rootAt(dir);
+    const realpathRaw = r.realpathRaw!.bind(r);
+    let followed = false;
+    r.realpathRaw = (p) => { followed = true; return realpathRaw(p); };
+    const code = await codeAfter(() => r.rmdirEntry("parent/entry", true));
+    assert.ok(fs.existsSync(victim), "the empty folder behind the redirect must stay");
+    assert.equal(code, "ENOTDIR");
+    assert.equal(followed, false, "reject before following a parent that lstat showed was not a directory");
+  });
+});
+
+test("rmdirEntry with a checked parent refuses a redirect that lstat sees as a directory", async () => {
+  await inTempAsync(async (tmp) => {
+    const dir = fs.realpathSync.native(tmp);
+    const outside = path.join(dir, "outside");
+    const parent = path.join(dir, "parent");
+    const victim = path.join(outside, "entry");
+    fs.mkdirSync(victim, { recursive: true });
+    fs.symlinkSync(outside, parent, WIN ? "junction" : "dir");
+    // As with a mounted volume on Windows, lstat reports a directory but the real path goes elsewhere.
+    await likeWindows({ mounts: [parent] }, async () => {
+      const r = rootAt(dir);
+      const code = await codeAfter(() => r.rmdirEntry("parent/entry", true));
+      assert.ok(fs.existsSync(victim), "the empty folder behind a directory-shaped redirect must stay");
+      assert.equal(code, "ENOTDIR");
+    });
+  });
+});
+
+test("rmdirEntry with a checked parent removes an empty folder under a plain parent", () => {
+  inTemp((dir) => {
+    const entry = path.join(dir, "parent", "entry");
+    fs.mkdirSync(entry, { recursive: true });
+    rootAt(dir).rmdirEntry("parent/entry", true);
+    assert.ok(fs.statSync(path.dirname(entry)).isDirectory());
+    assert.equal(fs.existsSync(entry), false);
+  });
+});
+
 for (const onto of ["file", "dangling-link", "nothing"] as const) {
   same(`hard link onto ${onto}`, (d) => { make(d, "src", "file"); if (onto !== "nothing") make(d, "dst", onto); }, (r) => r.link("src", "dst"), `os.link("src", "dst")`,
     onto === "nothing" ? null : "EEXIST");
@@ -105,6 +152,16 @@ function forest(dir: string): void {
 }
 same("rmtree with links inside", forest, (r) => r.rmtree("entry"), `shutil.rmtree("entry")`, null);
 same("rmtree of a missing folder", () => {}, (r) => r.rmtree("entry"), `shutil.rmtree("entry")`, "ENOENT");
+/** real/a/top with a file and a folder, and `ln`, a link (a junction on Windows) to `real`: the top is reached through it. */
+const linkedParent = (dir: string): void => {
+  fs.mkdirSync(path.join(dir, "real", "a", "top", "sub"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "real", "a", "top", "f"), "f");
+  const real = fs.realpathSync.native(dir); // a junction needs a full target; the spelling of the temp folder may differ from its real path
+  fs.symlinkSync(WIN ? path.join(real, "real") : "real", path.join(dir, "ln"), WIN ? "junction" : "dir");
+  fs.symlinkSync(WIN ? path.join(real, "real", "a") : "real/a", path.join(dir, "ln-a"), WIN ? "junction" : "dir");
+};
+same("rmtree through a linked parent", linkedParent, (r) => r.rmtree("ln-a/top"), `shutil.rmtree("ln-a/top")`, null);
+same("rmtree through a link higher up", linkedParent, (r) => r.rmtree("ln/a/top"), `shutil.rmtree("ln/a/top")`, null);
 same("rmtree of a file", (d) => make(d, "entry", "file"), (r) => r.rmtree("entry"), `shutil.rmtree("entry")`, "ENOTDIR");
 same("rmtree with a marked file inside", (d) => { fs.mkdirSync(path.join(d, "entry")); make(path.join(d, "entry"), "inner", "marked-file"); }, (r) => r.rmtree("entry"), `shutil.rmtree("entry")`, null);
 same("rmtree of an empty read-only folder", (d) => make(d, "entry", "read-only-folder"), (r) => r.rmtree("entry"), `shutil.rmtree("entry")`, WIN ? "EACCES" : null);
@@ -189,6 +246,108 @@ test("rmtree: `step` runs before each removal and can stop it; an entry that van
     await assert.rejects(r.rmtree("t", () => { if (++calls === 2) throw new Error("stop"); }), { message: "stop" });
     assert.equal(Object.keys(tree(dir)).length, 4, "one entry went before the stop");
     await r.rmtree("t", () => fs.rmSync(path.join(dir, "t", "sub"), { recursive: true, force: true }));
+    assert.deepEqual(tree(dir), {});
+  });
+});
+
+/**
+ * rmtree(`top`) in the file root `<tmp>/root`. Right before removal number `at` (from the `step` hook, no race) the folder `swap` is moved aside and a link (a
+ * junction on Windows) to `<tmp>/outside` takes its place; `outside` fills that folder first. The walk stops with the link error and each victim outside stays.
+ */
+async function swapDuringRmtree(o: { build: (root: string) => void; top: string; swap: string; at: number; outside: (out: string) => void; victims: string[]; fake?: (root: string) => Fake }): Promise<void> {
+  await inTempAsync(async (tmp) => {
+    const dir = fs.realpathSync.native(tmp);
+    const rootDir = path.join(dir, "root");
+    const out = path.join(dir, "outside");
+    fs.mkdirSync(rootDir);
+    fs.mkdirSync(out);
+    o.build(rootDir);
+    o.outside(out);
+    let calls = 0;
+    const step = (): void => {
+      if (++calls !== o.at) return;
+      fs.renameSync(path.join(rootDir, o.swap), path.join(rootDir, "aside"));
+      fs.symlinkSync(out, path.join(rootDir, o.swap), WIN ? "junction" : "dir");
+    };
+    let error: unknown = null;
+    const run = async (): Promise<void> => { error = await rootAt(rootDir).rmtree(o.top, step).then(() => null, (e: unknown) => e); };
+    if (o.fake) await likeWindows(o.fake(rootDir), run);
+    else await run();
+    assert.ok(calls >= o.at, "the swap happened");
+    for (const v of o.victims) assert.doesNotThrow(() => fs.lstatSync(path.join(out, v)), `${v} outside the root must stay`);
+    assert.equal((error as Error | null)?.message, "Cannot call rmtree on a symbolic link");
+  });
+}
+
+test("rmtree: a parent swapped for a link before a file is unlinked stops the walk; the file behind the link stays", async () => {
+  await swapDuringRmtree({ build: (d) => { fs.mkdirSync(path.join(d, "t")); fs.writeFileSync(path.join(d, "t", "f"), ""); }, top: "t", swap: "t", at: 1,
+    outside: (o) => fs.writeFileSync(path.join(o, "f"), "victim"), victims: ["f"] });
+});
+
+test("rmtree: a parent swapped for a link to a folder without that name is an error, never a vanished file", async () => {
+  await swapDuringRmtree({ build: (d) => { fs.mkdirSync(path.join(d, "t")); fs.writeFileSync(path.join(d, "t", "f"), ""); }, top: "t", swap: "t", at: 1, outside: () => {}, victims: [] });
+});
+
+test("rmtree: a parent swapped before a link (a junction on Windows) inside the tree is removed stops the walk; the entry behind it stays", async () => {
+  await swapDuringRmtree({
+    build: (d) => {
+      fs.mkdirSync(path.join(d, "t"));
+      fs.mkdirSync(path.join(d, "kept"));
+      if (WIN) fs.symlinkSync(path.join(d, "kept"), path.join(d, "t", "ln"), "junction");
+      else fs.symlinkSync("missing", path.join(d, "t", "ln"));
+    },
+    top: "t", swap: "t", at: 1,
+    outside: (o) => { if (WIN) fs.mkdirSync(path.join(o, "ln")); else fs.writeFileSync(path.join(o, "ln"), "victim"); }, victims: ["ln"],
+  });
+});
+
+test("rmtree: a parent swapped before a subfolder is removed stops the walk; the empty folder behind the link stays", async () => {
+  await swapDuringRmtree({ build: (d) => fs.mkdirSync(path.join(d, "t", "sub"), { recursive: true }), top: "t", swap: "t", at: 1,
+    outside: (o) => fs.mkdirSync(path.join(o, "sub")), victims: ["sub"] });
+});
+
+test("rmtree: the folder above the top swapped before the top is removed stops it; the empty folder behind the link stays", async () => {
+  await swapDuringRmtree({ build: (d) => fs.mkdirSync(path.join(d, "p", "t"), { recursive: true }), top: "p/t", swap: "p", at: 1,
+    outside: (o) => fs.mkdirSync(path.join(o, "t")), victims: ["t"] });
+});
+
+test("rmtree: a folder above the parent swapped before a file is unlinked stops the walk; the file behind the link stays", async () => {
+  await swapDuringRmtree({
+    build: (d) => { fs.mkdirSync(path.join(d, "t", "a", "b"), { recursive: true }); fs.writeFileSync(path.join(d, "t", "a", "b", "file"), ""); },
+    top: "t", swap: "t/a", at: 1,
+    outside: (o) => { fs.mkdirSync(path.join(o, "b")); fs.writeFileSync(path.join(o, "b", "file"), "victim"); }, victims: ["b/file"],
+  });
+});
+
+/** t/sub/x and t/f. Windows order: sub/x (step 1), the folder sub (step 2), then the queued files of t: f (step 3). */
+const queuedFiles = { build: (d: string) => { fs.mkdirSync(path.join(d, "t", "sub"), { recursive: true }); fs.writeFileSync(path.join(d, "t", "sub", "x"), ""); fs.writeFileSync(path.join(d, "t", "f"), ""); } };
+
+test("rmtree on Windows: the files of a folder wait for its subfolders; a swap after the subtree stops them and the file behind the link stays", { skip: !WIN }, async () => {
+  await swapDuringRmtree({ ...queuedFiles, top: "t", swap: "t", at: 3, outside: (o) => fs.writeFileSync(path.join(o, "f"), "victim"), victims: ["f"] });
+});
+
+test("like Windows: the queued files of a folder after its subtree; a swap after the subtree stops them and the file behind the link stays", { skip: WIN }, async () => {
+  await swapDuringRmtree({ ...queuedFiles, top: "t", swap: "t", at: 3, outside: (o) => fs.writeFileSync(path.join(o, "f"), "victim"), victims: ["f"], fake: () => ({}) });
+});
+
+test("like Windows: a mounted volume put in place of the parent (lstat shows a folder) stops the walk by its other identity", { skip: WIN }, async () => {
+  await swapDuringRmtree({ ...queuedFiles, top: "t", swap: "t", at: 3, outside: (o) => fs.writeFileSync(path.join(o, "f"), "victim"), victims: ["f"],
+    fake: (root) => ({ mounts: [path.join(root, "t")] }) });
+});
+
+test("like Windows: a parent swapped before a mount point inside the tree is removed (by rmdir) stops the walk; the empty folder behind the link stays", { skip: WIN }, async () => {
+  await swapDuringRmtree({
+    build: (d) => { fs.mkdirSync(path.join(d, "t")); fs.mkdirSync(path.join(d, "kept")); fs.symlinkSync(path.join(d, "kept"), path.join(d, "t", "ln"), "dir"); },
+    top: "t", swap: "t", at: 1, outside: (o) => fs.mkdirSync(path.join(o, "ln")), victims: ["ln"], fake: (root) => ({ mounts: [path.join(root, "t", "ln")] }),
+  });
+});
+
+test("rmtree: a folder that vanishes while its files are removed is skipped as before", async () => {
+  await inTempAsync(async (dir) => {
+    fs.mkdirSync(path.join(dir, "t", "sub"), { recursive: true });
+    for (const n of ["sub/a", "sub/b"]) fs.writeFileSync(path.join(dir, "t", n), "");
+    let calls = 0;
+    await rootAt(dir).rmtree("t", () => { if (++calls === 1) fs.rmSync(path.join(dir, "t", "sub"), { recursive: true, force: true }); });
     assert.deepEqual(tree(dir), {});
   });
 });
@@ -516,6 +675,27 @@ test("entries whose access list is empty: no crash, no way through a junction, n
   }
 });
 
+test("Windows lstat does not match an unlisted name to the same inode on another volume", async () => {
+  await inTempAsync(async (tmp) => {
+    const dir = fs.realpathSync.native(tmp);
+    const unlisted = path.join(dir, "unlisted");
+    const other = path.join(dir, "other-volume");
+    fs.mkdirSync(unlisted);
+    fs.mkdirSync(other);
+    const { ino, dev } = fs.lstatSync(unlisted, { bigint: true });
+    await likeWindows({ unlisted: [unlisted] }, () => {
+      const { lstatSync } = nodeFs;
+      Object.assign(nodeFs, { lstatSync: (p: fs.PathLike, opts?: fs.StatSyncOptions) => {
+        // A mounted volume can supply the same inode number but from a different device.
+        if (String(p) === other && opts?.bigint) return Object.assign(lstatSync(p, { bigint: true }), { ino, dev: dev + 1n });
+        return lstatSync(p, opts);
+      } });
+      syncBuiltinESMExports();
+      assert.throws(() => rootAt(dir).lstat("unlisted"), { code: "ENOENT" });
+    });
+  });
+});
+
 test("lstat and scandir: kind, size and the link mark as Python's lstat and safe_ops.is_link", async (t) => {
   const info = await needPython(t);
   if (!info) return;
@@ -747,7 +927,7 @@ test("a name that is not UTF-8 is listed, moved and deleted by its bytes", { ski
 test("compat: with the members they are used; without them the older member with the same meaning, else a refusal that names the operation", async () => {
   await inTempAsync(async (dir) => {
     const full = rootAt(dir);
-    const names = ["lstat", "scandir", "entryExists", "link", "renameEntry", "unlink", "rmdirEntry", "mkdirExclusive", "copyExclusive", "copyStat", "writeTempExclusive", "rmtree"] as const satisfies readonly (keyof EntryOps)[];
+    const names = ["lstat", "scandir", "scanNames", "entryExists", "link", "renameEntry", "unlink", "rmdirEntry", "mkdirExclusive", "copyExclusive", "copyStat", "writeTempExclusive", "rmtree"] as const satisfies readonly (keyof EntryOps)[];
     const bare: Record<string, unknown> = { ...full };
     for (const n of names) {
       assert.equal(typeof full[n], "function", n);
@@ -769,11 +949,12 @@ test("compat: with the members they are used; without them the older member with
     compat.copyStat(full, "a", "c");
     assert.equal(compat.lstat(full, "c").size, 1);
     assert.equal(compat.scandir(full, ".").length, 3);
+    assert.deepEqual(compat.scanNames(full, ".").sort((x, y) => (x.name < y.name ? -1 : 1)), ["a", "b", "c"].map((name) => ({ name, dir: false, file: true })));
     compat.writeTempExclusive(full, full.root, "t", "u", "");
     full.mkdir("tree");
     await compat.rmtree(full, "tree");
     const b = bare as unknown as compat.CompatRoot;
-    for (const f of [() => compat.lstat(b, "a"), () => compat.scandir(b, "."), () => compat.link(b, "a", "z"), () => compat.copyExclusive(b, "a", "z"), () => compat.copyStat(b, "a", "c"),
+    for (const f of [() => compat.lstat(b, "a"), () => compat.scandir(b, "."), () => compat.scanNames(b, "."), () => compat.link(b, "a", "z"), () => compat.copyExclusive(b, "a", "z"), () => compat.copyStat(b, "a", "c"),
       () => compat.writeTempExclusive(b, ".", "t", "u", "")]) assert.throws(f, /^Error: file root cannot /);
     await assert.rejects(compat.rmtree(b, "a"), /file root cannot /);
     assert.throws(() => compat.link(b, "a", "../z"), /outside the sandbox/);

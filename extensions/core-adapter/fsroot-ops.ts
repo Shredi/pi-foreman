@@ -11,7 +11,14 @@
 //
 // Differences from Python that stay:
 // - Windows: a file that appears at the target between the check and the rename can be replaced.
-// - `rmtree` works by path (Node has no openat): like Python on Windows it checks each folder again before it lists it, but does not hold it open.
+// - `rmtree` works by path (Node has no openat): like Python on Windows it checks each folder again before it lists it, but does not hold it open. Right before each
+//   unlink and rmdir it checks that the folder holding the entry is still the one it listed (one `lstat`; a link inside the root above the top must still be the
+//   same link to the same folder). A folder swapped for a link between that check and the system call (one call apart) still lets that one call act behind the
+//   link: one entry of that name, or one empty folder, outside the root. Before the walk the root checks the path of the top again; a link on it pointed out
+//   at the first looks, back for that check and out again before the walk's first look (three swaps, each in the gap between two calls) still lets the walk run
+//   behind it.
+// - `copyExclusive` and `writeTempExclusive` after a failure remove the new file only when the folder at its path is still the one it was made in and the entry is
+//   still that file; otherwise the partial file stays and nothing else is touched (Python unlinks whatever the path names then).
 // - Windows `rmtree`: a folder with a foreign mark is refused at the top and never entered inside (Python walks into it when a driver answers): less is removed.
 // - Windows `copyExclusive` and `writeTempExclusive`: any existing entry at the target is EEXIST; Python creates the missing target of a dangling link.
 // - Windows, an entry access is denied to: `lstat`, `scandir` and `rmtree` refuse with EACCES where Python takes the facts from the listing; it always counts as there.
@@ -20,8 +27,9 @@
 // - Copied times go through Node's float seconds: up to 2 microseconds off (`copyTimes`).
 import { randomInt } from "node:crypto";
 import * as fs from "node:fs";
-import * as path from "node:path";
+import { fileIdOf, sameFileId } from "./fileid.ts";
 import type { Effect, FileRoot } from "./paritykit.ts";
+import { rawPath as path } from "./rawpath.ts";
 
 export type EntryKind = "file" | "dir" | "link" | "fifo" | "socket" | "other";
 
@@ -32,12 +40,18 @@ export interface EntryStat {
   /** Permission and special bits. */
   mode: number;
   mtimeNs: bigint;
+  /** The identity of the file (fileid.ts), equal for its hard links; null or missing when it is not known. */
+  id?: string | null;
 }
 
 export interface EntryOps {
   lstat(p: string): EntryStat;
-  /** `os.scandir(p)` in the OS order with the `lstat` of each entry; one that vanished meanwhile is left out. */
+  /** Up to `maxBytes` from the start of a file, with the path checks of `readFile`. */
+  readPrefix(p: string, maxBytes: number): Buffer;
+  /** `os.scandir(p)` in the OS order with the `lstat` of each entry; a failed look throws. */
   scandir(p: string): ({ name: string } & EntryStat)[];
+  /** `os.scandir(p)` in the OS order. Keep the listed names and kinds, even if they can no longer be looked at. Null flags mean the kind is unknown. */
+  scanNames(p: string): { name: string; dir: boolean | null; file: boolean | null }[];
   /** `os.path.lexists(p)`. */
   entryExists(p: string): boolean;
   /** `os.link`: fails when the target exists. */
@@ -46,8 +60,8 @@ export interface EntryOps {
   renameEntry(from: string, to: string): void;
   /** `os.unlink`: never recursive; a folder link or junction on Windows is removed as a link. */
   unlink(p: string): void;
-  /** `os.rmdir`. */
-  rmdirEntry(p: string): void;
+  /** `os.rmdir`, optionally only through a parent that is still its own real path. */
+  rmdirEntry(p: string, plainParent?: boolean): void;
   /** `os.mkdir(p, mode)`: fails when `p` exists. */
   mkdirExclusive(p: string, mode?: number): void;
   /** Copies a regular file to a name that must be free, with its mode and times; returns the bytes. More than `budget` bytes throw SizeCapError. A failure removes the copy again. */
@@ -204,14 +218,16 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
   const { win } = c;
   const fsArg = (p: string): string | Buffer => c.fsArg(p);
 
+  type ListedKind = "dir" | "file" | "other";
+  const listedKind = (e: fs.Dirent): ListedKind => e.isSymbolicLink() ? "other" : e.isDirectory() ? "dir" : e.isFile() ? "file" : "other";
   /** Names in the OS order (`readdir` would sort them), on Windows with the link mark. */
-  const list = (abs: string): { name: string; mark: boolean }[] => {
+  const list = (abs: string): { name: string; mark: boolean; kind?: ListedKind }[] => {
     const dir = fs.opendirSync(fsArg(abs), { encoding: (win ? "utf8" : "buffer") as BufferEncoding });
     try {
-      const out: { name: string; mark: boolean }[] = [];
+      const out: ReturnType<typeof list> = [];
       for (let e = dir.readSync() as fs.Dirent | Buffer | null; e; e = dir.readSync()) {
         const name = (Buffer.isBuffer(e) ? e : e.name) as string | Buffer; // Bun gives the bare name for the buffer encoding
-        out.push({ name: Buffer.isBuffer(name) ? c.fsdecode(name) : name, mark: win && (e as fs.Dirent).isSymbolicLink() });
+        out.push({ name: Buffer.isBuffer(name) ? c.fsdecode(name) : name, mark: win && (e as fs.Dirent).isSymbolicLink(), kind: Buffer.isBuffer(e) ? undefined : listedKind(e) });
       }
       return out;
     } finally {
@@ -226,6 +242,27 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
       if (win && (codeOf(e) === "EACCES" || codeOf(e) === "EPERM")) return null;
       throw e;
     }
+  };
+
+  /** Bun's raw listing has only names. Use its text listing for kinds; for a raw-only name use lstat, but keep the name if that look fails. */
+  const kinds = (abs: string): ReturnType<typeof list> => {
+    const text = new Map<string, ListedKind>();
+    if (process.versions.bun && !win) {
+      // Do not decode a raw folder path just to ask for its text listing.
+      if (!/[\udc80-\udcff]/.test(abs)) for (const e of fs.readdirSync(abs, { withFileTypes: true })) text.set(e.name, listedKind(e));
+    }
+    return list(abs).map((e) => {
+      if (e.kind !== undefined) return e;
+      const kind = text.get(e.name);
+      if (kind !== undefined) return { ...e, kind };
+      try {
+        const st = stat(path.join(abs, e.name));
+        return { ...e, kind: st?.isDirectory() ? "dir" : st?.isFile() ? "file" : "other" };
+      } catch (error) {
+        if (!errnoCode(error)) throw error;
+        return e;
+      }
+    });
   };
 
   /** `winMark`, not asked for the root: its parent lies outside. */
@@ -261,28 +298,39 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
     size: Number(st?.size ?? 0),
     mode: Number(st?.mode ?? 0) & 0o7777,
     mtimeNs: st?.mtimeNs ?? 0n,
+    id: st && fileIdOf(st),
   });
 
-  const children = (abs: string): ({ name: string; path: string } & Look)[] => list(abs).flatMap(({ name, mark }) => {
+  const listedLook = (full: string, mark: boolean): Look => {
+    const st = stat(full);
+    if (!st && !mark) throw errnoError("EACCES", "lstat", full);
+    // The listed mark is not leave to rmdir a plain folder that has replaced a link. Mounted volumes need the live mark: their stat shows a folder.
+    return { st, link: Boolean(st?.isSymbolicLink()) || (mark && (!st || marked(full, st))) };
+  };
+
+  // On POSIX a listed leaf is unlinked without a stat. On Windows the look is for the read-only and link handling, not a reason to drop a missing leaf.
+  const children = (abs: string): ({ path: string; folder: boolean; seen: Look | null })[] => kinds(abs).map(({ name, mark, kind }) => {
     const full = path.join(abs, name);
+    const folder = kind === "dir" && !mark;
+    if (!win && !folder) return { path: full, folder, seen: null };
+    let seen: Look | null = null;
     try {
-      const st = stat(full);
-      if (!st && !mark) throw errnoError("EACCES", "lstat", full);
-      return [{ name, path: full, st, link: win ? mark : st!.isSymbolicLink() }];
+      seen = listedLook(full, mark);
     } catch (e) {
-      if (codeOf(e) === "ENOENT") return []; // vanished: nothing is done with it
-      throw e;
+      if (codeOf(e) !== "ENOENT") throw e;
     }
+    return { path: full, folder, seen };
   });
 
   /** The read-only mark of a Windows entry: libuv takes it off and deletes, Python's calls refuse. */
   const readOnly = (st: fs.BigIntStats | null): st is fs.BigIntStats => win && st !== null && (st.mode & 0o200n) === 0n;
 
-  /** `os.unlink` for an entry already looked at. */
-  const unlinkAt = (abs: string, { st, link }: Look): void => {
+  /** `os.unlink` for an entry already looked at; `checkParent` runs directly before each system call that deletes. */
+  const unlinkAt = (abs: string, { st, link }: Look, checkParent?: () => void): void => {
     if (win && st) {
       if (readOnly(st) && !st.isDirectory()) throw errnoError("EACCES", "unlink", abs);
       if (link && !st.isFile()) {
+        checkParent?.();
         try {
           fs.rmdirSync(abs); // a folder link, a junction or a mounted volume: takes the entry, never what lies behind it
           return;
@@ -291,6 +339,7 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
         }
       }
     }
+    checkParent?.();
     fs.unlinkSync(fsArg(abs));
   };
 
@@ -308,8 +357,9 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
     }
   };
 
-  const rmdirAt = (abs: string): void => {
+  const rmdirAt = (abs: string, checkParent?: () => void): void => {
     if (readOnlyFolder(abs)) throw errnoError("EACCES", "rmdir", abs);
+    checkParent?.();
     try {
       fs.rmdirSync(fsArg(abs));
     } catch (e) {
@@ -318,10 +368,61 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
     }
   };
 
+  const topLink = (): Error => new Error("Cannot call rmtree on a symbolic link");
+
+  /** The same file by `ino` and `dev`. A file system without ids gives 0 for both: then only the kind is checked, as before. */
+  const sameId = (a: fs.BigIntStats, b: fs.BigIntStats): boolean => a.ino === b.ino && a.dev === b.dev;
+
+  /**
+   * A folder and its identity when it was looked at. With `behind` the path is a link (allowed inside the root) at the time of the look: `st` is the link's own
+   * identity and `behind` the folder it led to. null: the folder above the root, which could not be looked at.
+   */
+  type Held = { path: string; st: fs.BigIntStats; behind?: fs.BigIntStats } | null;
+  /**
+   * The check right before a delete: the folder that holds the entry is still the folder that was looked at, by one `lstat` of its path (and a `stat` for a held
+   * link). A link, junction or mounted volume put in its place, or in the place of a folder above it, is another file and has another identity; a held link must
+   * be the same link and lead to the same folder. A folder that is gone lets the delete fail as before.
+   */
+  const sameFolder = (held: Held) => (): void => {
+    if (!held) return;
+    let now: fs.BigIntStats;
+    try {
+      now = fs.lstatSync(fsArg(held.path), { bigint: true });
+      if (held.behind) {
+        if (!now.isSymbolicLink() || !sameId(now, held.st)) throw topLink();
+        now = fs.statSync(fsArg(held.path), { bigint: true });
+      } else if (now.isSymbolicLink()) throw topLink();
+    } catch (e) {
+      if (isMissing(e)) return;
+      throw e;
+    }
+    if (!now.isDirectory() || !sameId(now, held.behind ?? held.st)) throw topLink();
+  };
+
+  /** The folder that holds the entry of a call (the folder above the top of `rmtree`, the folder of a new file); a link there is held with the folder it leads to. */
+  const holdFolder = (dir: string): NonNullable<Held> => {
+    const st = fs.lstatSync(fsArg(dir), { bigint: true });
+    return st.isSymbolicLink() ? { path: dir, st, behind: fs.statSync(fsArg(dir), { bigint: true }) } : { path: dir, st };
+  };
+
   /** Creates a file at a free name. An exclusive create on Windows follows a dangling link: any entry there is refused first. */
   const createNew = (abs: string, mode?: number): number => {
     if (win && exists(abs)) throw errnoError("EEXIST", "open", abs);
     return fs.openSync(fsArg(abs), "wx", mode);
+  };
+
+  /** What a create made, looked at right after it: the folder that holds the new file (null: unknown) and the file (null: no id known). */
+  type Made = { parent: Held; file: fs.BigIntStats | null };
+  const madeAt = (abs: string, fd: number): Made => {
+    const made: Made = { parent: null, file: null };
+    try {
+      made.parent = holdFolder(path.dirname(abs));
+    } catch { /* unknown: `discard` removes nothing */ }
+    try {
+      const st = fs.fstatSync(fd, { bigint: true });
+      if (fileIdOf(st) !== null) made.file = st;
+    } catch { /* no id: `discard` checks the folder only */ }
+    return made;
   };
 
   /** Writes all of `data`: a write may take less than it was given. */
@@ -329,14 +430,24 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
     for (let at = 0; at < data.length;) at += fs.writeSync(fd, data, at);
   };
 
-  /** Closes and removes a file this call created; the caller's error is the one to report. */
-  const discard = (fd: number | null, abs: string, p: string): void => {
+  /**
+   * Closes and removes a file this call created; the caller's error is the one to report. Right before the unlink the folder at the path must still be the one
+   * the file was made in (by identity, so that a link to another folder, also one inside the root, is refused) and the entry the file made (another file put at
+   * its name stays). Last the root checks the path again: on a file system without file ids the identities hold only the kind, and a link on the path that was
+   * pointed out of the root would pass them. Otherwise nothing is removed and no removal is noted.
+   */
+  const discard = (fd: number | null, abs: string, p: string, made: Made): void => {
     c.note({ op: "write", path: c.normalized(p), blob: "", unknown: true });
     try {
       if (fd !== null) fs.closeSync(fd);
     } catch { /* the first error counts */ }
     try {
-      unlinkAt(abs, look(abs));
+      unlinkAt(abs, look(abs), () => {
+        if (!made.parent) throw new Error("the folder of the new file is unknown");
+        sameFolder(made.parent)();
+        if (made.file && !sameFileId(fs.lstatSync(fsArg(abs), { bigint: true }), made.file)) throw new Error("another file is at the name of the new file");
+        c.resolveEntry(p, true);
+      });
       c.note({ op: "remove", path: c.normalized(p) });
     } catch { /* best effort, as in Python */ }
   };
@@ -344,39 +455,42 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
   const gone = (e: unknown): void => {
     if (codeOf(e) !== "ENOENT") throw e;
   };
-  const topLink = (): Error => new Error("Cannot call rmtree on a symbolic link");
 
   /** Python's order: on POSIX the files of a folder, then its folders from the last to the first; on Windows (`os.walk` bottom-up) its folders, then its files. */
-  const removeTree = async (top: string, topSt: fs.BigIntStats, step: () => void | Promise<void>): Promise<void> => {
-    type Todo = { dir: string; st: fs.BigIntStats } | { rmdir: string } | { files: ReturnType<typeof children> };
-    const stack: Todo[] = [{ rmdir: top }, { dir: top, st: topSt }];
+  const removeTree = async (top: string, topSt: fs.BigIntStats, above: Held, step: () => void | Promise<void>): Promise<void> => {
+    type Todo = { dir: string; seen: Look | null; parent: Held } | { rmdir: string; parent: Held } | { files: ReturnType<typeof children>; parent: Held };
+    const stack: Todo[] = [...(win ? [{ rmdir: top, parent: above }] : []), { dir: top, seen: { st: topSt, link: false }, parent: above }];
     for (let todo = stack.pop(); todo; todo = stack.pop()) {
       try {
         if ("rmdir" in todo) {
           await step();
-          rmdirAt(todo.rmdir);
+          rmdirAt(todo.rmdir, sameFolder(todo.parent));
           continue;
         }
         let files: ReturnType<typeof children>;
+        let holder = todo.parent;
         if ("files" in todo) files = todo.files;
         else {
-          const { dir, st } = todo;
-          const now = stat(dir);
-          if (!now?.isDirectory() || now.ino !== st.ino || now.dev !== st.dev) throw topLink(); // swapped since it was seen
+          const { dir, seen } = todo;
+          const { st: now, link } = look(dir);
+          if (link || seen?.link || (seen?.st && (now?.ino !== seen.st.ino || now.dev !== seen.st.dev))) throw topLink(); // swapped since it was seen
+          if (!now?.isDirectory()) throw errnoError("ENOTDIR", "scandir", dir);
           const all = children(dir);
-          const folder = (e: Look): boolean => !e.link && e.st!.isDirectory();
-          const dirs = all.filter(folder);
-          files = all.filter((e) => !folder(e));
+          const dirs = all.filter((e) => e.folder);
+          files = all.filter((e) => !e.folder);
+          holder = { path: dir, st: now };
+          const parent = holder;
           if (win) {
-            stack.push({ files }, ...dirs.map((d) => ({ rmdir: d.path })).reverse(), ...dirs.map((d) => ({ dir: d.path, st: d.st! })).reverse());
+            stack.push({ files, parent }, ...dirs.map((d) => ({ rmdir: d.path, parent })).reverse(), ...dirs.map((d) => ({ dir: d.path, seen: d.seen, parent })).reverse());
             continue;
           }
-          stack.push(...dirs.flatMap((d) => [{ rmdir: d.path }, { dir: d.path, st: d.st! }]));
+          stack.push({ rmdir: dir, parent: todo.parent }, ...dirs.map((d) => ({ dir: d.path, seen: d.seen, parent })));
         }
+        const check = sameFolder(holder);
         for (const f of files) {
           await step();
           try {
-            unlinkAt(f.path, f);
+            unlinkAt(f.path, f.seen ?? (win ? look(f.path) : { st: null, link: false }), check);
           } catch (e) {
             gone(e);
           }
@@ -390,7 +504,27 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
 
   return {
     lstat: (p) => entryStat(look(c.resolveEntry(p, false))),
-    scandir: (p) => children(c.resolve(p, false)).map((e) => ({ name: e.name, ...entryStat(e) })),
+    readPrefix(p, maxBytes) {
+      const abs = readPath(() => c.resolve(p, false));
+      const buf = Buffer.allocUnsafe(maxBytes);
+      const fd = fs.openSync(fsArg(abs), "r");
+      try {
+        let at = 0;
+        while (at < buf.length) {
+          const n = fs.readSync(fd, buf, at, buf.length - at, null);
+          if (n === 0) break;
+          at += n;
+        }
+        return buf.subarray(0, at);
+      } finally {
+        fs.closeSync(fd);
+      }
+    },
+    scandir(p) {
+      const abs = c.resolve(p, false);
+      return list(abs).map(({ name, mark }) => ({ name, ...entryStat(listedLook(path.join(abs, name), mark)) }));
+    },
+    scanNames: (p) => kinds(readPath(() => c.resolve(p, false))).map(({ name, kind }) => ({ name, dir: kind === undefined ? null : kind === "dir", file: kind === undefined ? null : kind === "file" })),
     entryExists: (p) => exists(c.resolveEntry(p, false)),
     // link(2) on macOS follows `from`, Linux takes the link itself: the target is checked everywhere. The recorder has no effect for a hard link (as for a symlink).
     link(from, to) {
@@ -411,8 +545,14 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
       unlinkAt(abs, look(abs));
       c.note({ op: "remove", path: c.normalized(p) });
     },
-    rmdirEntry(p) {
-      rmdirAt(c.resolveEntry(p, true));
+    rmdirEntry(p, plainParent) {
+      const abs = c.resolveEntry(p, true);
+      rmdirAt(abs, plainParent ? () => {
+        const parent = path.dirname(abs);
+        if (!fs.lstatSync(fsArg(parent)).isDirectory()) throw errnoError("ENOTDIR", "rmdir", abs);
+        const real = this.realpathRaw?.(parent) ?? this.realpath(parent);
+        if (win ? real.toLowerCase() !== parent.toLowerCase() : real !== parent) throw errnoError("ENOTDIR", "rmdir", abs);
+      } : undefined);
       c.note({ op: "rmdir", path: c.normalized(p) });
     },
     mkdirExclusive(p, mode = 0o777) {
@@ -426,6 +566,7 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
       const fin = fs.openSync(fsArg(src), fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
       try {
         let fout: number | null = createNew(dst);
+        const made = madeAt(dst, fout);
         let copied = 0;
         try {
           const chunk = Buffer.allocUnsafe(1024 * 1024);
@@ -439,7 +580,7 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
           fs.closeSync(fd);
           this.copyStat(from, to);
         } catch (e) {
-          discard(fout, dst, to);
+          discard(fout, dst, to, made);
           throw e;
         }
         if (c.recording) c.note({ op: "write", path: c.normalized(to), blob: c.blobOfBytes(fs.readFileSync(fsArg(dst))) });
@@ -465,13 +606,14 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
           if (codeOf(e) === "EEXIST" && tries < 100) continue;
           throw e;
         }
+        const made = madeAt(abs, fd);
         try {
           writeAll(fd, bytes);
           const done = fd;
           fd = null;
           fs.closeSync(done);
         } catch (e) {
-          discard(fd, abs, p);
+          discard(fd, abs, p, made);
           throw e;
         }
         c.note({ op: "write", path: c.normalized(p), blob: c.blobOfBytes(Buffer.from(bytes)) });
@@ -483,8 +625,15 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
       const { st, link } = look(abs);
       if (link) throw topLink();
       if (!st!.isDirectory()) throw errnoError("ENOTDIR", "scandir", abs);
+      let above: Held = null;
+      try {
+        above = holdFolder(path.dirname(abs));
+      } catch { /* only the folder above the root can fail here: the root's own real path, never a link */ }
+      // The looks went by path after the root's check. The root checks the path again: a link on it pointed out of the root before or during the looks is
+      // refused here, before the note; one pointed back by now leaves the top that was looked at with another identity, which the walk's first look refuses.
+      c.resolveEntry(p, true);
       c.note({ op: "rmtree", path: c.normalized(p) });
-      await removeTree(abs, st!, step);
+      await removeTree(abs, st!, above, step);
     },
   };
 }

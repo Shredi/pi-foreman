@@ -114,7 +114,7 @@ describe("raw bytes in link targets and names (needs a file system that takes no
       fx.writeFile("\udc80b", "raw2");
       assert.equal(fs.readFileSync(rawName(root, [0x80], "b"), "utf8"), "raw2");
       assert.equal(fs.readFileSync(path.join(root, "a\ufffdb"), "utf8"), "alias");
-      assert.equal(fx.realpath("\udc80b"), path.join(root, "\udc80b"));
+      assert.equal(fx.realpath("\udc80b"), `${root}/\udc80b`); // not path.join: Bun's writes U+FFFD
       fx.remove("\udc80b");
       assert.equal(fs.existsSync(rawName(root, [0x80], "b")), false);
       assert.equal(fs.readFileSync(path.join(root, "a\ufffdb"), "utf8"), "alias");

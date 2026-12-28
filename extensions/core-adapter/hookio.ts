@@ -100,6 +100,14 @@ export function pyFsError(e: unknown, names: string[], platform: string): unknow
   return new PyOSError(`[Errno ${number}] ${text[0]?.toUpperCase()}${text.slice(1)}${names.length ? `: ${names.map(pyRepr).join(" -> ")}` : ""}`);
 }
 
+/** `pyFsError` for a file Python opens, reads, writes or closes: on Windows these calls give the errno of the C runtime, never a WinError. */
+export function pyOpenError(e: unknown, names: string[], platform: string): unknown {
+  const { code = "" } = (e ?? {}) as NodeJS.ErrnoException;
+  if (platform !== "win32" || !code) return pyFsError(e, names, platform);
+  const crt = { EPERM: "EACCES", EBUSY: "EACCES", EISDIR: "EACCES", ENOTDIR: "ENOENT" }[code];
+  return pyFsError(crt ? { code: crt } : e, names, "linux");
+}
+
 /**
  * True for a thrown error that stands for a Python `Exception`: a failed system call (errno code), a NUL in a path (Node's ERR_INVALID_ARG_VALUE, Python's ValueError),
  * a JSON or shlex or decode error, a sandbox refusal. The hook scripts catch all of those; a TypeError or RangeError of the port itself is not one.

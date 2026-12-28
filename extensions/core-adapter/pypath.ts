@@ -1,6 +1,6 @@
 // The pure parts of CPython 3.13 os.path and pathlib used by the hook ports.
 // Both flavours are plain text functions. The filesystem parts (realpath, isfile) are io.fs's.
-import * as path from "node:path";
+import { rawPath as path } from "./rawpath.ts";
 
 export interface PyPath {
   basename(p: string): string;
