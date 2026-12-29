@@ -1,10 +1,21 @@
-// Only runScript in spawn-guard.test.ts loads this, before _spawn-count.mjs wraps the same calls.
+// spawn-guard.test.ts and git-starts.test.ts load this before _spawn-count.mjs wraps the same calls.
 import cp from "node:child_process";
-import { writeFileSync } from "node:fs";
+import fs, { writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { inspect } from "node:util";
 
 const params = new URL(import.meta.url).searchParams;
+if (params.has("gitRoot")) globalThis[Symbol.for("pi-foreman.git-starts")] = { root: params.get("gitRoot"), data: params.get("gitData"), platform: params.get("gitPlatform") ?? undefined };
+if (params.has("watchGitData")) {
+  const original = fs.readFileSync;
+  fs.readFileSync = function (file, ...args) {
+    if ((file instanceof URL ? fileURLToPath(file) : file) === params.get("watchGitData")) process.stderr.write("read actual git-start data\n");
+    return original.call(this, file, ...args);
+  };
+  syncBuiltinESMExports();
+}
 const dir = params.get("countDir");
 const replay = params.has("replay");
 const counts = {};

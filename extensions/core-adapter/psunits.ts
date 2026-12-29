@@ -13,7 +13,7 @@ export interface Parsed {
   differs?: true;
 }
 
-export type PsSource = { src: string; parsed: Parsed };
+export type PsSource = { src: string; parsed: Parsed; added?: true };
 
 const singleQuote = (c?: string): boolean => c === "'";
 const doubleQuote = (c?: string): boolean => c === '"';
@@ -419,7 +419,7 @@ export function psUnitTexts(rawCommand: string, units?: string[][], sources?: Ps
   };
   const visitSource = (source: PsSource, shell: "posix" | "powershell", depth: number, added: boolean): void => {
     const { parsed } = source;
-    if (shell === "powershell") sources?.push(source);
+    if (shell === "powershell") sources?.push(added ? { ...source, added: true } : source);
     for (const inner of parsed.subs) if (depth < MAX_DEPTH) collect(inner, shell, depth + 1, added);
     const visit = (allWords: string[]): void => {
       let lead = 0;

@@ -1137,10 +1137,7 @@ const PS_ENCODED = /^-e(?:c|nc(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?
 // `${env:X}` is read as `$env:X` before lexing (the lexer cuts a braced name into a block).
 const psEnvNames = (line: string) => line.replace(/\$\{env:(\w+)\}/gi, "$$env:$1");
 
-/**
- * The PowerShell units of a line (the lexer of psunits.ts: one text per unit, the scripts of `pwsh -c` and `cmd /c` units and `$( )` substitutions included).
- * A text that still holds a separator is a whole-line or pipeline text, not a unit.
- */
+/** The lexer units, including nested scripts and substitutions; whole lines and pipelines that still hold separators are not units. */
 function psUnits(line: string, intact?: string[][], sources?: PsSource[]): string[][] {
   return psUnitTexts(psEnvNames(line), intact, sources).filter((t) => !/[;|&\n]/.test(t.replace(/'[^']*'|"[^"]*"/g, ""))).map((t) => t.trim().split(/\s+/).filter(Boolean)).filter((w) => w.length > 0);
 }
@@ -1246,6 +1243,13 @@ function iexCalls(sources: PsSource[], remote = false): { computed: boolean; bod
   return { computed, bodies, voucher };
 }
 
+export function iexTexts(line: string): { legacy: Set<string>; added: Set<string> } {
+  const sources: PsSource[] = [];
+  psUnits(line, undefined, sources);
+  const legacy = new Set(iexCalls(sources.filter((s) => !s.added)).bodies.filter((body) => body.trim() !== ""));
+  return { legacy, added: new Set(iexCalls(sources.filter((s) => s.added)).bodies.filter((body) => body.trim() !== "" && !legacy.has(body))) };
+}
+
 /** The value attached to a single-dash `-Command` (or its abbreviation) with a colon. */
 function iexJoinedValue(word = ""): string | null {
   const m = /^-([a-z]+):(.+)$/i.exec(word);
@@ -1290,7 +1294,7 @@ function extraIexBodies(words: string[], old: string | null): string[] {
 
 /** The remover words of a unit: the operands (flags dropped; `-Path:x` and a comma list split) when it is a PowerShell or cmd delete with a recursive flag, else null. */
 function psRecursiveDelete(words: string[]): string[] | null {
-  if (!PS_REMOVERS.has(base(words[0]))) return null;
+  if (words.length === 0 || !PS_REMOVERS.has(base(words[0]))) return null;
   const rest = words.slice(1);
   if (!rest.some(psRecurses)) return null;
   const ops: string[] = [];
@@ -1305,10 +1309,7 @@ function psRecursiveDelete(words: string[]): string[] | null {
   return ops;
 }
 
-/**
- * The floors of the PowerShell units of a line (O4): a recursive delete whose target is the home directory, the file system root or a system folder
- * (`systemRemoval`, after the fixed substitution of psOperand) is `rm-system`; `Format-Volume`, `Clear-Disk`, `Remove-Partition`, `diskpart` and `format X:` are `disk`.
- */
+/** Floor the system-target recursive deletes and disk commands of the PowerShell units, including fixed texts. */
 function psUnitFloors(line: string, env: FloorEnv, depth = 0): FloorHit | null {
   const diskRe = RAW.find((r) => r.name === "disk")!;
   const wipeRe = RAW.find((r) => r.name === "disk-wipe")!;
@@ -1354,10 +1355,7 @@ function psUnitFloors(line: string, env: FloorEnv, depth = 0): FloorHit | null {
   return soft;
 }
 
-/**
- * A literal recursive PowerShell or cmd delete outside the worktree, scratch and /tmp is judge-first (the harness cannot read where a PowerShell delete lands);
- * variable operands are `unknownTargetDelete`, home, root and system targets `psUnitFloors`.
- */
+/** Judge-first for a literal recursive PowerShell or cmd delete outside the worktree, scratch and /tmp. */
 function psOutsideDelete(line: string, env: FloorEnv): FloorHit | null {
   const intact: string[][] | undefined = line.includes("..") ? [] : undefined;
   const outsideHit = (out: string, words: string[]) => judgeHit("delete-unknown-target", `A recursive PowerShell or cmd delete of '${cutFragment(out)}' outside the worktree, your scratch dir and /tmp.`, words.join(" "));

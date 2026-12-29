@@ -5,13 +5,15 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { HOOK_PATH } from "../parityflag.mjs";
-import { corpusDir, type RecordRef } from "../paritycorpus.ts";
+import { blobsDir, corpusDir, type RecordRef } from "../paritycorpus.ts";
 import {
   Normaliser,
   applyVolatile,
+  blobText,
   compareObserved,
   emptyRecord,
   finalState,
+  fromHookRecord,
   judge,
   type Effect,
   type Observed,
@@ -268,6 +270,30 @@ describe("ledger: the port's copy of the ledger to its temp file", () => {
   });
 });
 
+describe("replay at the end of a second", () => {
+  const sample = async (t: TestContext, offset: number): Promise<OutcomeLine | undefined> => {
+    const x = await toy(t, "import time\nend = time.perf_counter() + 0.02\nwhile time.perf_counter() < end:\n    pass\nprint(int(time.time()))\n");
+    if (!x) return undefined;
+    const raw = readRecord(x);
+    const { record, skip } = fromHookRecord(raw, blobsDir(x.w.pdir));
+    assert.equal(skip, undefined);
+    const stdout = blobText(record.stdout).trim();
+    assert.match(stdout, /^\d+$/);
+    const clock = new Date(Number(stdout) * 1000 + offset).toISOString();
+    fs.writeFileSync(fileOf(x), JSON.stringify({ ...raw, clock }));
+    port(async (_argv, io) => ({ exit: 0, stdout: `${Math.floor(io.now() / 1000)}${NL}`, stderr: "" }));
+    return shadow(x);
+  };
+  test("recorded second stays faithful and agrees with the port", async (t) => {
+    const line = await sample(t, 999);
+    if (line) assert.deepEqual(got(line), ["equal", true, undefined], JSON.stringify(line));
+  });
+  test("previous second is unfaithful rather than an unexplained port difference", async (t) => {
+    const line = await sample(t, -1);
+    if (line) assert.deepEqual(got(line), ["unfaithful", false, "stdout"], JSON.stringify(line));
+  });
+});
+
 describe("foreman_pressure: values read live", () => {
   const rules = moduleData("foreman_pressure").volatile;
   const host = (over: Record<string, unknown> = {}): Record<string, unknown> => ({ loadPerCore: 0.51, load1PerCore: 1, freeMemMB: 8000, freeDiskGB: 1.5e-5, swapUsedMB: 10, totalMemMB: 16000, ...over });
@@ -302,7 +328,7 @@ describe("foreman_pressure: values read live", () => {
     const args = ["sample", "--state", path.join(w.home, "st", "p.json"), "--limits", '{"maxLoadPerCore": 100000, "minFreeMemMB": 0, "minFreeDiskGB": 0}'];
     const once = (): Promise<OutcomeLine> => shadow({ py, w, ref: record(py, w, "foreman_pressure", args) });
     let line = await once();
-    // `at` has whole seconds and the replay clock starts at the start of the record: a sample across a second boundary differs, so record again
+    // The sample may cross a second boundary during recording; replay starts at the recorded time and only advances on sleep.
     for (let i = 0; i < 4 && line.outcome === "unfaithful" && line.reason === "stdout"; i++) line = await once();
     if (process.platform === "win32") assert.deepEqual(got(line), ["skipped", false, "ctypes"], JSON.stringify(line));
     else assert.deepEqual(got(line), ["equal", true, undefined], JSON.stringify(line));
