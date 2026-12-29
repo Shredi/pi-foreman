@@ -1,5 +1,5 @@
 // The git template helper (_git-template.ts): a copy is independent, its git paths name the copy, and a path the copy cannot relink fails the copy.
-import { after, test } from "node:test";
+import { after, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
@@ -157,4 +157,87 @@ test("dispose removes the template and the copies", () => {
   d.dispose();
   assert.equal(fs.existsSync(c.root), false);
   assert.equal(fs.existsSync(c.built), false);
+});
+
+function destination(context: TestContext): string {
+  const dst = fs.realpathSync.native(mkTestTmp("pf-git-template-into-"));
+  context.after(() => rmTestTmp(dst));
+  return dst;
+}
+
+test("into merges folders and refreshes only template files", (context) => {
+  const dst = destination(context);
+  const repo = path.join(dst, "repo");
+  fs.mkdirSync(repo);
+  const own = path.join(repo, "config");
+  const tpl = t.copy().built;
+  fs.writeFileSync(own, tpl);
+  const old = new Date("2001-01-01T00:00:00Z");
+  fs.utimesSync(own, old, old);
+  const before = fs.statSync(own);
+  t.into(dst);
+  const after = fs.statSync(own);
+  assert.equal(after.atimeMs, before.atimeMs);
+  assert.equal(after.mtimeMs, before.mtimeMs);
+  assert.equal(fs.readFileSync(own, "utf8"), tpl);
+  assert.ok(Date.now() - fs.statSync(path.join(repo, "README")).mtimeMs < 60_000);
+  assert.ok(fs.statSync(path.join(repo, ".git", "objects", "info")).isDirectory());
+});
+
+test("into relinks a clean worktree that can be removed independently", (context) => {
+  const a = destination(context);
+  const b = destination(context);
+  const tpl = t.copy().built;
+  t.into(a);
+  t.into(b);
+  const worktree = (root: string): string => path.join(root, "repo.worktrees", "feat");
+  const list = (root: string): string[] => git(path.join(root, "repo"), "worktree", "list", "--porcelain").split("\n").map(fwd);
+  const before = [list(tpl), list(b)];
+  assert.ok(list(a).includes(`worktree ${fwd(path.join(a, "repo"))}`));
+  assert.ok(list(a).includes(`worktree ${fwd(worktree(a))}`));
+  assert.ok(!list(a).some((line) => line.includes(path.basename(tpl))));
+  assert.equal(fwd(git(path.join(a, "repo"), "config", "--get", "remote.origin.url")), fwd(path.join(a, "origin.git")));
+  assert.equal(git(worktree(a), "status", "--porcelain"), "");
+  git(path.join(a, "repo"), "worktree", "remove", worktree(a));
+  assert.equal(fs.existsSync(worktree(a)), false);
+  assert.ok(fs.existsSync(worktree(tpl)));
+  assert.ok(fs.existsSync(worktree(b)));
+  assert.deepEqual([list(tpl), list(b)], before);
+});
+
+const variantsBuilt: string[] = [];
+const variants = gitTemplate(parentDir, (root, variant) => {
+  variantsBuilt.push(variant);
+  fs.writeFileSync(path.join(root, "choice"), variant);
+  return root;
+});
+
+test("copy and into share one build per variant, and dispose removes all variants", (context) => {
+  for (const variant of ["", "other"]) {
+    const c = variants.copy(variant);
+    const dst = destination(context);
+    variants.into(dst, variant);
+    for (const root of [c.root, dst]) assert.equal(fs.readFileSync(path.join(root, "choice"), "utf8"), variant);
+  }
+  assert.deepEqual(variantsBuilt, ["", "other"]);
+  const roots = [variants.copy().built, variants.copy("other").built];
+  variants.dispose();
+  for (const root of roots) assert.equal(fs.existsSync(root), false);
+});
+
+test("into refuses to replace a caller's file", (context) => {
+  const dst = destination(context);
+  const file = path.join(dst, "repo", "README");
+  fs.mkdirSync(path.dirname(file));
+  fs.writeFileSync(file, "mine");
+  const before = fs.statSync(file);
+  assert.throws(() => t.into(dst), { code: "EEXIST" });
+  assert.equal(fs.statSync(file).mtimeMs, before.mtimeMs);
+  assert.equal(fs.readFileSync(file, "utf8"), "mine");
+});
+
+const leftover = gitTemplate(parentDir, (root) => fs.writeFileSync(path.join(root, "notes.txt"), `see ${root}\n`));
+
+test("into rejects a copied file that still names the template", (context) => {
+  assert.throws(() => leftover.into(destination(context)), /notes\.txt still names the template/);
 });
