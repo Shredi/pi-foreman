@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { ChildReads, childReadLimits } from "../childreads.ts";
 import { ChildLadder, contextCap, LadderState, climbHint } from "../ladder.ts";
 import { choose, listed, plan } from "./_listlaunch.ts";
+import { r11Rig, reviewAllowOpts } from "./_r11rig.ts";
 import type { Json } from "../config.ts";
 import { bindLaunch, readBinding, recordUsageLaunch, BINDINGS_ENV } from "../usage.ts";
 
@@ -190,6 +191,31 @@ for (const bottom of [true, false]) for (const shape of ["tasks", "chain", "para
     assert.deepEqual(l.apply(plan(group(relaunch(), relaunch()), ROLES, l).climbs, noop), []);
   });
 }
+
+test("the adapter hands a strong context report to both parallel builders and gives one notice", async (t) => {
+  const a = await r11Rig(t, { default: "standard" }, { ...reviewAllowOpts(), config: { providers: { fake: { roles: {
+    builder: { model: ["fake/small", "fake/big"] },
+  } } } } });
+  const source = relaunch({ model: "fake/big" });
+  const started = await a.launch(source);
+  assert.equal(started.res, undefined, started.res?.reason);
+  await a.started(started.id, source, "group-source");
+  a.end({ ...end("group-source", CAP_REPORT), agent: "builder", success: true });
+
+  const parallel = [relaunch(), relaunch({ task: "item 3 again" })];
+  const input = { chain: [{ parallel }] };
+  const group = await a.launch(input);
+  assert.equal(group.res, undefined, group.res?.reason);
+  for (const entry of parallel) {
+    assert.equal(entry.model, "fake/big");
+    assert.match(String(entry.task), /^\[pi-foreman rung-up handoff\] The previous builder run group-source stopped \(context\)/);
+  }
+  assert.deepEqual(a.events("rung_top").map(({ role, model, reason }) => [role, model, reason]), [
+    ["builder", "fake/big", "context"], ["builder", "fake/big", "context"],
+  ]);
+  const result = await a.fire("tool_result", { toolName: "subagent", toolCallId: group.id, input, details: {}, content: [{ type: "text", text: "started" }], isError: false }) as { content?: { text: string }[] } | undefined;
+  assert.equal(result?.content?.filter(({ text }) => /no stronger entry exists for builder/.test(text)).length, 1);
+});
 
 test("the launch-result line names the relaunch", () => {
   const l = new LadderState();
