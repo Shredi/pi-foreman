@@ -70,7 +70,7 @@ test("a launch with only declared keys passes Pi's check and every adapter gate:
   const model = (args: Json): Json => validateToolArguments({ name: "subagent", description: "d", parameters: wrapper.parameters } as never, { type: "toolCall", id: "c", name: "subagent", arguments: args } as never) as Json;
   const ledger = path.join(r.project, ".workflow", "LEDGER-lf.md");
   await r.toolDoing("write", { path: ledger, content: ledgerText }, () => fs.writeFileSync(ledger, ledgerText));
-  // a strong builder: the top-level reason is read, size and risk reach the sizing records
+  // A strong builder meets the risk floor; size and risk reach the sizing records.
   const builder = model({ agent: "builder", task: "build", model: "fake/builder-s", reason: "the default model cannot do it", size: { files: ["a.ts"], modules: 1 }, risk: ["guard"] });
   const b = await r.launch(builder);
   assert.equal(b.res, undefined, b.res?.reason);

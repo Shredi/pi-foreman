@@ -114,8 +114,8 @@ test("adapter: design on a builder launch raises trivial to standard", async (t)
   assert.equal(entry(w).tier, "standard");
 });
 
-test("adapter: with sizing off a builder launch's risk is ignored, but the triage risk still sets the floors", async (t) => {
-  const w = world(t, { ceremony: { default: "standard" }, config: { ladder: { sizing: { enabled: false } } } });
+test("adapter: a builder's migration risk raises the tier, and triage refuses a lowering below the floor", async (t) => {
+  const w = world(t, { ceremony: { default: "standard" } });
   const a = await w.adapter("startup");
   await call(a, { tier: "trivial" });
   await a.agentLaunch("builder", "build the widget", { risk: ["migration"] });

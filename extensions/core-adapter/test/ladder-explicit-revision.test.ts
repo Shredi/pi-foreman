@@ -155,10 +155,10 @@ test("(4) review_fail: no explicit model climbs to strong", async (t) => {
   );
 });
 
-// A listed entry that meets the floor qualifies even at or above the foreman's rank.
+// A listed entry that meets the floor qualifies even above the foreman's rank.
 for (const withReason of [true, false]) {
   test(`(5) review_fail: a listed above-foreman model (${withReason ? "with" : "without"} reason) is retained`, async (t) => {
-    const a = await makeRig(t);
+    const a = await makeRig(t, { foreman: "mid" });
     await buildAndReview(a, FAIL);
     const rev = builder({ model: "fake/above", ...(withReason ? { reason: "needed" } : {}) });
     const { res } = await a.launch(rev);

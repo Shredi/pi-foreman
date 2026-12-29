@@ -21,14 +21,14 @@ function bound(input: Record<string, unknown>): string | null {
 test("(a) a single builder launch without an explicit model: the harness-picked model is on the row", () => {
   const input: Record<string, unknown> = { agent: "builder", task: "x" };
   applyLaunchModels(input, ROLES, undefined, undefined);
-  assert.equal(bound(input), LOW, "the binding already carried it at HEAD");
+  assert.equal(bound(input), LOW, "the binding carries the model");
   assert.equal(rowModelOf(input, bound(input)), LOW);
 });
 
-test("(b) a composite launch with a builder: null from the binding at HEAD, the builder's model now", () => {
+test("(b) a composite launch with a builder: the row gets the builder's model without a binding", () => {
   const input: Record<string, unknown> = { tasks: [{ agent: "reviewer", task: "r" }, { agent: "builder", task: "b" }] };
   applyLaunchModels(input, ROLES, undefined, undefined);
-  assert.equal(bound(input), null, "no binding for a composite launch: the row model was null at HEAD");
+  assert.equal(bound(input), null, "no binding for a composite launch");
   assert.equal(rowModelOf(input, null), LOW);
   const chain: Record<string, unknown> = { chain: [{ agent: "reviewer", task: "r" }, { parallel: [{ agent: "builder", task: "b" }] }] };
   applyLaunchModels(chain, ROLES, undefined, undefined);
@@ -44,7 +44,7 @@ test("a composite launch without a builder shows the first role's model; none kn
 
 test("(c) a resume of an unknown run records the model of the resumed launch when known", () => {
   const input = { action: "resume", id: "run9", task: "go on" };
-  assert.equal(bound(input), null, "a resume has no binding: null at HEAD");
+  assert.equal(bound(input), null, "a resume has no new binding");
   assert.equal(rowModelOf(input, null, MID), MID);
   assert.equal(rowModelOf(input, null, null), null);
   const c = new ChildRuns();
