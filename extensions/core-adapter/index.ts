@@ -3774,9 +3774,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       ledgerHelper: ledgerHelperMode(get(s.config.config, "ceremony.ledgerHelper")),
       reviewPerRevision: get(s.config.config, "ceremony.reviewPerRevision") === false ? "off" : "on",
       trivialPath: trivialBuilderPath(get(s.config.config, "ceremony.required")) ? "builder" : "off",
-      ladder: "on",
-      // Launch sizing (sizing.ts): the builder launch carries size and risk ("off" only renders the eee843d baseline).
-      sizing: "on",
       // Multi-session plan for a heavy task with several phases (sessions.md; "off" only renders the eee843d baseline).
       multiSession: "on",
       "tools.pr": s.prPack ? "on" : "off",
@@ -8469,7 +8466,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const mcpOn = [...sessions.values()].some((x) => hasMcpRole(get(x.config.config, "roles")));
         // The launch fields the gates read get a typed, loose declaration on Pi's wrapper of the `subagent` tool (launchschema.ts), so a model that sends only declared keys can send them.
         extendSubagentDeclaration(loadout.declared, { sizing: true, mcp: mcpOn });
-        const description = subagentDescription(loadout.declared, true);
+        const description = subagentDescription(loadout.declared);
         return description ? { descriptions: { subagent: description } } : undefined;
       },
       description: "Record the ceremony tier of the current task (trivial, standard or heavy) with a one-line reason, before acting. Required before you change workspace files yourself: only a trivial tier allows that; at standard or heavy a builder makes the changes. You judge the tier and may raise or lower it as you learn. Trivial only if easy to oversee and undo, with small consequences if wrong. Weigh reach, sensitivity, how binding the result is, and effects on function and control mechanisms in context. File type and size alone decide nothing. `risk` lists the risk kinds of the task (guard, permission, security, parser, concurrency, design, format, migration, delete); lowering a recorded tier needs it ([] says none). guard, permission, security, parser and concurrency keep the tier at standard or higher, format, migration and delete at heavy; a kind once recorded keeps its floor. A lowering is refused after a failed review, while a reviewer run is still active, while the user has not approved the current plan, and below what /ceremony set. " + SCOPED_LOWERING_RULE,

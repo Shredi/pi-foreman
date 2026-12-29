@@ -6,13 +6,12 @@ import { r11Rig } from "./_r11rig.ts";
 
 const declared = [{ name: "bash", description: "b" }, { name: "subagent", description: "Delegate." }];
 
-test("subagentDescription: appends the sentence once, only when sizing is on and the tool is declared", () => {
-  const d = subagentDescription(declared, true);
+test("subagentDescription: appends the sentence once when the tool is declared", () => {
+  const d = subagentDescription(declared);
   assert.ok(d?.startsWith("Delegate.\n\n"));
   assert.ok(d?.includes(TOP_LEVEL_NOTE));
-  assert.equal(subagentDescription([{ name: "subagent", description: d! }], true), null);
-  assert.equal(subagentDescription(declared, false), null);
-  assert.equal(subagentDescription([{ name: "bash", description: "b" }], true), null);
+  assert.equal(subagentDescription([{ name: "subagent", description: d! }]), null);
+  assert.equal(subagentDescription([{ name: "bash", description: "b" }]), null);
 });
 
 type Tool = { name: string; prepareLoadout?: (l: unknown) => { descriptions?: Record<string, string> } | undefined };

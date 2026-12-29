@@ -60,24 +60,16 @@ export function riskOf(raw: unknown): Risk[] {
 }
 
 /** The sentence the model sees (tool description, error hint): where `size`, `risk` and `reason` go. */
-export const TOP_LEVEL_NOTE = "`size: {files: [\"path\", ...], largestFileLines?, modules?}`, `risk: [...]` and `reason` (the text `model: \"strong\"` without a fired trigger and a `model` below the measured rung need) are top-level keys of this call, beside `agent` and `task`, never inside `options` or `args`.";
+export const TOP_LEVEL_NOTE = "`size: {files: [\"path\", ...], largestFileLines?, modules?}`, `risk: [...]` and `reason` (needed for a weaker or an unlisted model) are top-level keys, beside `agent` and `task`, not inside `options` or `args`.";
 
 /** The sentence the model sees (tool description): a child gets MCP tools only when its launch names them. */
 export const MCP_LAUNCH_NOTE = "A child gets no MCP tools unless the launch names them: `mcp: [\"server\", \"server/tool\"]`. `mcp` is a top-level key of this call, beside `agent` and `task`, never inside `options` or `args`, and stays inside the role's ceiling (`roles.<role>.mcp`); no `mcp` or `[]` means none. Name the tools the task probably needs as `server/tool` (up front from the first request); the bare `server` lets the child search the rest.";
 
-/** The foreman's `subagent` tool description with the placement sentence and the MCP sentence added; null when sizing is off, the tool is not declared or the sentence is already there. */
-export function subagentDescription(declared: readonly { name: string; description?: string }[], enabled: boolean): string | null {
-  if (!enabled) return null;
+/** Add the placement and MCP sentences to the foreman's `subagent` description, once. */
+export function subagentDescription(declared: readonly { name: string; description?: string }[]): string | null {
   const sub = declared.find((t) => t.name === "subagent");
   if (!sub || typeof sub.description !== "string" || sub.description.includes(TOP_LEVEL_NOTE)) return null;
   return `${sub.description}\n\nBuilder launches (pi-foreman): ${TOP_LEVEL_NOTE} ${MCP_LAUNCH_NOTE}`;
-}
-
-/** The foreman's `subagent` tool description with the MCP sentence alone (sizing off); null when the tool is not declared or the sentence is already there. */
-export function mcpDescription(declared: readonly { name: string; description?: string }[]): string | null {
-  const sub = declared.find((t) => t.name === "subagent");
-  if (!sub || typeof sub.description !== "string" || sub.description.includes(MCP_LAUNCH_NOTE)) return null;
-  return `${sub.description}\n\n${MCP_LAUNCH_NOTE}`;
 }
 
 /** The text appended to a pi-subagents refusal caused by a misplaced `size`/`risk`/`reason`; null for any other error text. */

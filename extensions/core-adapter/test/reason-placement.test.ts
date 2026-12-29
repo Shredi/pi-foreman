@@ -34,7 +34,7 @@ test("misplacedHint: a refusal naming reason says it is a top-level key", () => 
 });
 
 test("the tool description patch names reason with size and risk", () => {
-  const d = subagentDescription([{ name: "subagent", description: "Delegate." }], true) ?? "";
+  const d = subagentDescription([{ name: "subagent", description: "Delegate." }]) ?? "";
   assert.match(d, /`size: \{files[^`]*\}`, `risk: \[\.\.\.\]` and `reason`/);
 });
 

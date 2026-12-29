@@ -34,7 +34,7 @@ test("the extended schema declares every launch field with a type and a static d
   for (const o of LAUNCH_OCCASIONS) assert.ok(text("occasion").includes(o), `occasion names ${o}`);
   for (const r of RISKS) assert.ok(text("risk").includes(r), `risk names ${r}`);
   assert.match(text("items"), /"V"/);
-  assert.match(text("reason"), /strong/);
+  assert.match(text("reason"), /risk floor cannot be lowered/);
   assert.equal(props(ext).skill, undefined, "skill is not declared: no gate reads it");
   for (const f of FIELDS) {
     const s = JSON.stringify(props(ext)[f]);

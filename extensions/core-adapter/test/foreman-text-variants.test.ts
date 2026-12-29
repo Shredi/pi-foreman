@@ -13,12 +13,12 @@ const raw = fs.readFileSync(path.join(root, "instructions", "foreman.md"), "utf8
 
 /** The settings of a default session (promptVariants in index.ts with the default config; reviewPanel is off without shadow models). */
 const DEFAULTS: Record<string, string> = {
-  ledgerHelper: "tool", reviewPerRevision: "on", trivialPath: "builder", ladder: "on", sizing: "on", multiSession: "on",
+  ledgerHelper: "tool", reviewPerRevision: "on", trivialPath: "builder", multiSession: "on",
   "tools.pr": "on", "retro.report": "on", factRulings: "on", launchBriefs: "on", research: "on", orientationRoots: "on", reviewMarks: "on", show: "on",
   protect: "on", ownerScript: "on", ownerReadable: "on", proactive: "on", planReview: "on", reviewPanel: "off",
 };
-/** The rendered default text may not grow past this many characters (about 7,834 tokens at the repo's chars/4 estimate: the ceiling divided by 4). */
-const CEILING_CHARS = 31_334;
+/** The rendered default text may not grow past this many characters (about 7,772 tokens at four chars per token). */
+const CEILING_CHARS = 31_088;
 
 const TAG = /^<!--([A-Za-z][A-Za-z0-9.]*)=([A-Za-z0-9|_-]+)-->/;
 const tagged = raw.split("\n").flatMap((line) => {
@@ -64,9 +64,10 @@ for (const mode of ["on", "off"]) test(`resumed review verdict guidance renders 
   else assert.equal(revision, undefined);
 });
 
-test("sizing renders the launch size and risk fields only when on", () => {
-  assert.ok(applyVariants(raw, DEFAULTS).includes("size: {files"));
-  assert.ok(!applyVariants(raw, { ...DEFAULTS, sizing: "off" }).includes("size: {files"));
+test("launch size and risk guidance has no variant", () => {
+  const guidance = raw.split("\n").find((line) => line.startsWith("- Builder launches carry `size:"));
+  assert.ok(guidance);
+  assert.match(guidance, /without `risk` the recorded risks of the task apply/);
 });
 
 test("the text names no model family or vendor", () => {
