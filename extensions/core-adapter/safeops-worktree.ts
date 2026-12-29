@@ -4,6 +4,7 @@
 import { cmpCodePoints, isDict, type D, type V } from "./configvalue.ts";
 import { release, trustPath } from "./foreman-trust.ts";
 import { lstat, rmdirEntry, rmtree, scanNames, unlink } from "./fsroot-compat.ts";
+import { EntryChanged, type EntryId, type EntryStat, type ExpectedIds, sameEntryId } from "./fsroot-ops.ts";
 import { isSandboxRefusal, pyFsError } from "./hookio.ts";
 import { LoneSurrogatePathError } from "./paritykit.ts";
 import { pyTruthy } from "./pyjson.ts";
@@ -187,25 +188,59 @@ async function isMerged(ctx: GitContext, dir: string, branch: string | null, hea
 async function deleteUntracked(ctx: GitContext, target: string, rels: readonly string[]): Promise<void> {
   const { io } = ctx;
   const real = realpath(io, target);
-  const change = async (path: string, fn: () => void | Promise<void>, tree = false): Promise<void> => {
-    checkAbort(io);
-    try {
-      await fn();
-    } catch (e) {
-      if (!isOSError(e) && !(e instanceof LoneSurrogatePathError)) throw e;
-      const { path: at = path, syscall } = e as NodeJS.ErrnoException;
-      throw pyFsError(e, [tree && syscall === "unlink" && PLATFORM !== "win32" ? pyPathFor(PLATFORM).dirname(at) : at], PLATFORM); // `shutil.rmtree` names the folder of a file that stays
-    }
-  };
+  const changed = (rel: string): ActionError => new ActionError("untracked_outside", `${cleanPath(rel)} changed during the removal`);
+  const missing = (e: unknown): boolean => (e as NodeJS.ErrnoException).code === "ENOENT";
   for (const rel of rels) {
-    const path = below(real, rel);
-    if (!isInside(io, real, realpath(io, pyPathFor(PLATFORM).dirname(path)), true)) throw new ActionError("untracked_outside", `${cleanPath(rel)} resolves outside the worktree`);
-    if (isSymlink(io, path)) await change(path, () => unlink(io.fs, path));
-    else if (isLink(io, path)) await change(path, () => rmdirEntry(io.fs, path));
-    else if (isDir(io, path)) {
+    const path = below(real, rel), parent = pyPathFor(PLATFORM).dirname(path);
+    let parentSt: EntryStat | undefined, parentError: unknown;
+    try {
+      // Like os.stat, take the id of the folder the path leads to, not of an internal holding link.
+      parentSt = lstat(io.fs, realpath(io, parent));
+    } catch (e) {
+      parentError = e;
+    }
+    if (!isInside(io, real, realpath(io, parent), true)) throw new ActionError("untracked_outside", `${cleanPath(rel)} resolves outside the worktree`);
+    if (!parentSt) {
+      if (missing(parentError)) continue;
+      if (isOSError(parentError) || isSandboxRefusal(parentError)) throw changed(rel);
+      throw parentError;
+    }
+    let entry: EntryStat;
+    try {
+      entry = lstat(io.fs, path);
+    } catch (e) {
+      if (missing(e)) continue;
+      if (isOSError(e) || isSandboxRefusal(e)) throw changed(rel);
+      throw e;
+    }
+    const ids: ExpectedIds = { parent: parentSt, entry };
+    const change = async (fn: () => void | Promise<void>, tree = false): Promise<void> => {
+      checkAbort(io);
+      try {
+        const resolved = realpath(io, parent);
+        if (!isInside(io, real, resolved, true)) throw changed(rel);
+        const holder = lstat(io.fs, resolved);
+        if (holder.kind !== "dir" || !sameEntryId(holder, ids.parent)) throw changed(rel);
+        const current = lstat(io.fs, path);
+        if (current.kind !== entry.kind || !sameEntryId(current, entry)) throw changed(rel);
+      } catch (e) {
+        if (isOSError(e) || isSandboxRefusal(e)) throw changed(rel);
+        throw e;
+      }
+      try {
+        await fn();
+      } catch (e) {
+        if (e instanceof EntryChanged || isSandboxRefusal(e)) throw changed(rel);
+        if (!isOSError(e) && !(e instanceof LoneSurrogatePathError)) throw e;
+        const { path: at = path, syscall } = e as NodeJS.ErrnoException;
+        throw pyFsError(e, [tree && syscall === "unlink" && PLATFORM !== "win32" ? pyPathFor(PLATFORM).dirname(at) : at], PLATFORM); // `shutil.rmtree` names the folder of a file that stays
+      }
+    };
+    if (entry.kind === "link" && !isSymlink(io, path)) await change(() => rmdirEntry(io.fs, path, undefined, ids));
+    else if (entry.kind === "dir") {
       if (lexists(io, join(path, ".git"))) throw new ActionError("untracked_nested_repo", `${cleanPath(rel)} holds a nested repository`);
-      await change(path, () => rmtree(io.fs, path, stepper(io)), true);
-    } else if (lexists(io, path)) await change(path, () => unlink(io.fs, path));
+      await change(() => rmtree(io.fs, path, stepper(io), ids), true);
+    } else await change(() => unlink(io.fs, path, ids));
   }
 }
 
@@ -221,8 +256,8 @@ function checkTrustPlace(ctx: GitContext): void {
   ctx.io.fs.resolve(store);
 }
 
-/** After Git deregisters the worktree, remove empty directories and Windows drive-letter links strictly below its root. Never follow a link. */
-function clearWorktreeLeftovers(io: PathIo, target: string): string[] | null {
+/** After Git deregisters the worktree, remove empty directories on its device and Windows drive-letter links strictly below its root. Never follow a link. */
+function clearWorktreeLeftovers(io: PathIo, target: string, dev: string | undefined): string[] | null {
   const left: string[] = [];
   let kept = 0;
   const keep = (path: string): void => {
@@ -232,44 +267,50 @@ function clearWorktreeLeftovers(io: PathIo, target: string): string[] | null {
       left.push(cleanPath(PLATFORM === "win32" ? rel.replaceAll("\\", "/") : rel));
     }
   };
-  const parentMatches = (path: string): boolean => {
+  const parentInfo = (path: string): EntryStat | null => {
     const parent = pyPathFor(PLATFORM).dirname(path);
     try {
-      return norm(io, realpath(io, parent)) === norm(io, parent) && lstat(io.fs, parent).kind === "dir";
+      if (norm(io, realpath(io, parent)) !== norm(io, parent)) return null;
+      const st = lstat(io.fs, parent);
+      return st.kind === "dir" ? st : null;
     } catch (e) {
-      if (isOSError(e) || isSandboxRefusal(e)) return false;
+      if (isOSError(e) || isSandboxRefusal(e)) return null;
       throw e;
     }
   };
-  const pending: [path: string, before?: number][] = [[target]];
+  const pending: { path: string; parent?: EntryId; expanded?: { before: number; entry: EntryStat } }[] = [{ path: target }];
   for (let todo = pending.pop(); todo !== undefined; todo = pending.pop()) {
-    const [path, before] = todo;
-    if (before !== undefined && before !== kept) continue;
-    if (!parentMatches(path)) {
+    const { path, parent, expanded } = todo;
+    if (expanded && expanded.before !== kept) continue;
+    const holder = parentInfo(path);
+    if (!holder || (parent && !sameEntryId(holder, parent))) {
       keep(path);
       continue;
     }
     try {
-      const { kind } = lstat(io.fs, path);
+      const st = lstat(io.fs, path);
+      const { kind } = st;
       const link = kind === "link" || isLink(io, path);
       // libuv normally strips the NT prefix from drive-letter junctions. Accept either namespace spelling only with a rooted drive;
       // UNC and volume targets stay. rmdir also takes an absolute directory symlink as a leaf, since Node can't tell it from a junction.
-      if (PLATFORM === "win32" && before === undefined && path !== target && kind === "link" &&
+      if (PLATFORM === "win32" && !expanded && path !== target && kind === "link" &&
           /^(?:\\\\\?\\|\\\?\?\\)?[a-z]:[\\/]/i.test(io.fs.readlink?.(path) ?? "")) {
-        rmdirEntry(io.fs, path, true);
-      } else if (before !== undefined && !link && kind === "dir") {
-        rmdirEntry(io.fs, path, true);
-      } else if (!link && kind === "dir") {
+        rmdirEntry(io.fs, path, true, { parent: holder, entry: st });
+      } else if (link || kind !== "dir" || (dev !== undefined && st.dev !== dev)) keep(path);
+      else if (expanded) {
+        if (sameEntryId(st, expanded.entry)) rmdirEntry(io.fs, path, true, { parent: holder, entry: expanded.entry });
+        else keep(path);
+      } else {
         const children = scanNames(io.fs, path).map(({ name }) => join(path, name)).sort((a, b) => cmpCodePoints(b, a));
-        pending.push([path, kept]);
-        for (const child of children) pending.push([child]);
-      } else keep(path);
+        pending.push({ path, parent, expanded: { before: kept, entry: st } });
+        for (const child of children) pending.push({ path: child, parent: st });
+      }
     } catch (e) {
-      if (!isOSError(e) && !isSandboxRefusal(e)) throw e;
+      if (!(e instanceof EntryChanged) && !isOSError(e) && !isSandboxRefusal(e)) throw e;
       if ((e as NodeJS.ErrnoException).code !== "ENOENT") keep(path);
     }
   }
-  if (!kept && parentMatches(target)) {
+  if (!kept && parentInfo(target)) {
     try {
       lstat(io.fs, target);
     } catch (e) {
@@ -290,8 +331,14 @@ export async function removeWorktree(ctx: GitContext, chk: WorktreeCheck, verifi
   checkRawNames(target, mainDir, branch);
   checkTrustPlace(ctx);
   await deleteUntracked(ctx, target, chk.untracked);
+  let dev: string | undefined;
+  try {
+    dev = lstat(io.fs, target).dev;
+  } catch (e) {
+    if (!isOSError(e) && !isSandboxRefusal(e)) throw e;
+  }
   await ctx.git(["worktree", "remove", target], mainDir, true);
-  const left = clearWorktreeLeftovers(io, target);
+  const left = clearWorktreeLeftovers(io, target, dev);
   try {
     await release(io, target);
   } catch (e) {

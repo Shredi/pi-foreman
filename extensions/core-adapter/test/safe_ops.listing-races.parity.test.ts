@@ -119,7 +119,10 @@ async function refuses(t: Parameters<typeof sameOp>[0], c: OpCase, reason: strin
   let branch = "";
   const run = await sameOp(t, { ...c, index: true, patch: {
     ...c.patch!,
-    portEnd: (cwd) => { branch = git(cwd, "branch", "--list", "feat", "--format=%(refname:short)").trim(); },
+    portEnd: (cwd) => {
+      c.patch?.portEnd?.(cwd);
+      branch = git(cwd, "branch", "--list", "feat", "--format=%(refname:short)").trim();
+    },
   } });
   if (!run) return;
   assert.equal(run.answer[field], reason);
@@ -232,15 +235,16 @@ test("archive refuses when an exempt link changes path even if its count stays t
     },
     patch: {
       python: `
-import shutil
-copyfile = shutil.copyfile
-def moved(a, b, **kw):
-    result = copyfile(a, b, **kw)
+import safe_ops
+copy_note = safe_ops._copy_note
+def moved(a, b, folder_ident):
+    result = copy_note(a, b, folder_ident)
     if os.path.basename(a) == "note":
         folder = os.path.join(top, "wt", ".workflow", "cache")
         os.rename(os.path.join(folder, "a"), os.path.join(folder, "b"))
     return result
-shutil.copyfile = moved`,
+safe_ops._copy_note = moved
+runpy.run_path = lambda *a, **kw: sys.exit(safe_ops.main())`,
       port: (root, cwd) => ({ writeFile(p, data, opts) {
         root.writeFile(p, data, opts);
         if (path.basename(p) === "note") nodeFs.renameSync(dirOf(cwd, ".workflow/cache/a"), dirOf(cwd, ".workflow/cache/b"));
@@ -288,58 +292,205 @@ test("archive sees a live link where the listing showed a file", { skip: win && 
   }, "worktree_dirty", /left out: 1 links; nothing was removed/, ["wt/.workflow/keep", "wt/.workflow/note", "hold", "other"]);
 });
 
-// These comparisons record parity, not a safety guarantee. A fix for either race belongs in safe_ops.py first.
-test("archive of a queued folder swapped for an outside link: same as Python", async (t) => {
-  const outsideBytes = "outside bytes\n";
-  let archived: string | undefined;
+// Swap the queued folder when the next sibling is looked at, before the queued folder's turn.
+const PY_LINK = `
+def dir_link(dst, src):
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(src, dst)
+    else:
+        os.symlink(src, dst, target_is_directory=True)
+`;
+const dirLink = (dst: string, src: string): void => nodeFs.symlinkSync(src, dst, win ? "junction" : "dir");
+
+test("archive never lists a queued notes folder swapped for an outside link", async (t) => {
+  let listed = 0;
   const run = await sameOp(t, {
     request: request(true, { worktreeDisposable: ["cache/"] }), index: true,
     setup(cwd, roots) {
-      worktree(".workflow/cache/original", ".workflow/keep")!(cwd, roots);
-      write(cwd, "../other/data", outsideBytes);
+      worktree(".workflow/cache/original", ".workflow/trigger")!(cwd, roots);
+      write(cwd, "../other/data", "outside bytes\n");
     },
     patch: {
-      python: `
-real_scandir = os.scandir
-cache = os.path.join(top, "wt", ".workflow", "cache")
+      python: `${PY_SCAN}${PY_LINK}
+source = os.path.join(top, "wt", ".workflow")
+cache = os.path.join(source, "cache")
+trigger = os.path.join(source, "trigger")
+hold = os.path.join(top, "hold")
 n = 0
 def scandir(p):
     global n
-    if sys._getframe(1).f_code.co_name == "_snapshot_files" and os.path.normpath(p) == cache:
-        n += 1
-        if n == 2:
-            os.rename(cache, os.path.join(top, "hold"))
-            if os.name == "nt":
-                import _winapi
-                _winapi.CreateJunction(os.path.join(top, "other"), cache)
-            else:
-                os.symlink("../../other", cache, target_is_directory=True)
+    if sys._getframe(1).f_code.co_name == "_snapshot_files":
+        if p == cache: assert not os.path.lexists(hold), "queued link was listed"
+        if p == source:
+            n += 1
+            with real_scandir(p) as scan: return sorted(scan, key=lambda e: e.name)
     return real_scandir(p)
-os.scandir = scandir`,
+def lstat(p, *args, **kw):
+    if p == trigger and n == 2 and not os.path.lexists(hold):
+        os.rename(cache, hold)
+        dir_link(cache, os.path.join(top, "other"))
+    return real_lstat(p, *args, **kw)
+os.scandir, os.lstat = scandir, lstat`,
       port: (root, cwd) => {
-        const cache = dirOf(cwd, ".workflow/cache");
+        const source = dirOf(cwd, ".workflow"), cache = path.join(source, "cache");
+        const hold = path.join(cwd, "../hold");
         let n = 0;
-        return { scanNames(p) {
-          if (p === cache && new Error().stack?.includes("snapshotFiles") && ++n === 2) {
-            nodeFs.renameSync(cache, path.join(cwd, "../hold"));
-            nodeFs.symlinkSync(win ? path.join(cwd, "../other") : "../../other", cache, win ? "junction" : "dir");
-          }
-          return root.scanNames!(p);
-        } };
-      },
-      portEnd(cwd) {
-        const copy = path.join(cwd, "../arch/cache/data");
-        if (nodeFs.existsSync(copy)) archived = nodeFs.readFileSync(copy, "utf8");
+        return {
+          scanNames(p) {
+            const entries = root.scanNames!(p);
+            if (!new Error().stack?.includes("snapshotFiles")) return entries;
+            if (p === cache && nodeFs.existsSync(hold)) listed++;
+            if (p !== source) return entries;
+            n++;
+            return entries.sort((a, b) => a.name < b.name ? -1 : a.name === b.name ? 0 : 1);
+          },
+          lstat(p) {
+            if (p === path.join(source, "trigger") && n === 2 && !nodeFs.existsSync(hold)) {
+              nodeFs.renameSync(cache, hold);
+              dirLink(cache, path.join(cwd, "../other"));
+            }
+            return root.lstat!(p);
+          },
+        };
       },
     },
   });
   if (!run) return;
-  assert.ok(run.end.some(([p]) => p === "hold/original"), "the queued folder was swapped");
-  assert.ok(run.end.some(([p, kind]) => p === "wt/.workflow/cache" && kind === "link"), "the end listing records the replacement as a link");
-  t.diagnostic(`outside bytes copied: ${archived === outsideBytes}; answer: ${run.answer.precondition ?? run.answer.error ?? run.answer.ok}`);
+  assert.equal(listed, 0);
+  assert.deepEqual([run.answer.ok, run.answer.precondition], [false, "worktree_dirty"]);
+  assert.match(run.answer.message, /left out: 1 unreadable or special entries; nothing was removed/);
+  assert.ok(run.end.some(([p]) => p === "hold/original"));
+  assert.ok(run.end.some(([p, kind]) => p === "wt/.workflow/cache" && kind === "link"));
+  assert.ok(run.end.some(([p]) => p === "wt/.git"));
+  assert.ok(run.end.some(([p]) => p === "other/data"));
+  assert.ok(!run.end.some(([p]) => p === "arch/cache/data"));
 });
 
-test("cleanup of a listed empty leftover swapped for another directory: same as Python", async (t) => {
+for (const part of ["subfolder", "root", "file"] as const) test(`archive does not copy a ${part} swapped for an outside link at copy time`, async (t) => {
+  const rel = part === "subfolder" ? "sub/note" : "note";
+  const entry = part === "subfolder" ? ".workflow/sub" : part === "root" ? ".workflow" : ".workflow/note";
+  let triggered = false;
+  const run = await sameOp(t, {
+    request: request(true), index: true,
+    setup(cwd, roots) {
+      worktree(`.workflow/${rel}`)!(cwd, roots);
+      write(cwd, "../other/note", "outside bytes\n");
+    },
+    patch: {
+      python: `${PY_LINK}
+import safe_ops
+source = os.path.join(top, "wt", *${quoted(entry.split("/"))})
+other = os.path.join(top, "other")
+hold = os.path.join(top, "hold")
+copy_note = safe_ops._copy_note
+def swapped(a, b, ident):
+    os.rename(source, hold)
+    if ${part === "file" ? 'os.name != "nt"' : "False"}: os.symlink(os.path.join(other, "note"), source)
+    else: dir_link(source, other)
+    try: return copy_note(a, b, ident)
+    finally:
+        if os.name == "nt": os.rmdir(source)
+        else: os.unlink(source)
+        os.rename(hold, source)
+safe_ops._copy_note = swapped
+runpy.run_path = lambda *a, **kw: sys.exit(safe_ops.main())`,
+      port: (root, cwd) => {
+        const source = dirOf(cwd, entry), hold = path.join(cwd, "../hold"), other = path.join(cwd, "../other");
+        const dest = path.join(cwd, "../arch");
+        let swapped = false;
+        const restoreAtSnapshot = (p: string): void => {
+          if (path.normalize(p) !== dest || !swapped) return;
+          if (win) nodeFs.rmdirSync(source);
+          else nodeFs.unlinkSync(source);
+          nodeFs.renameSync(hold, source);
+          swapped = false;
+        };
+        return {
+          mkdirExclusive(p, mode) {
+            // `makedirs` also attempts the already existing folder. Swap before it does.
+            if (new Error().stack?.includes("archiveWorkflow") && path.normalize(p) === path.dirname(path.join(dest, rel)) && !swapped) {
+              triggered = true;
+              nodeFs.renameSync(source, hold);
+              if (part === "file" && !win) nodeFs.symlinkSync(path.join(other, "note"), source);
+              else dirLink(source, other);
+              swapped = true;
+            }
+            root.mkdirExclusive!(p, mode);
+          },
+          realpath(p) { restoreAtSnapshot(p); return root.realpath(p); },
+          realpathRaw(p) { restoreAtSnapshot(p); return root.realpathRaw!(p); },
+        };
+      },
+      portEnd(cwd) {
+        const source = dirOf(cwd, entry), hold = path.join(cwd, "../hold");
+        if (nodeFs.existsSync(hold)) {
+          if (win) nodeFs.rmdirSync(source);
+          else nodeFs.unlinkSync(source);
+          nodeFs.renameSync(hold, source);
+        }
+        assert.ok(triggered, "the port reached the fixed copy hook");
+        assert.equal(nodeFs.readFileSync(path.join(cwd, "../other/note"), "utf8"), "outside bytes\n");
+        assert.ok(!nodeFs.existsSync(path.join(cwd, "../arch", rel)), "outside bytes were archived");
+      },
+    },
+  });
+  if (!run) return;
+  assert.deepEqual([run.answer.ok, run.answer.precondition], [false, "worktree_dirty"]);
+  assert.match(run.answer.message, /left out: 1 files moved or replaced during the copy; nothing was removed/);
+  assert.ok(run.end.some(([p]) => p === `wt/.workflow/${rel}`));
+  assert.ok(run.end.some(([p]) => p === "wt/.git"));
+  assert.ok(!run.calls.some(({ argv }) => argv[6] === "worktree" && argv[7] === "remove"));
+});
+
+for (const absent of ["through both outer snapshots", "only in the inner archive"] as const) test(`archive refuses .workflow absent ${absent}`, async (t) => {
+  const outer = absent === "through both outer snapshots";
+  let triggered = false;
+  await refuses(t, {
+    request: request(true), setup: worktree(".workflow/note"),
+    patch: {
+      python: `
+import safe_ops
+source = os.path.join(top, "wt", ".workflow")
+hold = os.path.join(top, "hold")
+original = safe_ops.${outer ? "_snapshot_files" : "archive_workflow"}
+n = 0
+def hidden(*args, **kw):
+    global n
+    n += 1
+    if n == 1: os.rename(source, hold)
+    try: return original(*args, **kw)
+    finally:
+        if n == ${outer ? 2 : 1}: os.rename(hold, source)
+safe_ops.${outer ? "_snapshot_files" : "archive_workflow"} = hidden
+runpy.run_path = lambda *a, **kw: sys.exit(safe_ops.main())`,
+      port: (root, cwd) => {
+        const source = dirOf(cwd, ".workflow"), hold = path.join(cwd, "../hold"), dest = path.join(cwd, "../arch");
+        let hidden = false;
+        const hide = (): void => { nodeFs.renameSync(source, hold); hidden = true; triggered = true; };
+        const restore = (): void => { if (hidden) { nodeFs.renameSync(hold, source); hidden = false; } };
+        const restoreAtSnapshot = (p: string): void => { if (!outer && path.normalize(p) === dest) restore(); };
+        return {
+          mkdirExclusive(p, mode) { root.mkdirExclusive!(p, mode); if (outer && path.normalize(p) === dest) hide(); },
+          isDir(p) {
+            if (!outer && path.normalize(p) === source && new Error().stack?.includes("archiveWorkflow")) hide();
+            return root.isDir!(p);
+          },
+          realpath(p) { restoreAtSnapshot(p); return root.realpath(p); },
+          realpathRaw(p) { restoreAtSnapshot(p); return root.realpathRaw!(p); },
+          readdir(p) { if (p === path.dirname(source)) restore(); return root.readdir(p); },
+        };
+      },
+      portEnd(cwd) {
+        const hold = path.join(cwd, "../hold");
+        if (nodeFs.existsSync(hold)) nodeFs.renameSync(hold, dirOf(cwd, ".workflow"));
+        assert.ok(triggered, "the port reached the fixed snapshot hook");
+      },
+    },
+  }, "worktree_dirty", /changed while it was archived; nothing was removed/, ["wt/.workflow/note"]);
+});
+
+test("cleanup keeps the replacement of a listed empty leftover folder", async (t) => {
   const run = await sameOp(t, {
     request: request(false), setup: worktree(), index: true,
     patch: {
@@ -387,7 +538,10 @@ os.scandir = scandir`,
   });
   if (!run) return;
   assert.ok(run.end.some(([p]) => p === "hold"), "the listed directory was swapped");
-  t.diagnostic(`worktree remains: ${run.end.some(([p]) => p === "wt")}; branch deleted: ${run.answer.branchDeleted}; answer: ${run.answer.error ?? run.answer.ok}`);
+  assert.deepEqual([run.answer.ok, run.answer.error], [false, "worktree_remains"]);
+  assert.match(run.answer.message, /remaining: left\)/);
+  assert.ok(run.end.some(([p, kind]) => p === "wt/left" && kind === "dir"));
+  assert.ok(!run.end.some(([p]) => p === "wt/.git"));
 });
 
 test("copy reports a missing listed source rather than retrying the failed look", async (t) => {
@@ -462,7 +616,7 @@ def scandir(p):
     target = isinstance(p, int) or os.path.normpath(p) == os.path.dirname(source)
     return Listed(p) if target else real_scandir(p)
 os.scandir = scandir`,
-    port: (root, cwd) => ({ rmtree: (p, step) => {
+    port: (root, cwd) => ({ rmtree: (p, step, ids) => {
       const folder = dirOf(cwd, "dist"), source = path.join(folder, name), hold = path.join(cwd, "..", "hold");
       const { lstatSync } = nodeFs;
       try {
@@ -480,7 +634,7 @@ os.scandir = scandir`,
             finally { nodeFs.renameSync(hold, source); }
           } });
           syncBuiltinESMExports();
-        }, () => root.rmtree!(p, step));
+        }, () => root.rmtree!(p, step, ids));
       } finally {
         Object.assign(nodeFs, { lstatSync });
         syncBuiltinESMExports();

@@ -1,10 +1,11 @@
 // What a worktree may lose when it is removed, and the archive of its notes (part of the safe_ops.py port, step 09 of the ts move): the disposable rules, the ignored
 // paths that stop a removal, and the copy of `.workflow/` that `worktree_remove` takes first. The folder goes only when the copy holds its required files and the folder
-// is the same before and after the copy; disposable omissions are reported but do not block. As in Python, a failed copy can leave files in the archive.
+// has the same listing before and after the copy; disposable omissions are reported but do not block. Source folders are checked around their listing and before
+// reading a note. As in Python, a failed copy can leave files in the archive.
 import { cmpCodePoints } from "./configvalue.ts";
-import { lstat, mkdirExclusive, readPrefix, scanNames } from "./fsroot-compat.ts";
-import { ClosedStep } from "./fsroot-ops.ts";
-import { pyFsError, pyOpenError } from "./hookio.ts";
+import { lstat, mkdirExclusive, readChecked, readPrefix, scanNames } from "./fsroot-compat.ts";
+import { ClosedStep, EntryChanged, type EntryId, type EntryStat, sameEntryId } from "./fsroot-ops.ts";
+import { isSandboxRefusal, pyFsError, pyOpenError } from "./hookio.ts";
 import { fnmatch } from "./protectedmatch.ts";
 import { isCaseInsensitive, pyPathFor as pathText } from "./pynorm.ts";
 import { pyPathFor } from "./pypath.ts";
@@ -203,52 +204,87 @@ export const workflowArchivable = async (ctx: GitContext, target: string): Promi
 /** A top-level entry named `.workflow` in any letter case the disk takes for the same. */
 export const workflowEntryExists = (io: PathIo, target: string): boolean => namesIn(io, target).some((n) => fold(n) === ".workflow");
 
-interface Left { skip: string[]; links: number; other: number; special: number; linkPaths: string[]; otherPaths: string[] }
-const nothingLeft = (): Left => ({ skip: [], links: 0, other: 0, special: 0, linkPaths: [], otherPaths: [] });
+interface Left { skip: string[]; links: number; other: number; special: number; linkPaths: string[]; otherPaths: string[]; dirs: Map<string, EntryId> }
+const nothingLeft = (): Left => ({ skip: [], links: 0, other: 0, special: 0, linkPaths: [], otherPaths: [], dirs: new Map() });
 interface Found { rel: string; size: number; /** Float seconds, as `st_mtime`. */ mtime: number }
 
 /** `_snapshot_files`: the regular files below `src`, sorted. What is no such file is counted in `left`. */
 async function snapshotFiles(io: Io, src: string, skipAbs: string, left: Left): Promise<Found[]> {
   const step = stepper(io);
   const out: Found[] = [];
-  const stack = [""];
-  for (let rel = stack.pop(); rel !== undefined; rel = stack.pop()) {
-    let entries: ReturnType<typeof scanNames>;
+  const dirId = (p: string): EntryId | null => {
     try {
-      entries = scanNames(io.fs, below(src, rel));
+      const st = lstat(io.fs, p);
+      return st.kind === "dir" ? st : null;
     } catch (e) {
-      if (!isOSError(e)) throw e;
+      if (isOSError(e) || isSandboxRefusal(e)) return null;
+      throw e;
+    }
+  };
+  const root = dirId(src);
+  const stack: { rel: string; id: EntryId }[] = root ? [{ rel: "", id: root }] : [];
+  if (!root) left.otherPaths.push(".");
+  for (let todo = stack.pop(); todo !== undefined; todo = stack.pop()) {
+    const { rel, id } = todo;
+    const folder = below(src, rel);
+    const sameFolder = (): boolean => {
+      const current = dirId(folder);
+      return current !== null && sameEntryId(id, current);
+    };
+    if (!sameFolder()) {
       left.otherPaths.push(rel || ".");
       continue;
     }
+    let entries: ReturnType<typeof scanNames>;
+    try {
+      entries = scanNames(io.fs, folder);
+    } catch (e) {
+      if (!isOSError(e) && !isSandboxRefusal(e)) throw e;
+      left.otherPaths.push(rel || ".");
+      continue;
+    }
+    const files: Found[] = [], dirs: typeof stack = [];
+    const skipNames: string[] = [], links: string[] = [], other: string[] = [];
+    let special = 0;
     for (const { name, dir, file } of entries) {
       await step();
       const r = rel ? `${rel}/${name}` : name;
       const skip = rel ? undefined : SNAPSHOT_SKIP.get(name.toLowerCase());
       if (skip !== undefined) {
-        left.skip.push(skip);
+        skipNames.push(skip);
         continue;
       }
       const full = below(src, r);
       try {
-        if (isLink(io, full)) left.linkPaths.push(r);
+        if (isLink(io, full)) links.push(r);
         else if (norm(io, realpath(io, full)) !== skipAbs) {
           const st = lstat(io.fs, full);
           // POSIX DirEntry.stat is live. Windows caches the listed kind; a different live kind there is not a stable entry to walk or copy.
-          if (PLATFORM === "win32" && ((dir !== null && dir !== (st.kind === "dir")) || (file !== null && file !== (st.kind === "file")))) left.otherPaths.push(r);
-          else if (st.kind === "dir") stack.push(r);
+          if (PLATFORM === "win32" && ((dir !== null && dir !== (st.kind === "dir")) || (file !== null && file !== (st.kind === "file")))) other.push(r);
+          else if (st.kind === "dir") dirs.push({ rel: r, id: st });
           else if (st.kind === "file") {
             const ns = (st.mtimeNs % 1_000_000_000n + 1_000_000_000n) % 1_000_000_000n;
-            out.push({ rel: r, size: st.size, mtime: Number((st.mtimeNs - ns) / 1_000_000_000n) + Number(ns) * 1e-9 });
-          } else if (st.kind === "socket" || st.kind === "fifo") left.special++; // no data: counted, never a reason to keep the folder
-          else left.otherPaths.push(r);
+            files.push({ rel: r, size: st.size, mtime: Number((st.mtimeNs - ns) / 1_000_000_000n) + Number(ns) * 1e-9 });
+          } else if (st.kind === "socket" || st.kind === "fifo") special++; // no data: counted, never a reason to keep the folder
+          else other.push(r);
         }
       } catch (e) {
         // Python's non-strict realpath keeps the spelling of an unreadable entry. The root refuses to resolve it, so do not walk or copy it.
-        if (!isOSError(e) && !(e instanceof ClosedStep)) throw e;
-        left.otherPaths.push(r);
+        if (!isOSError(e) && !isSandboxRefusal(e)) throw e;
+        other.push(r);
       }
     }
+    if (!sameFolder()) {
+      left.otherPaths.push(rel || ".");
+      continue;
+    }
+    for (const file of files) out.push(file);
+    for (const child of dirs) stack.push(child);
+    left.dirs.set(rel, id);
+    left.skip.push(...skipNames);
+    for (const link of links) left.linkPaths.push(link);
+    for (const unreadable of other) left.otherPaths.push(unreadable);
+    left.special += special;
   }
   left.linkPaths.sort(cmpCodePoints);
   left.otherPaths.sort(cmpCodePoints);
@@ -278,16 +314,31 @@ function makedirs(io: Io, dir: string): void {
   }
 }
 
-/** `shutil.copyfile` without links: the bytes only. A source that is no regular file any more is refused, as the folder is not the one that was checked. */
-function copyBytes(io: Io, src: string, dst: string): void {
+/** `_copy_note`: bytes only, from a checked source. False means it moved or was replaced. */
+function copyBytes(io: Io, src: string, dst: string, parent: EntryId): boolean {
   checkAbort(io);
+  let from: EntryStat;
   try {
-    const from = lstat(io.fs, src);
+    from = lstat(io.fs, src);
+  } catch (e) {
+    if (isOSError(e) || isSandboxRefusal(e)) return false;
+    throw e;
+  }
+  if (from.kind === "link") return false;
+  try {
     const to = lexists(io, dst) ? lstat(io.fs, dst) : null;
-    if (from.kind === "link") throw changed();
     if (from.id && from.id === to?.id) throw new PyOSError("SameFileError"); // a hard link: writing the copy would empty the source first
     if (from.kind === "fifo" || to?.kind === "fifo") throw new PyOSError("SpecialFileError"); // opening one could wait for ever
-    io.fs.writeFile(dst, io.fs.readFile(src));
+    if (from.kind !== "file") return false;
+    let bytes: Buffer;
+    try {
+      bytes = readChecked(io.fs, src, { parent, entry: from });
+    } catch (e) {
+      if (e instanceof EntryChanged || isSandboxRefusal(e)) return false;
+      throw e;
+    }
+    io.fs.writeFile(dst, bytes);
+    return true;
   } catch (e) {
     throw pyOpenError(e, [], PLATFORM);
   }
@@ -330,7 +381,7 @@ export async function archiveWorkflow(io: Io, ws: string, dest: string, { since,
   const omitted = res.leftOutDisposable;
   const step = stepper(io);
   const over: string[] = [];
-  let [old, destLinks] = [0, 0];
+  let [old, destLinks, moved] = [0, 0, 0];
   for (const { rel, size, mtime } of files) {
     await step();
     const workspaceRel = `.workflow/${rel}`;
@@ -345,7 +396,12 @@ export async function archiveWorkflow(io: Io, ws: string, dest: string, { since,
     else {
       const target = join(dest, ...rel.split("/"));
       makedirs(io, pyPathFor(PLATFORM).dirname(target));
-      copyBytes(io, below(src, rel), target);
+      const slash = rel.lastIndexOf("/");
+      const folder = slash < 0 ? "" : rel.slice(0, slash);
+      if (!copyBytes(io, below(src, rel), target, left.dirs.get(folder)!)) {
+        moved++;
+        continue;
+      }
       budget.left -= size;
       res.files++;
       res.bytes += size;
@@ -363,7 +419,8 @@ export async function archiveWorkflow(io: Io, ws: string, dest: string, { since,
   omitted.sort(cmpCodePoints);
   res.special = left.special;
   const lines: [number, string][] = [
-    [keptLinks, "links"], [destLinks, "files whose archive path holds a link"], [left.other, "unreadable or special entries"], [old, "files older than the session"],
+    [keptLinks, "links"], [destLinks, "files whose archive path holds a link"], [left.other, "unreadable or special entries"],
+    [moved, "files moved or replaced during the copy"], [old, "files older than the session"],
     [over.length, `files over the ${SNAPSHOT_CAP / 1024 / 1024} MiB cap: ${over.slice(0, SNAPSHOT_NAMES).map(cleanPath).join(", ")}${over.length > SNAPSHOT_NAMES ? ", ..." : ""}`],
   ];
   res.leftOut.push(...left.skip, ...lines.filter(([n]) => n > 0).map(([n, what]) => `${n} ${what}`));
@@ -391,7 +448,6 @@ export async function archiveBeforeRemove(ctx: GitContext, chk: WorktreeCheck, d
     return null;
   }
   if (isLink(io, src) || !isDir(io, src)) throw dirty("the .workflow/ archive needs a plain folder");
-  // The worktree itself counts as inside: Python takes it and loses the copy with the worktree (the port refuses more, second opinion c1f10c72).
   if (!text.isabs(dest) || isInside(io, realpath(io, target), realpath(io, dest), true)) throw new Precondition("bad_request", "workflowArchive must be an absolute path outside the worktree");
   if (norm(io, realpath(io, dest)) !== norm(io, text.normpath(dest))) throw new Precondition("bad_request", "workflowArchive or one of its parents is a link");
   let before: Found[], res: Snapshot, after: Found[];
@@ -409,7 +465,9 @@ export async function archiveBeforeRemove(ctx: GitContext, chk: WorktreeCheck, d
   if (res.leftOut.length > 0) throw dirty(`the .workflow/ archive left out: ${res.leftOut.join(", ")}; nothing was removed`);
   const same = before.length === after.length && before.every((f, i) => f.rel === after[i]!.rel && f.size === after[i]!.size && f.mtime === after[i]!.mtime);
   const samePaths = (a: string[], b: string[]): boolean => a.length === b.length && a.every((p, i) => p === b[i]);
-  if (!same || !samePaths(beforeLeft.linkPaths, afterLeft.linkPaths) || !samePaths(beforeLeft.otherPaths, afterLeft.otherPaths) || !(await workflowArchivable(ctx, target))) throw changed();
+  const omitted = new Set(res.leftOutDisposable);
+  if (!same || !samePaths(beforeLeft.linkPaths, afterLeft.linkPaths) || beforeLeft.otherPaths.length > 0 || afterLeft.otherPaths.length > 0 ||
+    before.some(({ rel }) => !res.copied.has(`.workflow/${rel}`) && !omitted.has(`.workflow/${rel}`)) || !(await workflowArchivable(ctx, target))) throw changed();
   checkAbort(io);
   try {
     io.fs.utime(dest); // a reused folder must not look old to the archive prune
