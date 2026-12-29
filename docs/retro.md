@@ -239,9 +239,11 @@ only. The JSON adds a `builders` key with `window`, `rows` and `notJoined`; the 
 Each trace is read once. Within that file, `launch_sizing.callId` links to `launch_bound.runId`, which links to
 `review_done.builderRunId`. The latter names the last completed builder run of the reviewed checkout, when known.
 First-review FAIL is shown over launches with a first PASS or FAIL; shadow reviews and reviews without a decision do not
-count. Cost is the sum of reported `role_result.cost` values joined by builder run id, with coverage shown as priced runs
-out of launches. No reported cost means unknown, not zero. Stuck is unknown: a `rung_up` reason can name a retry but does
-not identify the run that was stuck, and a run-end exit code does not distinguish stuck from other outcomes.
+count. Stuck counts launches whose builder `role_result` has a cause (`context`, `turns`, `stuck`, or `checks_failed`),
+joined by run id in the same trace. It is shown over launches with a builder result (`stuck` over `ended` in JSON);
+launches without a result are unknown. Older results without a cause field count in the base but cannot add to the
+stuck count. Cost sums reported `role_result.cost` values from the same join, with coverage shown as priced runs out of
+launches. No reported cost means unknown, not zero.
 
 `not joined` counts builder sizing records without a usable model and unambiguous single-launch binding, including
 sized group launches, failed launches and older records without ids. Calls with no sizing trace are not counted.

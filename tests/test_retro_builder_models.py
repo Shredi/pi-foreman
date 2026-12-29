@@ -65,14 +65,31 @@ class BuilderModels(unittest.TestCase):
         self.assertEqual(set(report), {"rows", "timeToClean", "shadows", "builders"})
         self.assertEqual(report["rows"], [])
         self.assertEqual(report["builders"]["rows"], [
-            dict(model="mock/builder:high", strongRisk=False, launches=2, stuck=None, firstReviewed=1, firstReviewFail=1, usd=None, costed=0),
-            dict(model="mock/builder:high", strongRisk=True, launches=2, stuck=None, firstReviewed=1, firstReviewFail=0, usd=0.25, costed=1),
-            dict(model="mock/builder:low", strongRisk=False, launches=2, stuck=None, firstReviewed=1, firstReviewFail=0, usd=0, costed=1),
+            dict(model="mock/builder:high", strongRisk=False, launches=2, stuck=0, ended=0, firstReviewed=1, firstReviewFail=1, usd=None, costed=0),
+            dict(model="mock/builder:high", strongRisk=True, launches=2, stuck=0, ended=1, firstReviewed=1, firstReviewFail=0, usd=0.25, costed=1),
+            dict(model="mock/builder:low", strongRisk=False, launches=2, stuck=0, ended=1, firstReviewed=1, firstReviewFail=0, usd=0, costed=1),
         ])
         text = self.cli("--since", "2026-03-01")
         self.assertIn("model  rung  reviews", text)
         self.assertIn("builders (since 2026-03-01)", text)
-        self.assertIn("mock/builder:high  yes  2  unknown  0/1  $0.2500 (1/2)", text)
+        self.assertIn("mock/builder:high  yes  2  0/1  0/1  $0.2500 (1/2)", text)
+
+    def test_stuck_uses_only_matching_builder_results_and_reports_coverage(self):
+        def result(run, **fields):
+            return dict(event="role_result", runId=run, **{"role": "builder", **fields})
+
+        self.write("a", sized("a"), sized("b"), sized("c"), sized("d"), sized("e", "mock/other"),
+                   bound("a", "stuck"), bound("b", "clean"), bound("c", "missing"), bound("d", "checks"),
+                   bound("e", "no-result"), result("checks", cause="checks_failed"), result("stuck", cause="stuck"),
+                   result("clean", cost=0), result("missing", role="reviewer", cause="turns"),
+                   result("unbound", cause="context"), dict(event="rung_up", runId="missing", reason="stuck"))
+        self.write("b", result("missing", cause="turns"))
+        report = json.loads(self.cli("--json", "--since", "2026-03-01"))["builders"]
+        self.assertEqual([(r["launches"], r["stuck"], r["ended"], r["costed"]) for r in report["rows"]],
+                         [(4, 2, 3, 1), (1, 0, 0, 0)])
+        text = self.cli("--since", "2026-03-01")
+        self.assertIn("mock/builder:high  no  4  2/3  unknown  $0.0000 (1/4)", text)
+        self.assertIn("mock/other  no  1  unknown  unknown  unknown", text)
 
     def test_group_legacy_unbound_and_ambiguous_ids_are_not_joined(self):
         self.write("a", sized(model=None), sized("group"), sized("group"), sized("failed"), sized("orphan"),
@@ -137,6 +154,36 @@ class BuilderModels(unittest.TestCase):
         rows = findings.models_table([old, current, later], since=findings.parse_since("2026-03-01"), hunks=hunks)["rows"]
         self.assertEqual([(r["model"], r["findings"], r["accepted"]) for r in rows], [("mock/b", 1, 1)])
         hunks.assert_called_once_with("2", "3")
+
+
+class ReviewerUsageWindows(unittest.TestCase):
+    def test_usage_parse_count_is_independent_of_review_count(self):
+        timestamps = [f"2026-03-16T00:00:{i:02d}Z" for i in range(60)]
+        lines = [dict(ts=ts, role="reviewer", model="mock/reviewer") for ts in timestamps]
+        one = dict(type="review", session="s", model="mock/reviewer", ts="2026-03-17", secs=86400)
+        for count in (1, 75):
+            with mock.patch.object(findings, "parse_ts", wraps=findings.parse_ts) as parse:
+                findings.models_table([one] * count, usage=lambda _s: lines)
+            usage_parses = [c.args[0] for c in parse.call_args_list if c.args[0] in timestamps]
+            self.assertEqual(len(usage_parses), len(timestamps))
+            self.assertCountEqual(usage_parses, timestamps)
+
+    def test_usage_window_keeps_original_order_and_review_priority(self):
+        def call(ts, charge, **fields):
+            return dict(ts=ts, cost={"total": charge}, **{"role": "reviewer", "model": "p/reviewer", **fields})
+
+        def review(start, end, rung, **fields):
+            return dict(type="review", session="s", model="p/reviewer:high", rung=rung, startedTs=start, ts=end, **fields)
+
+        a, b, c, d = (f"2026-03-16T00:00:0{i}Z" for i in range(1, 5))
+        lines = [call(c, 0.1), call(None, 1), call(a, 0.2), call(b, 0.3), call(c, 0.4), call(d, 0.5),
+                 call(b, 1, kind="tool-usage"), call(b, 1, role="builder"), call(b, 1, model="p/other")]
+        # The first review claims b and both c lines. The second may take a and d but cannot reclaim b or c.
+        cost = findings._reviewer_cost
+        with mock.patch.object(findings, "_reviewer_cost", wraps=cost) as priced:
+            table = findings.models_table([review(b, c, 0), review(None, d, 1, secs=3), review(d, None, 2)], usage=lambda _s: lines)
+        self.assertEqual([c.args[0] for c in priced.call_args_list], [[lines[0], lines[3], lines[4]], [lines[2], lines[5]], []])
+        self.assertEqual([row["usd"] for row in table["rows"]], [0.8, 0.7, 0])
 
 
 if __name__ == "__main__":

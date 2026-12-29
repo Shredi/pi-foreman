@@ -851,7 +851,7 @@ BUILDER_STRONG_RISKS = {"guard", "permission", "security", "parser", "concurrenc
 
 def _builder_trace(path, since, parse_ts):
     """Join in one pass over one session's trace; the order of the links need not be the order of the lines."""
-    launches, bounds, reviews, costs = [], {}, {}, {}
+    launches, bounds, reviews, stuck, costs = [], {}, {}, {}, {}
     calls, bound_calls, bound_runs = (collections.Counter() for _ in range(3))
     with open(path, encoding="utf-8", errors="replace") as fh:
         for line in fh:
@@ -882,8 +882,10 @@ def _builder_trace(path, since, parse_ts):
                     reviews.setdefault(run, decision)
             elif event == "role_result" and rec.get("role") == "builder":
                 run, cost = rec.get("runId"), rec.get("cost")
-                if isinstance(run, str) and run and type(cost) in (int, float):
-                    costs.setdefault(run, cost)
+                if isinstance(run, str) and run:
+                    stuck[run] = stuck.get(run, False) or bool(rec.get("cause"))
+                    if type(cost) in (int, float):
+                        costs.setdefault(run, cost)
 
     for rec in launches:
         call, model = rec.get("callId"), rec.get("model")
@@ -893,7 +895,7 @@ def _builder_trace(path, since, parse_ts):
         else:
             risk = rec.get("risk")
             strong = isinstance(risk, str) and not BUILDER_STRONG_RISKS.isdisjoint(risk.split(","))
-            yield model, strong, reviews.get(run), costs.get(run)
+            yield model, strong, reviews.get(run), stuck.get(run), costs.get(run)
 
 
 def builder_models(state, since, window, parse_ts):
@@ -911,10 +913,12 @@ def builder_models(state, since, window, parse_ts):
                         if launch is None:
                             not_joined += 1
                             continue
-                        model, strong, decision, cost = launch
+                        model, strong, decision, stuck, cost = launch
                         row = rows.setdefault((model, strong), dict(model=model, strongRisk=strong, launches=0,
-                                              stuck=None, firstReviewed=0, firstReviewFail=0, usd=None, costed=0))
+                                              stuck=0, ended=0, firstReviewed=0, firstReviewFail=0, usd=None, costed=0))
                         row["launches"] += 1
+                        row["ended"] += stuck is not None
+                        row["stuck"] += stuck is True
                         row["firstReviewed"] += decision is not None
                         row["firstReviewFail"] += decision == "fail"
                         if cost is not None:
@@ -933,9 +937,10 @@ def builder_models(state, since, window, parse_ts):
 def render_builder_models(table):
     lines = ["builders (%s):" % table["window"], "model  strong risk  launches  stuck  first-review FAIL  USD (coverage)"]
     for r in table["rows"]:
+        stuck = "%d/%d" % (r["stuck"], r["ended"]) if r["ended"] else "unknown"
         fails = "%d/%d" % (r["firstReviewFail"], r["firstReviewed"]) if r["firstReviewed"] else "unknown"
         cost = "$%.4f (%d/%d)" % (r["usd"], r["costed"], r["launches"]) if r["usd"] is not None else "unknown"
-        lines.append("%s  %s  %d  unknown  %s  %s" % (r["model"], "yes" if r["strongRisk"] else "no", r["launches"], fails, cost))
+        lines.append("%s  %s  %d  %s  %s  %s" % (r["model"], "yes" if r["strongRisk"] else "no", r["launches"], stuck, fails, cost))
     lines.append("not joined: %d" % table["notJoined"])
     return "\n".join(lines)
 
@@ -965,13 +970,9 @@ def models_main(argv):
             rates = json.load(fh)
     except (OSError, ValueError):
         pass
-    cache = {}
 
     def usage(session):
-        if session not in cache:
-            cache[session] = read_jsonl(os.path.join(agent, "pi-foreman", "state", "usage",
-                                                     ff._session_id(session) + ".jsonl"))
-        return cache[session]
+        return read_jsonl(os.path.join(agent, "pi-foreman", "state", "usage", ff._session_id(session) + ".jsonl"))
 
     records = ff.load_records(agent)
     table = ff.models_table(records, usage=usage, rates=rates, hunks=ff.git_hunks(cwd, records), since=since, source=args.source)

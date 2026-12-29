@@ -28,6 +28,8 @@ import re
 import subprocess
 import sys
 import time
+from bisect import bisect_left, bisect_right
+from operator import itemgetter
 from pathlib import Path
 
 CLASSES = ("auth", "shell-injection", "path-traversal", "secret-log", "off-by-one", "resource-leak", "race",
@@ -718,6 +720,8 @@ def models_table(records, *, usage=None, rates=None, hunks=None, since=None, sou
         if o["late"]:
             row(*o["miss"])["lateMisses"] += 1
     used = set()
+    usage_index = {}
+    timestamp, position = itemgetter(0), itemgetter(1)
     for r in reviews:
         end = parse_ts(r.get("ts"))
         if end is None or not usage:
@@ -725,12 +729,28 @@ def models_table(records, *, usage=None, rates=None, hunks=None, since=None, sou
         start = parse_ts(r.get("startedTs"))
         if start is None:
             start = end - (r["secs"] if isinstance(r.get("secs"), (int, float)) else 0)
-        for k, u in enumerate(usage(r.get("session")) or []):
-            t = parse_ts(u.get("ts"))
-            tag = (r.get("session"), k)
-            # a `tool-usage` line is no model call (source of truth: foreman_retro.is_cost_line)
-            if (u.get("kind") != "tool-usage" and u.get("role") == "reviewer" and tag not in used and t is not None and start <= t <= end
-                    and _bare(u.get("model")) == _bare(r.get("model"))):
+        if not start <= end:
+            continue
+        session = r.get("session")
+        if session not in usage_index:
+            by_model = {}
+            for k, u in enumerate(usage(session) or []):
+                # A `tool-usage` line is no model call (source of truth: foreman_retro.is_cost_line).
+                if u.get("kind") == "tool-usage" or u.get("role") != "reviewer":
+                    continue
+                t = parse_ts(u.get("ts"))
+                if t is not None:
+                    by_model.setdefault(_bare(u.get("model")), []).append((t, k, u))
+            for entries in by_model.values():
+                entries.sort(key=timestamp)
+            usage_index[session] = by_model
+        entries = usage_index[session].get(_bare(r.get("model")), ())
+        lo = bisect_left(entries, start, key=timestamp)
+        hi = bisect_right(entries, end, lo, key=timestamp)
+        # The first review still claims a line, and its cost is summed in original file order.
+        for _, k, u in sorted(entries[lo:hi], key=position):
+            tag = (session, k)
+            if tag not in used:
                 used.add(tag)
                 row(r.get("model"), r.get("rung"))["_lines"].append(u)
     out = []

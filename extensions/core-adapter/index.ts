@@ -298,7 +298,7 @@ import { foremanTriage, GATED_TOOLS, isTriaged, OUTWARD_TOOLS, SCOPED_LOWERING_R
 import { editModeAdvice, editModeBlock, editModeOf, projectChangeOf, scratchDirOf, scratchRoot as editScratchRoot } from "./editmode.ts";
 import type { EditMode } from "./editmode.ts";
 import { familyWarnings, modelGaps, splitSpec } from "./modelcheck.ts";
-import { ChildLadder, childMaxTurns, climbHint, contextCap, topClimbHint, hasStrongRung, LadderState, ledgerLines, onBottomRung, RANK_CAPPED_REASON, revisionClimb, strongAbove, strongOnRevision, type Climb } from "./ladder.ts";
+import { ChildLadder, childMaxTurns, climbHint, contextCap, topClimbHint, hasStrongRung, LadderState, ledgerLines, onBottomRung, RANK_CAPPED_REASON, revisionClimb, runEndCause, strongAbove, strongOnRevision, type Climb } from "./ladder.ts";
 import { topEntries, topRefusal } from "./topkeyword.ts";
 import { STEWARD_ENTRY, STEWARD_TEXT_TYPE, STEWARD_WAKE_TYPE, StewardWatch, stewardSettings } from "./steward.ts";
 import { allowedExplicitModels, equalKeySentence, equalOnStrongRisk, explicitModelAllowed, explicitModelReason, launchedModels, normalModelSentence, rankDoctorFindings, rankRefusalFor, rankTie, ranksOf, rolePolicy, topRoleEntry } from "./ranks.ts";
@@ -4271,7 +4271,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           if (hsRoot !== null && stored) keepHsIncomplete(s, runId, hsRoot, data, stored.head, stored.tree);
         }
         if (ended && typeof runId === "string" && s.launchedRoles.has(runId)) {
-          s.ladder.onRunEnd(ended, s.isChild ? null : partCheckOf(s, runId), !!claimEnded);
+          const partsOpen = s.isChild ? null : partCheckOf(s, runId);
+          s.ladder.onRunEnd(ended, partsOpen, !!claimEnded);
           if (!s.isChild) for (const kind of [ended.policyBlock && "policy_block", ended.repeatRefusal && "repeat_refusal"]) if (kind) s.trace?.emit({ event: `child_${kind}`, role: ended.role ?? (s.launchedRoles.get(runId) ?? [])[0] ?? "?", runId, kind, outcome: ended.status, exit: 1, decision: "stopped" });
           const reviewLaunch = s.isChild ? undefined : s.reviewRuns.byRun.get(runId);
           const hsOwner = s.isChild ? null : s.hs.ownerOf(runId);
@@ -4309,7 +4310,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             }
             // Lane 3g: the real end of each role of the run, with the run's priced cost and duration from the presence row.
             const info = s.childRuns.info(runId);
-            for (const role of roles) s.trace?.emit({ event: "role_result", role, runId, exit: ended.status === "completed" ? 0 : 1, ...(info?.ms != null ? { ms: info.ms } : {}), ...(info ? { cost: Math.round(info.cost * 10000) / 10000 } : {}) });
+            for (const role of roles) s.trace?.emit({ event: "role_result", role, runId, exit: ended.status === "completed" ? 0 : 1, cause: role === "builder" ? runEndCause(ended, partsOpen, !!claimEnded) ?? undefined : undefined, ...(info?.ms != null ? { ms: info.ms } : {}), ...(info ? { cost: Math.round(info.cost * 10000) / 10000 } : {}) });
           }
           // A panel shadow (panel.ts) reports to its pending panel, also without a result (null: not run).
           if (reviewLaunch?.bind) s.panels.ended(reviewLaunch.bind, reviewLaunch.panel?.shadows[0] ?? "", reviewResults.length > 0 ? (s.reviewRuns.findings.get(runId) ?? Promise.resolve([])).then((b) => b.find((x) => !x.result.primary)?.findings ?? null) : Promise.resolve(null));
