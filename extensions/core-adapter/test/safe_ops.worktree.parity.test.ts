@@ -679,7 +679,10 @@ else: os.symlink(inside, source, target_is_directory=True)`)})`, (top) => {
       fs.renameSync(sub, inside);
       directoryLink(inside, sub);
     }),
-    check: all(failed("git_failed"), there("wt/sub", "wt/junk/t"), gone("wt/junk/dist"), calls(...CHECKED, "worktree remove")),
+    // Git follows the Windows junction and sees unchanged sub/t; on POSIX it sees a symlink replacing sub.
+    check: win
+      ? all(removed(), calls(...CHECKED, "worktree remove", "branch"), goneFirst("wt/junk/dist"))
+      : all(failed("git_failed"), there("wt/sub", "wt/junk/t"), gone("wt/junk/dist"), calls(...CHECKED, "worktree remove")),
   },
   "litter is gone after the check": { request: ask(), setup: wt(file("dist/a"), file(".DS_Store")), ...atGit("stash", 1, `os.unlink(os.path.join(top, "wt", "dist", "a")); os.rmdir(os.path.join(top, "wt", "dist"))`, (top) => fs.rmSync(path.join(top, "wt/dist"), { recursive: true })), check: removed() },
   "the branch gets a commit after the check: it stays": {
