@@ -27,8 +27,9 @@ type Opts = { tier?: string; key?: boolean; builder?: string };
 async function rig(t: Parameters<typeof r11Rig>[0], preset: string, foreman: string, o: Opts = {}): Promise<Rig> {
   const config = PRESET(preset);
   delete config.ceremony; // r11Rig spreads opts.config shallowly: a preset ceremony key would replace the rig's tier
-  if (o.tier === "heavy") config.providers["claude-bridge"].roles.explorer.model = HAIKU; // the claim check before the plan review is an explorer launch: below any foreman's rank
-  if (o.builder) config.providers["claude-bridge"].roles.builder.model = o.builder;
+  const roles = config.providers["claude-bridge"].roles;
+  if (o.tier === "heavy") roles.explorer.model[0] = `${HAIKU}:medium`; // the plan claim check needs an explorer below any foreman's rank
+  if (o.builder) roles.builder.model[0] = `${o.builder}:medium`;
   if (o.key !== undefined) config.ladder.equalOnStrongRisk = o.key;
   const tools = new Map<string, { execute: (...a: unknown[]) => Promise<{ details: { decision: string } }> }>();
   const a = await r11Rig(t, { default: o.tier ?? "standard", revisionRounds: { standard: 1 } }, { ctx: { ...reviewAllowOpts().ctx, model: { provider: "claude-bridge", id: foreman } }, config, piExtra: { registerTool: (d: { name: string }) => void tools.set(d.name, d as never) } });

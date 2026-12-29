@@ -2,6 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { resolveAll } from "../configload.ts";
+import { strongEntryOf } from "../modellist.ts";
+import { mk, plain } from "./_configtwin.ts";
 import { ChildLadder, childMaxTurns, LadderState, revisionClimb, strongAbove } from "../ladder.ts";
 import { applyLaunchModels } from "../launchmodel.ts";
 import { explicitModelAllowed, rankRefusal, rankRefusalFor, rolePolicy } from "../ranks.ts";
@@ -42,10 +45,10 @@ test("5c: the claude-bridge presets use Sonnet for explorer and builder and pref
   const sonnet = "claude-bridge/claude-sonnet-5-5";
   const opus = "claude-bridge/claude-opus-5-5";
   for (const [file, reviewer] of [["claude-bridge", [sonnet, opus]], ["claude-bridge-sonnet-reviewer", sonnet]] as const) {
-    const roles = readJson(`config/presets/${file}.json`).providers["claude-bridge"].roles;
+    const roles = plain(resolveAll(mk(readJson(`config/presets/${file}.json`)), "claude-bridge")) as Record<string, { model: unknown }>;
     for (const r of ["explorer", "builder"]) assert.equal(roles[r].model, sonnet, `${file} ${r}`);
     assert.deepEqual(roles.reviewer.model, reviewer, `${file} reviewer`);
-    assert.equal(roles.builder.strong.model, opus);
+    assert.equal(strongEntryOf(roles.builder)?.model, opus);
   }
 });
 

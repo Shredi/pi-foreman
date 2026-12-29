@@ -3,9 +3,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
+import { resolveAll } from "../configload.ts";
+import { strongEntryOf } from "../modellist.ts";
 import { rankDoctorFindings, rankRefusalFor } from "../ranks.ts";
+import { mk, plain } from "./_configtwin.ts";
 
 const PRESET = (name: string): Record<string, any> => JSON.parse(fs.readFileSync(new URL(`../../../config/presets/${name}.json`, import.meta.url), "utf8"));
+
+const presetRoles = (config: unknown, provider: string) => plain(resolveAll(mk(config), provider)) as Record<string, { model: string }>;
 
 const CASES: [string, string, string][] = [
   ["github-copilot", "github-copilot", "github-copilot/claude-opus-5.5"],
@@ -17,15 +22,16 @@ const CASES: [string, string, string][] = [
 for (const [preset, provider, foreman] of CASES) {
   test(`${preset} under ${foreman}: doctor's rank check is empty`, () => {
     const config = PRESET(preset);
-    assert.deepEqual(rankDoctorFindings(config, foreman, config.providers[provider].roles), []);
+    assert.deepEqual(rankDoctorFindings(config, foreman, presetRoles(config, provider)), []);
   });
 
   test(`${preset} under ${foreman}: builder and explorer, normal and strong models, are launchable`, () => {
     const config = PRESET(preset);
-    const roles = config.providers[provider].roles;
+    const roles = presetRoles(config, provider);
     for (const role of ["builder", "explorer"]) {
+      const strong = strongEntryOf(roles[role]);
       assert.equal(rankRefusalFor(config, foreman, roles[role].model, [role]), null, `${role} normal`);
-      assert.equal(rankRefusalFor(config, foreman, roles[role].strong.model, [role]), null, `${role} strong`);
+      assert.equal(rankRefusalFor(config, foreman, strong!.model, [role]), null, `${role} strong`);
     }
   });
 }

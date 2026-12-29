@@ -4,8 +4,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { resolveAll } from "../configload.ts";
 import { rankDoctorFindings } from "../ranks.ts";
 import { lastPollAgeMs, trackedStateFile, trackerDoctorLine } from "../prstore.ts";
+import { mk, plain } from "./_configtwin.ts";
 import { r11Rig } from "./_r11rig.ts";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 
@@ -15,7 +17,7 @@ const FOREMEN = { opus: "claude-bridge/claude-opus-5-5", sonnet: "claude-bridge/
 const SONNET = "claude-bridge/claude-sonnet-5-5";
 const FIX = "run the foreman on a model ranked above it, or map the role to a lower-ranked model";
 
-const findings = (config: Record<string, any>, foreman: string | null, provider = "claude-bridge") => rankDoctorFindings(config, foreman, config.providers[provider].roles);
+const findings = (config: Record<string, any>, foreman: string | null, provider = "claude-bridge") => rankDoctorFindings(config, foreman, plain(resolveAll(mk(config), provider)) as Record<string, Record<string, unknown>>);
 
 for (const preset of PRESETS) {
   test(`${preset}: Opus foreman no finding; Sonnet explorer and builder, the reviewer passes; Haiku two findings, reviewer picks are exempt`, () => {
