@@ -70,7 +70,8 @@
   },
   {
    "event": "launch_sizing",
-   "role": "builder"
+   "role": "builder",
+   "model": "foreman-fake/builder"
   },
   {
    "event": "roots_block",
@@ -78,6 +79,9 @@
   },
   {
    "event": "child_scratch_root"
+  },
+  {
+   "event": "launch_bound"
   },
   {
    "event": "role_launched",

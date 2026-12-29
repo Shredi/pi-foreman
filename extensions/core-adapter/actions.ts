@@ -8,6 +8,7 @@
 // `safety.subagents.allowWorkflow` is true; `append-step` (removed upstream) and every unknown
 // action are blocked. pi-subagents trims the action before dispatch; so does `actionOf`.
 import { launchModel, splitLevel } from "./launchmodel.ts";
+import { strongEntryOf } from "./modellist.ts";
 import { modelIdOf, reviewerModels } from "./reviewerpick.ts";
 import type { RoleResolution } from "./roles.ts";
 import { launchSteps } from "./rounds.ts";
@@ -304,7 +305,7 @@ function resumeCheck(input: Json, c: ActionContext): ActionDecision {
     return fresh(known.role, `run '${target}' ran on ${known.model}, an explicit model that the rank policy no longer allows for ${known.role}`);
   }
   const mapped = splitLevel(now.model).base;
-  const strong = launchModel(known.role, c.resolution.roles, "strong", c.maxThinking);
+  const strong = strongEntryOf(c.resolution.roles[known.role]);
   if (mapped !== known.model && (!strong || splitLevel(strong.model).base !== known.model)) return fresh(known.role, `run '${target}' ran on ${known.model}, the role map now gives ${mapped}`);
   return {};
 }

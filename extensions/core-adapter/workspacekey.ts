@@ -35,6 +35,15 @@ export function workspaceKey(root: string, override?: unknown): string {
   return deriveKey(realPath(path.resolve(root)));
 }
 
+/** Checkout key outside Git: both builders and reviewers use the real directory, else its resolved spelling. */
+export function realDir(d: string): string {
+  try {
+    return fs.realpathSync.native(d);
+  } catch {
+    return path.resolve(d);
+  }
+}
+
 /** Python `os.path.realpath`: the native variant expands Windows 8.3 short names (`RUNNER~1`) and drops the `\\?\` prefix as Python does; the JS variant does neither. Falls back to the JS one, then to `p`. */
 export function realPath(p: string): string {
   try {

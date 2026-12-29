@@ -6,7 +6,8 @@ import { filler, fromJsonText } from "./jsontext.ts";
 import { earlierFindingsBlock } from "./ledgerblock.ts";
 import { launchEntries, onBottomRung, RUNG_UP_MARKER, type Handoff } from "./ladder.ts";
 import { runEndOf } from "./launchwait.ts";
-import { get, type Json } from "./config.ts";
+import type { Json } from "./config.ts";
+import { strongEntryOf } from "./modellist.ts";
 import { rankRefusalFor } from "./ranks.ts";
 import { strOf } from "./strof.ts";
 
@@ -109,8 +110,9 @@ type StuckCounts = "it ran on the strong rung" | "no strong rung was available" 
 
 /** Snapshot whether a stuck result counts, before any rank or model change in a later turn. */
 export function claimStuckCounts(config: Json | undefined, roles: Record<string, Json>, foreman: string | null, launch: ClaimLaunch): StuckCounts {
-  const strong = get(roles, "explorer.strong.model");
-  if (typeof strong !== "string" || !onBottomRung(roles, "explorer", get(roles, "explorer.model")) || rankRefusalFor(config, foreman, strong, ["explorer"])) return "no strong rung was available";
+  const explorer = roles.explorer;
+  const strong = strongEntryOf(explorer);
+  if (!strong || !onBottomRung(roles, "explorer", explorer?.model) || rankRefusalFor(config, foreman, strong.model, ["explorer"])) return "no strong rung was available";
   return launch.handoffs.length > 0 ? "it ran on the strong rung" : null;
 }
 
