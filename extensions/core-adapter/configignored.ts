@@ -1,4 +1,6 @@
-// The keys the project and session layers may not set, with the reason the warning names (twin of IGNORED_KEYS in scripts/foreman_config.py).
+// Config keys ignored in project and session layers or removed from all layers (twin of scripts/foreman_config.py).
+import { get, isDict, type D, type V } from "./configvalue.ts";
+
 export type Row = [string[], string];
 export const r = (keys: string, why: string): Row => [keys.split("."), why];
 
@@ -68,3 +70,29 @@ export const IGNORED_KEYS: Row[] = [
   r("roles.*.childMaxTurns", "the ladder comes from the user or overlay config"),
   r("updates.packages", "it starts network calls: user or overlay config only"),
 ];
+
+const REMOVED_MODEL_KEYS: [string, string][] = [
+  ["ladder.reviewerClimb.securityRung", ""],
+  ["ladder.reviewerClimb", ""],
+  ["ceremony.reviewModel", ""],
+  ["ceremony.highStakes.model", ""],
+  ["ceremony.reviewByOccasion.*.model", ""],
+  ["providers.*.roles.*.strong", '; write "model": ["<everyday>:<level>", "<strongest>:<level>"]'],
+];
+
+export function dropRemovedModelKeys(name: string, data: D, warnings: string[]): string[][] {
+  const removed: string[][] = [];
+  const visit = (node: V, keys: string[], prefix: string[], replacement: string): void => {
+    if (!isDict(node)) return;
+    for (const key of keys[0] === "*" ? [...node.keys()] : [keys[0]!]) {
+      const path = [...prefix, key];
+      if (keys.length > 1) visit(get(node, key), keys.slice(1), path, replacement);
+      else if (node.delete(key)) {
+        warnings.push(`${name} ${path.join(".")} removed${replacement}`);
+        removed.push(path);
+      }
+    }
+  };
+  for (const [path, replacement] of REMOVED_MODEL_KEYS) visit(data, path.split("."), [], replacement);
+  return removed;
+}

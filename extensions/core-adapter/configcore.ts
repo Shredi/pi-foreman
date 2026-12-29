@@ -5,7 +5,7 @@
 //
 // Exports (step 10 imports them): sanitizeKey, deriveKey, workspaceKey, validateSchema, semanticIssues, deepMerge, projectApply (the layer-merge entry),
 // restrictLayer, dropLoosening, dropInvalidSafety, workspaceRoot, scratchDirParts, scratchDirEscape, fixMalformedCeremony, warnRemovedCompaction,
-// fixBridgeTtl, dropRemovedModelKeys, withReviewTools, withWorkTools, withGitPack, withPrPack, roleAllowlist, withToolSearch, capThinking; the constants
+// fixBridgeTtl, withReviewTools, withWorkTools, withGitPack, withPrPack, roleAllowlist, withToolSearch, capThinking; the constants
 // CHILD_ROLES, SESSION_FOREMAN, CHILD_DENIED_TOOLS, THINKING, TIGHTEN, LOOSEN_ONLY, IGNORED_KEYS, LAYER_TIGHTEN, LAYER_MINIMUM, LAYER_CAP,
 // LAYER_FLOOR, FOREMAN_EDITS, TIERS, REQUIRED_STEPS, GATE_LAYER_KEYS, ROLE_RULES, REVIEW_TOOL, WORK_TOOL, GIT_PACK_TOOLS, PR_READ_TOOLS, PR_ROLE_TOOLS,
 // BRIDGE_TTL_VALUES, BRIDGE_TTL_DEFAULTS, PR_HOST_KEYS, PR_PLACEHOLDERS; types ConfigCtx, Issue; class ConfigError.
@@ -174,32 +174,6 @@ export function fixBridgeTtl(name: string, data: V, warnings: string[]): void {
       warnings.push(`${name} bridge.promptCacheTtl.${kind} ignored: use 1h, 5m or inherit; using ${BRIDGE_TTL_DEFAULTS[kind]}`);
     }
   }
-}
-
-const REMOVED_MODEL_KEYS: [string, string][] = [
-  ["ladder.reviewerClimb.securityRung", ""],
-  ["ladder.reviewerClimb", ""],
-  ["ceremony.reviewModel", ""],
-  ["ceremony.highStakes.model", ""],
-  ["ceremony.reviewByOccasion.*.model", ""],
-  ["providers.*.roles.*.strong", '; write "model": ["<everyday>:<level>", "<strongest>:<level>"]'],
-];
-
-export function dropRemovedModelKeys(name: string, data: D, warnings: string[]): string[][] {
-  const removed: string[][] = [];
-  const visit = (node: V, keys: string[], prefix: string[], replacement: string): void => {
-    if (!isDict(node)) return;
-    for (const key of keys[0] === "*" ? [...node.keys()] : [keys[0]!]) {
-      const path = [...prefix, key];
-      if (keys.length > 1) visit(get(node, key), keys.slice(1), path, replacement);
-      else if (node.delete(key)) {
-        warnings.push(`${name} ${path.join(".")} removed${replacement}`);
-        removed.push(path);
-      }
-    }
-  };
-  for (const [path, replacement] of REMOVED_MODEL_KEYS) visit(data, path.split("."), [], replacement);
-  return removed;
 }
 
 /** Builder, explorer and custom children use owner-only model lists. Reviewer precedence is separate. */

@@ -7,10 +7,11 @@ import { PyOSError, PyUncaught, pyCRecursionLimit, pyOSError, pyRepr } from "./p
 import { ValueError, pyJsonParse, pyJsonReadFile, pyStr, pyTruthy, pyValueRepr, pyIn } from "./pyjson.ts";
 import { pyPathFor } from "./pynorm.ts";
 import {
-  ConfigError, SESSION_FOREMAN, CHILD_ROLES, capThinking, deepMerge, dropRemovedModelKeys, dropInvalidSafety, dropLoosening,
+  ConfigError, SESSION_FOREMAN, CHILD_ROLES, capThinking, deepMerge, dropInvalidSafety, dropLoosening,
   fixBridgeTtl, fixMalformedCeremony, projectApply, roleAllowlist, scratchDirEscape, semanticIssues, usesChildModelList, validateSchema, warnRemovedCompaction,
   withGitPack, withPrPack, withReviewTools, withToolSearch, withWorkTools, type ConfigCtx, type Issue,
 } from "./configcore.ts";
+import { dropRemovedModelKeys } from "./configignored.ts";
 import {
   clone, cmpCodePoints, get, isDict, isValueError, isDirStrictP, isFileStrictP, mapGet, orDict, pathlibFor, pyList, typeName, uncaughtOS, type D, type V,
 } from "./configvalue.ts";
