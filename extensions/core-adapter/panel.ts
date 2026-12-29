@@ -84,7 +84,7 @@ export interface PendingView {
   launched: Set<string>;
 }
 
-export type ShadowRefusal = "child" | "not_single" | "not_reviewer" | "panel_off" | "not_configured" | "no_pending" | "occasion" | "duplicate" | "rank_policy";
+export type ShadowRefusal = "child" | "not_single" | "not_reviewer" | "panel_off" | "not_configured" | "no_pending" | "occasion" | "duplicate";
 
 const REFUSAL_TEXT: Record<ShadowRefusal, string> = {
   child: "children never launch shadow reviews",
@@ -95,7 +95,6 @@ const REFUSAL_TEXT: Record<ShadowRefusal, string> = {
   no_pending: "no panel review is waiting for that model; launch a shadow only after the primary gate review ended, as the harness lists it",
   occasion: "the occasion marker must match the panel's gate",
   duplicate: "that shadow review was already launched for this panel",
-  rank_policy: "the child rank policy refuses that model",
 };
 
 export type ShadowDecision =
@@ -108,8 +107,6 @@ export interface ShadowOptions {
   isChild: boolean;
   maxThinking: unknown;
   childMaxThinking: unknown;
-  /** The child rank policy's refusal message for a model, null when allowed. */
-  refused?: (model: string) => string | null;
 }
 
 /**
@@ -145,8 +142,6 @@ export function shadowLaunch(input: Json, pendings: readonly PendingView[], o: S
   if (open.length === 0) return refuse("duplicate", sameGate[sameGate.length - 1]);
   const pending = open[open.length - 1];
   const model = cappedRung(configured, o.maxThinking, o.childMaxThinking);
-  const rank = o.refused?.(model) ?? null;
-  if (rank) return refuse("rank_policy", pending, rank);
   return { kind: "launch", base, model, task: `[panel-shadow:${base}] ${pending.task}`, pending, trace: { event: "panel", role: "reviewer", gate: pending.gate, models: base, primary: pending.primary, decision: "launched" } };
 }
 

@@ -55,13 +55,9 @@ export const IGNORED_KEYS: Row[] = [
   r("resources.sampleSeconds", "the sampling interval comes from the user or overlay config"),
   r("ladder.strongAbove", "the ladder and the child rank policy come from the user or overlay config"),
   r("ladder.childMaxTurns", "the ladder and the child rank policy come from the user or overlay config"),
-  r("ladder.childPolicy", "the ladder and the child rank policy come from the user or overlay config"),
-  r("ladder.rolePolicy", "the ladder and the child rank policy come from the user or overlay config"),
   r("ladder.maxTurns", "the ladder and the child rank policy come from the user or overlay config"),
   r("ladder.contextCap", "the ladder and the child rank policy come from the user or overlay config"),
-  r("ladder.research", "the fact-critical research rung comes from the user or overlay config"),
   r("ladder.reviewPanel", "the review panel's models come from the user or overlay config"),
-  r("ladder.sizing", "the launch sizing rules come from the user or overlay config"),
   r("providers.*.ranks", "model ranks decide which children may launch: user or overlay config only"),
   r("providers.*.modelDataFrom", "it decides the reserve setup writes: user or overlay config only"),
   r("providers.*.strongAbove", "the ladder comes from the user or overlay config"),
@@ -78,6 +74,17 @@ const REMOVED_MODEL_KEYS: [string, string][] = [
   ["ceremony.highStakes.model", ""],
   ["ceremony.reviewByOccasion.*.model", ""],
   ["providers.*.roles.*.strong", '; write "model": ["<everyday>:<level>", "<strongest>:<level>"]'],
+  ["ladder.childPolicy", ""],
+  ["ladder.rolePolicy", ""],
+  ["ladder.equalOnStrongRisk", ""],
+  ["ladder.strongOnRevision", ""],
+  ["providers.*.strongOnRevision", ""],
+  ["roles.*.strongOnRevision", ""],
+  ["ladder.sizing.enabled", "; put the model for risky work last"],
+  ["ladder.sizing.strongRisks", "; put the model for risky work last"],
+  ["ladder.sizing.topRisks", "; put the model for risky work last"],
+  ["ladder.sizing.topRung", "; put the model for risky work last"],
+  ["ladder.research.factCriticalRung", "; tag [research]"],
 ];
 
 export function dropRemovedModelKeys(name: string, data: D, warnings: string[]): string[][] {
@@ -94,5 +101,10 @@ export function dropRemovedModelKeys(name: string, data: D, warnings: string[]):
     }
   };
   for (const [path, replacement] of REMOVED_MODEL_KEYS) visit(data, path.split("."), [], replacement);
+  const ladder = get(data, "ladder");
+  if (isDict(ladder)) for (const key of ["sizing", "research"]) {
+    const group = get(ladder, key);
+    if (isDict(group) && group.size === 0) ladder.delete(key);
+  }
   return removed;
 }

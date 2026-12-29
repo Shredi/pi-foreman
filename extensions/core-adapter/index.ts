@@ -8,12 +8,12 @@ import { fileURLToPath } from "node:url";
 import { SteerWatch, foldSteer, pickupRuling, takeLateSteer } from "./steerwatch.ts";
 import type { ExtensionAPI, ExtensionContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import { REWRITTEN_TOOLS, changedField, changedText, gateSnapshotOf, lockInput, noteGateSnapshot, snapshotInput, unsafeField, unsafeText } from "./inputlock.ts";
-import { afterSpawn, beforeSpawn, escalate, gateThreshold, initialCeremony, isTier, ledgerTier, onStrongLaunch, parseTierHeader, promptSignals, tierLine, TIERS, userOverride } from "./ceremony.ts";
+import { afterSpawn, beforeSpawn, escalate, gateThreshold, initialCeremony, isTier, ledgerTier, parseTierHeader, promptSignals, tierLine, TIERS, userOverride } from "./ceremony.ts";
 import { isSettled, defaultRefOf, coveredByHead } from "./settled.ts";
 import { checkTrivial, checkoutBaseline, cleanTreeStatus, effectiveRequired, escalationNote, skipper, trivialBuilderPath } from "./trivial.ts";
 import { baselineAt, dirtyPaths, memoCheckout, nearestDirectory, resolveCheckout, takeBaseline, unchangedSince, type CheckoutMemo, type DirtyBase, type DirtyEntry } from "./dirtybase.ts";
 import type { CeremonyState, Tier } from "./ceremony.ts";
-import { get, loadMergedConfig, pythonPathHint, readProjectDeferred } from "./config.ts";
+import { configFingerprint, configLoadFingerprint, get, loadMergedConfig, pythonPathHint, readProjectDeferred } from "./config.ts";
 import type { Json, MergedConfig } from "./config.ts";
 import { loadRegister, registrationPathLabel, requiredChildExtensions } from "./childext.ts";
 import { addonHeadLines, addonTailLines, bridgeLines, childExtensionFileLines, compactionLines, configLines, doctorVersionLine, installLines, permissionLines, pressureLines, prFeedOnConfig, profileLines, subagentsLines, trackerLine } from "./doctorlines.ts";
@@ -92,13 +92,13 @@ import { branchMergedFact } from "./shellwriteguard.ts";
 import { ShellWriteGate, unreadableDanger, type CheckedShellWrite } from "./shellwritegate.ts";
 import { childRoleIds, roleLaunchBlock, roleModelBlock } from "./roles.ts";
 import { BRIDGE_PROVIDER, BridgeIsolation, IsolationLinkError, bridgeAuthNotice, bridgeConfigured, bridgeInstalled, bridgeSource, providersLine, isolationDir, isolationDoctor, isolationLinkFix, isolationReason, isolationWanted, loadOrderNotice, PROJECT_BRIDGE_FIX, PROJECT_CLAUDE_FIX, projectBridgeConfigRisks, projectClaudeRisks, type BridgeFs } from "./bridgeiso.ts";
-import { activeLimitLaunchNotice, activeLimitOf, applyActiveLimit, applyLaunchModels, applyLaunchTimeouts, childCallLimitSeconds, roleModelsOf, roleTimeoutMs, rowModelOf, splitLevel, STRENGTHS } from "./launchmodel.ts";
+import { activeLimitLaunchNotice, activeLimitOf, applyActiveLimit, applyLaunchModels, applyLaunchTimeouts, childCallLimitSeconds, roleModelsOf, roleTimeoutMs, rowModelOf, splitLevel } from "./launchmodel.ts";
 import { hubWorkflowDriftLines } from "./hubdrift.ts";
 import { userPromptOf } from "./review.ts";
 import { judgeOutageDir, judgeOutageKey, judgeOutageMarker, judgeOutageText, outageCategory, scanJudgeOutages, writeJudgeOutage, type JudgeOutage } from "./judgeoutage.ts";
 import { git, MAX_DIFF, resolveDiffBase, ReviewFacts, setFactMergeBase, wholeChangeFileCount } from "./diffscan.ts";
 import { topLevel } from "./gitask.ts";
-import { applyFactCriticalRungs, applyResearchFloor, entryTraces, floorMarker, markedEntries, researchTraces } from "./research.ts";
+import { researchTraces } from "./research.ts";
 import { descendsFrom, routeFail, type HsRun, dueReasons, dueReminder, required as hsRequiredOf, findingsBlock, finishNeeds, HighStakes, HS_RISKS, launchRefusal, hsResumeRefusal, incompleteBlock, outputPathOf, mergeBaseOf, reviewBaseOf, repoKeyOf, holdFacts, prRefusal, readyOverride, stakesTrace, taskLine, unrevisedRefusal } from "./highstakes.ts";
 import { occasionThinking, reviewerModels } from "./reviewerpick.ts";
 import { ReviewBuilderSnapshots, ReviewerLaunches, reviewRouteOf, reviewerConfirmationInput, reviewerPickTrace, reviewerResolution, type ReviewRoute, type ReviewerAdmission, type ReviewerEntry } from "./reviewerlaunch.ts";
@@ -118,7 +118,7 @@ import { GitDriftWatch, mainNeedsGitGuard, patchForemanGitEnv, safeOpDriftPrefli
 import { ClaudeConfigWatch } from "./claudedrift.ts";
 import { boundLedger, ensureSessionMarker, isLedgerTarget, isLiveLedgerName, markerPath } from "./marker.ts";
 import { filler, fromJsonText } from "./jsontext.ts";
-import { CLAIM_CHECK_ENTRY, ClaimChecks, claimCheckCompleted, claimCheckInstructions, claimCheckRequiredText, claimStuckCounts, latestClaimChecks, prependPlanFindings, takeClaimCheck, type ClaimLaunch } from "./claimcheck.ts";
+import { CLAIM_CHECK_ENTRY, ClaimChecks, claimCheckCompleted, claimCheckInstructions, claimCheckRequiredText, latestClaimChecks, prependPlanFindings, takeClaimCheck, type ClaimLaunch } from "./claimcheck.ts";
 import { checkParts, checkWorkCall, MAX_PARTS, NO_TOOL_FILE, partsLine, partsTaskLine, PART_STATUSES, writeNoToolMarker, writePartsFile, writeWork, WORK_TOOL } from "./worktool.ts";
 import { allowedItems, checkVerdictCall, consumeRecord, failedItemIds, FINDING_CLASSES, FINDING_KINDS, ITEM_RESULTS, launchItemsLine, launchItemsOf, MAX_SUITES, PRE_PR_SUITES_LINE_CI, PRE_PR_SUITES_LINE_LOCAL, SUITE_COMMAND_MAX, SUITE_RESULTS, makeRecordDir, MAX_FINDINGS, MAX_ITEMS, noToolRecord, parseItemsField, readConsumed, readContextUse, readItemsSidecar, readRecordFile, recordDir, recordOf, recordSessionDir, sweepRecords, VERDICT_FILE, VERDICT_REMINDER, VERDICT_TOOL, VERDICT_VALUES, writeContextUse, writeItemsSidecar, writeRecord, type ItemId, type VerdictItem, type VerdictRecord } from "./verdict.ts";
 import { extendSubagentDeclaration } from "./launchschema.ts";
@@ -195,7 +195,7 @@ import { OpenDialogs, OPEN_DIALOG_MESSAGE_TYPE, dialogOf, reAskText, readOpenDia
 
 const DIALOGS_TOOL = "foreman_dialogs";
 const LEDGER_TIER_REQUIRED = "pi-foreman: [ledger_tier_required] Add `Tier: <tier>` under the title (trivial, standard, or heavy).";
-import { ChildRuns, UsageTail, rungOf } from "./runs.ts";
+import { ChildRuns, UsageTail } from "./runs.ts";
 import { childBashTimeout, type ChildBashTimeout } from "./bashtimeout.ts";
 import { reviewFactsForHead } from "./prready.ts";
 import { highestRework } from "./rework.ts";
@@ -297,12 +297,12 @@ import { FLOORS, floorOf, isRisk, RISKS, riskSet } from "./tierfloor.ts";
 import { foremanTriage, GATED_TOOLS, isTriaged, OUTWARD_TOOLS, SCOPED_LOWERING_RULE, SCOPE_MAX, triageAdvice, triageGateBlock, triageRefusals, TRIAGE_RULES, TRIAGE_TOOL, triageScope, trivialPathAdvice, type TriageFacts, type TriageRefusal } from "./triage.ts";
 import { editModeAdvice, editModeBlock, editModeOf, projectChangeOf, scratchDirOf, scratchRoot as editScratchRoot } from "./editmode.ts";
 import type { EditMode } from "./editmode.ts";
-import { familyWarnings, modelGaps, splitSpec } from "./modelcheck.ts";
-import { strongEntryOf } from "./modellist.ts";
-import { ChildLadder, childMaxTurns, climbHint, contextCap, topClimbHint, hasStrongRung, LadderState, ledgerLines, onBottomRung, RANK_CAPPED_REASON, revisionClimb, runEndCause, strongAbove, strongOnRevision, type Climb } from "./ladder.ts";
-import { topEntries, topRefusal } from "./topkeyword.ts";
+import { familyWarnings, listOrderWarnings, modelGaps, splitSpec } from "./modelcheck.ts";
+import { isStrongModel, listOf, type ModelPick } from "./modellist.ts";
+import { chooseLaunchModels } from "./launchchoice.ts";
+import { ChildLadder, childMaxTurns, climbHint, contextCap, LadderState, ledgerLines, runEndCause, strongAbove, type Climb } from "./ladder.ts";
 import { STEWARD_ENTRY, STEWARD_TEXT_TYPE, STEWARD_WAKE_TYPE, StewardWatch, stewardSettings } from "./steward.ts";
-import { allowedExplicitModels, equalKeySentence, equalOnStrongRisk, explicitModelAllowed, explicitModelReason, launchedModels, normalModelSentence, rankDoctorFindings, rankRefusalFor, rankTie, ranksOf, rolePolicy, topRoleEntry } from "./ranks.ts";
+import { ranksOf } from "./ranks.ts";
 import type { RegistryLike } from "./modelcheck.ts";
 import { countsForItems, launchOccasion, occasionLinesOf, occasionOf, reviewLaunchOf, reviewResultsOfRunEnd, runEndChildren, withOccasionMarker, type LaunchOccasion, type Occasion, type ReviewLaunch, type ReviewResult } from "./occasion.ts";
 import { panelConfig, PendingPanels, primaryPanel, shadowInstruction, shadowLaunch, type ShadowDecision } from "./panel.ts";
@@ -314,8 +314,8 @@ import { PLAN_SAME_BATCH_LINE, PlanReviews, claimsHintLine, planDiffLines, planF
 import { restoreRoundState, ROUND_STATE_FILE, roundStateDir, writeRoundState } from "./roundstate.ts";
 import { launchEntries } from "./ladder.ts";
 import { ensureSessionFolder, folderLine, primaryCheckout, refreshSessionFolder, type FolderChildState, type SessionFolder } from "./sessionfolder.ts";
-import { climbNotesOf, launchDeny, rungNote, traceCallId } from "./launchreceipt.ts";
-import { liftSizing, mcpDescription, misplacedHint, subagentDescription, planSizing, prependProbe, rungOfModel, sizingConfig, sizingTrace, takeLaunchFlags, takeSizing, topModel as sizingTopModel, type EntryPlan, type RungContext } from "./sizing.ts";
+import { launchDeny, modelReceipt, traceCallId } from "./launchreceipt.ts";
+import { liftSizing, misplacedHint, modelRisks, subagentDescription, prependProbe, sizingTrace, takeLaunchFlags, takeSizing, type EntryPlan } from "./sizing.ts";
 import { ManifestRecorder, manifestOwner, recordEntries } from "./manifest.ts";
 import { asyncRunDirs, bashOutputLogs, recordBashOutputLog, childSurface, hubWorkflowDirs, mainWorkflowReadable, ownTaskReadable, roundWorktrees, sessionOwnedSplit } from "./roundsurface.ts";
 import { CustomSeen, isSubagentWake } from "./idlecustom.ts";
@@ -393,6 +393,7 @@ interface Session {
   config: MergedConfig;
   /** Provider `config.roles` was resolved for (re-resolved on a provider switch). */
   configProvider: string | undefined;
+  roleConfig: MergedConfig;
   ceremony: CeremonyState;
   registration?: Registration;
   registrationError?: string;
@@ -971,15 +972,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   const compactionGate = new CompactionGate();
   const fileCalls = new FileToolTargets();
   const fileReadStamps = new Map<string, FileStamp>();
-  /** R39: per launch call, the roles that stayed on the bottom rung although a strong climb was asked or wanted, with the reason the receipt shows. */
-  const bottomNotes = new Map<string, Map<string, string>>();
-  /** Per launch call: the base ids of explicit `model:` values the rank policy honoured (read before applyLaunchModels rewrites them); recordLaunch keeps the flag on the run. */
-  const explicitModelCalls = new Map<string, Set<string>>();
+  const modelPicks = new Map<string, ModelPick>();
+  const modelReceipts = new Map<string, string[]>();
   /** Resumed review run id -> the one checkout its target ran in: a resumed run's end carries no cwd of its own, so its verdict is recorded for this checkout, not the session's. */
   const resumeCheckouts = new Map<string, string>();
   const hsResumes = new Map<string, { model: string | null; checkout: string }>();
-  /** Per launch call, the roles' rung phrase from the ladder's climbs and the sizing plans (launchreceipt.ts); read and deleted with bottomNotes. */
-  const climbNotes = new Map<string, Map<string, string>>();
   /** Per launch call, the occasions its review children were recorded with (taken before any rewrite); read and deleted at the tool result for the occasion lines. */
   const launchOccasions = new Map<string, Occasion[]>();
   /** The ledger items a launch cited, taken before review findings went into its task (for the ledger notes at the tool result). */
@@ -1274,6 +1271,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       python,
       config,
       configProvider: provider,
+      roleConfig: config,
       owned,
       npmRootPending: true,
       ceremony: initialCeremony(get(config.config, "ceremony.default")),
@@ -2921,13 +2919,14 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     return undefined;
   }
 
-  /** Snapshot until a switch of the base provider; a failed provider switch fails closed. */
+  /** Refresh role maps after an owner config edit or a provider switch, without discarding the run registry. */
   async function currentRoles(s: Session, ctx: ExtensionContext): Promise<SnapshotRoles> {
     const provider = idleModel.baseRef(ctx.model)?.provider; // the base model's map while downshifted: children and the finalizer keep it
-    if (s.config.source === "cli" && provider !== s.configProvider) {
+    if (s.config.source === "cli" && (provider !== s.configProvider || (!s.isChild && configFingerprint(s.agentDir) !== s.roleConfig[configLoadFingerprint]))) {
       const fresh = await loadMergedConfig({ python: pyPath(s), pkgRoot: PKG_ROOT, provider, agentDir: s.agentDir, projectDir: s.cwd, trusted: safeTrusted(ctx), spawner });
       if (fresh.source !== "cli") return { provider, roles: {}, source: "defaults" };
       s.config.roles = fresh.roles;
+      s.roleConfig = fresh;
       s.configProvider = provider;
       return { provider, roles: fresh.roles, source: fresh.source, loaded: fresh };
     }
@@ -3777,7 +3776,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       trivialPath: trivialBuilderPath(get(s.config.config, "ceremony.required")) ? "builder" : "off",
       ladder: "on",
       // Launch sizing (sizing.ts): the builder launch carries size and risk ("off" only renders the eee843d baseline).
-      sizing: sizingConfig(s.config.config).enabled ? "on" : "off",
+      sizing: "on",
       // Multi-session plan for a heavy task with several phases (sessions.md; "off" only renders the eee843d baseline).
       multiSession: "on",
       "tools.pr": s.prPack ? "on" : "off",
@@ -5551,20 +5550,16 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       let rounds: LaunchRounds | undefined;
       let kind: LaunchKind | undefined;
       /** Set for a builder launch that is a revision (counted or same-prompt repeat); traced after the ladder chose the rung. */
-      let revisionTrace: { reason: string; keyword: boolean; noStrong: boolean } | null = null;
+      let revisionTrace: "review_fail" | "none" | null = null;
       let climbs: Climb[] = [];
-      let explicitOverrides = new Set<Json>();
+      let picks = new Map<Json, ModelPick>();
       let rawLaunch: Record<string, unknown> = {};
       let confirmationInput: Record<string, unknown> | undefined;
-      let ladderRoles: Record<string, Json> | undefined;
       const reviewerTraces: Record<string, unknown>[] = [];
       let reviewerAdmission: ReviewerAdmission | undefined, reviewerEntry: ReviewerEntry | undefined, roleSnapshot: SnapshotRoles | undefined;
       let sized: ReturnType<typeof takeSizing> | null = null;
+      const recordedRisks = s.ceremony.risks;
       let sizedPlans: EntryPlan[] = [];
-      let pendingBottom: Map<string, string> | null = null;
-      let heavyDefault: Json[] = []; // builder entries the heavy tier put on the strong rung (launchModel's tier default; no Climb record)
-      let sizingClimbs: ReadonlySet<Json> = new Set();
-      let sizingTop: string | null = null;
       let override: ReturnType<typeof takePressureOverride> = { nested: false };
       let occasions = new Map<Record<string, unknown>, Occasion>();
       let panel: ReturnType<typeof primaryPanel> = null;
@@ -5618,7 +5613,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (lifted.from.length > 0 || lifted.left) misplacedSizing.add(event.toolCallId);
         for (const from of lifted.from) s.trace?.emit({ event: "sizing_lifted", from });
         sized = takeSizing(input);
-        if (sized.error && !s.isChild && actionOf(input) === null && sizingConfig(s.config.config).enabled) {
+        if (sized.error && !s.isChild && actionOf(input) === null) {
           s.trace?.emit({ event: "launch_refused", reason: "sizing_invalid", tier: s.ceremony.tier, ...launchDeny(input) });
           return { block: true, reason: sized.error };
         }
@@ -5662,8 +5657,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         roleSnapshot = await currentRoles(s, ctx);
         const resolution = actionOf(input) === "resume" && !s.isChild ? await liveReviewerRoles(s, ctx, roleSnapshot) : roleSnapshot;
         const allowWorkflow = get(s.config.config, "safety.subagents.allowWorkflow") === true;
-        const act = subagentActionCheck(input, { allowWorkflow, runs: s.runs, allowed: childRoleIds(get(s.config.config, "roles")), resolution, maxThinking: get(s.config.config, "maxThinking"), explicitAllowed: (role, m) => explicitModelAllowed(s.config.config, foremanBaseModel(ctx), m, role), hs: { run: (id) => s.hs.ownerOf(id) !== null, ranOn: (id) => (s.hs.incomplete()?.runId === id ? (s.hs.incomplete()?.model ?? null) : null) } });
-        if (act.block) return { block: true, reason: act.block };
+        const act = subagentActionCheck(input, { allowWorkflow, runs: s.runs, allowed: childRoleIds(get(s.config.config, "roles")), resolution, ranks: ranksOf(s.roleConfig.config), foreman: foremanBaseModel(ctx), isChild: s.isChild, recordedRisk: !s.isChild && modelRisks(recordedRisks).length > 0, hs: { run: (id) => s.hs.ownerOf(id) !== null, ranOn: (id) => (s.hs.incomplete()?.runId === id ? (s.hs.incomplete()?.model ?? null) : null) } });
+        if (act.block) {
+          if (act.code) s.trace?.emit({ event: "launch_refused", reason: act.code, tier: s.ceremony.tier, ...launchDeny(input) });
+          return { block: true, reason: act.block };
+        }
         // r68 (A22): a workflow script that names a binding could forge one for any child.
         const branch = (ctx.sessionManager.getBranch?.() ?? []) as { type?: string; message?: unknown }[];
         const forged = workflowBindingBlock(input, { cwd: s.cwd, roles: get(s.config.config, "roles"), replyText: lastAssistantText(branch.filter((e) => e.type === "message").map((e) => e.message)) });
@@ -5754,13 +5752,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       if (event.toolName === "subagent") {
         const refused = roleLaunchBlock(input, childRoleIds(get(s.config.config, "roles")));
         if (refused) return { block: true, reason: refused };
-        // `top` is a steward-only explorer keyword, not an ordinary reviewer model override.
-        const topLaunch = actionOf(input) === null ? topEntries(launchEntries(input), input) : [];
-        const topNo = actionOf(input) === null ? topRefusal(launchEntries(input), input, s.steward.active) : null;
-        if (topNo) {
-          s.trace?.emit({ event: "launch_refused", reason: "top_not_allowed", tier: s.ceremony.tier, ...launchDeny(input) });
-          return { block: true, reason: topNo };
-        }
         const mapped = roleSnapshot ?? await currentRoles(s, ctx);
         const reviewer = actionOf(input) === null ? launchEntries(input).find((e) => e.agent === "reviewer") : undefined;
         const live = reviewer && !s.isChild ? await liveReviewerRoles(s, ctx, mapped) : mapped;
@@ -5773,14 +5764,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const resolution = reviewer ? reviewerResolution(live, pick, maxThinking, childMaxThinking) : mapped;
         const noModel = actionOf(input) === "resume" ? undefined : roleModelBlock(input, resolution);
         if (noModel) return { block: true, reason: noModel };
-        // A builder launch that names a risk kind raises the tier to that kind's floor (sizing on: only then does the launch carry the field); the tags are recorded.
-        if (!s.isChild && actionOf(input) === null && sized && sizingConfig(s.config.config).enabled) {
-          const tags = [...sized.entries].filter(([e]) => e.agent === "builder").flatMap(([, d]) => d.risk ?? []);
-          if (tags.length > 0) raiseForLaunchRisk(s, tags);
-        }
-        const noPlan = s.isChild ? undefined : builderPlanBlock(s, ctx, input);
-        if (noPlan) return { block: true, reason: noPlan };
-        // Host pressure (pressure.ts): critical defers the launch (nothing below runs or counts), high narrows the fan-out to one and suppresses climbs.
+        // Host pressure (pressure.ts): critical defers the launch (nothing below runs or counts), high narrows the fan-out to one without changing any model.
         if (!s.isChild && isLaunchArgs(input) && !explorerOnly(rawLaunch)) {
           const p = pressureOf(s);
           const ovTrace = { agent: typeof rawLaunch.agent === "string" ? rawLaunch.agent : "", hash: taskHash(rawLaunch.task), reasons: p.reasons.join(","), level: p.level };
@@ -5835,6 +5819,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         } else if (override.text !== undefined && !s.isChild) {
           s.trace?.emit({ event: "pressure_override", decision: "not_needed", reason: isLaunchArgs(input) ? "explorer" : "action" });
         }
+        if (!s.isChild && actionOf(input) === null && sized) {
+          const tags = launchEntries(input).filter((e) => e.agent === "builder").flatMap((e) => sized?.entries.get(e)?.risk ?? []);
+          if (tags.length > 0) raiseForLaunchRisk(s, tags);
+        }
+        const noPlan = s.isChild ? undefined : builderPlanBlock(s, ctx, input);
+        if (noPlan) return { block: true, reason: noPlan };
         // Review occasions (occasion.ts launchOccasion): the launch field or the head marker of each reviewer task, before any rewrite or facts block.
         if (!s.isChild && actionOf(input) === null) {
           for (const e of launchEntries(input)) {
@@ -5858,46 +5848,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         }
         // Review panel (panel.ts): a `[panel-shadow:<model>]` launch binds to a pending panel and gets the primary's task, or is refused.
         const foremanAt = foremanBaseModel(ctx);
-        // Read `strong` and named strong models before sizing and the ladder write models, so a refused strong rung names the next step.
-        // D36: an explicit builder model equal to the strong rung's is the keyword `strong` (its `:level` kept; the default reason keeps `[strong_no_reason]` out of a launch that works today)
-        const strongModelAsKeyword = (): void => {
-          for (const e of launchEntries(input)) {
-            if (e.agent !== "builder") continue;
-            const m = e.model ?? input.model;
-            const rung = strongEntryOf(resolution.roles.builder)?.model;
-            if (typeof m !== "string" || typeof rung !== "string") continue;
-            const split = splitLevel(m.trim());
-            if (split.base === "" || split.base !== splitLevel(rung).base) continue;
-            e.model = split.level ? `strong:${split.level}` : "strong";
-            const has = (v: unknown): boolean => typeof v === "string" && v.trim() !== "";
-            if (!has(e.reason) && !has(input.reason)) e.reason = "explicit strong model named";
-          }
-        };
-        // D36: any other explicit builder model the rank rules do not allow is refused, read from the raw input before sizing and the ladder (the rank cap could drop it unseen)
-        if (!s.isChild && actionOf(input) === null) {
-          strongModelAsKeyword();
-          const foremanRaw = foremanBaseModel(ctx);
-          const mappedBase = typeof resolution.roles.builder?.model === "string" ? splitLevel(resolution.roles.builder.model).base : "";
-          for (const e of launchEntries(input)) {
-            const m = e.model ?? input.model;
-            if (e.agent !== "builder" || typeof m !== "string") continue;
-            const base = splitLevel(m.trim()).base;
-            if (base === "" || (STRENGTHS as readonly string[]).includes(base) || base === mappedBase) continue;
-            const why = explicitModelReason(s.config.config, foremanRaw, base, "builder");
-            if (why === null) continue;
-            const known = Object.values(mapped.roles).flatMap((r) => [...reviewerModels(r.model), strongEntryOf(r)?.model]).filter((x): x is string => typeof x === "string");
-            const allowed = ranksOf(s.config.config).size > 0 ? allowedExplicitModels(s.config.config, foremanRaw, "builder", known) : [];
-            s.trace?.emit({ event: "launch_refused", reason: "model_not_allowed", tier: s.ceremony.tier, ...launchDeny(input) });
-            return { block: true, reason: `pi-foreman: launch refused [model_not_allowed] ${base}: ${why}${why.endsWith(".") ? "" : "."}${allowed.length > 0 ? ` Allowed models for builder: ${allowed.join(", ")}. Drop \`model\` or pick one of them.` : " Drop `model` to launch on the builder's own model."}` };
-          }
-        }
-        const strongKeyed = new Set(launchEntries(input).filter((e) => {
-          const m = e.model ?? input.model;
-          const rung = strongEntryOf(resolution.roles[String(e.agent)])?.model;
-          const base = typeof m === "string" ? splitLevel(m.trim()).base : "";
-          return base === "strong" || (base !== "" && typeof rung === "string" && base === splitLevel(rung).base);
-        }));
-        shadow = shadowLaunch(input, s.panels.views(), { config: s.config.config, isChild: s.isChild, maxThinking: get(s.config.config, "maxThinking"), childMaxThinking: get(s.config.config, "childMaxThinking"), refused: (m) => rankRefusalFor(s.config.config, foremanAt, m, ["reviewer"])?.message ?? null }, occasions);
+        shadow = shadowLaunch(input, s.panels.views(), { config: s.config.config, isChild: s.isChild, maxThinking: get(s.config.config, "maxThinking"), childMaxThinking: get(s.config.config, "childMaxThinking") }, occasions);
         if (shadow.kind === "refused") {
           s.trace?.emit(shadow.trace);
           return { block: true, reason: shadow.message };
@@ -6036,150 +5987,45 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           // R39: builders launched with a strong risk tag (sizing.ts): the next item or pre-pr reviewer is asked for bypass probes.
           if (s.ladder.probeRisks.size > 0) for (const [e, occ] of occasions) if ((occ === "item" || occ === "pre-pr") && typeof e.agent === "string" && REVIEW_ROLES.includes(e.agent) && typeof e.task === "string") e.task = prependProbe(e.task, s.ladder.probeRisks);
         }
-        // D3/D4: builder runs after a review of built work are revision rounds: every step of a
-        // tasks/chain call, and a resume of a builder run (its model stays, so never a strong
-        // relaunch). Checked here, on the guarded path; a refused launch counts and records nothing.
+        // A fresh revision after FAIL has a floor; a resume keeps its previously admitted entry.
         const resumed = actionOf(input) === "resume";
         const steps = s.isChild ? [] : roundSteps(input, s.runs);
-        let preferStrong = false;
-        let revClimb: "revision" | "review_fail" | null = null;
-        const bottomWhy = new Map<string, string>();
-        const noStrong = "no strong rung mapped";
+        let reviewFailed = false;
         if (steps.length > 0) {
-          const answeredBefore = s.round.revisionAnswered === true;
-          // the review gate of the builder's checkouts: the revision climbs when one of them last failed (an unknown checkout reads every entry)
           const builderRoots = resumed ? null : await rootsOf(builderDirs(ctx, input));
           const failedHere = builderRoots === null ? combined(liveGates(s)).last === "fail" : builderRoots.some((r) => gateOf(s.reviewGates, r).last === "fail");
           rounds = walkLaunch(s.round, steps);
-          // A further fresh builder in the same prompt, after a revision already answered the open FAIL, is a revision too (no extra round).
-          const again = !resumed && rounds.revisions === 0 && answeredBefore && failedHere && steps.some((g) => g.includes("builder"));
-          const revision = rounds.revisions > 0 || again;
-          const keyword = typeof input.model === "string" && (STRENGTHS as readonly string[]).includes(splitLevel(input.model.trim()).base);
-          // ladder.ts revisionClimb: review_fail while the review gate of the builder's checkouts last failed (`failedHere`, not the run's own
-          // verdict), else only with providers.<p>.strongOnRevision true. LadderState.plan targets max(current, strong) by rank.
-          revClimb = revision && !resumed ? revisionClimb(s.config.config, resolution.provider, failedHere) : null;
-          const noStrongAsked = revClimb !== null && !hasStrongRung(resolution.roles, "builder");
-          if (revClimb !== null && !hasStrongRung(resolution.roles, "builder")) {
-            s.trace?.emit({ event: "revision_no_strong", role: "builder" });
-            bottomWhy.set("builder", noStrong);
+          const again = !resumed && s.round.revisionAnswered === true && failedHere && steps.some((g) => g.includes("builder"));
+          if (rounds.revisions > 0 || again) {
+            reviewFailed = !resumed && failedHere;
+            kind = "revision";
+            revisionTrace = reviewFailed ? "review_fail" : "none";
           }
-          if (revClimb === "review_fail" && !hasStrongRung(resolution.roles, "builder")) revClimb = null; // no strong rung: no-op
-          preferStrong = revClimb !== null && !keyword;
-          kind = revision ? (preferStrong ? "strong-relaunch" : "revision") : undefined;
-          if (revision) revisionTrace = { reason: revClimb ?? "none", keyword, noStrong: noStrongAsked };
         }
-        // Ladder (ladder.ts): a strong launch needs a reason or a trigger; rank policy (ranks.ts) after the models are written.
-        // A panel shadow skips it: no climb, no live rung.
-        if (!s.isChild && actionOf(input) === null && shadow.kind !== "launch") {
-          // Launch sizing (sizing.ts): the rung of each builder entry from its measured size and risk; a climbing entry gets model "strong" and the ladder reason `sizing`.
-          if (sized && sizingConfig(s.config.config).enabled) {
-            const maxT = get(s.config.config, "maxThinking");
-            const childT = get(s.config.config, "childMaxThinking");
-            const wanted = sizingTopModel(s.config.config, resolution.roles, maxT, childT);
-            sizingTop = wanted && rankRefusalFor(s.config.config, foremanAt, wanted, ["builder"]) === null ? wanted : null;
-            const sp = planSizing(input, sized.entries, sized.carried, { config: s.config.config, roles: resolution.roles, ranks: ranksOf(s.config.config), cwd: ctx.cwd, tier: s.ceremony.tier, revisionClimb: revClimb !== null, top: sizingTop });
-            if (sp.block) {
-              s.trace?.emit({ event: "launch_refused", reason: sp.block.includes("[sizing_below]") ? "sizing_below" : "sizing_invalid", tier: s.ceremony.tier, ...launchDeny(input) });
-              return { block: true, reason: sp.block };
-            }
-            sizedPlans = sp.plans;
-            sizingClimbs = sp.climbs;
-          }
-          // The rank loop's decision for the strong rung (below: the equalOnStrongRisk tie of a strong-risk sized entry), so an automatic climb never ends in a refusal.
-          const strongAllowed = (e: Json, strongModel: string): boolean => {
-            if (rankRefusalFor(s.config.config, foremanAt, strongModel, ["builder"]) === null) return true;
-            const plan = sizedPlans.find((p) => p.entry === e);
-            return foremanAt !== null && splitLevel(strongModel).base === foremanAt && rankTie(s.config.config, foremanAt, strongModel, "builder") && equalOnStrongRisk(s.config.config) && plan?.role === "builder" && plan.target === "strong" && plan.probe.length > 0;
-          };
-          const lp = s.ladder.plan(input, resolution.roles, { claimCheck: claimLaunch, tier: s.ceremony.tier, preferStrong: revClimb !== null, revisionReason: revClimb ?? undefined, ranks: ranksOf(s.config.config), sizing: sizingClimbs, strongAllowed, sizingSource: (e) => { const p = sizedPlans.find((x) => x.entry === e); return p ? `sizing:${p.rule}` : undefined; }, explicitAllowed: (m) => explicitModelAllowed(s.config.config, foremanAt, m, "builder") });
-          if (lp.block) {
-            s.trace?.emit({ event: "launch_refused", reason: "strong_no_reason", tier: s.ceremony.tier, ...launchDeny(input) });
-            return { block: true, reason: lp.block };
-          }
-          climbs = lp.climbs;
-          explicitOverrides = lp.explicitOverrides ?? new Set();
-          if (kind === "strong-relaunch" && explicitOverrides.size > 0 && climbs.every((c) => c.skipped)) kind = "revision";
-          ladderRoles = resolution.roles;
-          await s.reviewRuns.sync; // earlier run ends' findings are recorded (and traced) first
-        }
-        const foremanAt0 = foremanBaseModel(ctx);
-        const unmodelled = new Set(launchEntries(input).filter((e) => typeof (e.model ?? input.model) !== "string" || String(e.model ?? input.model).trim() === ""));
-        const explicitHonoured = new Set<string>();
-        const top = topLaunch.length > 0 ? topRoleEntry(s.config.config, mapped.roles) : null;
-        const launched = shadow.kind === "launch" ? { notices: [], overrides: [] } : applyLaunchModels(input, resolution.roles, maxThinking, { tier: s.ceremony.tier, provider: resolution.provider, preferStrong, capped: new Set([...climbs.filter((c) => c.skipped).map((c) => c.entry), ...explicitOverrides]), childMaxThinking, top, explicit: (role, m) => { const ok = role !== "reviewer" && explicitModelAllowed(s.config.config, foremanAt0, m, role); if (ok) explicitHonoured.add(splitLevel(m).base); return ok; } });
-        if (explicitHonoured.size > 0) capSet(explicitModelCalls, event.toolCallId, explicitHonoured);
-        // A capped climb (RANK_CAPPED_REASON: skipped, or only carrying the pending handoff) names the model the launch runs on: the entry as applyLaunchModels wrote it (an explicit model the policy rejects was replaced by the mapped rung). A real rung_up or an above-strong climb that carries a handoff keeps its own from/to.
-        const topLines: string[] = [];
-        if (topLaunch.length > 0) {
-          const ranked = top !== null;
-          const model = typeof topLaunch[0].model === "string" ? splitLevel(topLaunch[0].model).base : null;
-          s.trace?.emit({ event: "launch_top", role: "explorer", model, ranked });
-          topLines.push(ranked ? `pi-foreman: top model ${model} for the explorer (steward launch).` : `pi-foreman: no ranks configured, so no top model is known; the explorer runs on ${model}, like strong.`);
-        }
-        for (const c of climbs) if (c.reason === RANK_CAPPED_REASON && typeof c.entry.model === "string") c.from = c.to = splitLevel(c.entry.model).base;
-        for (const n of launched.notices) bottomWhy.set(n.role, noStrong);
-        const strongB = strongEntryOf(resolution.roles.builder)?.model;
-        if (s.ceremony.tier === "heavy" && typeof strongB === "string") heavyDefault = launchEntries(input).filter((e) => e.agent === "builder" && unmodelled.has(e) && typeof e.model === "string" && splitLevel(e.model).base === splitLevel(strongB).base && !climbs.some((c) => c.entry === e));
-        if (bottomWhy.size > 0) pendingBottom = bottomWhy;
-        // The top rung is written after the mapped models, like the research floor; its rung_up names it.
-        for (const p of sizedPlans) {
-          if (!p.combo.climb || p.target !== "top" || !sizingTop || climbs.some((c) => c.entry === p.entry && c.skipped)) continue;
-          p.entry.model = sizingTop;
-          for (const c of climbs) if (c.entry === p.entry) c.to = splitLevel(sizingTop).base;
-        }
-        const equalLines: string[] = []; // the launch lines of the builders that ladder.equalOnStrongRisk let run on the foreman's own model
-        // Panel shadows keep their own model, rank-checked in shadowLaunch.
+        notices = reviewerNotes.slice();
         if (shadow.kind === "launch") input.model = shadow.model;
-        else if (!s.isChild && actionOf(input) === null) {
+        else if (s.isChild) applyLaunchModels(input, resolution.roles, maxThinking, childMaxThinking);
+        else if (actionOf(input) === null && sized) {
+          const launch = chooseLaunchModels(input, { resolution, ranks: ranksOf(s.roleConfig.config), foreman: foremanAt, tier: s.ceremony.tier,
+            reviewFailed, recordedRisks, sizing: sized, ladder: s.ladder, claimCheck: claimLaunch, maxThinking: get(s.roleConfig.config, "maxThinking"),
+            childMaxThinking: get(s.roleConfig.config, "childMaxThinking"), cwd: ctx.cwd });
+          if ("code" in launch) {
+            s.trace?.emit({ event: "launch_refused", reason: launch.code, tier: s.ceremony.tier, ...launchDeny(input) });
+            return { block: true, reason: launch.text };
+          }
+          ({ picks, climbs, plans: sizedPlans } = launch);
+          notices.push(...launch.notices);
+          if (reviewFailed && [...picks].some(([e, p]) => e.agent === "builder" && p.strong)) kind = "strong-relaunch";
+          await s.reviewRuns.sync;
           if (reviewer && typeof reviewer.model === "string") {
             const occasion = occasions.get(reviewer);
             const thinking = occasionThinking(s.config.config, occasion, maxThinking, childMaxThinking);
             if (thinking) reviewer.model = `${splitLevel(reviewer.model).base}:${thinking}`;
             if (thinking || occasion === "high-stakes") reviewerTraces.push({ event: "review_occasion", role: "reviewer", occasion, thinking });
           }
-          // Claim checks and reviewer picks keep their model; the research floor for other launches is rank-checked.
-          const marked = markedEntries(input, new Set(claimLaunch ? [claimLaunch.entry] : []));
-          const raised = applyResearchFloor(marked, resolution.roles, s.config.config, maxThinking, childMaxThinking);
-          const foremanModel = foremanBaseModel(ctx);
-          for (const m of launchedModels(input)) {
-            const carrying = launchEntries(input).filter((e) => typeof e.agent === "string" && e.model === m && e !== reviewer && !topLaunch.includes(e));
-            const roles = carrying.map((e) => e.agent as string);
-            if (roles.length === 0) continue;
-            const no = rankRefusalFor(s.config.config, foremanModel, m, roles);
-            if (!no) continue;
-            // ladder.equalOnStrongRisk (ranks.ts): a tie of the foreman's own model with the builder's strong model, for builder entries only whose risk tag sent them to the strong rung.
-            const strongModel = strongEntryOf(resolution.roles.builder)?.model;
-            const plans = carrying.map((e) => sizedPlans.find((p) => p.entry === e));
-            const tie = carrying.length > 0 && foremanModel !== null && splitLevel(m).base === foremanModel && typeof strongModel === "string" && splitLevel(strongModel).base === foremanModel
-              && rankTie(s.config.config, foremanModel, m, "builder") && carrying.every((e, i) => e.agent === "builder" && plans[i]?.role === "builder" && plans[i]?.target === "strong" && (plans[i]?.probe.length ?? 0) > 0);
-            if (tie && equalOnStrongRisk(s.config.config)) {
-              const risk = [...new Set(plans.flatMap((p) => p?.probe ?? []))].join(",");
-              s.trace?.emit({ event: "rank_equal_model", role: "builder", model: foremanModel, foreman: foremanModel, policy: no.policy, risk });
-              equalLines.push(`pi-foreman: builder runs on the foreman's own model ${foremanModel} (ladder.equalOnStrongRisk, risk: ${risk}).`);
-              continue;
-            }
-            const marker = floorMarker(raised, m);
-            s.trace?.emit({ event: "launch_refused", reason: "rank_policy", ...launchDeny(input), policy: no.policy, foreman: no.foreman, requested: no.requested, ...(marker ? { marker } : {}) });
-            const strongAsked = carrying.some((e) => strongKeyed.has(e));
-            const cause = normalModelSentence(s.config.config, foremanModel, m, roles, resolution.roles);
-            const refusal = cause ? `${no.message} ${cause}` : no.message;
-            return { block: true, reason: (marker ? `${refusal} The [${marker}] marker raised this entry to its role's strong rung, which the rank policy refuses; drop the marker or map a strong rung the policy allows.` : refusal) + (strongAsked ? ` Relaunch with model "default" and a reason to run on the default rung.` : "") + (tie ? ` ${equalKeySentence()}` : "") };
-          }
-          applyFactCriticalRungs(marked, resolution.roles, s.config.config, maxThinking, childMaxThinking);
-          for (const r of researchTraces(marked)) s.trace?.emit(r);
-          for (const r of entryTraces(input, marked)) s.trace?.emit(r);
-          // Review panel (panel.ts): a gate-occasion reviewer is the primary; its shadows come after its run end.
-          panel = primaryPanel(input, occasions, s.config.config, foremanModel);
+          for (const r of researchTraces(input, claimLaunch?.entry)) s.trace?.emit(r);
+          panel = primaryPanel(input, occasions, s.config.config, foremanAt);
         }
-        for (const o of launched.overrides) s.trace?.emit({ event: "model_override", role: o.role, model: o.model, requested: o.requested });
-        for (const n of launched.notices) s.trace?.emit({ event: "strong_unmapped", role: n.role, model: n.model, tier: s.ceremony.tier });
-        const cappedLines = climbs.filter((c) => c.skipped).map((c) => {
-          const no = rankRefusalFor(s.config.config, foremanAt0, c.skipped!, [c.role]);
-          return `pi-foreman: the climb of ${c.role} to its strong rung ${c.skipped} was skipped: the rank policy (${no?.policy ?? "below"}) does not allow that model for the ${c.role} under the foreman ${foremanAt0 ?? "unknown"}; it launches on ${c.to}.`;
-        });
-        const handoffLines = climbs.filter((c) => c.handoffFor).map((c) => `pi-foreman: the earlier report of the ${c.role} run ${c.handoff!.runId} (${c.handoff!.cause}) was prepended to this launch because the strong rung ${c.handoffFor} is not allowed by the rank policy.`);
-        const switchedLines = launched.overrides.map((o) => `model switched: ${o.requested} -> ${o.model} (${explicitModelReason(s.config.config, foremanAt0, o.requested, o.role) ?? "not honoured"})`);
-        notices = [...launched.notices.map((n) => n.text), ...switchedLines, ...reviewerNotes, ...equalLines, ...topLines, ...cappedLines, ...handoffLines];
         const clamp = applyLaunchTimeouts(input, get(s.config.config, "roles"), get(s.config.config, "ceremony.childTimeoutSeconds"), get(s.config.config, "ceremony.launchTimeoutCapMinutes"));
         if (clamp) s.trace?.emit({ event: "launch_timeout", ...clamp, reason: "cap" });
         if (clamp) {
@@ -6383,18 +6229,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           // the session file is not writable now: the decision stays in memory
         }
       }
-      if (pendingBottom) capSet(bottomNotes, event.toolCallId, pendingBottom);
       const reviewOccasions = [...occasions].filter(([e]) => typeof e.agent === "string" && REVIEW_ROLES.includes(e.agent)).map(([, o]) => o);
       if (reviewOccasions.length > 0) capSet(launchOccasions, event.toolCallId, reviewOccasions);
-      if (climbs.length > 0 || heavyDefault.length > 0) {
-        const cn = climbNotesOf(climbs, sizedPlans, sizingConfig(s.config.config), heavyDefault);
-        if (cn.size > 0) capSet(climbNotes, event.toolCallId, cn);
-      }
-      if (s.trace && ladderRoles && sizedPlans.length > 0) {
+      if (s.trace && sizedPlans.length > 0) {
         const callId = traceCallId(event.toolCallId);
-        const rungs: RungContext = { roles: ladderRoles, ranks: ranksOf(s.config.config), top: sizingTop };
-        for (const p of sizedPlans) s.trace.emit(sizingTrace(p, p.role === "builder" && typeof p.entry.model === "string" ? (rungOfModel(p.entry.model, rungs) ?? "default") : "default",
-          { callId, rankCapped: climbs.some((c) => c.entry === p.entry && !!c.skipped && c.source?.startsWith("sizing")) }));
+        for (const p of sizedPlans) if (p.role === "builder" || p.carried || picks.get(p.entry)?.floor) s.trace.emit(sizingTrace(p, picks.get(p.entry), callId));
       }
       // Plan publication (show.ts): a `[plan-review]` launch is a ruling point for the plan its task names.
       for (const [e, o] of occasions) if (o === "plan-review" && typeof e.agent === "string" && REVIEW_ROLES.includes(e.agent)) s.show?.planReviewLaunched(strOf(e.task));
@@ -6592,18 +6431,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       if (event.toolName === "subagent" && climbs.length > 0) {
         const ledgerFile = boundLedger(s.markerDir, s.id);
         const readLedger = (f: string | null) => readLedgerPair(f).combined;
-        if (climbs.some((c) => c.handoff && !c.handoffFor) && !kind) kind = "strong-relaunch";
-        if (kind === "strong-relaunch" && climbs.every((c) => c.skipped)) kind = "revision"; // every climb was capped by the rank policy: no strong launch
+        if (climbs.some((c) => c.handoff && c.reason) && !kind) kind = "strong-relaunch";
         for (const r of s.ladder.apply(climbs, (task, e) => ledgerLines(readLedger(entryLedger.has(e) ? entryLedger.get(e) ?? null : taskLedger(task, ctx.cwd, ledgerFile, [s.cwd, ctx.cwd]).path), task))) s.trace?.emit(r);
-        const was = s.ceremony.tier;
-        setCeremony(s, onStrongLaunch(s.ceremony, climbs.map((c) => c.reason)));
-        if (s.ceremony.tier !== was) s.trace?.emit({ event: "triage_escalated", from: was, to: s.ceremony.tier, reason: "strong" });
       }
-      if (event.toolName === "subagent" && revisionTrace) {
-        const rose = climbs.some((c) => c.role === "builder" && !c.top && c.from !== c.to);
-        const decision = revisionTrace.noStrong ? "no_strong" : revisionTrace.keyword ? "keyword" : rose ? "climb" : "unchanged";
-        s.trace?.emit({ event: "revision", role: "builder", tier: s.ceremony.tier, decision, reason: revisionTrace.reason });
-      }
+      if (revisionTrace) s.trace?.emit({ event: "revision", role: "builder", tier: s.ceremony.tier, decision: climbs.some((c) => c.role === "builder" && c.reason && !c.top) ? "climb" : "unchanged", reason: revisionTrace });
       const reviewerRefusal = reviewerAdmission && s.reviewerLaunches.consume(reviewerAdmission);
       if (reviewerRefusal) return { block: true, reason: reviewerRefusal };
       if (event.toolName === "subagent") for (const r of reviewerTraces) s.trace?.emit(r);
@@ -6611,11 +6442,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         s.panels.launched(shadow.pending.id, shadow.base);
         s.trace?.emit(shadow.trace);
       }
-      // The live rung of every launched role (ladder.ts LadderState.live): single, tasks, chain and parallel.
-      if (event.toolName === "subagent" && ladderRoles) {
-        s.ladder.noteLaunched(input);
-        for (const p of sizedPlans) for (const t of p.probe) s.ladder.probeRisks.add(t);
-      }
+      for (const p of sizedPlans) for (const t of p.probe) s.ladder.probeRisks.add(t);
+      for (const [e, p] of picks) if (typeof e.agent === "string") s.ladder.live.set(e.agent, p.written);
+      if (picks.size > 0) capSet(modelReceipts, event.toolCallId, sizedPlans.flatMap((p) => typeof p.entry.model === "string" ? [modelReceipt(p, picks.get(p.entry), p.entry.model)] : []));
       // the builder's risk tags per checkout (builder-risk.json), read at the next `[pre-pr]` launch. No check after this point refuses a launch (only an error does, the catch below): a failed write blocks the launch, because a lost tag would understate the risk.
       if (event.toolName === "subagent" && !s.isChild && !isManagementCall(input) && launchRoles(s, input).includes("builder")) {
         for (const e of launchEntries(input)) {
@@ -6623,12 +6452,14 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           if (tags?.length) addBuilderRisk(builderRiskFile(path.join(s.agentDir, "pi-foreman", "state"), s.id), await keyOfDir(s, hsDirOf(ctx, input, e)), tags);
         }
       }
-      if (claimLaunch && ladderRoles) s.claimChecks.noteLaunch(event.toolCallId, claimLaunch.plans, s.launchBatch.generation, claimStuckCounts(s.config.config, ladderRoles, foremanBaseModel(ctx), claimLaunch));
+      if (claimLaunch) s.claimChecks.noteLaunch(event.toolCallId, claimLaunch.plans, s.launchBatch.generation, picks.get(claimLaunch.entry)?.strong);
       if (claimLaunch) prependPlanFindings(claimLaunch, (p) => s.planReviews.lineage(p)?.latest, () => { if (!hsCited.has(event.toolCallId)) capSet(hsCited, event.toolCallId, citedItems(subagentTaskText(input))); });
       let limits: LadderLimits | undefined;
       const single = event.toolName === "subagent" && !s.isChild ? singleLaunchRole(input) : null;
-      if (single && ladderRoles) {
-        const bottom = onBottomRung(ladderRoles, single, input.model);
+      const singlePick = picks.get(input);
+      if (single && sizedPlans.some((p) => p.entry === input)) {
+        const bottom = singlePick?.strong === false;
+        if (singlePick) capSet(modelPicks, event.toolCallId, singlePick);
         const p = s.configProvider ?? ctx.model?.provider;
         s.ladder.onLaunch(event.toolCallId, single, bottom);
         const cap = contextCap(s.config.config, single);
@@ -6666,7 +6497,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const b = recordLaunchUsage(s, ctx, input, event.toolCallId, kind, limits, launchMcp, { ...launchFlags, ...(hsLaunch ? { highStakes: true } : {}), verdictItems: verdictItems.get(input) ?? (launchEntries(input).length === 1 ? verdictItems.get(launchEntries(input)[0]) : undefined), resumeItems });
         if (b && reviewerEntry) b.reviewerEntry = reviewerEntry; // parent registry only, not the serialized child binding
         if (b?.out && !s.isChild) s.launchNotices.set(event.toolCallId, [...(s.launchNotices.get(event.toolCallId) ?? []), `pi-foreman: the child's kept output folder is ${b.out} ($FOREMAN_OUT in its shell; it survives the run, swept after 7 days); read its logs there.`]);
-        if (!s.isChild) s.childRuns.onLaunchCall(event.toolCallId, { launchId: b?.launchId ?? null, role: single ?? "", rung: single ? rungOf(ladderRoles, single, limits?.bottom === true) : null, model: rowModelOf(input, b?.model ?? null, actionOf(input) === "resume" ? s.launches.get(parkFor(s).launchFor(resumeTarget(input) ?? "") ?? "")?.model ?? null : null) });
+        if (!s.isChild) s.childRuns.onLaunchCall(event.toolCallId, { launchId: b?.launchId ?? null, role: single ?? "", rung: singlePick ? (singlePick.strong ? "strong" : "model") : null, model: rowModelOf(input, b?.model ?? null, actionOf(input) === "resume" ? s.launches.get(parkFor(s).launchFor(resumeTarget(input) ?? "") ?? "")?.model ?? null : null) });
       }
       if (event.toolName === "subagent" && !s.isChild && !isManagementCall(input)) {
         s.pendingLaunches.add(event.toolCallId);
@@ -7221,7 +7052,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   /** The risk kinds of a builder launch join the session's recorded kinds; a kind whose floor is above the tier raises it (automatic, so it passes a `/ceremony` tier like every other automatic raise). */
   function raiseForLaunchRisk(s: Session, tags: readonly string[]): void {
     const risks = riskSet(s.ceremony.risks, tags);
-    const floor = floorOf(tags);
+    const floor = floorOf(tags) ?? (tags.includes("design") ? { tier: "standard" as const, tag: "design" } : null);
     const from = s.ceremony.tier;
     const next = floor ? escalate({ ...s.ceremony, risks }, floor.tier, "auto", `builder launch risk ${floor.tag}`) : { ...s.ceremony, risks };
     if (next.risks.length === s.ceremony.risks.length && next.tier === from) return;
@@ -7820,10 +7651,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       if (s) {
         s.pendingLaunches.delete(event.toolCallId);
         parkFor(s).dropCall(event.toolCallId);
-        const honoured = explicitModelCalls.get(event.toolCallId);
-        explicitModelCalls.delete(event.toolCallId);
-        const launchModelOf = (event.input as { model?: unknown } | undefined)?.model;
-        recordLaunch(s.runs, event.input, event.details, event.isError, !!honoured && typeof launchModelOf === "string" && honoured.has(splitLevel(launchModelOf).base));
+        recordLaunch(s.runs, event.input, event.details, event.isError, modelPicks.get(event.toolCallId));
+        modelPicks.delete(event.toolCallId);
         recordLaunchRoles(s.launchedRoles, event.input, event.details, event.isError);
         const runId = launchId(event.input, event.details, event.isError);
         s.reviewRuns.builderTrace.bind(event.toolCallId, runId);
@@ -7966,9 +7795,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const launchedOn = roleModelsOf(event.input);
       for (const role of subagentAgents(event.input as Record<string, unknown>)) s?.trace?.emit({ event: "role_launched", role, exit: event.isError ? 1 : 0, pollBash: s.pollBash || undefined, ...(launchedOn.has(role) ? { model: launchedOn.get(role) } : {}) });
       if (s) s.pollBash = 0;
-      const modelLine = s && !s.isChild && !event.isError && launchedOn.size > 0 ? `pi-foreman: launched ${[...launchedOn].map(([role, model]) => `${role} on ${model}${rungNote(bottomNotes.get(event.toolCallId)?.get(role), climbNotes.get(event.toolCallId)?.get(role))}`).join(", ")}.` : null;
-      bottomNotes.delete(event.toolCallId);
-      climbNotes.delete(event.toolCallId);
+      const receipts = modelReceipts.get(event.toolCallId) ?? [...launchedOn].map(([role, model]) => `${role} on ${model}`);
+      modelReceipts.delete(event.toolCallId);
+      const modelLine = s && !s.isChild && !event.isError && receipts.length > 0 ? `pi-foreman: launched ${receipts.join(", ")}.` : null;
       const recordedOccasions = launchOccasions.get(event.toolCallId) ?? [];
       launchOccasions.delete(event.toolCallId);
       // R27 item 4: a non-item review occasion is named in the launch result, so a misclassified review is visible before it runs.
@@ -8087,9 +7916,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const asyncDir = typeof raw === "string" ? raw : null;
     const text = launchWaitText({ outcome: r.outcome, runId, role: run.role, ms, maxSeconds: cap.seconds, capBy: cap.by, by: r.by, end: r.end, asyncDir });
     const climb = s.ladder.eligible.get(run.role);
-    const topClimb = s.ladder.topHandoffs.get(run.role);
     // a steer taken as the run ended is delivered only if it is shown here; otherwise it stays pending
-    const shown = foldSteer(watch, steerText, climb && climb.runId === runId && !r.end?.policyBlock && !r.end?.repeatRefusal ? `${text}\n${climbHint(climb)}` : topClimb && topClimb.runId === runId ? `${text}\n${topClimbHint(topClimb)}` : text, !ctx.signal?.aborted);
+    const shown = foldSteer(watch, steerText, climb && climb.runId === runId && !r.end?.policyBlock && !r.end?.repeatRefusal ? `${text}\n${climbHint(climb)}` : text, !ctx.signal?.aborted);
     return { text: steerFor(s).append(shown), path: r.end?.resultPath ?? asyncDir };
   }
 
@@ -8346,14 +8174,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     });
   }
 
-  /** The builder's review_fail climb is on and its live rung (latest launch, any path) is the bottom one; on the top rung the valve applies. */
   async function builderClimbOpen(s: Session, ctx: ExtensionContext): Promise<boolean> {
     const live = s.ladder.live.get("builder");
     if (!live) return false;
     const r = await currentRoles(s, ctx);
-    if (!strongOnRevision(s.config.config, r.provider, "builder") || !onBottomRung(r.roles, "builder", live)) return false;
-    const strong = strongEntryOf(r.roles.builder)?.model;
-    return typeof strong !== "string" || rankRefusalFor(s.config.config, foremanBaseModel(ctx), strong, ["builder"]) === null; // a strong rung the rank policy refuses is no climb
+    const list = listOf(r.roles.builder);
+    return list.length > 0 && !isStrongModel(list, live, ranksOf(s.roleConfig.config));
   }
 
   /** ceremony.required.<tier> as it applies to this session (trivial.ts effectiveRequired). */
@@ -8640,13 +8466,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       executionMode: "sequential", // a same-message launch and triage do not run concurrently
       // Bug fix (sizing): the `subagent` schema is upstream, so the foreman's tool description gets the sentence that places size/risk.
       prepareLoadout: (loadout: { declared: readonly { name: string; description?: string; parameters?: unknown }[] }) => {
-        const sizingOn = [...sessions.values()].every((x) => sizingConfig(x.config.config).enabled);
-        // sizing off: the MCP sentence alone, only where a role has an MCP ceiling (no ceiling, no launch field to explain)
         const hasMcpRole = (roles: unknown): boolean => typeof roles === "object" && roles !== null && Object.keys(roles).some((r) => roleMcpEntries(roles, r).length > 0);
         const mcpOn = [...sessions.values()].some((x) => hasMcpRole(get(x.config.config, "roles")));
         // The launch fields the gates read get a typed, loose declaration on Pi's wrapper of the `subagent` tool (launchschema.ts), so a model that sends only declared keys can send them.
-        extendSubagentDeclaration(loadout.declared, { sizing: sizingOn, mcp: mcpOn });
-        const description = sizingOn ? subagentDescription(loadout.declared, true) : mcpOn ? mcpDescription(loadout.declared) : null;
+        extendSubagentDeclaration(loadout.declared, { sizing: true, mcp: mcpOn });
+        const description = subagentDescription(loadout.declared, true);
         return description ? { descriptions: { subagent: description } } : undefined;
       },
       description: "Record the ceremony tier of the current task (trivial, standard or heavy) with a one-line reason, before acting. Required before you change workspace files yourself: only a trivial tier allows that; at standard or heavy a builder makes the changes. You judge the tier and may raise or lower it as you learn. Trivial only if easy to oversee and undo, with small consequences if wrong. Weigh reach, sensitivity, how binding the result is, and effects on function and control mechanisms in context. File type and size alone decide nothing. `risk` lists the risk kinds of the task (guard, permission, security, parser, concurrency, design, format, migration, delete); lowering a recorded tier needs it ([] says none). guard, permission, security, parser and concurrency keep the tier at standard or higher, format, migration and delete at heavy; a kind once recorded keeps its floor. A lowering is refused after a failed review, while a reviewer run is still active, while the user has not approved the current plan, and below what /ceremony set. " + SCOPED_LOWERING_RULE,
@@ -10212,10 +10036,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     out.push(...(await pressureLines({ agentDir: s.agentDir, cwd: s.cwd, config: s.config.config, env: process.env, now: pressureNow, run: deps.pressureRun ?? ((a) => runScript(s, "foreman_pressure.py", a, 20_000)) })));
 
     if (!s.isChild && ctx.model) {
-      // the base model, never the idle-downshift one: children and the rank policy keep the base
-      const found = rankDoctorFindings(s.config.config, foremanBaseModel(ctx), (await currentRoles(s, ctx)).roles);
-      for (const f of found) fail(f.message, f.fix);
-      if (found.length === 0 && ranksOf(s.config.config).size > 0 && ["explorer", "builder"].some((r) => rolePolicy(s.config.config, r) !== "any")) ok("builder and explorer models are launchable under the foreman model (rank policy)");
+      const resolved = await currentRoles(s, ctx);
+      out.push(...listOrderWarnings(resolved.roles, ranksOf(s.roleConfig.config)).map((m) => `WARN ${m}`));
     }
     out.push(`INFO ${providersLine(ctx.modelRegistry as unknown as Parameters<typeof providersLine>[0])}`);
     const providers = get(s.config.config, "providers");

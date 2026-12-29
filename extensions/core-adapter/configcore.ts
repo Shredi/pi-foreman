@@ -57,18 +57,14 @@ type Rule = string | ["ordered", string[]];
 const t = (keys: string, rule: Rule): [string[], Rule] => [keys.split("."), rule];
 
 export const LAYER_TIGHTEN: [string[], Rule][] = [
-  t("providers.*.strongOnRevision", "false_only"),
   t("providers.*.cache.keepalive.enabled", "false_only"),
   t("providers.*.cache.keepalive.budgetShare", "lower_only_number"),
   t("providers.*.cache.keepalive.compactMinTokens", "higher_only"),
   t("providers.*.cache.keepalive.children", "false_only"),
   t("presence.enabled", "true_only"),
   t("presence.awayAfterMinutes", "lower_only"),
-  t("ladder.strongOnRevision", "false_only"),
-  t("ladder.equalOnStrongRisk", "false_only"),
   t("ladder.idleDownshift.enabled", "false_only"),
   t("ladder.idleDownshift.causes", "intersect"),
-  t("roles.*.strongOnRevision", "false_only"),
   t("ceremony.requireTriage", "true_only"),
   t("ceremony.reviewBeforePr", "true_only"),
   t("ceremony.foremanEdits", ["ordered", FOREMAN_EDITS]),

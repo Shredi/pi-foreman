@@ -39,7 +39,6 @@ Keys outside safety that the project and session layers cannot loosen either
     bridge.isolateClaudeConfig       ignored (switching it off loosens the host config isolation)
     providers.*.review               ignored (a review model approves asks)
     providers.*.roles.*.model/thinking and fallback for a child model   ignored (user or overlay only; reviewer rules differ)
-    providers.*.strongOnRevision     only false is accepted (true relaunches on the strong model)
     gate.judgeReads                  only false is accepted (true sends file text to the judge model)
     providers.*.cache.ttlSeconds / warmCompact / byModel   ignored (the cache policy: L1/L3/L2 only)
     providers.*.cache.keepalive.enabled   only false is accepted (true keeps the session warm at a cost)
@@ -52,8 +51,6 @@ Keys outside safety that the project and session layers cannot loosen either
     presence.awayAfterMinutes        lower only, minimum 1; without an earlier value at most 11
     presence.command                 ignored (SECURITY: it runs a program)
     providers.*.cache (or .keepalive)   not an object: ignored
-    ladder.strongOnRevision, roles.*.strongOnRevision   only false is accepted (true climbs after a FAIL)
-    ladder.equalOnStrongRisk         only false is accepted (true lets a risk-tagged builder run on the foreman's own model)
     tools.git                        only false is accepted (true adds tools)
     tools.pr                         only false is accepted (true adds tools)
     tools.deferred                   union only (a project can defer more tools, not fewer)
@@ -73,7 +70,7 @@ Keys outside safety that the project and session layers cannot loosen either
     sidebar.strip                    ignored (the usage sources run programs, the interval is the user's: L1/L3/L2 only)
     sidebar.watch                    ignored (the watch sources run programs: L1/L3/L2 only)
     childMaxThinking                 lower only (off < ... < max)
-    ladder.* (but strongOnRevision, equalOnStrongRisk), providers.*.ranks   ignored (the ladder and the child rank policy: L1/L3/L2 only)
+    ladder.* (except idleDownshift), providers.*.ranks   ignored (the ladder and the child rank policy: L1/L3/L2 only)
     providers.*.modelDataFrom        ignored (it decides the reserve setup writes: L1/L3/L2 only)
     providers.*.strongAbove / childMaxTurns, roles.*.strongAbove / childMaxTurns   ignored (ladder)
     ceremony.requireTriage           only true is accepted (false lets the foreman edit untriaged)
@@ -258,13 +255,9 @@ IGNORED_KEYS = [
     (("resources", "sampleSeconds"), "the sampling interval comes from the user or overlay config"),
     (("ladder", "strongAbove"), "the ladder and the child rank policy come from the user or overlay config"),
     (("ladder", "childMaxTurns"), "the ladder and the child rank policy come from the user or overlay config"),
-    (("ladder", "childPolicy"), "the ladder and the child rank policy come from the user or overlay config"),
-    (("ladder", "rolePolicy"), "the ladder and the child rank policy come from the user or overlay config"),
     (("ladder", "maxTurns"), "the ladder and the child rank policy come from the user or overlay config"),
     (("ladder", "contextCap"), "the ladder and the child rank policy come from the user or overlay config"),
-    (("ladder", "research"), "the fact-critical research rung comes from the user or overlay config"),
     (("ladder", "reviewPanel"), "the review panel's models come from the user or overlay config"),
-    (("ladder", "sizing"), "the launch sizing rules come from the user or overlay config"),
     (("providers", "*", "ranks"), "model ranks decide which children may launch: user or overlay config only"),
     (("providers", "*", "modelDataFrom"), "it decides the reserve setup writes: user or overlay config only"),
     (("providers", "*", "strongAbove"), "the ladder comes from the user or overlay config"),
@@ -279,18 +272,14 @@ IGNORED_KEYS = [
 # project value does not turn into a whole-config schema error.
 FOREMAN_EDITS = ("readonly", "scratchpad", "bounded")
 LAYER_TIGHTEN = [
-    (("providers", "*", "strongOnRevision"), "false_only"),
     (("providers", "*", "cache", "keepalive", "enabled"), "false_only"),
     (("providers", "*", "cache", "keepalive", "budgetShare"), "lower_only_number"),
     (("providers", "*", "cache", "keepalive", "compactMinTokens"), "higher_only"),
     (("providers", "*", "cache", "keepalive", "children"), "false_only"),
     (("presence", "enabled"), "true_only"),
     (("presence", "awayAfterMinutes"), "lower_only"),
-    (("ladder", "strongOnRevision"), "false_only"),
-    (("ladder", "equalOnStrongRisk"), "false_only"),
     (("ladder", "idleDownshift", "enabled"), "false_only"),
     (("ladder", "idleDownshift", "causes"), "intersect"),
-    (("roles", "*", "strongOnRevision"), "false_only"),
     (("ceremony", "requireTriage"), "true_only"),
     (("ceremony", "reviewBeforePr"), "true_only"),
     (("ceremony", "foremanEdits"), ("ordered", FOREMAN_EDITS)),
@@ -422,6 +411,17 @@ REMOVED_MODEL_KEYS = [
     ("ceremony.highStakes.model", ""),
     ("ceremony.reviewByOccasion.*.model", ""),
     ("providers.*.roles.*.strong", "; " + STRONG_REPLACEMENT),
+    ("ladder.childPolicy", ""),
+    ("ladder.rolePolicy", ""),
+    ("ladder.equalOnStrongRisk", ""),
+    ("ladder.strongOnRevision", ""),
+    ("providers.*.strongOnRevision", ""),
+    ("roles.*.strongOnRevision", ""),
+    ("ladder.sizing.enabled", "; put the model for risky work last"),
+    ("ladder.sizing.strongRisks", "; put the model for risky work last"),
+    ("ladder.sizing.topRisks", "; put the model for risky work last"),
+    ("ladder.sizing.topRung", "; put the model for risky work last"),
+    ("ladder.research.factCriticalRung", "; tag [research]"),
 ]
 
 
@@ -442,6 +442,11 @@ def drop_removed_model_keys(name, data, warnings):
 
     for path, replacement in REMOVED_MODEL_KEYS:
         visit(data, path.split("."), (), replacement)
+    ladder = data.get("ladder")
+    if isinstance(ladder, dict):
+        for key in ("sizing", "research"):
+            if ladder.get(key) == {}:
+                del ladder[key]
     return removed
 
 
@@ -1561,6 +1566,7 @@ def resolve_role(cfg, role, provider):
         out["entries"] = entries
         if not was_list and (map_provider, role) in getattr(cfg, "outdated", ()):
             out["modelListOutdated"] = True
+            out["modelListOutdatedProvider"] = map_provider
     idle = source.get("idle")
     if isinstance(idle, dict) and isinstance(idle.get("model"), str) and idle["model"]:
         out["idle"] = {"model": idle["model"], "thinking": cap_thinking(idle.get("thinking"), max_thinking)}

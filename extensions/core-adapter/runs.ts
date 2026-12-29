@@ -1,7 +1,6 @@
 // Run view of the foreman's subagent launches: in-memory run state plus the usage log (read incrementally).
 // It feeds the live-state file (livestate.ts), the radar runs and the `role_result` trace cost and duration.
 import fs from "node:fs";
-import { strongEntryOf } from "./modellist.ts";
 import { isCostLine, parseLines } from "./usage.ts";
 import { priceRecord } from "./cost.ts";
 import type { PriceTable } from "./cost.ts";
@@ -21,12 +20,6 @@ export interface RunView {
   cost: number;
   startedAt: number;
   endedAt: number | null;
-}
-
-/** Rung of a single launch: bottom = the role's own model with a strong rung above it. */
-export function rungOf(roles: Record<string, unknown> | undefined, role: string, bottom: boolean): Rung {
-  if (bottom) return "model";
-  return strongEntryOf(roles?.[role]) ? "strong" : null;
 }
 
 export function ageText(ms: number): string {

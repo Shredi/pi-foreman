@@ -7,7 +7,7 @@
 // D2: the reviewer should not share the
 // builder's model family (default or strong) when the provider offers a model of another family.
 import { modelRef } from "./model-ref.mjs";
-import { listOf, strongEntryOf } from "./modellist.ts";
+import { listOf, tierOf, writtenModel, type Rank } from "./modellist.ts";
 import { reviewerModels } from "./reviewerpick.ts";
 
 type Json = Record<string, unknown>;
@@ -112,8 +112,7 @@ export function modelGaps(config: Json, provider: string, registry: RegistryLike
  * another family for that provider.
  */
 export function familyWarnings(roles: Record<string, Json>, provider: string, registry: RegistryLike): string[] {
-  const entries = listOf(roles.builder);
-  const builder = (entries.length ? entries : [strongEntryOf(roles.builder)]).flatMap((entry) => entry ? [modelFamily(entry.model)] : []);
+  const builder = listOf(roles.builder).map((entry) => modelFamily(entry.model));
   if (builder.length === 0) return [];
   let available: { provider: string; id: string }[] = [];
   try {
@@ -130,4 +129,22 @@ export function familyWarnings(roles: Record<string, Json>, provider: string, re
     out.push(`pi-foreman: the reviewer (${m}) and the builder share the model family ${fam} on ${provider}, so the review tends to share the builder's blind spots. ${provider} also offers ${familyOfId(other.id)} (for example ${provider}/${other.id}): consider mapping providers.${provider}.roles.reviewer.model to it.`);
   }
   return out;
+}
+
+/** The role map is ordered by the owner; an inverted rank is diagnostic only. */
+export function listOrderWarnings(roles: Record<string, Json>, ranks: Map<string, Rank[]>): string[] {
+  const warnings: string[] = [];
+  for (const [role, resolved] of Object.entries(roles)) {
+    if (["foreman", "session-foreman", "reviewer"].includes(role)) continue;
+    const list = listOf(resolved);
+    const last = list.at(-1);
+    if (!last || list.length < 2) continue;
+    const tier = tierOf(ranks, last.model);
+    if (tier === null) continue;
+    for (const entry of list.slice(0, -1)) {
+      const earlier = tierOf(ranks, entry.model);
+      if (earlier !== null && earlier < tier) warnings.push(`${role}'s last entry ${writtenModel(last)} ranks below ${writtenModel(entry)}; put the strongest entry last.`);
+    }
+  }
+  return warnings;
 }

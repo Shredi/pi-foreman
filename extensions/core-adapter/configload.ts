@@ -348,7 +348,10 @@ export function resolveRole(cfg: V, role: string, provider: string): D {
   ]);
   if (entries) {
     out.set("entries", entries);
-    if (!wasList && provenance?.outdated.has(roleKey(mapProvider, role))) out.set("modelListOutdated", true);
+    if (!wasList && provenance?.outdated.has(roleKey(mapProvider, role))) {
+      out.set("modelListOutdated", true);
+      out.set("modelListOutdatedProvider", mapProvider);
+    }
   }
   const idle = get(source, "idle");
   if (isDict(idle) && typeof idle.get("model") === "string" && idle.get("model") !== "") {

@@ -1,6 +1,5 @@
 {
   "version": 1,
-  "ladder": { "childPolicy": "at-or-below" },
   "providers": {
     "google": {
       "ranks": [
