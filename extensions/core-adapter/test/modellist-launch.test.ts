@@ -106,7 +106,7 @@ test("D5/D6/D20: review FAIL requires strong on a revision and opens finish only
     assert.equal(r.blocked, null, String(r.blocked));
     await a.endRun(r.id, "Overall verdict: FAIL\n1. A case was missed.");
     await a.command("ceremony", "standard");
-    await a.writeLedger("# Ledger\n\n- [ ] 1. Build the item.\n");
+    await a.writeLedger("# Ledger\nTier: standard\n\n- [ ] 1. Build the item.\n");
     await a.fire("agent_before_settle", { outcome: "completed", entries: [] });
     const trace = await w.traceEvents();
     assert.equal(trace.some((x) => x.event === "finish_refused" && x.climb_available === true), model === weak);
@@ -125,7 +125,7 @@ test("D5/D6/D20: review FAIL requires strong on a revision and opens finish only
 test("D7: recorded risks persist, explicit risk lists stand, and explorers do not inherit builder risk", async (t) => {
   const w = world(t, { ceremony: { default: "standard", planReview: false }, config: { providers, presence: { enabled: false } } });
   let a = await w.adapter("startup");
-  await a.writeLedger("# Ledger\n\n- [ ] 1. Build the item.\n");
+  await a.writeLedger("# Ledger\nTier: standard\n\n- [ ] 1. Build the item.\n");
   const triaged = await a.tool("foreman_triage")!.execute("tr", { tier: "standard", risk: ["guard"], reason: "Changes a guard." }, undefined, undefined, a.ctx);
   assert.match(content(triaged), /standard/);
   assert.match((await a.agentLaunch("builder", "Build.", { model: weak })).blocked ?? "", fail);
@@ -213,7 +213,7 @@ test("D18: any stuck plan raises a claim check; no model field; ordering and rel
 test("D19: a free strong pick stays trivial; a design risk raises the tier", async (t) => {
   const w = world(t, { ceremony: { default: "trivial", planReview: false }, config: { providers, presence: { enabled: false } } });
   const a = await w.adapter("startup");
-  await a.writeLedger("# Ledger\n\n- [ ] 1. Build the item.\n");
+  await a.writeLedger("# Ledger\nTier: trivial\n\n- [ ] 1. Build the item.\n");
   const first = await a.agentLaunch("builder", "Build item 1.", { model: strong });
   assert.equal(first.blocked, null, String(first.blocked));
   assert.ok(!(await w.traceEvents()).some((x) => x.event === "triage_escalated"));
@@ -239,6 +239,7 @@ test("D15: resume accepts a listed or approved off-list pick and refuses a remov
   await tools.get("foreman_triage")!.execute("tr", { tier: "standard", risk: ["guard"], reason: "Changes a guard." }, undefined, undefined, a.ctx);
   assert.match((await resume("weak-run"))?.reason ?? "", /launch a fresh builder/i);
   assert.equal(await resume("trial-run"), undefined);
+  await a.fire("session_shutdown", {});
   await a.restart();
   assert.match((await resume("weak-run"))?.reason ?? "", /not launched by this session/);
 });
