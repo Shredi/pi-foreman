@@ -844,8 +844,13 @@ def _defer_share(t):
 def _triage_stats(done):
     ts = [r["triage"] for r in done if r.get("triage")]
     tiers = [t["tier"] for t in ts]
+    model_picks = {}
+    for t in ts:
+        for pick, count in (t.get("builder_model_picks") or {}).items():
+            model_picks[pick] = model_picks.get(pick, 0) + count
     return {"tier": max(sorted(set(tiers)), key=tiers.count) if tiers else None,
             "tier_dist": {t: tiers.count(t) for t in sorted(set(tiers))},
+            **({"builder_model_picks": model_picks} if model_picks else {}),
             "rung_up": _stat([t.get("rung_up") for t in ts]), "child_read_warn": _stat([t.get("child_read_warn") for t in ts]),
             "child_read_deny": _stat([t.get("child_read_deny") for t in ts]),
             "review_defer_headless": _stat([t.get("review_defer_headless") for t in ts]),

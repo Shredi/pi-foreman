@@ -57,6 +57,12 @@ test("retro: extract the section, counters line, entry, assistant text", () => {
   assert.equal(lastAssistantText([{ role: "assistant", content: [{ type: "text", text: "a" }] }, { role: "user", content: "u" }]), "a");
 });
 
+test("D16: retro digest distinguishes foreman picks from harness picks without labelling old traces", () => {
+  const legacy = { rung_up: 2 };
+  assert.doesNotMatch(countersLine({ trace: legacy }), /builder picks/);
+  assert.match(countersLine({ trace: { ...legacy, builder_model_picks: { foreman: 2, harness: 3 } } }), /builder picks \(foreman\/harness\)=2\/3/);
+});
+
 test("known limits: the flag is parsed and the block is capped; empty adds nothing", () => {
   assert.equal(knownLimitsArg("--model --known-limits /opt/k.md"), "/opt/k.md");
   assert.equal(knownLimitsArg("--model"), null);

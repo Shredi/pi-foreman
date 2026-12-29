@@ -133,6 +133,7 @@ def trace_metrics(records):
     reported = collections.Counter()
     pack = collections.Counter()
     prpack = collections.Counter()
+    model_picks = collections.Counter()
     for r in records:
         ev, dec = r.get("event"), r.get("decision")
         if ev == "tool_pack" and r.get("pack") == "git":
@@ -158,6 +159,8 @@ def trace_metrics(records):
             m["budget_hits"] += 1
         elif ev == "rung_up":
             m["rung_up"] += 1
+        elif ev == "launch_sizing" and r.get("role") == "builder" and r.get("picked") in ("foreman", "harness"):
+            model_picks[r["picked"]] += 1
         elif ev == "child_read_budget" and r.get("action") in ("warn", "deny"):
             m["child_read_budget"] += 1
         elif ev == "review_defer_headless":
@@ -181,6 +184,8 @@ def trace_metrics(records):
     m["precondition_hit_rate"] = round(bad / (ran + bad), 3) if ran + bad else None
     m["git_pack"] = dict(pack)
     m["pr_pack"] = dict(prpack)
+    if model_picks:
+        m["builder_model_picks"] = dict(model_picks)
     return m
 
 
@@ -608,7 +613,8 @@ def render_sizing(s):
     L = ["sizing (heuristic join): per rule launches, final rung, later climbs, FAILs"]
     for rule in sorted(s):
         v = s[rule]
-        L.append("  %s: %d launches, rung %s, climbs %d, fails %d" % (rule, v["launches"], kv(dict(sorted(v["rungs"].items()))), v["climbs"], v["fails"]))
+        fields = "".join(", %s %s" % (key, kv(dict(sorted(v[key].items())))) for key in ("floor", "picked") if v.get(key))
+        L.append("  %s: %d launches, rung %s, climbs %d, fails %d%s" % (rule, v["launches"], kv(dict(sorted(v["rungs"].items()))), v["climbs"], v["fails"], fields))
     return L
 
 

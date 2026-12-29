@@ -17,7 +17,7 @@ setup_only=1 (install, then run the zero-model setup checks of bench/wait_sessio
 Rows on the replay fake provider (`foreman-fake`) load tests/replay/fake_provider.ts and
 bench/fake_script.json (a row's `replay_tag` is appended to the instruction as a hidden
 `[[replay:<tag>]]` marker, so a task's real instruction can be replayed unchanged); a
-row that names the `claude-bridge` provider (row provider, model, a role, its strong model or the review model)
+row that names the `claude-bridge` provider (row provider, model, a role list entry or the review model)
 installs pi-claude-bridge plus the Claude Agent SDK and its native binary for the container's platform; any other
 row installs none of them.
 
@@ -258,6 +258,7 @@ def summarize_logs(logs_dir, main_role="main"):
     tiers = {"recorded": None, "tier": None}
     ledger_calls = ledger_denies = dup_reviews = second_opinions = stop_hold = 0
     rung_up = child_read_warn = child_read_deny = review_defer_headless = child_turn_cap = launch_refused = 0
+    model_picks = {}
     traces = trace_files(logs)
     for f in traces:
         recs = []
@@ -283,6 +284,9 @@ def summarize_logs(logs_dir, main_role="main"):
                 stop_hold += 1
             elif ev == "rung_up":
                 rung_up += 1
+            elif ev == "launch_sizing" and rec.get("role") == "builder" and rec.get("picked") in ("foreman", "harness"):
+                pick = rec["picked"]
+                model_picks[pick] = model_picks.get(pick, 0) + 1
             elif ev == "child_read_budget" and rec.get("action") == "warn":
                 child_read_warn += 1
             elif ev == "child_read_budget" and rec.get("action") == "deny":
@@ -366,6 +370,8 @@ def summarize_logs(logs_dir, main_role="main"):
                          "rung_up": rung_up, "child_read_warn": child_read_warn, "child_read_deny": child_read_deny,
                          "review_defer_headless": review_defer_headless,
                          "child_turn_cap": child_turn_cap, "launch_refused": launch_refused}
+        if model_picks:
+            out["triage"]["builder_model_picks"] = model_picks
     return out
 
 
