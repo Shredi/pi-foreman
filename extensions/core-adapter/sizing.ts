@@ -9,6 +9,7 @@ import { filler, fromJsonText } from "./jsontext.ts";
 import { locateRepo } from "./gitdrift.ts";
 import { cappedRung, splitLevel } from "./launchmodel.ts";
 import { hasStrongRung, ranksAbove, launchEntries } from "./ladder.ts";
+import { strongEntryOf } from "./modellist.ts";
 import { isLaunchOccasion, LAUNCH_OCCASIONS, type LaunchOccasion } from "./occasion.ts";
 import { workspaceOf } from "./python.ts";
 import { partCountOf } from "./worktool.ts";
@@ -477,7 +478,8 @@ export function rungOfModel(model: string, c: RungContext): Rung | null {
   if (base === "strong") return "strong";
   const r = c.roles.builder;
   const own = isObj(r) && typeof r.model === "string" ? splitLevel(r.model).base : null;
-  const strong = isObj(r) && isObj(r.strong) && typeof r.strong.model === "string" && r.strong.model ? splitLevel(r.strong.model).base : null;
+  const entry = strongEntryOf(r);
+  const strong = entry ? splitLevel(entry.model).base : null;
   if (c.top && base === splitLevel(c.top).base) return "top";
   if (strong && base === strong) return "strong";
   if (own && base === own) return "default";
@@ -493,9 +495,9 @@ export function topModel(config: Json | undefined, roles: Record<string, Json>, 
   const own = sizingConfig(config).topRung ?? nextRankAboveStrong(config, roles, "builder");
   if (!own) return null;
   const capped = cappedRung(own, maxThinking, childMaxThinking);
-  const r = roles.builder;
-  const strong = isObj(r) && isObj(r.strong) && typeof r.strong.model === "string" ? splitLevel(r.strong.model).base : null;
-  return strong && splitLevel(capped).base === strong ? null : capped;
+  const strong = strongEntryOf(roles.builder);
+  const base = strong ? splitLevel(strong.model).base : null;
+  return base && splitLevel(capped).base === base ? null : capped;
 }
 
 export interface Combination {

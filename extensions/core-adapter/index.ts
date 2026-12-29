@@ -298,6 +298,7 @@ import { foremanTriage, GATED_TOOLS, isTriaged, OUTWARD_TOOLS, SCOPED_LOWERING_R
 import { editModeAdvice, editModeBlock, editModeOf, projectChangeOf, scratchDirOf, scratchRoot as editScratchRoot } from "./editmode.ts";
 import type { EditMode } from "./editmode.ts";
 import { familyWarnings, modelGaps, splitSpec } from "./modelcheck.ts";
+import { strongEntryOf } from "./modellist.ts";
 import { ChildLadder, childMaxTurns, climbHint, contextCap, topClimbHint, hasStrongRung, LadderState, ledgerLines, onBottomRung, RANK_CAPPED_REASON, revisionClimb, runEndCause, strongAbove, strongOnRevision, type Climb } from "./ladder.ts";
 import { topEntries, topRefusal } from "./topkeyword.ts";
 import { STEWARD_ENTRY, STEWARD_TEXT_TYPE, STEWARD_WAKE_TYPE, StewardWatch, stewardSettings } from "./steward.ts";
@@ -5857,14 +5858,13 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         }
         // Review panel (panel.ts): a `[panel-shadow:<model>]` launch binds to a pending panel and gets the primary's task, or is refused.
         const foremanAt = foremanBaseModel(ctx);
-        // The entries the foreman passed the `strong` keyword to, read before sizing, the ladder and applyLaunchModels write their models: a refused strong rung names the next step.
-        // (the keyword, or the role's strong model itself)
+        // Read `strong` and named strong models before sizing and the ladder write models, so a refused strong rung names the next step.
         // D36: an explicit builder model equal to the strong rung's is the keyword `strong` (its `:level` kept; the default reason keeps `[strong_no_reason]` out of a launch that works today)
         const strongModelAsKeyword = (): void => {
           for (const e of launchEntries(input)) {
             if (e.agent !== "builder") continue;
             const m = e.model ?? input.model;
-            const rung = (resolution.roles.builder?.strong as Json | undefined)?.model;
+            const rung = strongEntryOf(resolution.roles.builder)?.model;
             if (typeof m !== "string" || typeof rung !== "string") continue;
             const split = splitLevel(m.trim());
             if (split.base === "" || split.base !== splitLevel(rung).base) continue;
@@ -5885,7 +5885,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             if (base === "" || (STRENGTHS as readonly string[]).includes(base) || base === mappedBase) continue;
             const why = explicitModelReason(s.config.config, foremanRaw, base, "builder");
             if (why === null) continue;
-            const known = Object.values(mapped.roles).flatMap((r) => [...reviewerModels(r.model), (r.strong as Json | undefined)?.model]).filter((x): x is string => typeof x === "string");
+            const known = Object.values(mapped.roles).flatMap((r) => [...reviewerModels(r.model), strongEntryOf(r)?.model]).filter((x): x is string => typeof x === "string");
             const allowed = ranksOf(s.config.config).size > 0 ? allowedExplicitModels(s.config.config, foremanRaw, "builder", known) : [];
             s.trace?.emit({ event: "launch_refused", reason: "model_not_allowed", tier: s.ceremony.tier, ...launchDeny(input) });
             return { block: true, reason: `pi-foreman: launch refused [model_not_allowed] ${base}: ${why}${why.endsWith(".") ? "" : "."}${allowed.length > 0 ? ` Allowed models for builder: ${allowed.join(", ")}. Drop \`model\` or pick one of them.` : " Drop `model` to launch on the builder's own model."}` };
@@ -5893,7 +5893,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         }
         const strongKeyed = new Set(launchEntries(input).filter((e) => {
           const m = e.model ?? input.model;
-          const rung = (resolution.roles[String(e.agent)]?.strong as Json | undefined)?.model;
+          const rung = strongEntryOf(resolution.roles[String(e.agent)])?.model;
           const base = typeof m === "string" ? splitLevel(m.trim()).base : "";
           return base === "strong" || (base !== "" && typeof rung === "string" && base === splitLevel(rung).base);
         }));
@@ -6118,7 +6118,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         }
         for (const c of climbs) if (c.reason === RANK_CAPPED_REASON && typeof c.entry.model === "string") c.from = c.to = splitLevel(c.entry.model).base;
         for (const n of launched.notices) bottomWhy.set(n.role, noStrong);
-        const strongB = (resolution.roles.builder as { strong?: { model?: unknown } } | undefined)?.strong?.model;
+        const strongB = strongEntryOf(resolution.roles.builder)?.model;
         if (s.ceremony.tier === "heavy" && typeof strongB === "string") heavyDefault = launchEntries(input).filter((e) => e.agent === "builder" && unmodelled.has(e) && typeof e.model === "string" && splitLevel(e.model).base === splitLevel(strongB).base && !climbs.some((c) => c.entry === e));
         if (bottomWhy.size > 0) pendingBottom = bottomWhy;
         // The top rung is written after the mapped models, like the research floor; its rung_up names it.
@@ -6148,7 +6148,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             const no = rankRefusalFor(s.config.config, foremanModel, m, roles);
             if (!no) continue;
             // ladder.equalOnStrongRisk (ranks.ts): a tie of the foreman's own model with the builder's strong model, for builder entries only whose risk tag sent them to the strong rung.
-            const strongModel = get(resolution.roles, "builder.strong.model");
+            const strongModel = strongEntryOf(resolution.roles.builder)?.model;
             const plans = carrying.map((e) => sizedPlans.find((p) => p.entry === e));
             const tie = carrying.length > 0 && foremanModel !== null && splitLevel(m).base === foremanModel && typeof strongModel === "string" && splitLevel(strongModel).base === foremanModel
               && rankTie(s.config.config, foremanModel, m, "builder") && carrying.every((e, i) => e.agent === "builder" && plans[i]?.role === "builder" && plans[i]?.target === "strong" && (plans[i]?.probe.length ?? 0) > 0);
@@ -8352,7 +8352,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (!live) return false;
     const r = await currentRoles(s, ctx);
     if (!strongOnRevision(s.config.config, r.provider, "builder") || !onBottomRung(r.roles, "builder", live)) return false;
-    const strong = get(r.roles, "builder.strong.model");
+    const strong = strongEntryOf(r.roles.builder)?.model;
     return typeof strong !== "string" || rankRefusalFor(s.config.config, foremanBaseModel(ctx), strong, ["builder"]) === null; // a strong rung the rank policy refuses is no climb
   }
 

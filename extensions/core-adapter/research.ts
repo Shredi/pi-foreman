@@ -5,14 +5,12 @@
 //                    else the role's strong rung. The reviewer keeps its pick.
 // The floor is written before the rank check (rank policy still applies); the configured fact-critical rung is written after it.
 import { get, type Json } from "./config.ts";
-import { launchEntries } from "./ladder.ts";
+import { hasStrongRung, launchEntries } from "./ladder.ts";
 import { cappedRung, launchModel, splitLevel } from "./launchmodel.ts";
 import { headTokens } from "./occasion.ts";
 import { ranksOf, tierOf } from "./ranks.ts";
 
 export type ResearchMarker = "research" | "fact-critical";
-
-const isObj = (v: unknown): v is Json => !!v && typeof v === "object" && !Array.isArray(v);
 
 /** The marker the head run of a task text names (case-insensitive); `[fact-critical]` wins over `[research]`. */
 export function researchMarkerOf(text: unknown): ResearchMarker | null {
@@ -45,9 +43,9 @@ export function applyResearchFloor(marked: MarkedEntry[], roles: Record<string, 
   const ranks = ranksOf(config);
   const raised: MarkedEntry[] = [];
   for (const m of marked) {
+    if (!hasStrongRung(roles, m.role)) continue;
     const strong = launchModel(m.role, roles, "strong", maxThinking, { childMaxThinking });
-    const r = roles[m.role];
-    if (!strong || !isObj(r) || !isObj(r.strong) || typeof r.strong.model !== "string" || r.strong.model === "") continue; // no strong rung mapped
+    if (!strong) continue;
     const have = typeof m.entry.model === "string" ? splitLevel(m.entry.model).base : "";
     const want = splitLevel(strong.model).base;
     if (have === want) continue;
@@ -69,8 +67,7 @@ export function floorMarker(raised: readonly MarkedEntry[], model: string): Rese
 export function factCriticalRung(config: Json | undefined, roles: Record<string, Json>, role: string): string | null {
   const own = get(config, "ladder.research.factCriticalRung");
   if (typeof own === "string" && own.trim()) return own.trim();
-  const r = roles[role];
-  return isObj(r) && isObj(r.strong) && typeof r.strong.model === "string" && r.strong.model ? (launchModel(role, roles, "strong", undefined)?.model ?? null) : null;
+  return hasStrongRung(roles, role) ? (launchModel(role, roles, "strong", undefined)?.model ?? null) : null;
 }
 
 /** After the rank check: write each `[fact-critical]` entry's rung (level capped by maxThinking and childMaxThinking). */
