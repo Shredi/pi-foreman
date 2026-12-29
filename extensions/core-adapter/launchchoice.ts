@@ -38,7 +38,7 @@ export function chooseLaunchModels(input: Json, facts: LaunchFacts): LaunchChoic
   const topModel = input.model;
   const topReason = input.reason;
   const models: [Json, string][] = [];
-  const assignedHandoffs = new Set<string>();
+  const noticedHandoffs = new Set<string>();
   for (const p of sizing.plans) {
     const { entry, role } = p;
     if (role === "reviewer") {
@@ -50,7 +50,7 @@ export function chooseLaunchModels(input: Json, facts: LaunchFacts): LaunchChoic
     const list = listOf(r);
     const claim = facts.claimCheck?.entry === entry ? facts.claimCheck : undefined;
     const retry = claim ? claim.handoffs[0] : facts.ladder.eligible.get(role);
-    const handoff = claim || assignedHandoffs.has(role) ? undefined : retry;
+    const handoff = claim ? undefined : retry;
     const floor: ModelFloor | undefined = p.probe.length ? "risk" : retry ? "handoff" : role === "builder"
       ? facts.reviewFailed ? "review_fail" : facts.tier === "heavy" ? "heavy" : undefined
       : role === "explorer" && !claim && researchMarkerOf(entry.task) ? "research" : undefined;
@@ -71,8 +71,10 @@ export function chooseLaunchModels(input: Json, facts: LaunchFacts): LaunchChoic
     const reason = floor === "risk" ? "sizing" : floor === "handoff" ? retry?.cause : floor === "research" ? undefined : floor;
     const step = pick.strong && (!wasStrong || facts.ladder.live.has(role)) ? reason : undefined;
     if (step || retry) climbs.push({ entry, role, from, to: pick.written, reason: step || undefined, top: wasStrong, handoff, claimHandoffs: claim?.handoffs });
-    if (handoff) assignedHandoffs.add(role);
-    if (handoff?.strong) notices.push(`pi-foreman: no stronger entry exists for ${role}; the earlier run was already strong.`);
+    if (handoff?.strong && !noticedHandoffs.has(role)) {
+      noticedHandoffs.add(role);
+      notices.push(`pi-foreman: no stronger entry exists for ${role}; the earlier run was already strong.`);
+    }
     if (p.omitted.length) notices.push(`pi-foreman: ${role} launch omitted recorded floor risks: ${p.omitted.join(", ")}.`);
   }
   delete input.reason;

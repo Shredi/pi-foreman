@@ -162,25 +162,34 @@ test("with a one-entry list the only model gets the context handoff", () => {
   assert.equal(bare.model, "p/small:medium");
 });
 
-test("the handoff stays pending after a refusal or another role's launch and is attached once per group", () => {
-  for (const shape of ["tasks", "chain"] as const) {
+for (const bottom of [true, false]) for (const shape of ["tasks", "chain", "parallel"] as const) {
+  test(`${shape}: every builder gets the ${bottom ? "weak" : "strong"} handoff, consumed once`, () => {
     const l = new LadderState();
-    topRun(l, "t1", CAP_REPORT);
-    const refused = choose(relaunch({ model: "p/small:medium" }), ROLES, l);
+    topRun(l, "t1", CAP_REPORT, {}, bottom);
+    const group = (...entries: Json[]) => shape === "parallel" ? { chain: [{ parallel: entries }] } : { [shape]: entries };
+    const rejectedFirst = relaunch();
+    const refused = choose(group(rejectedFirst, relaunch({ model: "p/small:medium" })), ROLES, l);
     assert.ok("code" in refused && refused.code === "model_below_floor");
-    assert.deepEqual(plan({ agent: "explorer", task: "x" }, ROLES, l).climbs, []);
+    assert.equal(rejectedFirst.task, "item 2 again");
+    const explorer = { agent: "explorer", task: "Explore" };
+    assert.deepEqual(l.apply(plan(explorer, ROLES, l).climbs, noop), []);
     assert.equal(l.eligible.get("builder")?.runId, "t1");
-    const first = relaunch(), second = relaunch();
-    const p = plan({ [shape]: [first, second] }, ROLES, l);
-    assert.equal(p.climbs.filter((c) => c.handoff).length, 1);
+    const first = relaunch(), second = relaunch({ task: "item 3 again" });
+    const p = plan(group(first, second, explorer), ROLES, l);
+    assert.equal(p.climbs.filter((c) => c.handoff).length, 2);
     assert.equal(first.model, "p/big:medium");
     assert.equal(second.model, "p/big:medium");
-    l.apply(p.climbs, noop);
-    assert.match(String(first.task), /rung-up handoff/);
-    assert.doesNotMatch(String(second.task), /rung-up handoff/);
+    assert.equal(p.notices.filter((n) => /no stronger entry/.test(n)).length, bottom ? 0 : 1);
+    const row = bottom ? { event: "rung_up", role: "builder", from: "p/small:medium", to: "p/big:medium", reason: "context" }
+      : { event: "rung_top", role: "builder", model: "p/big:medium", reason: "context" };
+    assert.deepEqual(l.apply(p.climbs, noop), [row, row]);
+    assert.match(String(first.task), /^\[pi-foreman rung-up handoff\][\s\S]*Done: parser[\s\S]*item 2 again$/);
+    assert.match(String(second.task), /^\[pi-foreman rung-up handoff\][\s\S]*Done: parser[\s\S]*item 3 again$/);
+    assert.equal(explorer.task, "Explore");
     assert.equal(l.eligible.size, 0);
-  }
-});
+    assert.deepEqual(l.apply(plan(group(relaunch(), relaunch()), ROLES, l).climbs, noop), []);
+  });
+}
 
 test("the launch-result line names the relaunch", () => {
   const l = new LadderState();
