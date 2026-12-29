@@ -95,8 +95,9 @@ test("D5/D6: heavy and research propose strong and require a reason for a listed
 
 test("D5/D6/D20: review FAIL requires strong on a revision and opens finish only for a live weak builder", async (t) => {
   for (const model of [weak, strong, null]) await t.test(model ?? "no live builder", async (st) => {
-    const w = world(st, { ceremony: { default: "standard", revisionRounds: { standard: 4 } }, config: { providers, presence: { enabled: false } } });
+    const w = world(st, { git: "files", ceremony: { default: "standard", revisionRounds: { standard: 4 } }, config: { providers, presence: { enabled: false } } });
     const a = await w.adapter("startup");
+    fs.writeFileSync(path.join(w.project, "change.ts"), "export {};\n");
     if (model) {
       const built = await a.agentLaunch("builder", "Build.", { model });
       assert.equal(built.blocked, null, String(built.blocked));
@@ -106,10 +107,12 @@ test("D5/D6/D20: review FAIL requires strong on a revision and opens finish only
     assert.equal(r.blocked, null, String(r.blocked));
     await a.endRun(r.id, "Overall verdict: FAIL\n1. A case was missed.");
     await a.command("ceremony", "standard");
-    await a.writeLedger("# Ledger\nTier: standard\n\n- [ ] 1. Build the item.\n");
+    await a.writeLedger("# Ledger\nTier: standard\n\n- [x] 1. Build the item.\n- [x] V. fresh-eyes verification passed\n");
     await a.fire("agent_before_settle", { outcome: "completed", entries: [] });
     const trace = await w.traceEvents();
-    assert.equal(trace.some((x) => x.event === "finish_refused" && x.climb_available === true), model === weak);
+    const finish = trace.findLast((x) => x.event === "finish_refused");
+    assert.ok(finish, JSON.stringify(trace.slice(-12)));
+    assert.equal(finish.climb_available === true, model === weak, JSON.stringify(trace.slice(-12)));
     if (model !== null) {
       assert.match((await a.agentLaunch("builder", "Fix.", { model: weak })).blocked ?? "", fail);
       const override = await a.agentLaunch("builder", "Fix one line.", { model: weak, reason: "A one-line change." });
@@ -208,6 +211,18 @@ test("D18: any stuck plan raises a claim check; no model field; ordering and rel
   await begin(explorer);
   const r = await a.reviewLaunch(`[plan-review] Review ${plan}`, { claimCheck: false });
   assert.equal(r.blocked, null, String(r.blocked));
+});
+
+test("D18: a stuck claim check counts immediately with a one-entry list", async (t) => {
+  const config = { providers: { fake: { ...providers.fake, roles: { ...roles, explorer: { model: [explorer] } } } }, presence: { enabled: false } };
+  const w = world(t, { ceremony: { default: "standard" }, config });
+  const a = await w.adapter("startup");
+  const r = await a.agentLaunch("explorer", "Check .workflow/scratch/plan-widget.md", { occasion: "claim-check" });
+  assert.equal(r.blocked, null, String(r.blocked));
+  assert.equal(a.inputOf(r.id)?.model, explorer);
+  await a.endRunAs(r.id, "explorer", "STATUS: stuck\nOne claim remains uncertain.");
+  const review = await a.reviewLaunch("[plan-review] Review .workflow/scratch/plan-widget.md", { claimCheck: false });
+  assert.equal(review.blocked, null, String(review.blocked));
 });
 
 test("D19: a free strong pick stays trivial; a design risk raises the tier", async (t) => {
