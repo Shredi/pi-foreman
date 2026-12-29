@@ -278,6 +278,45 @@ test("D14: outdated single models run ordinary launches but refuse floors, inclu
   }
 });
 
+test("D14: refresh to an outdated map refuses every non-risk floor at launch and resume", async (t) => {
+  for (const cause of ["heavy", "handoff", "review_fail", "research"] as const) await t.test(cause, async (st) => {
+    const w = world(st, { git: cause === "review_fail" ? "files" : "none", ceremony: { default: cause === "heavy" ? "heavy" : "standard", planReview: false }, config: { providers, presence: { enabled: false } } });
+    const a = await w.adapter("startup");
+    if (cause === "heavy") assert.equal((await a.checkpoint()).decision, "approve");
+    if (cause === "handoff") {
+      const stopped = await a.agentLaunch("builder", "Build.");
+      assert.equal(stopped.blocked, null, String(stopped.blocked));
+      await a.endRunAs(stopped.id, "builder", "STATUS: stuck\nNeed help.", undefined, "STATUS: stuck\nNeed help.");
+    }
+    if (cause === "review_fail") {
+      fs.writeFileSync(path.join(w.project, "change.ts"), "export {};\n");
+      const built = await a.agentLaunch("builder", "Build.");
+      assert.equal(built.blocked, null, String(built.blocked));
+      await a.endRunAs(built.id, "builder", "Built.");
+      const r = await a.reviewLaunch("Review item 1.");
+      assert.equal(r.blocked, null, String(r.blocked));
+      await a.endRun(r.id, "Overall verdict: FAIL\n1. A case was missed.");
+    }
+    const role = cause === "research" ? "explorer" : "builder";
+    const task = cause === "research" ? "[research] Verify a claim." : "Build.";
+    const everyday = role === "explorer" ? explorer : weak;
+    const strongest = role === "explorer" ? explorerStrong : strong;
+    const run = await a.agentLaunch(role, task);
+    assert.equal(run.blocked, null, String(run.blocked));
+    assert.equal(a.inputOf(run.id)?.model, strongest);
+    if (cause === "handoff") await a.endRunAs(run.id, role, "STATUS: stuck\nStill need help.", undefined, "STATUS: stuck\nStill need help.");
+    const file = path.join(path.dirname(w.project), "agent", "foreman.json");
+    const old = JSON.parse(fs.readFileSync(file, "utf8")) as { providers: { fake: { roles: Record<string, unknown> } } };
+    old.providers.fake.roles[role] = { model: everyday, strong: { model: strongest } };
+    fs.writeFileSync(file, JSON.stringify(old));
+    const why = `providers.fake.roles.${role}: write "model": ["${everyday}", "<strongest>:<level>"]; <strongest>:<level> is the model the old strong key named. Current list for ${role}: ${everyday}.`;
+    assert.equal((await a.checkCall("subagent", { action: "resume", id: `run-${run.id}`, message: "Continue." }))?.reason,
+      `pi-foreman: resume refused [model_list_outdated]: ${why}`);
+    assert.equal((await a.agentLaunch(role, task, { model: everyday, reason: "One small step." })).blocked,
+      `pi-foreman: launch refused [model_list_outdated]: ${why}`);
+  });
+});
+
 test("D10: doctor warns about role list order, not rank permission; an above-foreman shadow keeps its model", async (t) => {
   const config = {
     providers: { fake: { ...providers.fake, roles: { ...roles, builder: { model: ["fake/above:high", weak] } } } },

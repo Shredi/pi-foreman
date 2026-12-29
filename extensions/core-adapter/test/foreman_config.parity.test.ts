@@ -54,6 +54,16 @@ add("child model provenance and outdated warning across fallback, project and se
   ...PROJ({ maxThinking: "medium", childMaxThinking: "minimal", providers: { x: { fallback: { provider: "other" } }, y: { roles: { worker: { model: "x/project", thinking: "off", strong: {} } } } } }),
   "overlay.json": J({ providers: { y: { roles: { worker: { strong: {} } } } } }),
 });
+for (const [source, provider, project] of [["direct", "q", {}], ["fallback", "p", {}], ["conflicting fallback", "p", { p: { fallback: { provider: "r" } } }]] as const) {
+  const files = {
+    ...USER({ providers: { p: { fallback: { provider: "q" } }, q: { roles: { builder: { model: "q/everyday:high", strong: { model: "q/old" } } } }, r: { roles: { builder: { model: ["r/everyday"] } } } } }),
+    ...PROJ({ providers: project }),
+  };
+  for (const cmd of ["resolve", "merged"]) for (const json of [true, false]) {
+    add(`D14 outdated model ${source}: ${cmd} ${json ? "JSON" : "text"}`,
+      [cmd, ...DIRS, ...TP, "--provider", provider, ...(cmd === "resolve" ? ["--role", "builder"] : []), ...(json ? ["--json"] : [])], files);
+  }
+}
 for (const [role, model] of [["foreman", ["p/a"]], ["session-foreman", ["p/a"]], ["explorer", []], ["builder", ["p/a", "　"]], ["custom", " "]] as const) {
   add(`invalid ${role} model ${J(model)}`, ["validate", ...DIRS, "--json"], USER({ providers: { p: { roles: { [role]: { model } } } } }));
 }
