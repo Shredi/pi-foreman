@@ -12,7 +12,7 @@ from test_safe_ops import SafeOpsCase, safe_ops
 from test_safe_ops_path_identity import link_folder, stat_with
 
 
-class CopyIdentityTest(SafeOpsCase):
+class CopyIdentityCase(SafeOpsCase):
     def setUp(self):
         super().setUp()
         self.root = Path(self.repo)
@@ -48,6 +48,8 @@ class CopyIdentityTest(SafeOpsCase):
 
         return mock.patch.object(shutil, "copystat", side_effect=run)
 
+
+class CopyIdentityTest(CopyIdentityCase):
     def test_swap_before_later_file_create(self):
         self.write("src/a", "a")
         self.write("src/b", "b")
@@ -368,3 +370,148 @@ class CopyIdentityTest(SafeOpsCase):
             st = (hold / "out" / rel).stat()
             self.assertEqual((st.st_mode, st.st_mtime_ns), expected)
             self.assertEqual(st.st_atime_ns, (src / rel).stat().st_atime_ns)
+
+
+OLD = (1_000_000_000, 1_000_000_000)
+
+
+class CopyAncestorTest(CopyIdentityCase):
+    """A folder above the holding folder is swapped for a link: the holding folder is then no longer its own real path."""
+
+    def link_back(self, folder, to, *old):
+        """Move `folder` to `to` and link it back: every path below it still leads to the same files. `old` get an old time."""
+        def run():
+            try:
+                folder.rename(to)
+                link_folder(folder, to)
+                for rel in old:
+                    os.utime(to / rel, OLD)
+            except Exception as exc:
+                self.addCleanup(self.fail, f"swap hook failed: {exc!r}")
+                raise
+        return run
+
+    def assert_old(self, *folders):
+        # A rollback would empty the folder again; only its time shows that something was created or deleted there.
+        for folder in folders:
+            self.assertTrue(folder.exists(), f"{folder.name} was deleted")
+            self.assertEqual(folder.stat().st_mtime, OLD[0], f"{folder.name} was changed")
+
+    def places(self):
+        yield "outside the worktree", self.outside / "saved"
+        yield "inside the worktree", self.root / "saved"
+
+    def fresh(self):
+        shutil.rmtree(self.outside)
+        self.outside.mkdir()
+        if self.dst.is_symlink() or self.dst.is_junction():
+            (os.unlink if self.dst.is_symlink() else os.rmdir)(self.dst)
+        shutil.rmtree(self.root / "saved", ignore_errors=True)
+        shutil.rmtree(self.root / "src", ignore_errors=True)
+
+    def check_linked_back(self, holding, later, rel):
+        """`<holding>/a` is copied, then `out` is moved and linked back; `later` would be the next change."""
+        for name, moved in self.places():
+            with self.subTest(name):
+                self.fresh()
+                self.write(f"src/{holding}/a", "a")
+                later()
+                with self.after_stat(self.dst / holding / "a", self.link_back(self.dst, moved, holding)):
+                    result = self.op("copy", src="src", dst="out")
+                self.assert_old(moved / holding)
+                self.assertEqual([p.name for p in (moved / holding).iterdir()], ["a"])
+                self.assert_changed(result, rel)
+
+    def test_ancestor_linked_back_before_a_later_file(self):
+        self.check_linked_back("sub", lambda: self.write("src/sub/b", "b"), "out/sub/b")
+
+    def test_ancestor_two_levels_up_linked_back_before_a_later_file(self):
+        self.check_linked_back("x/y", lambda: self.write("src/x/y/b", "b"), "out/x/y/b")
+
+    def test_ancestor_linked_back_before_a_later_mkdir(self):
+        self.check_linked_back("sub", lambda: (self.root / "src/sub/d").mkdir(), "out/sub/d")
+
+    def test_ancestor_linked_back_before_folder_times(self):
+        self.check_linked_back("sub/deep", lambda: None, "out/sub/deep")
+
+    def test_ancestor_linked_back_before_a_rollback(self):
+        copystat = shutil.copystat
+        for name, moved in self.places():
+            with self.subTest(name):
+                self.fresh()
+                self.write("src/sub/a", "a")
+                self.write("src/sub/b", "b")
+                swap = self.link_back(self.dst, moved, "sub")
+
+                def fail(src, dst, *, swap=swap, **kwargs):
+                    if Path(dst) == self.dst / "sub/b":
+                        swap()
+                        raise OSError("disk full")
+                    copystat(src, dst, **kwargs)
+
+                with mock.patch.object(shutil, "copystat", side_effect=fail):
+                    result = self.op("copy", src="src", dst="out")
+                self.assert_old(moved / "sub")
+                self.assertEqual(sorted(p.name for p in (moved / "sub").iterdir()), ["a", "b"])
+                self.assert_changed(result, "out/sub/b")
+
+    def test_unknown_inodes_with_a_foreign_folder_behind_the_ancestor(self):
+        self.write("src/sub/a", "own")
+        self.write("src/sub/b", "own")
+        sub = self.outside / "sub"
+        sub.mkdir()
+        (sub / "a").write_text("foreign", encoding="utf-8")
+        os.utime(sub, OLD)
+        lstat, fstat = os.lstat, os.fstat
+        with mock.patch.object(os, "lstat", side_effect=lambda p, *a, **kw: stat_with(lstat(p, *a, **kw), st_ino=0)), \
+                mock.patch.object(os, "fstat", side_effect=lambda fd: stat_with(fstat(fd), st_ino=0)), \
+                self.after_stat(self.dst / "sub/a", lambda: self.swap(self.dst)):
+            result = self.op("copy", src="src", dst="out")
+        self.assertEqual([(p.name, p.read_text(encoding="utf-8")) for p in sub.iterdir()], [("a", "foreign")])
+        self.assert_old(sub)
+        self.assert_changed(result, "out/sub/b")
+
+    def test_ancestor_swapped_before_the_holding_folder_is_first_noted(self):
+        # The identity noted then is that of the folder behind the link, so only the real path can tell.
+        config = safe_ops.ops_config
+        for name, op, src in (("move", "move", "src/a"), ("copy of a file", "copy", "src/a"), ("copy of a folder", "copy", "src")):
+            with self.subTest(name):
+                self.write("src/a", "ours")
+                hold = self.root / name.replace(" ", "-")
+                (hold / "sub").mkdir(parents=True)
+                other = self.outside / hold.name
+                (other / "sub").mkdir(parents=True)
+                os.utime(other / "sub", OLD)
+
+                def no_link(_src, _dst, *, hold=hold, other=other):
+                    self.swap(hold, other)
+                    raise OSError(errno.EPERM, "no hard links")
+
+                def read_config(cfg, *, op=op, hold=hold, other=other):
+                    if op == "copy":
+                        self.swap(hold, other)
+                    return config(cfg)
+
+                with mock.patch.object(os, "link", side_effect=no_link), \
+                        mock.patch.object(safe_ops, "ops_config", side_effect=read_config):
+                    result = self.op(op, src=src, dst=f"{hold.name}/sub/out")
+                self.assertEqual(list((other / "sub").iterdir()), [])
+                self.assert_old(other / "sub")
+                self.assertEqual((self.root / "src/a").read_text(encoding="utf-8"), "ours")
+                self.assert_changed(result, f"{hold.name}/sub/out")
+
+    def test_direct_call_takes_a_path_that_is_not_resolved(self):
+        self.write("src/a", "a")
+        hold = self.root / "hold/sub"
+        hold.mkdir(parents=True)
+        link_folder(self.root / "alias", hold.parent)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.root)
+        for dst in (self.root / "alias/sub/absolute", os.path.join("alias", "sub", "relative"), "name"):
+            with self.subTest(str(dst)):
+                self.assertEqual(safe_ops._exclusive_copy_file(self.root / "src/a", dst)[0], 1)
+        self.assertEqual(sorted(p.name for p in hold.iterdir()), ["absolute", "relative"])
+        self.assertTrue((self.root / "name").is_file())
+        with self.assertRaises(safe_ops.ActionError):  # a link as the holding folder itself stays refused
+            safe_ops._exclusive_copy_file(self.root / "src/a", os.path.join("alias", "file"))
+        self.assertFalse((self.root / "hold/file").exists())

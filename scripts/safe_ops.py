@@ -29,13 +29,14 @@ Documented limits:
   after this process's path checks but before the action is not detected (same race as above).
   Files are opened with O_NOFOLLOW where available.
 - Copy and the copy fallback of move check destination identities around creates, before copying
-  metadata, and before each rollback deletion. An identity mismatch can leave part of the copy in
-  place. The checks and filesystem calls are not atomic: a swap between them, or several swaps,
-  can still mislead the checks. A new folder's identity comes from its first look after `mkdir`, so
-  a plain folder substituted before that look can be mistaken for it. With inode zero only the
-  device and kind (plain folder or regular file, not a link) are checked. That, or reuse of a
-  deleted entry's inode, can make rollback mistake someone else's entry for its own. Killing the
-  process can leave any entries created so far.
+  metadata, and before each rollback deletion. The holding folder must also still be its own real
+  path, so a link put in place of a folder above it counts as a mismatch, also with inode zero. A
+  mismatch can leave part of the copy in place. The checks and filesystem calls are not atomic: a
+  swap between them, or several swaps, can still mislead the checks. A new folder's identity comes
+  from its first look after `mkdir`, so a plain folder substituted before that look can be mistaken
+  for it. With inode zero only the device and kind (plain folder or regular file, not a link) are
+  checked. That, or reuse of a deleted entry's inode, can make rollback mistake someone else's
+  entry for its own. Killing the process can leave any entries created so far.
 - `git worktree remove` would also delete ignored files; that is why ignored files block the
   removal unless they sit under a `worktreeDisposable` path component. Untracked files and folders under such a
   component do not block either: remove_worktree deletes exactly those (a link is unlinked, never followed; a folder
@@ -360,7 +361,8 @@ def op_move(req):
             raise Precondition("dst_exists", "the destination appeared before the move") from None
         except (OSError, NotImplementedError):
             try:
-                _exclusive_copy_file(p.src, p.dst, rel=p.rel_dst)  # hard links unsupported here
+                _exclusive_copy_file(p.src, p.dst, parent_ident=_holding_ident(p.dst, p.rel_dst),
+                                     rel=p.rel_dst)  # hard links unsupported here
             except FileExistsError:
                 raise Precondition("dst_exists", "the destination appeared before the move") from None
         os.unlink(p.src)
@@ -396,9 +398,26 @@ def _copy_ident(path, kind, rel):
     return _ident(st)
 
 
-def _check_copy_parent(path, parent_ident, rel):
+def _parent_is_real(path):
+    """True if the folder that holds `path` is still its own real path: no link took its place or
+    that of a folder above it. Only for a path whose parent was resolved before."""
+    parent = os.path.dirname(path)
+    try:
+        return norm(os.path.realpath(parent, strict=True)) == norm(parent)
+    except OSError:
+        return False
+
+
+def _holding_ident(path, rel):
     # Paths already resolves a parent link that was present and allowed at the first look.
-    if not _same_dir(os.path.dirname(path) or os.curdir, parent_ident):
+    ident = _copy_ident(os.path.dirname(path), stat.S_IFDIR, rel)
+    if not _parent_is_real(path):
+        raise _CopyChanged(rel)
+    return ident
+
+
+def _check_copy_parent(path, parent_ident, rel):
+    if _holding_ident(path, rel) != parent_ident:
         raise _CopyChanged(rel)
 
 
@@ -420,8 +439,10 @@ def _exclusive_copy_file(src, dst, budget=None, *, parent_ident=None, rel=None):
     """Return the byte count and identity of an exclusive copy; roll back only if still ours."""
     if rel is None:
         rel = dst
-    if parent_ident is None:
-        parent_ident = _copy_ident(os.path.dirname(dst) or os.curdir, stat.S_IFDIR, rel)
+    if parent_ident is None:  # a direct call: its path may lead through a link above the holding folder
+        parent = os.path.dirname(dst) or os.curdir
+        parent_ident = _copy_ident(parent, stat.S_IFDIR, rel)
+        dst = os.path.join(os.path.realpath(parent), os.path.basename(dst))
     copied = 0
     ident = None
     with _open_src(src) as fin:
@@ -530,13 +551,14 @@ def op_copy(req):
         if st.st_size > cap:
             raise Precondition("size_cap", "the source is larger than copyMaxBytes (%d)" % cap)
         try:
-            n, _ = _exclusive_copy_file(p.src, p.dst, budget=cap, rel=p.rel_dst)
+            n, _ = _exclusive_copy_file(p.src, p.dst, budget=cap,
+                                        parent_ident=_holding_ident(p.dst, p.rel_dst), rel=p.rel_dst)
         except FileExistsError:
             raise Precondition("dst_exists", "the destination appeared before the copy") from None
         return {"action": "copy_file", "src": p.rel_src, "dst": p.rel_dst, "bytes": n}
     if not stat.S_ISDIR(st.st_mode):
         raise Precondition("src_not_regular", "the source is neither a regular file nor a directory")
-    parent_ident = _copy_ident(os.path.dirname(p.dst), stat.S_IFDIR, p.rel_dst)
+    parent_ident = _holding_ident(p.dst, p.rel_dst)
     entries, _ = _scan(p.src, cap)
     created = {}
 
@@ -1400,21 +1422,13 @@ def _clear_worktree_leftovers(target, dev):
         if len(left) < 3 and path != target:
             left.append(clean_path(os.path.relpath(path, target).replace(os.sep, "/")))
 
-    def parent_matches(path):
-        # `target` was already resolved by check_worktree, so each expected parent is its own real path.
-        parent = os.path.dirname(path)
-        try:
-            return norm(os.path.realpath(parent, strict=True)) == norm(parent)
-        except OSError:
-            return False
-
     # An expanded directory can be removed only if none of its descendants were kept.
     pending = [(target, None, None)]
     while pending:
         path, parent_ident, expanded = pending.pop()
         if expanded is not None and expanded[0] != kept:
             continue
-        if (not parent_matches(path)
+        if (not _parent_is_real(path)  # check_worktree already resolved `target`
                 or (parent_ident is not None and not _same_dir(os.path.dirname(path), parent_ident))):
             keep(path)
             continue
@@ -1442,7 +1456,7 @@ def _clear_worktree_leftovers(target, dev):
             pass  # the entry already went
         except OSError:
             keep(path)
-    if not kept and parent_matches(target):
+    if not kept and _parent_is_real(target):
         try:
             os.lstat(target)
         except FileNotFoundError:
