@@ -99,7 +99,7 @@ test("a launch task names its ledger by path", { skip }, async (t) => {
     const first = { agent: "builder", task: `build item 1 of ${fa}` };
     await launched(first, "run-b1");
     a.end({ runId: "run-b1", agent: "builder", status: "completed", success: true, summary: "RUNG_UP: context\nDone: x" });
-    const next = { agent: "builder", task: `go on with item 1 of ${fa}`, model: "strong", reason: "context ran out" };
+    const next = { agent: "builder", task: `go on with item 1 of ${fa}` };
     const n = await a.launch(next);
     assert.equal(n.res, undefined, n.res?.reason);
     assert.match(taskOf(next), /alpha item 1/);
@@ -113,7 +113,7 @@ test("a launch task names its ledger by path", { skip }, async (t) => {
     const first = { agent: "builder", task: `build item 1 of ${fc}` };
     await launched(first, "run-c1");
     a.end({ runId: "run-c1", agent: "builder", status: "completed", success: true, summary: "RUNG_UP: context\nDone: x" });
-    const next = { agent: "builder", task: `go on with item 1 of ${fc}`, model: "strong", reason: "context ran out" };
+    const next = { agent: "builder", task: `go on with item 1 of ${fc}` };
     const n = await a.launch(next);
     assert.equal(n.res, undefined, n.res?.reason);
     assert.match(taskOf(next), /closed gamma in done/);

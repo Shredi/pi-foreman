@@ -1,5 +1,5 @@
 // Tier judge (ledger item 8), second half of the adapter cases (plan section 6): the checkpoint guard in every status and across reloads, the approval store,
-// recorded risks across a reload, the builder launch risk (tier, record, plan_required), sizing off, and the sticky high-stakes heavy reason.
+// recorded risks across a reload, the builder launch risk (tier, record, plan_required), and the sticky high-stakes heavy reason.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -103,12 +103,12 @@ test("adapter: a heavy-floor tag on a builder launch at standard leads to plan_r
   assert.deepEqual(entry(w).risks, ["format"]);
 });
 
-test("adapter: a guard-floor tag raises trivial to standard on a launch and nothing else (design sets no floor)", async (t) => {
+test("adapter: design on a builder launch raises trivial to standard", async (t) => {
   const w = world(t, { ceremony: { default: "standard" } });
   const a = await w.adapter("startup");
   await call(a, { tier: "trivial" });
   await a.agentLaunch("builder", "build the widget", { size: { files: ["a.ts"] }, risk: ["design"] });
-  assert.equal(entry(w).tier, "trivial", "design: no floor");
+  assert.equal(entry(w).tier, "standard");
   assert.deepEqual(entry(w).risks, ["design"]);
   await a.agentLaunch("builder", "build the widget", { size: { files: ["a.ts"] }, risk: ["guard"] });
   assert.equal(entry(w).tier, "standard");
@@ -119,8 +119,8 @@ test("adapter: with sizing off a builder launch's risk is ignored, but the triag
   const a = await w.adapter("startup");
   await call(a, { tier: "trivial" });
   await a.agentLaunch("builder", "build the widget", { risk: ["migration"] });
-  assert.equal(entry(w).tier, "trivial", "the field is stripped and ignored");
-  assert.deepEqual(entry(w).risks ?? [], []);
+  assert.equal(entry(w).tier, "heavy");
+  assert.deepEqual(entry(w).risks, ["migration"]);
   await call(a, { tier: "heavy" });
   const r = await call(a, { tier: "standard", risk: ["delete"] });
   assert.match(r.content[0].text, /\[below_floor\]/);

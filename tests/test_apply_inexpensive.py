@@ -107,7 +107,7 @@ class ApplyInexpensiveTest(unittest.TestCase):
         self.assertEqual(got["ceremony"], {"planReview": {"heavy": True}})
         self.assertIs(got["retro"]["enabled"], False)
         self.assertEqual(got["compaction"], {"maxTokens": 100000})
-        self.assertEqual(got["ladder"]["rolePolicy"], {"reviewer": "at-or-below", "builder": "below"})
+        self.assertNotIn("rolePolicy", got.get("ladder", {}))
         prov = got["providers"]["claude-bridge"]
         self.assertEqual(prov["roles"]["builder"]["model"], "claude-bridge/claude-sonnet-5-5")
         self.assertEqual(prov["review"]["model"], "claude-bridge/claude-haiku-5-5")

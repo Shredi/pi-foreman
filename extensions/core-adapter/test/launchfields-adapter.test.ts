@@ -71,7 +71,7 @@ test("a launch with only declared keys passes Pi's check and every adapter gate:
   const ledger = path.join(r.project, ".workflow", "LEDGER-lf.md");
   await r.toolDoing("write", { path: ledger, content: ledgerText }, () => fs.writeFileSync(ledger, ledgerText));
   // a strong builder: the top-level reason is read, size and risk reach the sizing records
-  const builder = model({ agent: "builder", task: "build", model: "strong", reason: "the default model cannot do it", size: { files: ["a.ts"], modules: 1 }, risk: ["guard"] });
+  const builder = model({ agent: "builder", task: "build", model: "fake/builder-s", reason: "the default model cannot do it", size: { files: ["a.ts"], modules: 1 }, risk: ["guard"] });
   const b = await r.launch(builder);
   assert.equal(b.res, undefined, b.res?.reason);
   assert.equal(r.events("launch_refused").length, 0);
@@ -130,9 +130,9 @@ test("a refused launch makes no review-record folder, no scratch folder, no kept
     assert.match(res.res?.reason ?? "", text, what);
     nothing(what);
   }
-  const strongBuilder = await r.launch({ agent: "builder", task: "build", model: "strong" });
-  assert.match(strongBuilder.res?.reason ?? "", /strong_no_reason/);
-  nothing("strong builder");
+  const strongBuilder = await r.launch({ agent: "builder", task: "build", model: "fake/builder", risk: ["guard"] });
+  assert.match(strongBuilder.res?.reason ?? "", /model_below_floor/);
+  nothing("below-floor builder");
   // the positive control: a launch that passes makes the folders
   const ok: Json = { agent: "reviewer", task: "review item 1", items: [1] };
   const good = await r.launch(ok);

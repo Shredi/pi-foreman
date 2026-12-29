@@ -85,8 +85,7 @@ test("on creates the store through ensureDir: a fresh git repo shows nothing und
   assert.equal(execFileSync("git", ["status", "--porcelain"], { cwd: dir, encoding: "utf8" }).includes("steward.lock"), false);
 });
 
-test("the trace keeps ranked, fresh and open as written", () => {
-  assert.deepEqual(sanitizeTrace({ event: "launch_top", role: "explorer", model: "p/m", ranked: true }), { event: "launch_top", role: "explorer", model: "p/m", ranked: true });
+test("the trace keeps fresh and open as written", () => {
   assert.deepEqual(sanitizeTrace({ event: "steward", action: "wake", fresh: 3, open: 7 }), { event: "steward", action: "wake", fresh: 3, open: 7 });
 });
 
@@ -142,14 +141,13 @@ async function adapterRig(t: T, child = false, config: Record<string, unknown> =
   return { a, notes, sent, call, command: (args: string) => commands.get("foreman")!.handler(args, a.ctx) };
 }
 
-test("a steward session launches the top explorer with a long brief once the standing ledger is bound, in every pass", { skip }, async (t) => {
+test("a steward session launches an explorer with a long brief once the standing ledger is bound, in every pass", { skip }, async (t) => {
   const r = await adapterRig(t);
   await r.command("steward on");
   const brief = `Groups and counters. ${"detail ".repeat(400)}`;
-  const top = { agent: "explorer", task: brief, model: "top", reason: "steward pass" };
+  const top = { agent: "explorer", task: brief };
   const before = await r.a.launch({ ...top });
   assert.equal(before.res?.block, true, "no ledger: the spawn gate refuses");
-  assert.ok(!/top_not_allowed/.test(before.res?.reason ?? ""), before.res?.reason);
   const init = await r.call("foreman_ledger", { action: "init", topic: "steward", texts: ["Steward passes: group the open reports, check them, report, propose rounds"] });
   assert.equal(init.isError, false, init.text);
   for (let pass = 0; pass < 2; pass++) {

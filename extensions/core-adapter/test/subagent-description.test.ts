@@ -1,4 +1,4 @@
-// The foreman's `subagent` tool description names where size/risk go (prepareLoadout on foreman_triage; foreman only, sizing on).
+// The foreman's `subagent` tool description names where size/risk go (prepareLoadout on foreman_triage; foreman only).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { subagentDescription, TOP_LEVEL_NOTE } from "../sizing.ts";
@@ -29,8 +29,6 @@ test("adapter: foreman_triage amends the subagent description", async (t) => {
   assert.ok(out?.descriptions?.subagent?.includes(TOP_LEVEL_NOTE));
 });
 
-test("adapter: a child registers no triage tool, sizing off leaves the description", async (t) => {
+test("adapter: a child registers no triage tool", async (t) => {
   assert.equal((await tools(t, { child: true })).find((x) => x.name === "foreman_triage"), undefined);
-  const off = (await tools(t, { config: { ladder: { sizing: { enabled: false } } } })).find((x) => x.name === "foreman_triage");
-  assert.equal(off?.prepareLoadout?.({ declared }), undefined);
 });

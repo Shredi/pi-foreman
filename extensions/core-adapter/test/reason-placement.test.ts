@@ -38,10 +38,10 @@ test("the tool description patch names reason with size and risk", () => {
   assert.match(d, /`size: \{files[^`]*\}`, `risk: \[\.\.\.\]` and `reason`/);
 });
 
-test("adapter: options.reason with model strong reaches the ladder with the reason and is not refused", async (t) => {
+test("adapter: options.reason with a ranked off-list pick reaches the gate and is not refused", async (t) => {
   const roles = Object.fromEntries(["explorer", "builder", "reviewer"].map((r) => [r, { model: r === "builder" ? [`fake/${r}`, "fake/builder-s"] : `fake/${r}` }]));
-  const r = await r11Rig(t, {}, { config: { providers: { fake: { roles } } } });
-  const input: Record<string, unknown> = { agent: "builder", task: "build", model: "strong", options: { reason: "the default model cannot do it" } };
+  const r = await r11Rig(t, {}, { config: { providers: { fake: { roles, ranks: [{ match: "foreman", tier: 0 }, { match: "*", tier: 1 }] } } } });
+  const input: Record<string, unknown> = { agent: "builder", task: "build", model: "fake/trial", options: { reason: "the default model cannot do it" } };
   const { res } = await r.launch(input);
   assert.equal(res, undefined);
   assert.equal("options" in input, false);

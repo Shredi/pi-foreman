@@ -24,8 +24,7 @@ test("named list entry with reason wins, caps thinking and traces named; without
   assert.equal((await review(a, { model: "fake/secondary", reason: undefined })).input.model, "fake/primary");
   assert.equal((await review(a, { model: "fake/secondary", reason: "second-opinion" })).input.model, "fake/primary");
   assert.equal((await review(a, { model: "secondary" })).input.model, "fake/primary");
-  assert.match((await review(a, { model: "top" })).blocked ?? "", /top_not_allowed/);
-  for (const keyword of ["strong", "default"]) assert.equal((await review(a, { model: keyword })).input.model, "fake/primary");
+  for (const keyword of ["top", "strong", "default"]) assert.match((await review(a, { model: keyword })).blocked ?? "", /model_off_list/);
 });
 
 for (const key of ["options", "args"]) {

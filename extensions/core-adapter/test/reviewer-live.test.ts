@@ -201,17 +201,17 @@ test("provider changes without file changes select each provider's live list, in
   await model(a, "fake/fresh");
 });
 
-test("reviewer reload does not change explorer top or session tool scopes", async (t) => {
+test("reviewer reload does not change the explorer list or session tool scopes", async (t) => {
   const cfg = (reviewer: string, tools: string[]) => ({ ...config(reviewer), steward: { enabled: true }, roles: { builder: { tools } },
     providers: { ...config(reviewer).providers, fake: { ...roles("fake", reviewer),
       ranks: [{ match: "original", tier: 0 }, { match: "new", tier: 0 }, { match: "*", tier: 1 }],
-      roles: { ...roles("fake", reviewer).roles, explorer: { model: "fake/explorer" } },
-    } }, ladder: { childPolicy: "any" } });
+      roles: { ...roles("fake", reviewer).roles, explorer: { model: ["fake/explorer", "fake/original"] } },
+    } } });
   const { a, write } = await fixture(t, cfg("fake/original", ["read"]));
   await a.command("foreman", "steward on");
   write(cfg("fake/new", ["read", "bash"]));
   await model(a, "fake/new");
-  const top = await launch(a, "explorer", "Read the change", { model: "top", reason: "steward pass" });
+  const top = await launch(a, "explorer", "Read the change", { model: "fake/original" });
   assert.equal(top.blocked, null);
   assert.equal(top.input.model, "fake/original");
   const builder = await launch(a, "builder", "Build the changes");

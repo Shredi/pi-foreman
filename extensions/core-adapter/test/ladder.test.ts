@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { ChildLadder, childMaxTurns, climbCause, LadderState, ledgerLines, ledgerLinesOf, strongAbove } from "../ladder.ts";
 import { isStrongModel, listOf } from "../modellist.ts";
 import { choose, listed, plan } from "./_listlaunch.ts";
+import { r11Rig, reviewAllowOpts } from "./_r11rig.ts";
 
 const ROLES = {
   builder: listed("p/small:medium", "p/big:medium"),
@@ -96,16 +97,20 @@ test("a climb-eligible weak run proposes strong and its handoff is prepended onc
   assert.equal(l.onRunEnd(end("r2", "STATUS: stuck"))?.strong, true);
 });
 
-test("live rung: every launch path records the role's model; a climb starts from it", () => {
-  const l = new LadderState();
-  l.noteLaunched({ tasks: [{ agent: "builder", model: "p/small:medium" }, { agent: "reviewer", model: "p/r" }] });
-  assert.deepEqual([...l.live], [["builder", "p/small:medium"], ["reviewer", "p/r"]]);
-  l.noteLaunched({ chain: [{ parallel: [{ agent: "builder", model: "p/big:medium" }] }] });
-  assert.equal(l.live.get("builder"), "p/big:medium");
-  l.noteLaunched({ agent: "builder", model: "p/small" });
-  assert.equal(l.live.get("builder"), "p/small");
-  const opts = { reviewFailed: true };
-  assert.deepEqual(l.apply(plan({ agent: "builder", task: "t" }, ROLES, l, opts).climbs, () => []), [{ event: "rung_up", role: "builder", from: "p/small", to: "p/big:medium", reason: "review_fail" }]);
+test("live rung: single, tasks and parallel launches set the starting model of the next climb", async (t) => {
+  const base = reviewAllowOpts();
+  const a = await r11Rig(t, { default: "standard" }, { ...base, config: { providers: { fake: { roles: {
+    builder: { model: ["fake/small:low", "fake/alternate:medium", "fake/big:high"] }, explorer: { model: "fake/look" },
+  } } } } });
+  for (const shape of ["single", "tasks", "parallel"]) {
+    const b = { agent: "builder", task: "t", model: "fake/alternate:medium", risk: [] };
+    const input = shape === "single" ? b : shape === "tasks" ? { tasks: [b] } : { chain: [{ parallel: [b] }] };
+    assert.equal((await a.launch(input)).res, undefined);
+    const risk = { agent: "builder", task: "t", risk: ["guard"] };
+    assert.equal((await a.launch(risk)).res, undefined);
+    assert.deepEqual(a.events("rung_up").at(-1)?.from, "fake/alternate:medium");
+    assert.deepEqual(a.events("rung_up").at(-1)?.to, "fake/big:high");
+  }
 });
 
 test("live rung: on the strong rung a climb is rung_top, not a stale rung_up from the bottom", () => {
@@ -116,7 +121,7 @@ test("live rung: on the strong rung a climb is rung_top, not a stale rung_up fro
   const strong: Record<string, unknown> = { agent: "builder", task: "t" };
   const p1 = plan(strong, ROLES, l);
   assert.deepEqual(l.apply(p1.climbs, () => []), [{ event: "rung_up", role: "builder", from: "p/small:medium", to: "p/big:medium", reason: "context" }]);
-  l.noteLaunched(strong);
+  l.live.set("builder", String(strong.model));
   const revision: Record<string, unknown> = { agent: "builder", task: "fix" };
   const p2 = plan(revision, ROLES, l, { reviewFailed: true });
   assert.deepEqual(l.apply(p2.climbs, () => []), [{ event: "rung_top", role: "builder", model: "p/big:medium", reason: "review_fail" }]);
@@ -133,7 +138,7 @@ test("ledgerLines: named items, else the open ones; bounded handoff summary", ()
   l.onLaunch("c", "builder", true);
   l.onLaunched("c", "r");
   l.onRunEnd(end("r", `RUNG_UP: context\n${"x".repeat(9000)}`));
-  const input: Record<string, unknown> = { agent: "builder", task: "t", model: "strong" };
+  const input: Record<string, unknown> = { agent: "builder", task: "t" };
   l.apply(plan(input, ROLES, l).climbs, () => []);
   assert.ok((input.task as string).length < 8500 && (input.task as string).includes("cut at 8000 characters"));
 });

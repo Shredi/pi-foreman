@@ -3,15 +3,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { belowMessage, combine, componentOf, decide, measure, planSizing, prependProbe, rungOfModel, sizingConfig, sizingTrace, takeSizing, topModel, MAX_BYTES, type Declared, type Measured } from "../sizing.ts";
-import { ranksOf } from "../ranks.ts";
+import { componentOf, measure, planSizing, prependProbe, sizingTrace, takeSizing, MAX_BYTES, type Declared } from "../sizing.ts";
+import { LadderState } from "../ladder.ts";
+import { choose, listed, plan } from "./_listlaunch.ts";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 
-const CFG = sizingConfig(undefined);
-const M = (o: Partial<Measured> = {}): Measured => ({ files: 1, lines: 10, declaredLines: 0, modules: 1, declaredModules: 0, large: false, outside: 0, ...o });
-const ROLES = { builder: { model: "p/small", strong: { model: "p/mid" } } };
-const CONFIG = { providers: { p: { ranks: [{ match: "big", tier: 0 }, { match: "mid", tier: 1 }, { match: "small", tier: 2 }] } } };
-const RANKS = ranksOf(CONFIG);
+const ROLES = { builder: listed("p/small", "p/mid") };
 
 function repo(t: { after(fn: () => void): void }): string {
   const root = fs.realpathSync(mkTestTmp("pf-sizing-"));
@@ -24,21 +21,19 @@ const put = (root: string, rel: string, text: string): void => {
   fs.writeFileSync(path.join(root, rel), text);
 };
 
-test("sizingConfig: the L1 values without ladder.sizing, config values otherwise", () => {
-  assert.deepEqual(sizingConfig(undefined), { enabled: true, strongRisks: ["guard", "permission", "parser", "concurrency", "security"], topRisks: ["design"], topRung: null });
-  const c = sizingConfig({ ladder: { sizing: { enabled: false, largeFileLines: 10, maxModules: 4, strongRisks: ["guard"], topRisks: [], topRung: " x/y " } } });
-  assert.deepEqual(c, { enabled: false, strongRisks: ["guard"], topRisks: [], topRung: "x/y" });
-});
-
-test("decide: the risk rows and small; the measured size picks no rung", () => {
-  assert.deepEqual(decide(M({ lines: 5000 }), ["design", "guard"], CFG), { rule: "risk_top", rung: "top" });
-  assert.deepEqual(decide(M({ lines: 5000 }), ["guard"], CFG), { rule: "risk_strong", rung: "strong" });
-  for (const r of ["permission", "parser", "concurrency", "security"]) assert.equal(decide(M(), [r], CFG).rule, "risk_strong");
-  assert.deepEqual(decide(M({ lines: 1501, modules: 9 }), [], CFG), { rule: "small", rung: "default" }, "no large_file row");
-  assert.equal(decide(M({ large: true }), [], CFG).rule, "small");
-  assert.deepEqual(decide(M({ modules: 3 }), [], CFG), { rule: "small", rung: "default" }, "no modules row");
-  for (const r of ["format", "migration", "delete"]) assert.equal(decide(M(), [r], CFG).rule, "small", `${r} is a tier floor, not a rung`);
-  assert.deepEqual(decide(M({ files: 0, lines: 0, modules: 0 }), [], CFG), { rule: "small", rung: "default" });
+test("sizing uses fixed risk kinds; the measured size does not set a floor", (t) => {
+  const cwd = repo(t);
+  put(cwd, "scripts/big.py", "x\n".repeat(5_000));
+  for (const [risk, rule] of [
+    ...["design", "guard", "permission", "parser", "concurrency", "security"].map((kind) => [[kind], "risk_strong"]),
+    ...["format", "migration", "delete"].map((kind) => [[kind], "small"]),
+    [[], "small"],
+  ] as [string[], string][]) {
+    const input = { agent: "builder", risk, size: { files: ["scripts/big.py"], modules: 9 } };
+    const result = planSizing(input, takeSizing(input), [], cwd);
+    assert.ok("plans" in result);
+    assert.equal(result.plans[0].rule, rule);
+  }
 });
 
 test("componentOf: first two directory segments; root files, docs, markdown and test dirs do not count", () => {
@@ -132,7 +127,6 @@ test("measure: the claim only raises", (t) => {
   assert.equal(under.declaredLines, 5);
   const over = measure({ files: ["scripts/a.py"], largestFileLines: 2000, modules: 4 }, root, root);
   assert.deepEqual([over.lines, over.modules], [2000, 4]);
-  assert.equal(decide(over, [], CFG).rung, "default", "the size no longer picks the rung");
 });
 
 test("measure: a sibling worktree is measured against its own root; a foreign repo falls back to the session root", (t) => {
@@ -154,106 +148,40 @@ test("measure: a sibling worktree is measured against its own root; a foreign re
   assert.deepEqual([f.lines, f.outside], [0, 1]);
 });
 
-test("rungOfModel: keywords, the mapped models, the top model and ranks; an unranked id is not below", () => {
-  const c = { roles: ROLES, ranks: RANKS, top: "p/big:high" };
-  assert.equal(rungOfModel("default", c), "default");
-  assert.equal(rungOfModel("strong:high", c), "strong");
-  assert.equal(rungOfModel("p/small", c), "default");
-  assert.equal(rungOfModel("p/mid:low", c), "strong");
-  assert.equal(rungOfModel("p/big", c), "top");
-  assert.equal(rungOfModel("q/other", c), null);
-  const ranked = { roles: { builder: { model: "p/small", strong: { model: "p/mid" } } }, ranks: ranksOf({ providers: { p: { ranks: [{ match: "huge", tier: 0 }, { match: "mid", tier: 1 }, { match: "tiny", tier: 3 }] } } }), top: null };
-  assert.equal(rungOfModel("p/huge", ranked), "top");
-  assert.equal(rungOfModel("p/tiny", ranked), "default");
-});
-
-test("topModel: topRung, else the next rank above strong, else null (strong falls back)", () => {
-  assert.equal(topModel({ ...CONFIG, ladder: { sizing: { topRung: "p/big:xhigh" } } }, ROLES, "high", undefined), "p/big:high");
-  assert.equal(topModel({ ...CONFIG, ladder: { sizing: { topRung: "p/mid" } } }, ROLES, undefined, undefined), null, "topRung equal to strong is no top");
-  assert.equal(topModel(CONFIG, ROLES, undefined, undefined), "p/big", "a literal rank above strong counts");
-  const noTop = { providers: { p: { ranks: [{ match: "mid", tier: 1 }, { match: "small", tier: 2 }] } } };
-  assert.equal(topModel(noTop, ROLES, undefined, undefined), null);
-  const roles = { ...ROLES, reviewer: { model: "p/small", strong: { model: "p/big" } } };
-  assert.equal(topModel({ providers: { p: { ranks: [{ match: "b*", tier: 0 }, { match: "mid", tier: 1 }, { match: "small", tier: 2 }] } } }, roles, undefined, undefined), "p/big", "another role's strong rung above");
-  assert.equal(topModel(undefined, ROLES, undefined, undefined), null);
-});
-
-test("combine: below the sizing rung needs a reason; at or above is unchanged; no strong rung is capped", () => {
-  const base = { target: "strong" as const, capped: false, base: "default" as const, reason: false, hasStrong: true };
-  assert.deepEqual(combine({ ...base, passed: "none" }), { climb: true, note: [] });
-  assert.deepEqual(combine({ ...base, passed: "none", base: "strong" }), { note: [] });
-  assert.deepEqual(combine({ ...base, passed: "default" }), { refuse: true, note: ["explicit"] });
-  assert.deepEqual(combine({ ...base, passed: "default", reason: true }), { note: ["explicit", "override"] });
-  assert.deepEqual(combine({ ...base, passed: "strong" }), { note: ["explicit"] });
-  assert.deepEqual(combine({ ...base, passed: null }), { note: ["explicit"] });
-  assert.deepEqual(combine({ ...base, passed: "strong", target: "top" }), { refuse: true, note: ["explicit"] });
-  assert.deepEqual(combine({ ...base, passed: "none", capped: true }), { climb: true, note: ["capped"] });
-  assert.deepEqual(combine({ ...base, passed: "default", hasStrong: false }), { note: ["capped"] });
-  assert.deepEqual(combine({ ...base, passed: "none", target: "default", hasStrong: false }), { note: [] });
-});
-
-test("planSizing: strong climbs per entry, undeclared and not_builder are traced, a refusal names the rule", (t) => {
-  const root = repo(t);
-  put(root, "scripts/big.py", "x\n".repeat(1700));
-  const o = { config: CONFIG, roles: ROLES, ranks: RANKS, cwd: root, tier: "standard", revisionClimb: false, pressureHigh: false, top: null };
-  const mk = (): Record<string, unknown> => ({ tasks: [{ agent: "builder", task: "a", size: { files: ["scripts/big.py"] }, risk: ["guard"] }, { agent: "builder", task: "b", size: { files: ["scripts/x.py"] } }, { agent: "builder", task: "c" }, { agent: "reviewer", task: "d", risk: ["guard"] }] });
-  const input = mk();
-  const t1 = takeSizing(input);
-  const p = planSizing(input, t1.entries, t1.carried, o);
-  assert.equal(p.block, undefined);
+test("per-entry sizing traces include measurements and distinguish undeclared and non-builder entries", (t) => {
+  const cwd = repo(t);
+  put(cwd, "scripts/big.py", "x\n".repeat(1700));
+  const input = { tasks: [{ agent: "builder", task: "a", size: { files: ["scripts/big.py"] }, risk: ["guard"] },
+    { agent: "builder", task: "b", size: { files: ["scripts/x.py"] } }, { agent: "builder", task: "c" },
+    { agent: "reviewer", task: "d", risk: ["guard"] }] };
+  const p = plan(input, ROLES, new LadderState(), { cwd });
   const [a, b, c, d] = input.tasks as Record<string, unknown>[];
-  assert.equal(a.model, "strong");
-  assert.equal(b.model, undefined);
-  assert.equal(p.climbs.size, 1);
+  assert.deepEqual([a.model, b.model, c.model, d.model], ["p/mid", "p/small", "p/small", undefined]);
+  assert.equal(p.climbs.length, 1);
   assert.deepEqual(p.plans.map((x) => x.rule), ["risk_strong", "small", "undeclared", "not_builder"]);
-  assert.deepEqual(sizingTrace(p.plans[0], "strong"), { event: "launch_sizing", role: "builder", rule: "risk_strong", rung: "strong", base: "default", files: 1, lines: 1700, declaredLines: 0, modules: 1, declaredModules: 0, outside: 0, risk: "guard" });
-  assert.equal(c.model, undefined);
-  assert.equal(d.model, undefined);
-  // the pressure option is gone: a climb is never dropped by planSizing
-  const hi = mk();
-  const t2 = takeSizing(hi);
-  const ph = planSizing(hi, t2.entries, t2.carried, o);
-  assert.equal((hi.tasks as Record<string, unknown>[])[0].model, "strong");
-  assert.deepEqual(ph.plans[0].combo.note, []);
-  // below the rung
-  const low = { agent: "builder", task: "x", model: "default", size: { files: ["scripts/big.py"] }, risk: ["guard"] };
-  const t3 = takeSizing(low);
-  const r = planSizing(low, t3.entries, t3.carried, o);
-  assert.match(r.block ?? "", /\[sizing_below\].*risk_strong.*1 file\(s\), 1700 lines, 1 module\(s\)/);
-  const withReason = { agent: "builder", task: "x", model: "default", reason: "tiny edit", size: { files: ["scripts/big.py"] }, risk: ["guard"] };
-  const t4 = takeSizing(withReason);
-  const w = planSizing(withReason, t4.entries, t4.carried, o);
-  assert.equal(w.block, undefined);
-  assert.deepEqual(w.plans[0].combo.note, ["explicit", "override"]);
-  assert.equal(withReason.model, "default");
-  assert.match(belowMessage("r", "strong", M()), /sizing_below/);
+  assert.deepEqual(sizingTrace(p.plans[0], p.picks.get(a), "call"), { event: "launch_sizing", role: "builder", rule: "risk_strong", rung: "strong",
+    files: 1, lines: 1700, declaredLines: 0, modules: 1, declaredModules: 0, outside: 0, risk: "guard", floor: "risk", picked: "harness", callId: "call", model: "p/mid" });
+  for (const reason of [undefined, "tiny edit"]) {
+    const low = { agent: "builder", model: "p/small", size: { files: ["scripts/big.py"] }, risk: ["guard"], reason };
+    const r = choose(low, ROLES, new LadderState(), { cwd });
+    assert.ok("code" in r && r.code === "model_below_floor");
+  }
 });
 
-test("planSizing: a risk-top entry without a top model falls back to strong, capped; the probe tags are strong risks only", (t) => {
-  const root = repo(t);
-  const o = { config: CONFIG, roles: ROLES, ranks: RANKS, cwd: root, tier: "standard", revisionClimb: false, pressureHigh: false, top: null as string | null };
+test("design and guard are both strong risks and both kept as probe tags", (t) => {
   const input = { agent: "builder", task: "x", risk: ["design", "guard"] };
-  const tk = takeSizing(input);
-  const p = planSizing(input, tk.entries, tk.carried, o);
-  assert.deepEqual([p.plans[0].rule, p.plans[0].target, p.plans[0].combo.note, p.plans[0].probe], ["risk_top", "strong", ["capped"], ["guard"]]);
-  const top: Record<string, unknown> = { agent: "builder", task: "x", risk: ["design"] };
-  const t2 = takeSizing(top);
-  const q = planSizing(top, t2.entries, t2.carried, { ...o, top: "p/big" });
-  assert.deepEqual([q.plans[0].target, q.plans[0].combo.climb, top.model], ["top", true, "strong"]);
+  const p = plan(input, ROLES, new LadderState(), { cwd: repo(t) });
+  assert.deepEqual([p.plans[0].rule, p.plans[0].probe, p.picks.get(input)?.written], ["risk_strong", ["design", "guard"], "p/mid"]);
 });
 
-test("planSizing: the heavy tier keeps strong for a small task; no strong rung changes nothing", (t) => {
-  const root = repo(t);
-  const o = { config: CONFIG, roles: ROLES, ranks: RANKS, cwd: root, tier: "heavy", revisionClimb: false, pressureHigh: false, top: null };
-  const input = { agent: "builder", task: "x", size: { files: [] } };
-  const tk = takeSizing(input);
-  const p = planSizing(input, tk.entries, tk.carried, o);
-  assert.deepEqual([p.plans[0].rule, p.plans[0].base, p.plans[0].target], ["small", "strong", "default"]);
-  const bare = { builder: { model: "p/small" } };
-  const risky: Record<string, unknown> = { agent: "builder", task: "x", risk: ["security"] };
-  const t2 = takeSizing(risky);
-  const q = planSizing(risky, t2.entries, t2.carried, { ...o, roles: bare, tier: "standard" });
-  assert.deepEqual([q.block, q.plans[0].combo, risky.model], [undefined, { note: ["capped"] }, undefined]);
+test("the heavy floor keeps strong for a small task, and a one-entry list can serve a risk launch", (t) => {
+  const cwd = repo(t);
+  const input = { agent: "builder", size: { files: [] } };
+  const p = plan(input, ROLES, new LadderState(), { cwd, tier: "heavy" });
+  assert.deepEqual([p.plans[0].rule, p.picks.get(input)?.written], ["small", "p/mid"]);
+  const risky = { agent: "builder", risk: ["security"] };
+  const q = plan(risky, { builder: listed("p/small") }, new LadderState(), { cwd });
+  assert.deepEqual([q.picks.get(risky)?.strong, q.picks.get(risky)?.written], [true, "p/small"]);
 });
 
 test("prependProbe: one line with the tags, once; nothing without tags", () => {

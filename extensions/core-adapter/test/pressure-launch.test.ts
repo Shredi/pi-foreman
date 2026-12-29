@@ -238,7 +238,7 @@ test("high: a RUNG_UP strong relaunch keeps the strong rung like ok (pressure de
     assert.equal(await a.launch("b1", first), undefined, level);
     await a.started("b1", first, "run-b");
     a.ended("run-b", "RUNG_UP: context\nDone: half\nRemaining: tests");
-    const relaunch: Record<string, unknown> = { agent: "builder", task: "continue item 1", model: "strong" };
+    const relaunch: Record<string, unknown> = { agent: "builder", task: "continue item 1" };
     await a.assistant(["b2"], () => relaunch);
     assert.equal(await a.launch("b2", relaunch), undefined, level);
     assert.equal(relaunch.model, "fake/reviewer-strong", level);

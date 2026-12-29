@@ -1,5 +1,4 @@
-// R39 item 7: every climb path writes the strong rung into the forwarded input and names it in the receipt;
-// a launch that stays on the bottom rung says why (pressure suppression, no strong rung mapped).
+// Launch hooks forward each automatic floor or named choice and report its source, even under pressure.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { reviewAllowOpts } from "./_r11rig.ts";
@@ -112,26 +111,26 @@ async function rig(t: { after(fn: () => unknown): void }, o: { strong: boolean }
 
 const events = (a: Rig, name: string): Record<string, unknown>[] => a.trace().filter((r) => r.event === name);
 
-test("(a) explicit strong with a reason launches on the strong rung and the receipt names it", async (t) => {
+test("(a) a named strong entry launches without a reason and the receipt names it", async (t) => {
   const a = await rig(t, { strong: true });
-  const input: Record<string, unknown> = { agent: "builder", task: "[[small]] item 1", model: "strong", reason: "bottom rung cannot do it" };
+  const input: Record<string, unknown> = { agent: "builder", task: "[[small]] item 1", model: "fake/strong" };
   assert.equal(await a.launch("c1", input), undefined);
   assert.equal(input.model, "fake/strong");
-  assert.equal(await a.receipt("c1", input, "run-1"), "pi-foreman: launched builder on fake/strong (strong rung: explicit strong).");
-  assert.deepEqual(events(a, "rung_up").map((r) => [r.to, r.reason]), [["fake/strong", "foreman"]]);
+  assert.equal(await a.receipt("c1", input, "run-1"), "pi-foreman: launched builder on fake/strong (strong; picked by foreman).");
+  assert.deepEqual(events(a, "rung_up"), []);
 });
 
-test("(b) a RUNG_UP: context completion, then a relaunch with model strong and no reason, climbs", async (t) => {
+test("(b) a RUNG_UP: context completion, then a plain relaunch, climbs", async (t) => {
   const a = await rig(t, { strong: true });
   const first: Record<string, unknown> = { agent: "builder", task: "[[small]] item 1" };
   assert.equal(await a.launch("b1", first), undefined);
   assert.equal(first.model, "fake/bottom");
   await a.receipt("b1", first, "run-b");
   a.ended("run-b", "builder", "RUNG_UP: context\nDone: half\nRemaining: tests");
-  const relaunch: Record<string, unknown> = { agent: "builder", task: "continue item 1", model: "strong" };
+  const relaunch: Record<string, unknown> = { agent: "builder", task: "continue item 1" };
   assert.equal(await a.launch("b2", relaunch), undefined);
   assert.equal(relaunch.model, "fake/strong");
-  assert.equal(await a.receipt("b2", relaunch, "run-b2"), "pi-foreman: launched builder on fake/strong (strong rung: context handoff).");
+  assert.equal(await a.receipt("b2", relaunch, "run-b2"), "pi-foreman: launched builder on fake/strong (strong: handoff; picked by harness).");
   assert.deepEqual(events(a, "rung_up").map((r) => [r.to, r.reason]), [["fake/strong", "context"]]);
 });
 
@@ -148,19 +147,19 @@ test("(c) a counted reviewer FAIL, then a builder relaunch with no model, climbs
   const rev: Record<string, unknown> = { agent: "builder", task: "fix the finding" };
   assert.equal(await a.launch("b2", rev), undefined);
   assert.equal(rev.model, "fake/strong");
-  assert.equal(await a.receipt("b2", rev, "run-b2"), "pi-foreman: launched builder on fake/strong (strong rung: revision after FAIL).");
+  assert.equal(await a.receipt("b2", rev, "run-b2"), "pi-foreman: launched builder on fake/strong (strong: review_fail; picked by harness).");
   assert.deepEqual(events(a, "rung_up").map((r) => [r.to, r.reason]), [["fake/strong", "review_fail"]]);
 });
 
-test("(d) high pressure keeps an explicit strong climb: strong rung, receipt names it, no climb_suppressed", async (t) => {
+test("(d) high pressure keeps a named strong choice: strong rung, receipt names it, no climb_suppressed", async (t) => {
   const a = await rig(t, { strong: true });
   a.setHigh();
-  const input: Record<string, unknown> = { agent: "builder", task: "[[small]] item 1", model: "strong", reason: "bottom rung cannot do it" };
+  const input: Record<string, unknown> = { agent: "builder", task: "[[small]] item 1", model: "fake/strong" };
   assert.equal(await a.launch("c1", input), undefined);
   assert.equal(input.model, "fake/strong");
-  assert.equal(await a.receipt("c1", input, "run-1"), "pi-foreman: launched builder on fake/strong (strong rung: explicit strong).");
+  assert.equal(await a.receipt("c1", input, "run-1"), "pi-foreman: launched builder on fake/strong (strong; picked by foreman).");
   assert.deepEqual(events(a, "climb_suppressed"), []);
-  assert.deepEqual(events(a, "rung_up").map((r) => [r.to, r.reason]), [["fake/strong", "foreman"]]);
+  assert.deepEqual(events(a, "rung_up"), []);
 });
 
 test("(d2) high pressure keeps the RUNG_UP: context relaunch on the strong rung", async (t) => {
@@ -170,10 +169,10 @@ test("(d2) high pressure keeps the RUNG_UP: context relaunch on the strong rung"
   assert.equal(await a.launch("b1", first), undefined);
   await a.receipt("b1", first, "run-b");
   a.ended("run-b", "builder", "RUNG_UP: context\nDone: half\nRemaining: tests");
-  const relaunch: Record<string, unknown> = { agent: "builder", task: "continue item 1", model: "strong" };
+  const relaunch: Record<string, unknown> = { agent: "builder", task: "continue item 1" };
   assert.equal(await a.launch("b2", relaunch), undefined);
   assert.equal(relaunch.model, "fake/strong");
-  assert.equal(await a.receipt("b2", relaunch, "run-b2"), "pi-foreman: launched builder on fake/strong (strong rung: context handoff).");
+  assert.equal(await a.receipt("b2", relaunch, "run-b2"), "pi-foreman: launched builder on fake/strong (strong: handoff; picked by harness).");
   assert.deepEqual(events(a, "rung_up").map((r) => [r.to, r.reason]), [["fake/strong", "context"]]);
   assert.deepEqual(events(a, "climb_suppressed"), []);
 });
@@ -192,12 +191,12 @@ test("(d3) high pressure keeps the review-FAIL revision climb on the strong rung
   const rev: Record<string, unknown> = { agent: "builder", task: "fix the finding" };
   assert.equal(await a.launch("b2", rev), undefined);
   assert.equal(rev.model, "fake/strong");
-  assert.equal(await a.receipt("b2", rev, "run-b2"), "pi-foreman: launched builder on fake/strong (strong rung: revision after FAIL).");
+  assert.equal(await a.receipt("b2", rev, "run-b2"), "pi-foreman: launched builder on fake/strong (strong: review_fail; picked by harness).");
   assert.deepEqual(events(a, "rung_up").map((r) => [r.to, r.reason]), [["fake/strong", "review_fail"]]);
   assert.deepEqual(events(a, "climb_suppressed"), []);
 });
 
-test("(e) no strong rung mapped: a revision stays on the bottom rung, revision_no_strong is traced and the receipt says so", async (t) => {
+test("(e) a one-entry list serves the follow-up after FAIL", async (t) => {
   const a = await rig(t, { strong: false });
   const build: Record<string, unknown> = { agent: "builder", task: "[[small]] item 1" };
   assert.equal(await a.launch("b1", build), undefined);
@@ -210,15 +209,7 @@ test("(e) no strong rung mapped: a revision stays on the bottom rung, revision_n
   const rev: Record<string, unknown> = { agent: "builder", task: "fix the finding" };
   assert.equal(await a.launch("b2", rev), undefined);
   assert.equal(rev.model, "fake/bottom");
-  assert.deepEqual(events(a, "revision_no_strong").map((r) => r.role), ["builder"]);
-  assert.equal(await a.receipt("b2", rev, "run-b2"), "pi-foreman: launched builder on fake/bottom (bottom rung: no strong rung mapped).");
+  assert.deepEqual(events(a, "rung_top").map((r) => r.reason), ["review_fail"]);
+  assert.equal(await a.receipt("b2", rev, "run-b2"), "pi-foreman: launched builder on fake/bottom (strong: review_fail; picked by harness).");
   assert.deepEqual(events(a, "rung_up"), []);
-});
-
-test("an unmapped explicit strong keeps the receipt note and the bottom model", async (t) => {
-  const a = await rig(t, { strong: false });
-  const input: Record<string, unknown> = { agent: "builder", task: "[[small]] item 1", model: "strong", reason: "why" };
-  assert.equal(await a.launch("c1", input), undefined);
-  assert.equal(input.model, "fake/bottom");
-  assert.equal(await a.receipt("c1", input, "run-1"), "pi-foreman: launched builder on fake/bottom (bottom rung: no strong rung mapped).");
 });

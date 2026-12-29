@@ -166,25 +166,6 @@ class LayerRulesTest(unittest.TestCase):
             self.assertIn("project tools.prHost ignored: the project may not set this key "
                           "(the PR host program comes from the user or overlay config)", "\n".join(res["warnings"]))
 
-    def test_strong_on_revision_false_only(self):
-        res = self.load(proj={"providers": {"p1": {"strongOnRevision": True}}})
-        self.assertNotIn("strongOnRevision", res["config"]["providers"]["p1"])
-        self.assertIn("project providers.p1.strongOnRevision ignored: it would loosen", "\n".join(res["warnings"]))
-        res = self.load(l2={"providers": {"p1": {"strongOnRevision": True}}},
-                        proj={"providers": {"p1": {"strongOnRevision": False}}})
-        self.assertIs(res["config"]["providers"]["p1"]["strongOnRevision"], False)
-        res = self.load(l2={}, proj={}, session={"providers": {"p1": {"strongOnRevision": True}}})
-        self.assertNotIn("strongOnRevision", res["config"]["providers"]["p1"])
-        self.assertIn("session providers.p1.strongOnRevision ignored", "\n".join(res["warnings"]))
-
-    def test_ladder_strong_on_revision_false_only(self):
-        res = self.load(proj={"ladder": {"strongOnRevision": False}, "roles": {"builder": {"strongOnRevision": True}}})
-        self.assertIs(res["config"]["ladder"]["strongOnRevision"], False)
-        self.assertIn("project roles.builder.strongOnRevision ignored: it would loosen", "\n".join(res["warnings"]))
-        res = self.load(l2={"ladder": {"strongOnRevision": False}}, proj={}, session={"ladder": {"strongOnRevision": True}})
-        self.assertIs(res["config"]["ladder"]["strongOnRevision"], False)
-        self.assertIn("session ladder.strongOnRevision ignored", "\n".join(res["warnings"]))
-
     def test_removed_review_caps_in_a_layer_load_without_error(self):
         # reviews run until clean (loop guard): the three old caps have no rule and no default; a layer that still sets them loads
         old = {"revisionRounds": {"standard": 3}, "reviewRuns": 9, "planReviewMax": 7}
@@ -417,13 +398,6 @@ class LayerRulesTest(unittest.TestCase):
             self.assertIn("project %s ignored" % key, warnings)
         res = self.load(l2={"ceremony": {"planReview": {"heavy": False}}}, proj={}, session={})
         self.assertEqual(res["config"]["ceremony"]["planReview"]["heavy"], False)
-
-    def test_fact_critical_rung_user_only(self):
-        res = self.load(proj={"ladder": {"research": {"factCriticalRung": "p/x"}}}, session={})
-        self.assertIsNone(res["config"]["ladder"]["research"]["factCriticalRung"])
-        self.assertIn("project ladder.research ignored", "\n".join(res["warnings"]))
-        res = self.load(l2={"ladder": {"research": {"factCriticalRung": "p/x"}}}, proj={}, session={})
-        self.assertEqual(res["config"]["ladder"]["research"]["factCriticalRung"], "p/x")
 
     def test_user_layer_reaches_the_eee843d_row(self):
         row = {"ledgerHelper": "off", "reviewPerRevision": False}

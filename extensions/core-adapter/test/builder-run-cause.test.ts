@@ -29,7 +29,7 @@ test("stuck is traced for both normal and strong builder run IDs, without tracin
   await run(a, "normal", { agent: "builder", task: "ordinary change" }, "STATUS: stuck");
   await run(a, "strong", { agent: "builder", task: "larger change", risk: ["guard"] }, "STATUS: stuck");
   await run(a, "clean", { agent: "builder", task: "ordinary change" }, "finished");
-  assert.deepEqual(a.events("launch_sizing").map((r) => r.model), ["fake/builder", "fake/strong:high", "fake/builder"]);
+  assert.deepEqual(a.events("launch_sizing").map((r) => r.model), ["fake/builder", "fake/strong:high", "fake/strong:high"]);
   assert.deepEqual(a.events("role_result").map((r) => [r.runId, r.cause]), [["normal", "stuck"], ["strong", "stuck"], ["clean", undefined]]);
   assert.ok(!Object.hasOwn(a.events("role_result")[2], "cause"));
 });
