@@ -110,7 +110,10 @@ class CopyIdentityTest(SafeOpsCase):
         self.assert_changed(result, "out")
 
     def check_swap_after_mkdir(self, folder, new, rel):
-        (self.outside / new.name).mkdir()
+        behind = self.outside / new.name
+        behind.mkdir()
+        os.utime(behind, (1_000_000_000, 1_000_000_000))
+        before = behind.stat().st_mtime_ns
         (self.root / "src/sub").mkdir(parents=True)
         self.write("src/sub/a", "a")
         mkdir, lstat, opened = os.mkdir, os.lstat, safe_ops._open_src
@@ -143,7 +146,9 @@ class CopyIdentityTest(SafeOpsCase):
                 mock.patch.object(safe_ops, "_open_src", side_effect=open_src):
             result = self.op("copy", src="src", dst=str(self.dst))
         self.assertTrue(swapped)
-        self.assertEqual(list((self.outside / new.name).iterdir()), [])
+        self.assertEqual(list(behind.iterdir()), [])
+        # A rollback empties the folder again; only its time still shows that something was created there.
+        self.assertEqual(behind.stat().st_mtime_ns, before)
         self.assert_changed(result, rel)
 
     def test_holding_folder_swapped_after_first_mkdir(self):

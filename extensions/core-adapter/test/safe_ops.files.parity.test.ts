@@ -411,6 +411,8 @@ const changed = (rel: string): Check => ({ answer }) => assert.deepEqual(answer,
 const outsideHas = (...files: string[]): Check => ({ end }) => {
   assert.deepEqual(end.filter(([p, kind]) => p.startsWith("outside/") && kind === "file").map(([p]) => p).sort(), files.map((f) => `outside/${f}`).sort());
 };
+/** Nothing was created in these folders at any time, also not something the rollback removed again: each still has the time `old` gave it. */
+const untouched = (...folders: string[]): Check => ({ end }) => folders.forEach((f) => assert.ok(end.some(([p, kind, , time]) => p === f && kind === "dir" && time), `${f} was changed`));
 
 /** The swap comes while the source is listed: after the first look at the holding folder, before the first `mkdir` and its check. */
 function swapInScan(src: string, hold: string): Patch {
@@ -499,20 +501,20 @@ cases("copy destination identity", {
     patch: swapAfterFile("out/a", "out"), check: both(changed("out/b"), outsideHas()),
   },
   "T7: a swap before the first mkdir": {
-    request: copy("src", "hold/out"), setup: withRepo(file("src/a"), folder("hold"), outside()),
-    patch: swapInScan("src", "hold"), check: both(changed("hold/out"), outsideHas()),
+    request: copy("src", "hold/out"), setup: withRepo(file("src/a"), folder("hold"), outside(), old("../outside")),
+    patch: swapInScan("src", "hold"), check: both(changed("hold/out"), outsideHas(), untouched("outside")),
   },
   "T7: a swap before a later mkdir": {
-    request: copy("src", "out"), setup: withRepo(file("src/a"), folder("src/sub"), outside()),
-    patch: swapAfterFile("out/a", "out"), check: both(changed("out/sub"), outsideHas()),
+    request: copy("src", "out"), setup: withRepo(file("src/a"), folder("src/sub"), outside(), old("../outside")),
+    patch: swapAfterFile("out/a", "out"), check: both(changed("out/sub"), outsideHas(), untouched("outside")),
   },
   "T7: a swap after first mkdir before its look": {
-    request: copy("src", "hold/out"), setup: withRepo(file("src/a"), folder("hold"), outside(), folder("../outside/out")),
-    patch: swapAfterMkdir("hold/out", "hold"), check: both(changed("hold/out"), outsideHas()),
+    request: copy("src", "hold/out"), setup: withRepo(file("src/a"), folder("hold"), outside(), folder("../outside/out"), old("../outside/out")),
+    patch: swapAfterMkdir("hold/out", "hold"), check: both(changed("hold/out"), outsideHas(), untouched("outside/out")),
   },
   "T7: a swap after later mkdir before its look": {
-    request: copy("src", "out"), setup: withRepo(file("src/sub/a"), outside(), folder("../outside/sub")),
-    patch: swapAfterMkdir("out/sub", "out"), check: both(changed("out/sub"), outsideHas()),
+    request: copy("src", "out"), setup: withRepo(file("src/sub/a"), outside(), folder("../outside/sub"), old("../outside/sub")),
+    patch: swapAfterMkdir("out/sub", "out"), check: both(changed("out/sub"), outsideHas(), untouched("outside/sub")),
   },
   "T7: a swap before folder times": {
     request: copy("src", "out"), setup: withRepo(file("src/sub/a"), outside(), folder("../outside/sub"), old("../outside/sub")),
