@@ -42,8 +42,8 @@ export interface RoleResolution {
 /**
  * Block reason for a `subagent` call that names a role without a resolved model for the active
  * provider, or undefined (design §3: never a silent default). Allowlisted non-launching actions pass. A role
- * passes when `roles[<id>].model` is a non-empty string; foreman_config resolves a provider
- * fallback into that field. Fails closed when the config CLI did not run.
+ * passes when `roles[<id>].model` holds a usable model or ordered list; foreman_config resolves
+ * a provider fallback into that field. Fails closed when the config CLI did not run.
  */
 export function roleModelBlock(input: Json, res: RoleResolution): string | undefined {
   if (!input || typeof input !== "object") return undefined;
@@ -58,8 +58,9 @@ export function roleModelBlock(input: Json, res: RoleResolution): string | undef
     return `pi-foreman: no provider is active, so role '${agents[0]}' has no resolved model; the launch is blocked. Select a model and retry.`;
   }
   const missing = agents.find((a) => {
-    const r = res.roles[a];
-    return !r || typeof r !== "object" || typeof r.model !== "string" || r.model === "";
+    const model = res.roles[a]?.model;
+    const entries = Array.isArray(model) ? model : [model];
+    return entries.length === 0 || !entries.every((entry) => typeof entry === "string" && entry.trim());
   });
   if (missing === undefined) return undefined;
   return `pi-foreman: role '${missing}' has no model for provider '${p}' and no fallback; add providers.${p}.roles.${missing}.model to foreman.json (or a providers.${p}.fallback) and ${missing === "reviewer" ? "launch again" : "restart the session"}.`;

@@ -67,9 +67,11 @@ export function mappedModels(config: Json, provider: string): Mapped[] {
     const roles = isObj(providers[p]) && isObj((providers[p] as Json).roles) ? ((providers[p] as Json).roles as Json) : {};
     for (const [role, e] of Object.entries(roles)) {
       if (!isObj(e)) continue;
-      const models = role === "reviewer" && Array.isArray(e.model) ? e.model : [e.model];
-      for (const model of models) if (typeof model === "string" && model.trim()) out.push({ role, strength: "default", mapProvider: p, ...splitSpec(model.trim(), p) });
-      if (isObj(e.strong) && typeof e.strong.model === "string" && e.strong.model) out.push({ role, strength: "strong", mapProvider: p, ...splitSpec(e.strong.model, p) });
+      const models = Array.isArray(e.model) ? e.model : [e.model];
+      for (const [i, model] of models.entries()) if (typeof model === "string" && model.trim()) {
+        const strength = role !== "reviewer" && i > 0 && i === models.length - 1 ? "strong" : "default";
+        out.push({ role, strength, mapProvider: p, ...splitSpec(model.trim(), p) });
+      }
       if (role === "foreman" && isObj(e.idle) && typeof e.idle.model === "string" && e.idle.model) out.push({ role, strength: "idle", mapProvider: p, ...splitSpec(e.idle.model, p) });
     }
   }

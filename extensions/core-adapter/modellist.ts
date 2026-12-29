@@ -8,26 +8,31 @@ interface ModelEntry {
   /** The resolved reference and its separate setting, unchanged for legacy launch and rank callers. */
   model: string;
   thinking: unknown;
-  /** The entry's level before any launch-time cap. A valid separate setting wins over the suffix. */
+  /** The entry's level before any launch-time cap. A suffix wins over the role default. */
   level: Thinking | null;
   levelIn: "model" | "thinking" | null;
 }
 
 function entryOf(v: unknown): ModelEntry | undefined {
-  if (!isObj(v) || typeof v.model !== "string" || v.model === "") return undefined;
+  if (!isObj(v) || typeof v.model !== "string" || !v.model.trim()) return undefined;
   const { model, thinking } = v;
-  const separate = THINKING.find((level) => level === thinking);
-  if (separate !== undefined) return { model, thinking, level: separate, levelIn: "thinking" };
-  const { level } = splitLevel(model);
-  return { model, thinking, level, levelIn: level === null ? null : "model" };
+  const suffix = splitLevel(model).level;
+  if (suffix !== null) return { model, thinking, level: suffix, levelIn: "model" };
+  const level = THINKING.find((l) => l === (Object.hasOwn(v, "level") ? v.level : thinking)) ?? null;
+  return { model, thinking, level, levelIn: level === null ? null : "thinking" };
 }
 
 /** Legacy presence check: some callers report a mapped strong rung even without a usable default. */
 export function strongEntryOf(role: unknown): ModelEntry | undefined {
-  return isObj(role) ? entryOf(role.strong) : undefined;
+  if (!isObj(role)) return undefined;
+  return Array.isArray(role.entries) ? strongOf(listOf(role)) : entryOf(role.strong);
 }
 
 export function listOf(role: unknown): ModelEntry[] {
+  if (isObj(role) && Array.isArray(role.entries)) {
+    const entries = role.entries.map(entryOf);
+    return entries.every((e) => e !== undefined) ? entries : [];
+  }
   const first = entryOf(role);
   if (!first) return [];
   const strong = strongEntryOf(role);

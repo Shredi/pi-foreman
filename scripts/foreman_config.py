@@ -38,7 +38,7 @@ Keys outside safety that the project and session layers cannot loosen either
     paths.hubWorkflow                ignored (it loosens: dirs outside the worktree become readable)
     bridge.isolateClaudeConfig       ignored (switching it off loosens the host config isolation)
     providers.*.review               ignored (a review model approves asks)
-    providers.*.roles.*.strong       ignored (picks a stronger, costlier model; L1/L3/L2 only)
+    providers.*.roles.*.model/thinking and fallback for a child model   ignored (user or overlay only; reviewer rules differ)
     providers.*.strongOnRevision     only false is accepted (true relaunches on the strong model)
     gate.judgeReads                  only false is accepted (true sends file text to the judge model)
     providers.*.cache.ttlSeconds / warmCompact / byModel   ignored (the cache policy: L1/L3/L2 only)
@@ -227,7 +227,6 @@ IGNORED_KEYS = [
     (("mcp", "directProviders"), "the providers that get MCP tools declared up front come from the user or overlay config"),
     (("mcp", "directMaxTools"), "the cap of MCP tools declared up front comes from the user or overlay config"),
     (("roles", "*", "skills"), "the skills a role gets come from the user or overlay config"),
-    (("providers", "*", "roles", "*", "strong"), "the strong model is picked in the user or overlay config"),
     (("tools", "prHost"), "the PR host program comes from the user or overlay config"),
     (("tools", "prGithubHosts"), "the GitHub hosts of the PR tracker come from the user or overlay config"),
     (("tools", "prReadyLabel"), "the label the harness writes to the PR host comes from the user or overlay config"),
@@ -415,26 +414,45 @@ def _map_get(node, key):
     return node.get(key) if isinstance(node, dict) else None
 
 
-def drop_removed_reviewer_keys(name, data, warnings):
-    def remove(node, key, path):
-        if isinstance(node, dict) and key in node:
-            del node[key]
-            warnings.append(f"{name} {path} removed")
+STRONG_REPLACEMENT = 'write "model": ["<everyday>:<level>", "<strongest>:<level>"]'
+REMOVED_MODEL_KEYS = [
+    ("ladder.reviewerClimb.securityRung", ""),
+    ("ladder.reviewerClimb", ""),
+    ("ceremony.reviewModel", ""),
+    ("ceremony.highStakes.model", ""),
+    ("ceremony.reviewByOccasion.*.model", ""),
+    ("providers.*.roles.*.strong", "; " + STRONG_REPLACEMENT),
+]
 
-    ladder = data.get("ladder")
-    remove(_map_get(ladder, "reviewerClimb"), "securityRung", "ladder.reviewerClimb.securityRung")
-    remove(ladder, "reviewerClimb", "ladder.reviewerClimb")
-    ceremony = data.get("ceremony")
-    remove(ceremony, "reviewModel", "ceremony.reviewModel")
-    remove(_map_get(ceremony, "highStakes"), "model", "ceremony.highStakes.model")
-    occasions = _map_get(ceremony, "reviewByOccasion")
-    if isinstance(occasions, dict):
-        for occasion, value in occasions.items():
-            remove(value, "model", f"ceremony.reviewByOccasion.{occasion}.model")
-    providers = data.get("providers")
-    if isinstance(providers, dict):
-        for provider, entry in providers.items():
-            remove(_map_get(_map_get(entry, "roles"), "reviewer"), "strong", f"providers.{provider}.roles.reviewer.strong")
+
+def drop_removed_model_keys(name, data, warnings):
+    removed = []
+
+    def visit(node, keys, prefix, replacement):
+        if not isinstance(node, dict):
+            return
+        for key in list(node) if keys[0] == "*" else [keys[0]]:
+            path = (*prefix, key)
+            if len(keys) > 1:
+                visit(node.get(key), keys[1:], path, replacement)
+            elif key in node:
+                del node[key]
+                warnings.append(f"{name} {'.'.join(path)} removed{replacement}")
+                removed.append(path)
+
+    for path, replacement in REMOVED_MODEL_KEYS:
+        visit(data, path.split("."), (), replacement)
+    return removed
+
+
+def uses_child_model_list(role):
+    return role not in ("foreman", SESSION_FOREMAN, "reviewer")
+
+
+def reject_removed_row_models(roles):
+    for role, spec in roles.items():
+        if isinstance(spec, dict) and "strong" in spec:
+            raise ValueError(f"roles.{role}.strong removed; {STRONG_REPLACEMENT}")
 
 
 def _truthy_env(value):
@@ -733,16 +751,25 @@ def restrict_layer(base, proj, who, warnings, project_dir):
             codemode_off_only(entry, "roles." + rid)
     if isinstance(proj.get("providers"), dict):
         for pname, pentry in proj["providers"].items():
-            proles = pentry.get("roles") if isinstance(pentry, dict) else None
+            if not isinstance(pentry, dict):
+                continue
+            if "fallback" in pentry:
+                warnings.append(f"{who} providers.{pname}.fallback ignored: child-role model fallback comes from the owner config")
+            proles = pentry.get("roles")
             if not isinstance(proles, dict):
                 continue
-            for rid in list(proles):
+            for rid, entry in list(proles.items()):
                 label = "providers.%s.roles.%s" % (pname, rid)
                 if NEW_ROLE_IDS == "ignore" and rid not in base_roles:
                     del proles[rid]
                     warnings.append("%s %s ignored: no such role after the user and overlay config" % (who, label))
                 else:
-                    codemode_off_only(proles[rid], label)
+                    if uses_child_model_list(rid) and isinstance(entry, dict):
+                        for key in ("model", "thinking"):
+                            if key in entry:
+                                del entry[key]
+                                warnings.append(f"{who} {label}.{key} ignored: the child-role model and thinking come from the owner config")
+                    codemode_off_only(entry, label)
     trace = proj.get("trace")
     if TRACE_DIR_IN_WORKSPACE and isinstance(trace, dict) and isinstance(trace.get("dir"), str):
         root = workspace_root(project_dir)
@@ -856,10 +883,18 @@ def semantic_issues(cfg):
     providers = cfg.get("providers")
     if isinstance(providers, dict):
         for provider, entry in providers.items():
-            model = _map_get(_map_get(_map_get(entry, "roles"), "reviewer"), "model")
-            key = f"providers.{provider}.roles.reviewer.model"
-            if isinstance(model, list) and (not model or any(isinstance(m, str) and not m.strip() for m in model)):
-                issues.append(("error", key, f"{key}: expected a non-empty list of non-empty model strings"))
+            roles = _map_get(entry, "roles")
+            if not isinstance(roles, dict):
+                continue
+            for role, spec in roles.items():
+                model = _map_get(spec, "model")
+                key = f"providers.{provider}.roles.{role}.model"
+                if isinstance(model, list) and role in ("foreman", SESSION_FOREMAN):
+                    issues.append(("error", key, f"{key}: expected string"))
+                elif isinstance(model, list) and (not model or any(isinstance(m, str) and not m.strip() for m in model)):
+                    issues.append(("error", key, f"{key}: expected a non-empty list of non-empty model strings"))
+                elif isinstance(model, str) and not model.strip():
+                    issues.append(("error", key, f"{key}: expected a non-empty model string"))
     dn = cfg.get("displayNames")
     presets = cfg.get("displayPresets")
     if isinstance(dn, str) and isinstance(presets, dict) and dn not in presets:
@@ -1205,17 +1240,20 @@ def role_file_prompt(path):
 
 
 class _MergedConfig(dict):
-    """Reviewer model and fallback provenance, kept out of the config keys and JSON."""
+    """Layer provenance, kept out of the config keys and JSON."""
 
-    def __init__(self, cfg, reviewer_providers):
+    def __init__(self, cfg, reviewer_providers, child_providers, outdated):
         super().__init__(cfg)
         self.reviewer_providers = reviewer_providers
+        self.child_providers = child_providers
+        self.outdated = outdated
 
 
 def load_config(agent_dir=None, project_dir=None, trusted_project=False,
                 session_json=None, l3_paths=(), user_file=None):
     """Return the merged-result dict: config, warnings, errors, safetyFallback, layers."""
     warnings, errors, layers = [], [], ["L1"]
+    outdated = set()
     try:
         l1 = read_json(DEFAULTS_PATH)
         schema = read_json(SCHEMA_PATH)
@@ -1235,7 +1273,9 @@ def load_config(agent_dir=None, project_dir=None, trusted_project=False,
             return None
         warn_removed_compaction(name, data, warnings)
         fix_bridge_ttl(name, data, warnings)
-        drop_removed_reviewer_keys(name, data, warnings)
+        removed = drop_removed_model_keys(name, data, warnings)
+        if name != "project":
+            outdated.update((p[1], p[3]) for p in removed if p[0] == "providers" and p[-1] == "strong")
         drop_invalid_safety(name, data, schema, warnings)
         fix_malformed_ceremony(name, data, l1, errors)
         return data
@@ -1255,6 +1295,7 @@ def load_config(agent_dir=None, project_dir=None, trusted_project=False,
             cfg = deep_merge(cfg, data)
             layers.append("L2")
     base_permissions = copy.deepcopy((cfg.get("safety") or {}).get("permissions"))
+    child_providers = copy.deepcopy(cfg.get("providers", {}))
     owner_providers = cfg.get("providers", {})
     if trusted_project:
         pf = Path(project_dir or os.getcwd()) / ".pi" / "foreman.json"
@@ -1269,7 +1310,7 @@ def load_config(agent_dir=None, project_dir=None, trusted_project=False,
             if not isinstance(data, dict):
                 raise ValueError("not an object")
             warn_removed_compaction("session", data, warnings)
-            drop_removed_reviewer_keys("session", data, warnings)
+            drop_removed_model_keys("session", data, warnings)
             comp = data.get("compaction")
             if isinstance(comp, dict) and "maxTokens" in comp:
                 del comp["maxTokens"]
@@ -1313,7 +1354,7 @@ def load_config(agent_dir=None, project_dir=None, trusted_project=False,
         warnings.append("safety config invalid: reverted to L1 safety values")
     # basePermissions: safety.permissions after L1 -> L3 -> L2, before the project and session
     # layers. The adapter overlay enforces what those two added on top of it.
-    return {"config": _MergedConfig(cfg, owner_providers), "warnings": warnings, "errors": errors,
+    return {"config": _MergedConfig(cfg, owner_providers, child_providers, outdated), "warnings": warnings, "errors": errors,
             "safetyFallback": fallback, "layers": layers, "basePermissions": base_permissions}
 
 
@@ -1463,54 +1504,66 @@ def with_tool_search(tools):
 
 
 def resolve_role(cfg, role, provider):
-    """Return {model, thinking, codemode, tools[, strong][, idle]}; raise ConfigError if unresolvable.
-
-    `idle` ({model, thinking}) is the foreman's idle-downshift model, resolved like `strong`.
-    `strong` ({model, thinking}) is the role's strong model, from the same provider `model`
-    came from: the provider's own, or the fallback provider's only when `model` is the
-    fallback's too; absent when that provider maps none.
-    """
+    """Return {model, thinking, codemode, tools[, entries][, modelListOutdated][, idle]}."""
     providers = cfg.get("providers") or {}
-    model_providers = (getattr(cfg, "reviewer_providers", providers) or {}) if role == "reviewer" else providers
+    child = uses_child_model_list(role)
+    model_providers = providers
+    if child:
+        model_providers = getattr(cfg, "child_providers", providers) or {}
+    elif role == "reviewer":
+        model_providers = getattr(cfg, "reviewer_providers", providers) or {}
 
     def entry_of(mapping, p):
         return (mapping.get(p) or {}).get("roles", {}).get(role) or {}
 
     fb = ((model_providers.get(provider) or {}).get("fallback") or {}).get("provider")
     model = entry_of(model_providers, provider).get("model")
-    source = entry_of(providers, provider)
     map_provider = provider
-    if not isinstance(model, list) and not model:
+    if model is None:
         model = entry_of(model_providers, fb).get("model") if fb else None
-        if not isinstance(model, list) and not model:
+        if model is None:
             raise ConfigError("role %s has no model for provider %s and no fallback" % (role, provider))
-        source = entry_of(providers, fb)
         map_provider = fb
 
-    def reviewer_rung(ref):
-        p, model_id, suffix = model_ref(ref, map_provider)
-        base = f"{p}/{model_id}"
-        return f"{base}:{suffix}" if suffix else base
+    source = entry_of(providers, map_provider)
+    role_thinking = (entry_of(model_providers, map_provider) if child else source).get("thinking")
+    max_thinking = cfg.get("maxThinking")
+    thinking = cap_thinking(role_thinking, max_thinking)
+    was_list = isinstance(model, list)
+    refs = model if was_list else [model]
+    if (was_list and not child and role != "reviewer") or not refs or not all(isinstance(m, str) and m.strip() for m in refs):
+        raise ConfigError(f"providers.{provider}.roles.{role}.model is invalid")
 
-    if isinstance(model, list):
-        if role != "reviewer" or not model or not all(isinstance(m, str) and m.strip() for m in model):
-            raise ConfigError(f"providers.{provider}.roles.{role}.model is invalid")
-        model = [reviewer_rung(ref) for ref in model]
-    elif role == "reviewer" and isinstance(model, str) and model.strip():
-        model = reviewer_rung(model)
-    thinking = source.get("thinking")
+    entries = []
+    if child or role == "reviewer":
+        rungs = []
+        for ref in refs:
+            p, model_id, suffix = model_ref(ref, map_provider)
+            base = f"{p}/{model_id}" if p else model_id
+            if child:
+                written = suffix or role_thinking
+                capped = cap_thinking(cap_thinking(written, max_thinking), cfg.get("childMaxThinking"))
+                entries.append({"model": base, "level": written, "thinking": capped})
+            else:
+                rungs.append(f"{base}:{suffix}" if suffix else base)
+        if child:
+            model, thinking = entries[0]["model"], entries[0]["thinking"]
+        else:
+            model = rungs if was_list else rungs[0]
     codemode = effective_codemode(cfg, provider, role)
     tools = list((cfg.get("roles") or {}).get(role, {}).get("tools", []))
     if role != "foreman":
         tools = with_tool_search(with_pr_pack(cfg, role, with_git_pack(cfg, role, with_work_tools(cfg, role, with_review_tools(cfg, role, role_allowlist(cfg, role))))))
     if codemode and "codemode" not in tools:
         tools.append("codemode")
-    out = {"model": model, "thinking": cap_thinking(thinking, cfg.get("maxThinking")),
-           "codemode": codemode, "tools": tools}
-    for rung in (("idle",) if role == "reviewer" else ("strong", "idle")):
-        ref = source.get(rung)
-        if isinstance(ref, dict) and isinstance(ref.get("model"), str) and ref["model"]:
-            out[rung] = {"model": ref["model"], "thinking": cap_thinking(ref.get("thinking"), cfg.get("maxThinking"))}
+    out = {"model": model, "thinking": thinking, "codemode": codemode, "tools": tools}
+    if entries:
+        out["entries"] = entries
+        if not was_list and (map_provider, role) in getattr(cfg, "outdated", ()):
+            out["modelListOutdated"] = True
+    idle = source.get("idle")
+    if isinstance(idle, dict) and isinstance(idle.get("model"), str) and idle["model"]:
+        out["idle"] = {"model": idle["model"], "thinking": cap_thinking(idle.get("thinking"), max_thinking)}
     return out
 
 
@@ -1526,8 +1579,9 @@ def resolve_session_foreman(cfg, provider):
     fb = ((providers.get(provider) or {}).get("fallback") or {}).get("provider")
     for p in (provider, fb):
         entry = ((providers.get(p) or {}).get("roles") or {}).get(SESSION_FOREMAN) if p else None
-        if isinstance(entry, dict) and entry.get("model"):
-            return {"model": entry["model"], "thinking": cap_thinking(entry.get("thinking"), cfg.get("maxThinking"))}
+        model = _map_get(entry, "model")
+        if isinstance(model, str) and model.strip():
+            return {"model": model, "thinking": cap_thinking(entry.get("thinking"), cfg.get("maxThinking"))}
     return None
 
 
@@ -1675,19 +1729,15 @@ def _candidate_models(entry, provider):
     for r in entry.get("ranks") or []:
         if isinstance(r, dict) and isinstance(r.get("match"), str) and not re.search(r"[*?]", r["match"]):
             out.append(f"{provider}/{r['match']}")
-    for name, role in (entry.get("roles") or {}).items():
+    for role in (entry.get("roles") or {}).values():
         if isinstance(role, dict):
             model = role.get("model")
-            if name == "reviewer":
-                for ref in model if isinstance(model, list) else [model]:
-                    if isinstance(ref, str) and ref.strip():
-                        p, model_id, _ = model_ref(ref, provider)
-                        out.append(f"{p}/{model_id}")
-            else:
-                add_local(model)
-            for rung in ("strong", "idle"):
-                if isinstance(role.get(rung), dict):
-                    add_local(role[rung].get("model"))
+            for ref in model if isinstance(model, list) else [model]:
+                if isinstance(ref, str) and ref.strip():
+                    p, model_id, _ = model_ref(ref, provider)
+                    out.append(f"{p}/{model_id}")
+            if isinstance(role.get("idle"), dict):
+                add_local(role["idle"].get("model"))
     add_local((entry.get("review") or {}).get("model"))
     return list(dict.fromkeys(out))
 
@@ -1784,6 +1834,10 @@ def apply_preset(args):
     except (OSError, ValueError) as exc:
         print("cannot read %s: %s" % (target, exc), file=sys.stderr)
         return 1
+    removed = []
+    drop_removed_model_keys("existing", existing, removed)
+    for warning in removed:
+        print(warning, file=sys.stderr)
     resolved = None
     if "rankTiers" in preset:
         try:

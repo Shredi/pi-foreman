@@ -106,9 +106,10 @@ export function launchModel(role: string, roles: Record<string, Json>, passed: u
   const pick = wantStrong ? strong ?? first : first;
   const mapped = splitLevel(top ? top.model as string : pick.model);
   // The rung's own level wins (a bottom rung never escalates thinking; the ladder climbs by model).
-  const own = top ? (isLevel(top.thinking) ? top.thinking : mapped.level) : pick.level;
-  const raw = own ?? (foreman.level ? clampLevel(foreman.level, maxThinking) : null);
-  const level = raw ? clampLevel(raw, opts.childMaxThinking) : null;
+  const own = top ? (mapped.level ?? (isLevel(top.thinking) ? top.thinking : null))
+    : mapped.level ?? (isLevel(pick.thinking) ? pick.thinking : null);
+  const raw = own ?? foreman.level;
+  const level = raw ? clampLevel(clampLevel(raw, maxThinking), opts.childMaxThinking) : null;
   const honoured = keyword === null && foreman.base.includes("/") && foreman.base !== mapped.base && opts.explicit?.(role, foreman.base) === true;
   const base = honoured ? foreman.base : mapped.base;
   const model = level ? `${base}:${level}` : base;

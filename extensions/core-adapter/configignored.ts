@@ -22,7 +22,6 @@ export const IGNORED_KEYS: Row[] = [
   r("mcp.directProviders", "the providers that get MCP tools declared up front come from the user or overlay config"),
   r("mcp.directMaxTools", "the cap of MCP tools declared up front comes from the user or overlay config"),
   r("roles.*.skills", "the skills a role gets come from the user or overlay config"),
-  r("providers.*.roles.*.strong", "the strong model is picked in the user or overlay config"),
   r("tools.prHost", "the PR host program comes from the user or overlay config"),
   r("tools.prGithubHosts", "the GitHub hosts of the PR tracker come from the user or overlay config"),
   r("tools.prReadyLabel", "the label the harness writes to the PR host comes from the user or overlay config"),

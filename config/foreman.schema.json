@@ -52,6 +52,42 @@
             "type": "object",
             "description": "Role to model map for this provider.",
             "properties": {
+              "foreman": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "model": { "type": "string" },
+                  "thinking": { "type": "string", "enum": ["off", "minimal", "low", "medium", "high", "xhigh", "max"] },
+                  "codemode": { "type": "boolean" },
+                  "idle": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["model"],
+                    "properties": {
+                      "model": { "type": "string" },
+                      "thinking": { "type": "string", "enum": ["off", "minimal", "low", "medium", "high", "xhigh", "max"] }
+                    }
+                  }
+                }
+              },
+              "session-foreman": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "model": { "type": "string" },
+                  "thinking": { "type": "string", "enum": ["off", "minimal", "low", "medium", "high", "xhigh", "max"] },
+                  "codemode": { "type": "boolean" },
+                  "idle": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["model"],
+                    "properties": {
+                      "model": { "type": "string" },
+                      "thinking": { "type": "string", "enum": ["off", "minimal", "low", "medium", "high", "xhigh", "max"] }
+                    }
+                  }
+                }
+              },
               "reviewer": {
                 "type": "object",
                 "additionalProperties": false,
@@ -75,19 +111,9 @@
               "type": "object",
               "additionalProperties": false,
               "properties": {
-                "model": { "type": "string", "description": "Full model id as Pi expects it, for example <provider>/<model>." },
-                "thinking": { "type": "string", "enum": ["off", "minimal", "low", "medium", "high", "xhigh", "max"], "description": "Thinking level, capped by maxThinking." },
+                "model": { "type": ["string", "array"], "minItems": 1, "items": { "type": "string", "minLength": 1 }, "description": "One model or a non-empty ordered list of <provider>/<model>[:<level>], everyday first and strongest last. User or overlay config only; a project or session cannot set this model or its fallback." },
+                "thinking": { "type": "string", "enum": ["off", "minimal", "low", "medium", "high", "xhigh", "max"], "description": "Default for list entries without a thinking suffix. Child launches are capped by maxThinking and childMaxThinking. User or overlay config only." },
                 "codemode": { "type": "boolean", "description": "Per role and provider override of roles.<id>.codemode." },
-                "strong": {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": ["model"],
-                  "description": "Stronger model for this role, picked by the strength keyword \"strong\" (the builder also on a heavy tier). User or overlay config only; a project or session value is ignored.",
-                  "properties": {
-                    "model": { "type": "string", "description": "Full model id, <provider>/<model>." },
-                    "thinking": { "type": "string", "enum": ["off", "minimal", "low", "medium", "high", "xhigh", "max"], "description": "Thinking level, capped by maxThinking." }
-                  }
-                },
                 "idle": {
                   "type": "object",
                   "additionalProperties": false,

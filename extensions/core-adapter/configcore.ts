@@ -5,7 +5,7 @@
 //
 // Exports (step 10 imports them): sanitizeKey, deriveKey, workspaceKey, validateSchema, semanticIssues, deepMerge, projectApply (the layer-merge entry),
 // restrictLayer, dropLoosening, dropInvalidSafety, workspaceRoot, scratchDirParts, scratchDirEscape, fixMalformedCeremony, warnRemovedCompaction,
-// fixBridgeTtl, dropRemovedReviewerKeys, withReviewTools, withWorkTools, withGitPack, withPrPack, roleAllowlist, withToolSearch, capThinking; the constants
+// fixBridgeTtl, dropRemovedModelKeys, withReviewTools, withWorkTools, withGitPack, withPrPack, roleAllowlist, withToolSearch, capThinking; the constants
 // CHILD_ROLES, SESSION_FOREMAN, CHILD_DENIED_TOOLS, THINKING, TIGHTEN, LOOSEN_ONLY, IGNORED_KEYS, LAYER_TIGHTEN, LAYER_MINIMUM, LAYER_CAP,
 // LAYER_FLOOR, FOREMAN_EDITS, TIERS, REQUIRED_STEPS, GATE_LAYER_KEYS, ROLE_RULES, REVIEW_TOOL, WORK_TOOL, GIT_PACK_TOOLS, PR_READ_TOOLS, PR_ROLE_TOOLS,
 // BRIDGE_TTL_VALUES, BRIDGE_TTL_DEFAULTS, PR_HOST_KEYS, PR_PLACEHOLDERS; types ConfigCtx, Issue; class ConfigError.
@@ -176,23 +176,34 @@ export function fixBridgeTtl(name: string, data: V, warnings: string[]): void {
   }
 }
 
-export function dropRemovedReviewerKeys(name: string, data: D, warnings: string[]): void {
-  const remove = (node: V, key: string, path: string): void => {
-    if (isDict(node) && node.delete(key)) warnings.push(`${name} ${path} removed`);
+const REMOVED_MODEL_KEYS: [string, string][] = [
+  ["ladder.reviewerClimb.securityRung", ""],
+  ["ladder.reviewerClimb", ""],
+  ["ceremony.reviewModel", ""],
+  ["ceremony.highStakes.model", ""],
+  ["ceremony.reviewByOccasion.*.model", ""],
+  ["providers.*.roles.*.strong", '; write "model": ["<everyday>:<level>", "<strongest>:<level>"]'],
+];
+
+export function dropRemovedModelKeys(name: string, data: D, warnings: string[]): string[][] {
+  const removed: string[][] = [];
+  const visit = (node: V, keys: string[], prefix: string[], replacement: string): void => {
+    if (!isDict(node)) return;
+    for (const key of keys[0] === "*" ? [...node.keys()] : [keys[0]!]) {
+      const path = [...prefix, key];
+      if (keys.length > 1) visit(get(node, key), keys.slice(1), path, replacement);
+      else if (node.delete(key)) {
+        warnings.push(`${name} ${path.join(".")} removed${replacement}`);
+        removed.push(path);
+      }
+    }
   };
-  const ladder = get(data, "ladder");
-  remove(mapGet(ladder, "reviewerClimb"), "securityRung", "ladder.reviewerClimb.securityRung");
-  remove(ladder, "reviewerClimb", "ladder.reviewerClimb");
-  const ceremony = get(data, "ceremony");
-  remove(ceremony, "reviewModel", "ceremony.reviewModel");
-  remove(mapGet(ceremony, "highStakes"), "model", "ceremony.highStakes.model");
-  const occasions = mapGet(ceremony, "reviewByOccasion");
-  if (isDict(occasions)) for (const [k, v] of occasions) remove(v, "model", `ceremony.reviewByOccasion.${k}.model`);
-  const providers = get(data, "providers");
-  if (isDict(providers)) for (const [p, entry] of providers) {
-    remove(mapGet(mapGet(entry, "roles"), "reviewer"), "strong", `providers.${p}.roles.reviewer.strong`);
-  }
+  for (const [path, replacement] of REMOVED_MODEL_KEYS) visit(data, path.split("."), [], replacement);
+  return removed;
 }
+
+/** Builder, explorer and custom children use owner-only model lists. Reviewer precedence is separate. */
+export const usesChildModelList = (role: string): boolean => !["foreman", SESSION_FOREMAN, "reviewer"].includes(role);
 
 function dropPattern(node: V, keys: string[], done: string[], who: string, why: string, warnings: string[]): void {
   if (!isDict(node)) return;
@@ -481,14 +492,21 @@ export function restrictLayer(ctx: ConfigCtx, base: D, proj: D, who: string, war
   const providers = proj.get("providers");
   if (isDict(providers)) {
     for (const [pname_, pentry] of items(providers)) {
-      const proles = isDict(pentry) ? (pentry.get("roles") ?? null) : null;
+      if (!isDict(pentry)) continue;
+      if (pentry.has("fallback")) warnings.push(`${who} providers.${pname_}.fallback ignored: child-role model fallback comes from the owner config`);
+      const proles = pentry.get("roles");
       if (!isDict(proles)) continue;
-      for (const rid of [...proles.keys()]) {
+      for (const [rid, entry] of proles) {
         const label = `providers.${pname_}.roles.${rid}`;
         if (!(baseRoles as D).has(rid)) {
           proles.delete(rid);
           warnings.push(`${who} ${label} ignored: no such role after the user and overlay config`);
-        } else codemodeOffOnly(proles.get(rid)!, label);
+        } else {
+          if (usesChildModelList(rid) && isDict(entry)) for (const key of ["model", "thinking"]) {
+            if (entry.delete(key)) warnings.push(`${who} ${label}.${key} ignored: the child-role model and thinking come from the owner config`);
+          }
+          codemodeOffOnly(entry, label);
+        }
       }
     }
   }
@@ -695,10 +713,18 @@ export function semanticIssues(cfg: D): Issue[] {
   const issues: Issue[] = [];
   const providers = get(cfg, "providers");
   if (isDict(providers)) for (const [p, entry] of providers) {
-    const model = mapGet(mapGet(mapGet(entry, "roles"), "reviewer"), "model");
-    const key = `providers.${p}.roles.reviewer.model`;
-    if (isList(model) && (model.length === 0 || model.some((x) => typeof x === "string" && pyStrip(x) === ""))) {
-      issues.push(["error", key, `${key}: expected a non-empty list of non-empty model strings`]);
+    const roles = mapGet(entry, "roles");
+    if (!isDict(roles)) continue;
+    for (const [role, spec] of roles) {
+      const model = mapGet(spec, "model");
+      const key = `providers.${p}.roles.${role}.model`;
+      if (isList(model) && (role === "foreman" || role === SESSION_FOREMAN)) {
+        issues.push(["error", key, `${key}: expected string`]);
+      } else if (isList(model) && (model.length === 0 || model.some((x) => typeof x === "string" && pyStrip(x) === ""))) {
+        issues.push(["error", key, `${key}: expected a non-empty list of non-empty model strings`]);
+      } else if (typeof model === "string" && pyStrip(model) === "") {
+        issues.push(["error", key, `${key}: expected a non-empty model string`]);
+      }
     }
   }
   const dn = get(cfg, "displayNames");
