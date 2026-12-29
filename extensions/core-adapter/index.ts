@@ -13,7 +13,7 @@ import { isSettled, defaultRefOf, coveredByHead } from "./settled.ts";
 import { checkTrivial, checkoutBaseline, cleanTreeStatus, effectiveRequired, escalationNote, skipper, trivialBuilderPath } from "./trivial.ts";
 import { baselineAt, dirtyPaths, memoCheckout, nearestDirectory, resolveCheckout, takeBaseline, unchangedSince, type CheckoutMemo, type DirtyBase, type DirtyEntry } from "./dirtybase.ts";
 import type { CeremonyState, Tier } from "./ceremony.ts";
-import { configFingerprint, configLoadFingerprint, get, loadMergedConfig, pythonPathHint, readProjectDeferred } from "./config.ts";
+import { get, loadMergedConfig, pythonPathHint, readProjectDeferred } from "./config.ts";
 import type { Json, MergedConfig } from "./config.ts";
 import { loadRegister, registrationPathLabel, requiredChildExtensions } from "./childext.ts";
 import { addonHeadLines, addonTailLines, bridgeLines, childExtensionFileLines, compactionLines, configLines, doctorVersionLine, installLines, permissionLines, pressureLines, prFeedOnConfig, profileLines, subagentsLines, trackerLine } from "./doctorlines.ts";
@@ -531,7 +531,7 @@ interface Session {
   cap: CapState;
   /** Plan phase (persisted in the ceremony-state entry): .workflow-only writes, explorers without a ledger, no builder. Entered by PI_FOREMAN_PLAN_PHASE=1 or /foreman plan; left by a checkpoint approval, /foreman plan off, or below heavy in a phase a parent's launch started by the session's plan-review PASS. */
   planPhase: boolean;
-  /** The steward watch (steward.ts): `steward.active` is the one fact that lets a launch use `model: "top"`. Session state, never read from text. */
+  /** The steward watch (steward.ts), held in session state. */
   steward: StewardWatch;
   /** Who started the plan phase (persisted beside it): `parent` (a parent's launch, PI_FOREMAN_PLAN_PHASE=1 with a handoff dir) or `owner` (/foreman plan, or an entry without the field). */
   planPhaseOrigin: PlanPhaseOrigin;
@@ -2919,10 +2919,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     return undefined;
   }
 
-  /** Refresh role maps after an owner config edit or a provider switch, without discarding the run registry. */
+  /** Snapshot until a switch of the base provider; a failed provider switch fails closed. */
   async function currentRoles(s: Session, ctx: ExtensionContext): Promise<SnapshotRoles> {
     const provider = idleModel.baseRef(ctx.model)?.provider; // the base model's map while downshifted: children and the finalizer keep it
-    if (s.config.source === "cli" && (provider !== s.configProvider || (!s.isChild && configFingerprint(s.agentDir) !== s.roleConfig[configLoadFingerprint]))) {
+    if (s.config.source === "cli" && provider !== s.configProvider) {
       const fresh = await loadMergedConfig({ python: pyPath(s), pkgRoot: PKG_ROOT, provider, agentDir: s.agentDir, projectDir: s.cwd, trusted: safeTrusted(ctx), spawner });
       if (fresh.source !== "cli") return { provider, roles: {}, source: "defaults" };
       s.config.roles = fresh.roles;
@@ -5764,6 +5764,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const resolution = reviewer ? reviewerResolution(live, pick, maxThinking, childMaxThinking) : mapped;
         const noModel = actionOf(input) === "resume" ? undefined : roleModelBlock(input, resolution);
         if (noModel) return { block: true, reason: noModel };
+        if (!s.isChild && actionOf(input) === null && sized) {
+          const tags = launchEntries(input).filter((e) => e.agent === "builder").flatMap((e) => sized?.entries.get(e)?.risk ?? []);
+          if (tags.length > 0) raiseForLaunchRisk(s, tags);
+        }
+        const noPlan = s.isChild ? undefined : builderPlanBlock(s, ctx, input);
+        if (noPlan) return { block: true, reason: noPlan };
         // Host pressure (pressure.ts): critical defers the launch (nothing below runs or counts), high narrows the fan-out to one without changing any model.
         if (!s.isChild && isLaunchArgs(input) && !explorerOnly(rawLaunch)) {
           const p = pressureOf(s);
@@ -5819,12 +5825,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         } else if (override.text !== undefined && !s.isChild) {
           s.trace?.emit({ event: "pressure_override", decision: "not_needed", reason: isLaunchArgs(input) ? "explorer" : "action" });
         }
-        if (!s.isChild && actionOf(input) === null && sized) {
-          const tags = launchEntries(input).filter((e) => e.agent === "builder").flatMap((e) => sized?.entries.get(e)?.risk ?? []);
-          if (tags.length > 0) raiseForLaunchRisk(s, tags);
-        }
-        const noPlan = s.isChild ? undefined : builderPlanBlock(s, ctx, input);
-        if (noPlan) return { block: true, reason: noPlan };
         // Review occasions (occasion.ts launchOccasion): the launch field or the head marker of each reviewer task, before any rewrite or facts block.
         if (!s.isChild && actionOf(input) === null) {
           for (const e of launchEntries(input)) {

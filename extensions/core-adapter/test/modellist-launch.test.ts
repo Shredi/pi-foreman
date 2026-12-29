@@ -311,9 +311,11 @@ test("D14: refresh to an outdated map refuses every non-risk floor at launch and
     assert.equal(a.inputOf(run.id)?.model, strongest);
     if (cause === "handoff") await a.endRunAs(run.id, role, "STATUS: stuck\nStill need help.", undefined, "STATUS: stuck\nStill need help.");
     const file = path.join(path.dirname(w.project), "agent", "foreman.json");
-    const old = JSON.parse(fs.readFileSync(file, "utf8")) as { providers: { fake: { roles: Record<string, unknown> } } };
+    const old = JSON.parse(fs.readFileSync(file, "utf8")) as { providers: Record<string, { roles: Record<string, unknown>; fallback?: { provider: string } }> };
     old.providers.fake.roles[role] = { model: everyday, strong: { model: strongest } };
+    old.providers.other = { roles: {}, fallback: { provider: "fake" } };
     fs.writeFileSync(file, JSON.stringify(old));
+    a.ctx.model = { provider: "other", id: "foreman" };
     const why = `providers.fake.roles.${role}: write "model": ["${everyday}", "<strongest>:<level>"]; <strongest>:<level> is the model the old strong key named. Current list for ${role}: ${everyday}.`;
     assert.equal((await a.checkCall("subagent", { action: "resume", id: `run-${run.id}`, message: "Continue." }))?.reason,
       `pi-foreman: resume refused [model_list_outdated]: ${why}`);
@@ -361,7 +363,8 @@ test("D14/D15: refresh to an outdated owner string blocks both original and newl
   await launched(a, b(), weak, "ordinary");
   await launched(a, b({ risk: ["guard"] }), strong, "guarded");
   const legacy = { ...roles, builder: { model: weak, strong: { model: strong } } };
-  fs.writeFileSync(path.join(a.agentDir, "foreman.json"), JSON.stringify({ ...reviewAllowOpts().config, providers: { fake: { ...providers.fake, roles: legacy } } }));
+  fs.writeFileSync(path.join(a.agentDir, "foreman.json"), JSON.stringify({ ...reviewAllowOpts().config, providers: { fake: { ...providers.fake, roles: legacy }, other: { fallback: { provider: "fake" } } } }));
+  a.setModel({ provider: "other", id: "foreman" });
   for (const id of ["ordinary", "guarded"]) {
     const result = await a.launch({ action: "resume", id, message: "Continue." });
     // The ordinary run now also has a floor from the task's recorded guard risk.
