@@ -141,7 +141,8 @@ top of `maxThinking`; no L1 default), so no child runs at `max`. `openai.json` (
 
 ### Role ladder and rank policy
 
-Two rungs per role: `model` -> `strong`. Triggers, each making the run climb-eligible when it ran on its bottom
+Two rungs per role: `model` -> `strong`. `modellist.ts` reads the ordered models from a resolved role.
+Triggers, each making the run climb-eligible when it ran on its bottom
 rung: (a) context: the child-side hook sees a later call whose input + cacheRead + cacheWrite exceeds the first call's
 context by more than `strongAbove` (`roles.<id>` > `providers.<p>` > `ladder`, default 100000), so the fixed
 prompt baseline does not count, and steers the child once to stop and reply with a handoff report whose first line is `RUNG_UP: context`

@@ -7,6 +7,7 @@
 // D2: the reviewer should not share the
 // builder's model family (default or strong) when the provider offers a model of another family.
 import { modelRef } from "./model-ref.mjs";
+import { listOf, strongEntryOf } from "./modellist.ts";
 import { reviewerModels } from "./reviewerpick.ts";
 
 type Json = Record<string, unknown>;
@@ -109,12 +110,8 @@ export function modelGaps(config: Json, provider: string, registry: RegistryLike
  * another family for that provider.
  */
 export function familyWarnings(roles: Record<string, Json>, provider: string, registry: RegistryLike): string[] {
-  const modelOf = (role: string, strong = false): string | null => {
-    const r = roles[role];
-    const v = strong ? (isObj(r) && isObj(r.strong) ? r.strong.model : undefined) : isObj(r) ? r.model : undefined;
-    return typeof v === "string" && v ? v : null;
-  };
-  const builder = [modelOf("builder"), modelOf("builder", true)].filter((m): m is string => !!m).map(modelFamily);
+  const entries = listOf(roles.builder);
+  const builder = (entries.length ? entries : [strongEntryOf(roles.builder)]).flatMap((entry) => entry ? [modelFamily(entry.model)] : []);
   if (builder.length === 0) return [];
   let available: { provider: string; id: string }[] = [];
   try {

@@ -47,6 +47,7 @@ import { HANDOFF_CLOSE, HANDOFF_OPEN, neutraliseMarkers } from "./blockmarkers.t
 import { get, type Json } from "./config.ts";
 import { splitLevel, type Tier } from "./launchmodel.ts";
 import type { RunEnd } from "./launchwait.ts";
+import { strongEntryOf } from "./modellist.ts";
 import { NO_TOOL_LINE } from "./worktool.ts";
 import { tierOf, type Rank } from "./ranks.ts";
 
@@ -481,7 +482,7 @@ export class LadderState {
     for (const { e, passed, reason } of entries) {
       const role = e.agent as string;
       const r = roles[role];
-      const strong = isObj(r) && isObj(r.strong) && typeof r.strong.model === "string" && r.strong.model ? (r.strong.model as string) : null;
+      const strong = strongEntryOf(r)?.model;
       const keyword = typeof passed === "string" ? splitLevel(passed.trim()).base : "";
       const claimHandoffs = opts.claimCheck?.entry === e ? opts.claimCheck.handoffs : undefined;
       if (claimHandoffs?.length && isObj(r) && typeof r.model === "string") {
@@ -622,17 +623,16 @@ export function launchEntries(input: Json): Json[] {
 
 /** Whether `role` has a strong rung in the role map. */
 export function hasStrongRung(roles: Record<string, Json>, role: string): boolean {
-  const r = roles[role];
-  return isObj(r) && isObj(r.strong) && typeof r.strong.model === "string" && r.strong.model !== "";
+  return strongEntryOf(roles[role]) !== undefined;
 }
 
 /** Single launches only: whether the resolved model is the role's bottom rung (it has a strong rung above). */
 export function onBottomRung(roles: Record<string, Json>, role: string, model: unknown): boolean {
   const r = roles[role];
   if (!isObj(r) || typeof r.model !== "string" || typeof model !== "string") return false;
-  const strong = isObj(r.strong) && typeof r.strong.model === "string" && r.strong.model ? splitLevel(r.strong.model).base : null;
+  const strong = strongEntryOf(r);
   const base = splitLevel(model).base;
-  return strong !== null && base !== strong && base === splitLevel(r.model).base;
+  return strong !== undefined && base !== splitLevel(strong.model).base && base === splitLevel(r.model).base;
 }
 
 function capPut<K, V>(m: Map<K, V>, k: K, v: V): void {

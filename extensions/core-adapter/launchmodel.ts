@@ -16,6 +16,7 @@
 import { isActionCall } from "./actions.ts";
 import { childBashTimeout } from "./bashtimeout.ts";
 import { splitLevel, THINKING } from "./model-ref.mjs";
+import { listOf, strongOf } from "./modellist.ts";
 
 export { splitLevel, THINKING };
 export type Thinking = (typeof THINKING)[number];
@@ -84,7 +85,7 @@ export interface LaunchResult {
  * Model id for one launch of `role`, from the map (`roles[role]`, resolved by foreman_config).
  * Strength: the keyword `default` or `strong` when the foreman passed one; with no keyword,
  * `strong` for a builder launch on a heavy tier or with `preferStrong`, else `default`.
- * `strong` uses `roles[role].strong` ({model, thinking}); when none is mapped the default model
+ * `strong` uses the last of the role's two models; when none is mapped the default model
  * is used, and `notice` says so when strong was asked for (keyword or `preferStrong`; a heavy
  * tier without a strong model stays silent). A raw model id is no keyword: it is replaced by the
  * map at the strength above and reported as `override`. The level is the chosen rung's mapped
@@ -92,19 +93,20 @@ export interface LaunchResult {
  * without one takes the foreman's level (capped at `maxThinking`); no suffix when neither is set.
  */
 export function launchModel(role: string, roles: Record<string, Json>, passed: unknown, maxThinking: unknown, opts: LaunchOptions = {}): LaunchResult | undefined {
-  const r = roles[role];
-  if (!isObj(r) || typeof r.model !== "string" || r.model === "") return undefined;
+  const list = listOf(roles[role]);
+  const first = list[0];
+  if (!first) return undefined;
   const foreman = typeof passed === "string" ? splitLevel(passed.trim()) : { base: "", level: null };
   const isTop = foreman.base === TOP_KEYWORD;
   const keyword = isTop ? TOP_KEYWORD : (STRENGTHS as readonly string[]).includes(foreman.base) ? foreman.base : null;
   const asked = keyword === "strong" || isTop || (keyword === null && role === "builder" && opts.preferStrong === true);
   const wantStrong = asked || (keyword === null && role === "builder" && opts.tier === "heavy");
-  const strong = isObj(r.strong) && typeof r.strong.model === "string" && r.strong.model !== "" ? r.strong : null;
+  const strong = strongOf(list);
   const top = isTop && isObj(opts.top) && typeof opts.top.model === "string" && opts.top.model !== "" ? opts.top : null;
-  const pick = top ?? (wantStrong && strong ? strong : r);
-  const mapped = splitLevel(pick.model as string);
+  const pick = wantStrong ? strong ?? first : first;
+  const mapped = splitLevel(top ? top.model as string : pick.model);
   // The rung's own level wins (a bottom rung never escalates thinking; the ladder climbs by model).
-  const own = isLevel(pick.thinking) ? pick.thinking : mapped.level;
+  const own = top ? (isLevel(top.thinking) ? top.thinking : mapped.level) : pick.level;
   const raw = own ?? (foreman.level ? clampLevel(foreman.level, maxThinking) : null);
   const level = raw ? clampLevel(raw, opts.childMaxThinking) : null;
   const honoured = keyword === null && foreman.base.includes("/") && foreman.base !== mapped.base && opts.explicit?.(role, foreman.base) === true;
