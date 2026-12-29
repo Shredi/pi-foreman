@@ -23,9 +23,11 @@ test("D10/D12: each removed path warns once in every config layer", () => {
   paths.push(["ladder.strongOnRevision", ""], ["providers.p.roles.builder.strong", '; write "model": ["<everyday>:<level>", "<strongest>:<level>"]']);
   for (const k of Object.keys(legacy.ladder.sizing)) paths.push([`ladder.sizing.${k}`, "; put the model for risky work last"]);
   paths.push(["ladder.research.factCriticalRung", "; tag [research]"], ["providers.p.strongOnRevision", ""], ["roles.builder.strongOnRevision", ""]);
+  const doctor = configLines({ source: "cli", config: {}, roles: {}, safetyFallback: false, errors, warnings }).join("\n");
   for (const layer of ["L3:overlay.json", "L2", "project", "session"]) for (const [k, suffix] of paths) {
     const want = `${layer} ${k} removed${suffix}`;
     assert.deepEqual(warnings.filter((w) => w.startsWith(`${layer} ${k} `)), [want]);
+    assert.equal(doctor.split(want).length, 2, want);
   }
   const cfg = plain(config) as typeof legacy;
   for (const k of Object.keys(legacy.ladder)) assert.ok(!Object.hasOwn(cfg.ladder, k), k);

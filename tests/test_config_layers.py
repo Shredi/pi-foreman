@@ -344,9 +344,9 @@ class LayerRulesTest(unittest.TestCase):
     def test_removed_count_keys_are_unknown(self):
         # the tier follows the foreman's judgement: these keys are gone, a config that still names one gets the unknown-key warning and no effect
         res = self.load(proj={"ceremony": {"trivialBound": {"files": 5}, "heavyFileCount": 3, "heavyThreshold": "strict"}},
-                        l2={"ladder": {"sizing": {"largeFileLines": 10, "maxModules": 1}}}, session={})
+                        session={})
         joined = "\n".join(res["warnings"])
-        for key in ("ceremony.trivialBound", "ceremony.heavyFileCount", "ceremony.heavyThreshold", "ladder.sizing.largeFileLines", "ladder.sizing.maxModules"):
+        for key in ("ceremony.trivialBound", "ceremony.heavyFileCount", "ceremony.heavyThreshold"):
             self.assertIn(key, joined)
 
     def test_frugality_keys_tighten_only(self):

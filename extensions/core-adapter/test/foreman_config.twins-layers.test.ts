@@ -305,8 +305,8 @@ describe("test_config_layers.LayerRulesTest", () => {
     assert.ok(joined(res.warnings).includes("project ceremony ignored: not an object"));
   });
   test("test_removed_count_keys_are_unknown", () => {
-    const { res } = lr().load({ proj: { ceremony: { trivialBound: { files: 5 }, heavyFileCount: 3, heavyThreshold: "strict" } }, l2: { ladder: { sizing: { largeFileLines: 10, maxModules: 1 } } }, session: {} });
-    for (const key of ["ceremony.trivialBound", "ceremony.heavyFileCount", "ceremony.heavyThreshold", "ladder.sizing.largeFileLines", "ladder.sizing.maxModules"]) assert.ok(joined(res.warnings).includes(key), key);
+    const { res } = lr().load({ proj: { ceremony: { trivialBound: { files: 5 }, heavyFileCount: 3, heavyThreshold: "strict" } }, session: {} });
+    for (const key of ["ceremony.trivialBound", "ceremony.heavyFileCount", "ceremony.heavyThreshold"]) assert.ok(joined(res.warnings).includes(key), key);
   });
   test("test_frugality_keys_tighten_only", () => {
     const { load } = lr();
