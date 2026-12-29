@@ -3,9 +3,12 @@
 // no-reason / no-model climbs stay unchanged.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import type { Json } from "../config.ts";
+import { resolveAll } from "../configload.ts";
 import { ABOVE_STRONG_REASON, LadderState, RANK_CAPPED_REASON } from "../ladder.ts";
 import { applyLaunchModels } from "../launchmodel.ts";
 import { explicitModelAllowed, ranksOf } from "../ranks.ts";
+import { mk, plain } from "./_configtwin.ts";
 import { r11Rig, reviewAllowOpts } from "./_r11rig.ts";
 
 const FAIL = "Overall verdict: FAIL\n1. the parser drops the last line\n";
@@ -90,12 +93,13 @@ async function buildAndReview(a: Rig, verdict: string): Promise<void> {
 
 // (1) Explicit lower model + reason on review_fail (unit + full adapter)
 test("(1) review_fail unit: explicit lower model with reason is honoured in explicitOverrides with non-climb thinking", () => {
-  const cfg = { providers: { fake: { ranks: RANKS_FAKE } }, ladder: { childPolicy: "at-or-below" } };
+  const cfg = { providers: { fake: { ranks: RANKS_FAKE, roles: ROLES } }, ladder: { childPolicy: "at-or-below" } };
+  const roles = plain(resolveAll(mk(cfg), "fake")) as Record<string, Json>;
   const ranks = ranksOf(cfg);
   const l = new LadderState();
   l.noteLaunched({ agent: "builder", model: "fake/builder:low" });
   const input: Record<string, unknown> = builder({ model: "fake/lower", reason: "strong quota empty" });
-  const p = l.plan(input, ROLES, {
+  const p = l.plan(input, roles, {
     preferStrong: true,
     revisionReason: "review_fail",
     ranks,
@@ -106,7 +110,7 @@ test("(1) review_fail unit: explicit lower model with reason is honoured in expl
   assert.deepEqual(p.climbs, []);
   assert.equal(p.explicitOverrides?.has(input), true);
   assert.equal(input.model, "fake/lower");
-  applyLaunchModels(input, ROLES, undefined, {
+  applyLaunchModels(input, roles, undefined, {
     preferStrong: true,
     capped: p.explicitOverrides,
     explicit: (role, m) => explicitModelAllowed(cfg, "fake/foreman", m, role),

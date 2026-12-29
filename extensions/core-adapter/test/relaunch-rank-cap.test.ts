@@ -4,10 +4,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import type { Json } from "../config.ts";
+import { resolveAll } from "../configload.ts";
 import { LadderState, RANK_CAPPED_REASON } from "../ladder.ts";
 import { applyLaunchModels } from "../launchmodel.ts";
 import { planSizing, takeSizing } from "../sizing.ts";
 import { ranksOf, rankRefusalFor, explicitModelAllowed } from "../ranks.ts";
+import { mk, plain } from "./_configtwin.ts";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 import { r11Rig, reviewAllowOpts } from "./_r11rig.ts";
 
@@ -453,6 +456,7 @@ test("sizing target strong, model default with a reason: not refused, no climb, 
 
 // The shipped claude-bridge presets under an Opus foreman: what a builder launch does with ladder.equalOnStrongRisk on
 const PRESET = (name: string): Record<string, any> => JSON.parse(fs.readFileSync(new URL(`../../../config/presets/${name}.json`, import.meta.url), "utf8"));
+const presetRoles = (preset: Json): Record<string, Json> => plain(resolveAll(mk(preset), "claude-bridge")) as Record<string, Json>;
 const OPUS = "claude-bridge/claude-opus-5-5";
 const SONNET = "claude-bridge/claude-sonnet-5-5";
 const bridgeRig = (t: Parameters<typeof r11Rig>[0], name: string): Promise<Rig> =>
@@ -470,7 +474,7 @@ test("claude-bridge preset, Opus foreman: a launch without a model and with a st
 
 test("claude-bridge preset, Opus foreman, tier heavy, no model and no risk tag: the bare launch picks Opus and the rank policy refuses it", () => {
   const preset = PRESET("claude-bridge");
-  const roles = preset.providers["claude-bridge"].roles;
+  const roles = presetRoles(preset);
   const input: Record<string, unknown> = builder();
   applyLaunchModels(input, roles, undefined, { tier: "heavy", provider: "claude-bridge", explicit: () => false });
   assert.equal(String(input.model).split(":")[0], OPUS);
@@ -543,7 +547,7 @@ test("claude-bridge preset, Opus foreman: a revision after a risk-tagged Opus ru
 
 test("ladder.plan: a live rung that is the refused strong rung falls back to the bottom rung", () => {
   const preset = PRESET("claude-bridge");
-  const roles = preset.providers["claude-bridge"].roles;
+  const roles = presetRoles(preset);
   const mk = (): LadderState => { const l = new LadderState(); l.live.set("builder", `${OPUS}:medium`); return l; };
   const allowed = (): boolean => false;
   const input: Record<string, unknown> = builder({ task: "fix it" });
@@ -570,7 +574,7 @@ const FAIL_VALUES: [string, string | null][] = [ // value -> the model it runs o
 ];
 
 function failLaunch(foreman: string, value: string, config: Record<string, any> = PRESET("claude-bridge"), reason: string | null = "retry"): { model: string; capped: boolean; refused: boolean; trace: unknown } {
-  const roles = config.providers["claude-bridge"].roles;
+  const roles = presetRoles(config);
   const l = new LadderState();
   const input: Record<string, unknown> = builder({ task: "fix it", model: value, ...(reason === null ? {} : { reason }) });
   const allowed = (_e: unknown, m: string): boolean => rankRefusalFor(config, foreman, m, ["builder"]) === null;
