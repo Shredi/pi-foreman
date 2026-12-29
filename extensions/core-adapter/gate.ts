@@ -8,10 +8,11 @@ import { JUDGE_FIRST, OWN_TOOLS, braceWriteTargets, createsPullRequest, dangerMa
 import { FIND_BAD, segmentAlias } from "./effects.ts";
 import { psSkipOnlyOk, readGlobSegment } from "./fastallow.ts";
 import { psWords, type PhysicalPsWord } from "./pswords.ts";
+import { MAX_DEPTH } from "./psunits.ts";
 import * as path from "node:path";
 import { toolPath, toolPathCandidates, withLookupCache } from "./pathnorm.ts";
 import type { DangerHit, GitFacts } from "./defaults.ts";
-import { PATH_KEYS, READ_PATH_TOOLS, cutFragment, dataBodies, fieldLineFloors, lineFloors, parsedPrefixes, pathFloors, physicalPolicyFloors, pubKeyReadWords, realDeep, scanToolFloor, secretPath, segmentFloors, sshPublicKey, strongerHit, type FloorEnv, type FloorHit } from "./floors.ts";
+import { PATH_KEYS, READ_PATH_TOOLS, cutFragment, dataBodies, fieldLineFloors, iexTexts, lineFloors, parsedPrefixes, pathFloors, physicalPolicyFloors, pubKeyReadWords, realDeep, scanToolFloor, secretPath, segmentFloors, sshPublicKey, strongerHit, type FloorEnv, type FloorHit } from "./floors.ts";
 
 /** The trace/log rule of a read that only an SSH public key in ~/.ssh made pass the floors (floors.ts sshPublicKey). */
 const PUBKEY_READ_RULE = "floor-pubkey-read";
@@ -294,11 +295,12 @@ export function unreadableWriteText(judgeReason: string, mayWriteWorktree: boole
   return `pi-foreman: denied (danger-write-outside): this write goes to a target the gate cannot read (a variable, a substitution, \`~\` or a changed directory), and the permission judge did not clear it${judgeReason ? `: ${judgeReason}` : "."} Nobody is asked. ${dirs ? `Write to a path the gate can read, such as a literal path in ${dirs}, or report this line to the foreman.` : "No writable folder outside the worktree is bound for this child: report this line to the foreman."}`;
 }
 
-/** The command text of a shell-like tool call, or null. */
-function commandOf(toolName: string, input: Record<string, unknown>): string | null {
+/** The command text as read by the gate. Only a child's known output dir is expanded; the parser also gets it as a harness constant. */
+function expandedCommand(toolName: string, input: Record<string, unknown>, roots: GateRoots | undefined, platform: FloorEnv["platform"]): string | null {
   if (!SHELL_TOOLS.has(toolName) && toolName !== "powershell") return null;
-  const c = input.command ?? input.cmd;
-  return typeof c === "string" ? c : null;
+  const cmd = input.command ?? input.cmd;
+  if (typeof cmd !== "string") return null;
+  return roots?.child && roots.out && !namedOutsideExpansion(cmd, "FOREMAN_OUT") && !harnessRebound(cmd).some((u) => u.includes("FOREMAN_OUT")) ? expandOutVar(cmd, roots.out, platform) : cmd;
 }
 
 /** The powershell tool is one opaque segment: raw-text floors apply, it is never a built-in allow. */
@@ -481,7 +483,57 @@ export const WEB_READ_RULE = "builtin-web-read";
  */
 export function gateEvaluate(toolName: string, input: unknown, cwd: string, deps: GateDeps): GateOutcome {
   // each distinct path is looked up once for the whole call (a powershell line has one word per path; a shell line walks function bodies and the words behind an unknown program, which repeat the same paths)
-  return withLookupCache(() => gateRun(toolName, input, cwd, deps));
+  return withLookupCache(() => toolName === "powershell" ? powershellGate(input, cwd, deps) : gateRun(toolName, input, cwd, deps));
+}
+
+const IEX_TEXT_LIMIT = 256;
+
+/** A fixed PowerShell string meets the same gate as a bare line. Read all shallower texts before any deeper ones. */
+function powershellGate(input: unknown, cwd: string, deps: GateDeps): GateOutcome {
+  const tool = "powershell";
+  const outer = gateRun(tool, input, cwd, deps);
+  if (outer.result && "block" in outer.result) return outer;
+  try {
+    const queue: { body: string; depth: number }[] = [];
+    const seen = new Set<string>();
+    let limited = false;
+    const enqueue = (inp: Record<string, unknown>, depth: number): void => {
+      const line = expandedCommand(tool, inp, deps.roots?.(cwd), deps.env(cwd).platform);
+      if (line === null) return;
+      for (const body of iexTexts(line)) {
+        if (seen.has(body)) continue;
+        if (depth > MAX_DEPTH || queue.length >= IEX_TEXT_LIMIT) {
+          limited = true;
+          break;
+        }
+        seen.add(body);
+        queue.push({ body, depth });
+      }
+    };
+    let strictest = outer;
+    const merge = (next: GateOutcome): void => {
+      const winner = stricterOutcome(strictest, next);
+      const r = winner.result;
+      const danger = !r || ("ask" in r && r.cause === "protected") ? strictest.danger ?? next.danger : null;
+      const labels = danger ? [...new Set([...(strictest.dangers ?? []), ...(next.dangers ?? [])])] : [];
+      strictest = { result: r, danger, ...(outer.segments ? { segments: outer.segments } : {}), ...(labels.length ? { dangers: labels } : {}) };
+    };
+    enqueue((input && typeof input === "object" ? input : {}) as Record<string, unknown>, 1);
+    for (const { body, depth } of queue) {
+      const inp = { command: body };
+      const next = gateRun(tool, inp, cwd, deps);
+      merge(next);
+      if (next.result && "block" in next.result) return strictest;
+      enqueue(inp, depth + 1);
+    }
+    if (limited) {
+      const danger = { name: "danger-delete-unknown-target", reason: "This PowerShell call has too many fixed texts or nests them too deeply for the gate to read them all." };
+      merge({ result: undefined, danger, dangers: [danger.name] });
+    }
+    return strictest;
+  } catch (e) {
+    return gateError(e);
+  }
 }
 
 function gateRun(toolName: string, input: unknown, cwd: string, deps: GateDeps): GateOutcome {
@@ -519,10 +571,7 @@ function gateRun(toolName: string, input: unknown, cwd: string, deps: GateDeps):
       return rule !== null ? { allow: true, rule, layer: "default" } : undefined;
     };
 
-    // a child's `$FOREMAN_OUT` is its kept output dir (set in its process env): the raw-text guards read the line with the path in it (childscratch.ts expandOutVar,
-    // which bails on an apostrophe); the parser also gets it as a harness constant below, like `$FOREMAN_SCRATCH`
-    const cmd0 = commandOf(toolName, inp);
-    const cmd = cmd0 !== null && roots?.child && roots.out && !namedOutsideExpansion(cmd0, "FOREMAN_OUT") && !harnessRebound(cmd0).some((u) => u.includes("FOREMAN_OUT")) ? expandOutVar(cmd0, roots.out, env.platform) : cmd0;
+    const cmd = expandedCommand(toolName, inp, roots, env.platform);
     if (cmd !== null) {
       // a child's $FOREMAN_SCRATCH and $FOREMAN_OUT are its own dirs (set in its process env); without the binding the variables would make every write there opaque
       const scratchVar = roots?.child && roots.scratch[0] ? { env: { FOREMAN_SCRATCH: roots.scratch[0], ...(roots.out ? { FOREMAN_OUT: roots.out } : {}) } } : {};
@@ -629,7 +678,7 @@ function gateRun(toolName: string, input: unknown, cwd: string, deps: GateDeps):
       for (let i = 1; i < inputs.length; i++) {
         if (strictest.result && "block" in strictest.result) break;
         const next = evaluatePath(inputs[i], calls[i]);
-        if (pathOutcomeRank(next) > pathOutcomeRank(strictest)) strictest = next;
+        strictest = stricterOutcome(strictest, next);
       }
       return strictest;
     }
@@ -650,8 +699,12 @@ function gateRun(toolName: string, input: unknown, cwd: string, deps: GateDeps):
     if (result) return decided(result);
     return judgeFirstResult(ph, { tool: toolName, input: inp }, { roots, platform, cwd, facts });
   } catch (e) {
-    return { result: { block: true, rule: "gate-error", layer: "floor", reason: `pi-foreman: the permission gate failed (${e instanceof Error ? e.message : String(e)}), so the call is denied. Report this to the user.` }, danger: null };
+    return gateError(e);
   }
+}
+
+function gateError(e: unknown): GateOutcome {
+  return { result: { block: true, rule: "gate-error", layer: "floor", reason: `pi-foreman: the permission gate failed (${e instanceof Error ? e.message : String(e)}), so the call is denied. Report this to the user.` }, danger: null };
 }
 
 /** The undecided result of a path or payload call: the floor danger first, else the first judge-first match; `dangers` carries every label (floor name, its `also`, each judge-first match) like the bash path. */
@@ -663,12 +716,15 @@ function judgeFirstResult(h: FloorHit | null | undefined, call: Parameters<typeo
   return { result: undefined, danger, ...(labels.length ? { dangers: labels } : {}) };
 }
 
-/** A denial wins over an ask, which wins over deferring the decision or a built-in allow. A protected check can allow without asking. */
-function pathOutcomeRank({ result, danger }: GateOutcome): number {
-  if (!result) return danger ? 2 : 1;
-  if ("block" in result) return 5;
-  if ("ask" in result) return result.cause === "protected" ? 3 : 4;
-  return 0;
+/** Opaque protected matches refuse without asking; readable ones can clear without an owner ask. On a tie keep the earlier verdict. */
+function stricterOutcome(first: GateOutcome, next: GateOutcome): GateOutcome {
+  const rank = ({ result, danger }: GateOutcome): number => {
+    if (!result) return danger ? 2 : 1;
+    if ("block" in result) return 6;
+    if ("ask" in result) return result.cause === "protected" ? (result.match?.opaque ? 5 : 3) : 4;
+    return 0;
+  };
+  return rank(next) > rank(first) ? next : first;
 }
 
 /** Pi's own file tools (the `path` field follows pathnorm.ts). */
