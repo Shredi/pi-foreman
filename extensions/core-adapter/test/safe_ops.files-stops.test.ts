@@ -404,3 +404,33 @@ for (const [what, member, victim] of [["file", "unlink", "out/x/sub/a"], ["folde
     });
   }
 }
+
+for (const [what, member, victim] of [["file", "unlink", "out/x/sub/a"], ["folder", "rmdirEntry", "out/x/sub/empty"]] as const) {
+  for (const hold of ["out/x/sub", "out/x", "out"]) {
+    test(`a rollback names the ${what} that went while ${hold} became a link between the check and the delete`, async (t) => {
+      const r = rig(t);
+      const at = (rel: string): string => path.join(r.cwd, ...rel.split("/"));
+      write(r.cwd, "src/x/sub/a", "a");
+      write(r.cwd, "src/x/z", "z");
+      fs.mkdirSync(at("src/x/sub/empty"));
+      const real = r.io.fs;
+      let swapped = false;
+      const a = await answer(run(r, "copy", "src", "out", {}, {
+        copyStat(...args) {
+          if (args[1] === at("out/x/sub")) throw Object.assign(new Error("No space left on device"), { code: "ENOSPC" });
+          real.copyStat!(...args);
+        },
+        [member]: (...args: [string]) => {
+          if (!swapped && args[0] === at(victim)) {
+            fs.rmSync(at(victim), { recursive: true });
+            relink(at(hold), at("saved"));
+            swapped = true; // only now: the rollback swallows an error of the swap
+          }
+          (real[member] as (...x: typeof args) => void)(...args);
+        },
+      }));
+      assert.ok(swapped);
+      assert.equal(a.message, changedAt(path.join(...victim.split("/"))));
+    });
+  }
+}

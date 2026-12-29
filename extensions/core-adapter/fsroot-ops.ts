@@ -462,18 +462,18 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
   };
 
   /** Is the folder that holds `abs` still its own real path: did no link take its place or that of a folder above it? Only for a path whose parent was resolved before. */
-  const parentIsReal = (abs: string): boolean => {
+  const parentIsReal = (abs: string, realpath = (p: string): string => c.realpath(p)): boolean => {
     const parent = path.dirname(abs);
-    const real = c.realpath(parent);
+    const real = realpath(parent);
     return win ? real.toLowerCase() === parent.toLowerCase() : real === parent;
   };
 
   /** The holding folder of a path that was resolved before: the plain folder that was looked at, still at its own real path. An error is a mismatch. */
-  const checkRealParent = (abs: string, expected: EntryId): void => {
+  const checkRealParent = (abs: string, expected: EntryId, realpath?: EntryContext["realpath"]): void => {
     checkParentId(abs, expected, true);
     let real: boolean;
     try {
-      real = parentIsReal(abs);
+      real = parentIsReal(abs, realpath);
     } catch (e) {
       throw new EntryChanged("the holding folder changed", { cause: e });
     }
@@ -498,7 +498,7 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
     try {
       found = entryForChange(abs);
     } catch (e) {
-      if (codeOf(e) === "ENOENT") checkParentId(abs, ids.parent);
+      if (codeOf(e) === "ENOENT") (ids.plainParent ? checkRealParent : checkParentId)(abs, ids.parent);
       throw e;
     }
     checkEntryId(found, ids.entry);
@@ -509,8 +509,8 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
     checkEntryId(entryForChange(abs), ids.entry);
   };
 
-  const checkRealIds = (abs: string, ids: ExpectedIds): void => {
-    checkRealParent(abs, ids.parent);
+  const checkRealIds = (abs: string, ids: ExpectedIds, realpath?: EntryContext["realpath"]): void => {
+    checkRealParent(abs, ids.parent, realpath);
     checkEntryId(entryForChange(abs), ids.entry);
   };
 
@@ -730,9 +730,11 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
     },
     rmdirEntry(p, plainParent, ids) {
       const abs = c.resolveEntry(p, true);
+      const realpath = (parent: string): string => this.realpathRaw?.(parent) ?? this.realpath(parent); // through the root, so that a member put in its place is asked
       rmdirAt(abs, plainParent || ids ? () => {
-        if (ids) (plainParent ? checkRealIds : checkIds)(abs, ids);
-        else if (!fs.lstatSync(fsArg(path.dirname(abs))).isDirectory() || !parentIsReal(abs)) throw errnoError("ENOTDIR", "rmdir", abs);
+        if (ids && plainParent) checkRealIds(abs, ids, realpath);
+        else if (ids) checkIds(abs, ids);
+        else if (!fs.lstatSync(fsArg(path.dirname(abs))).isDirectory() || !parentIsReal(abs, realpath)) throw errnoError("ENOTDIR", "rmdir", abs);
       } : undefined);
       c.note({ op: "rmdir", path: c.normalized(p) });
     },

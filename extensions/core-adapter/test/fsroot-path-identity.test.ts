@@ -5,6 +5,7 @@ import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import { test } from "node:test";
 import * as compat from "../fsroot-compat.ts";
+import type { EntryStat } from "../fsroot-ops.ts";
 import { rootAt } from "./_fsroot.ts";
 import { inTempAsync } from "./_oskinds.ts";
 
@@ -154,5 +155,57 @@ test("a folder above the holding one moved away and linked back: every checked c
     r.unlink(at("file"), file); // as `delete_untracked` asks: a parent link inside the worktree is allowed
     r.rmdirEntry(at("folder"), undefined, folder);
     assert.deepEqual(fs.readdirSync(at()), []);
+  });
+});
+
+test("a checked unlink of an entry that is gone: only `plainParent` tells a holding folder that was moved and linked back from a missing entry", async () => {
+  await inTempAsync(async (dir) => {
+    const r = rootAt(dir);
+    const at = (...names: string[]): string => path.join(r.root, "top", "sub", ...names);
+    fs.mkdirSync(at("folder"), { recursive: true });
+    fs.writeFileSync(at("file"), "file");
+    const parent = r.lstat(at());
+    const file = { parent, entry: r.lstat(at("file")) }, folder = { parent, entry: r.lstat(at("folder")) };
+    fs.unlinkSync(at("file"));
+    fs.rmdirSync(at("folder"));
+    assert.throws(() => r.unlink(at("file"), { ...file, plainParent: true }), { code: "ENOENT" }, "the folder did not change");
+    fs.renameSync(path.join(r.root, "top"), path.join(r.root, "saved"));
+    fs.symlinkSync(path.join(r.root, "saved"), path.join(r.root, "top"), process.platform === "win32" ? "junction" : "dir");
+    const changed = { name: "EntryChanged", message: "the holding folder changed" };
+    assert.throws(() => r.unlink(at("file"), { ...file, plainParent: true }), changed);
+    assert.throws(() => r.rmdirEntry(at("folder"), true, folder), changed);
+    // As `delete_untracked` asks: the same folder through a link inside the worktree, so the entry is just missing.
+    assert.throws(() => r.unlink(at("file"), file), { code: "ENOENT" });
+    await assert.rejects(r.rmtree(at("folder"), undefined, folder), { code: "ENOENT" });
+  });
+});
+
+test("rmdirEntry with a checked parent asks the root's `realpathRaw` for the real path, and only once the parent is known to be a plain folder", async () => {
+  await inTempAsync(async (dir) => {
+    const r = rootAt(dir);
+    const parent = path.join(r.root, "parent"), entry = path.join(parent, "entry");
+    const make = (): { parent: EntryStat; entry: EntryStat } => {
+      fs.mkdirSync(entry, { recursive: true });
+      return { parent: r.lstat(parent), entry: r.lstat(entry) };
+    };
+    const realpathRaw = r.realpathRaw!.bind(r);
+    const asked: string[] = [];
+    r.realpathRaw = (p) => { asked.push(p); return realpathRaw(p); };
+    make();
+    r.rmdirEntry(entry, true);
+    r.rmdirEntry(entry, true, make());
+    assert.deepEqual(asked, [parent, parent], "without and with identities");
+    const ids = make();
+    r.realpathRaw = () => { throw Object.assign(new Error("denied"), { code: "EACCES" }); };
+    assert.throws(() => r.rmdirEntry(entry, true), { code: "EACCES" });
+    assert.throws(() => r.rmdirEntry(entry, true, ids), { name: "EntryChanged", message: "the holding folder changed" });
+    fs.renameSync(parent, path.join(r.root, "saved"));
+    fs.symlinkSync(path.join(r.root, "saved"), parent, process.platform === "win32" ? "junction" : "dir");
+    asked.length = 0;
+    r.realpathRaw = (p) => { asked.push(p); return realpathRaw(p); };
+    assert.throws(() => r.rmdirEntry(entry, true), { code: "ENOTDIR" });
+    assert.throws(() => r.rmdirEntry(entry, true, ids), { name: "EntryChanged", message: "the holding folder changed" });
+    assert.deepEqual(asked, [], "a parent that is a link is not followed");
+    assert.ok(fs.existsSync(entry));
   });
 });
