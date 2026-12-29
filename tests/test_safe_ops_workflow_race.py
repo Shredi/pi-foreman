@@ -50,28 +50,28 @@ class WorkflowRaceTest(ArchiveBase):
     def test_file_written_during_the_copy_refuses(self):
         put(self.wt, ".workflow/ledger.md", "x\n")
         chk = self.checked()
-        real = shutil.copyfile
+        real = safe_ops._copy_note
 
-        def copy_and_write(src, dst, **kw):
-            out = real(src, dst, **kw)
+        def copy_and_write(src, dst, folder_ident):
+            out = real(src, dst, folder_ident)
             put(self.wt, ".workflow/late.md", "late\n")
             return out
 
-        with mock.patch.object(shutil, "copyfile", side_effect=copy_and_write):
+        with mock.patch.object(safe_ops, "_copy_note", side_effect=copy_and_write):
             e = self.refuses(chk)
         self.assertIn("while it was archived", str(e.detail))
 
     def test_file_changed_during_the_copy_refuses(self):
         put(self.wt, ".workflow/ledger.md", "x\n")
         chk = self.checked()
-        real = shutil.copyfile
+        real = safe_ops._copy_note
 
-        def copy_and_grow(src, dst, **kw):
-            out = real(src, dst, **kw)
+        def copy_and_grow(src, dst, folder_ident):
+            out = real(src, dst, folder_ident)
             put(self.wt, ".workflow/ledger.md", "xxxxxx\n")
             return out
 
-        with mock.patch.object(shutil, "copyfile", side_effect=copy_and_grow):
+        with mock.patch.object(safe_ops, "_copy_note", side_effect=copy_and_grow):
             self.refuses(chk)
 
     def test_an_unchanged_folder_still_archives(self):
