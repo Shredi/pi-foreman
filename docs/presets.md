@@ -18,11 +18,9 @@ result is validated against the schema and nothing is written when it fails. `--
 `claude-bridge-sonnet-reviewer`, `github-copilot`, `openai-codex`, `google`, `openai` (fixed model maps) and `inexpensive` (rank tiers, below).
 Of these, `claude-bridge`, `github-copilot` and `openai-codex` are the subscription presets below.
 
-A fresh install has no rank rules, so a builder launch that names a model outside the builder's own models is refused until a preset sets `providers.<p>.ranks`; the session start says so. Apply a preset (`foreman config apply-preset`) to name explicit builder models.
+A listed model needs no rank comparison with the foreman. An off-list child trial needs ranks for both models and a reason. See [child model lists](roles.md#child-model-lists).
 
-`claude-bridge` and `claude-bridge-sonnet-reviewer` need an Opus or stronger foreman. The explorer and builder run on Sonnet and must rank below the foreman. The reviewer list is not rank-checked. The refusal names the cause and `/foreman doctor` reports it as a `FAIL` line ([roles](roles.md#role-ladder-rank-policy-and-presets)).
-
-`claude-bridge` and `claude-bridge-sonnet-reviewer` set `ladder.equalOnStrongRisk: true`: for coding the two lower models are mostly enough and the foreman's model is for work where security or safety is crucial, so only a builder launch whose risk tag calls for the strong rung runs on the foreman's own model, while a failed review, context and stuck stay on the lower rung ([roles](roles.md#role-ladder-rank-policy-and-presets)). Under an Opus foreman a builder launch without a risk tag at tier heavy skips its climb to the strong rung: the builder launches on its normal model and the launch result says so.
+The `claude-bridge` and `claude-bridge-sonnet-reviewer` presets put Sonnet 5.5 first and Opus 5.5 last for the builder and explorer. When a floor applies, the harness proposes Opus even under an Opus foreman.
 
 ## Subscription presets
 
@@ -38,7 +36,7 @@ A fresh install has no rank rules, so a builder launch that names a model outsid
 
 The Copilot models have a context window of about 1M tokens. The `github-copilot` preset sets `compaction.maxTokens` to 200000 (the default too), so sessions compact at or below 200k tokens after `/foreman setup`. A preset cannot change a model's window; the compaction point is described in [install](install.md#what-setup-writes-for-compaction).
 
-In every shipped preset GPT Sol runs only as the reviewer: never as foreman, session-foreman, builder or explorer, and not as a `strong` rung of those. So `openai` uses GPT-6.1 Terra as the strong rung of builder and explorer.
+In every shipped preset GPT Sol runs only as the reviewer: never as foreman, session-foreman, builder or explorer, and not as an entry in their lists. The `openai` preset uses GPT-6.1 Terra as the last builder and explorer entry.
 
 Ranks: `openai-codex` and `openai` rank astra 0, sol 2, terra 3, luna 4. `github-copilot` ranks the same GPT families and the Claude families (fable 0, opus 1, sonnet 2, haiku 3).
 
@@ -78,8 +76,7 @@ A tier needs a model id: a `ranks` row with a literal `match` (no `*`/`?`) or a 
 The tier template lives in the preset's `rankTiers` key (preset files only; `apply-preset` resolves it and never
 writes it, the runtime does not read it).
 
-Static keys: `childMaxThinking: medium`, `retro.enabled: false`, `ladder.rolePolicy` (reviewers `at-or-below`,
-builders `below`), and `compaction.maxTokens` 100000 (the compaction cap `/foreman setup` turns into Pi's per-model compaction point;
+Static keys: `childMaxThinking: medium`, `retro.enabled: false`, and `compaction.maxTokens` 100000 (the compaction cap `/foreman setup` turns into Pi's per-model compaction point;
 see [cache](cache.md#where-compaction-fires)).
 
 `--dry-run` prints the resolved role map and writes nothing:

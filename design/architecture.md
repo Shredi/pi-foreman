@@ -120,56 +120,13 @@ The foreman writes the heavy plan itself and commits after the reviewer PASS; se
   A later `model_select` by the user is respected and never overridden. Children follow the parent's provider automatically.
 - **Thinking levels** in Pi 1.0: `off | minimal | low | medium | high | xhigh | max`. Per-model `thinkingLevelMap` entries remap or null levels. `maxThinking` caps every launch.
 
-### Provider map (illustrative examples, not defaults; benchmarks set real values)
+### Provider map and child model selection
 
-L1 ships `providers: {}`. Ready-made maps are opt-in overlay files under `config/presets/` (never merged by
-default; copy them into the user layer). `claude-bridge.json` is the frugal Claude map:
+The package does not set a role map by default. Apply a preset from `config/presets/` or set the models in user or overlay config. Foreman and session-foreman take one model, a child role takes a string or list, and reviewers use a separate preference rule.
 
-| Role | claude-bridge preset (`model` -> `strong`) | openrouter | github-copilot (Copilot-class, primary target) |
-|---|---|---|---|
-| foreman | `claude-opus-5-5` / high | a strong paid model / high | `claude-sonnet-5.5` / high |
-| explorer, builder, reviewer | `claude-haiku-5-5` / medium -> `claude-sonnet-5-5` / medium | a cheap model -> a coding model | `gpt-5.4-mini` / low |
-| auto-review (`review.model`) | `claude-haiku-5-5` | the cheapest mapped model (default) | the cheapest mapped model (default) |
+`modellist.ts` identifies strong entries and checks picks against each role's current list. It proposes the first entry for ordinary work and the last when a floor applies. `launchchoice.ts` combines risk, tier, review FAIL and handoff causes for the launch. The foreman relaunches through the normal `subagent` hook; the adapter prepends the pending handoff as applicable. Single launches carry the binding that lets the child check context and turn limits. See [model choice and handoffs](../docs/ladder.md#how-launches-pick-a-model).
 
-The preset ranks fable (0) > opus (1) > sonnet (2) > haiku (3) with `ladder.childPolicy: "below"`, so no child
-runs on Opus under an Opus foreman. An overlay keeps Opus for `strong` simply by naming it in
-that role and either setting `childPolicy: "any"` (a private overlay that wants every model available, for
-example Opus children under a Fable foreman) or running a foreman ranked above it (Fable). A frugal work overlay
-keeps `below`. The preset also sets `childMaxThinking: "high"` (a cap on every child level, rungs included, on
-top of `maxThinking`; no L1 default), so no child runs at `max`. `openai.json` (astra > sol > luna) and
-`google.json` (pro > flash) follow the same shape (ids from Pi's registry, tiers by capability class).
-
-### Role ladder and rank policy
-
-Two rungs per role: `model` -> `strong`. `modellist.ts` reads the ordered models from a resolved role.
-Triggers, each making the run climb-eligible when it ran on its bottom
-rung: (a) context: the child-side hook sees a later call whose input + cacheRead + cacheWrite exceeds the first call's
-context by more than `strongAbove` (`roles.<id>` > `providers.<p>` > `ladder`, default 100000), so the fixed
-prompt baseline does not count, and steers the child once to stop and reply with a handoff report whose first line is `RUNG_UP: context`
-(done / remaining / files touched); (b) turns: past `childMaxTurns` assistant turns (same lookup, default 60; reviewer 100 through `roles.reviewer.childMaxTurns`; one warning at 80 % of a limit of 10 or more, `child_turn_warning`) the
-bottom rung hands off with `RUNG_UP: turns`, the top rung is steered to stop and report (`child_turn_cap`); (c)
-stuck: the report says `STATUS: stuck` or "own checks failed"; (d) the foreman passes `model: "strong"` with a
-`reason` (never traced: it is a tool argument). A `strong` launch with no reason and no trigger is refused
-(`launch_refused` reason `strong_no_reason`); a heavy-tier builder and a `strongOnRevision` revision count as
-triggers. The child learns its limits and rung from the launch binding (`usage.ts`), so only single launches are
-checked. The foreman relaunches: the launch-wait result of a climb-eligible run ends with a hint, and the next
-`strong` launch of that role gets the prior report (bounded at 8000 characters), its result path and the ledger
-item lines the task names (else the open items) prepended; the trace records `rung_up {role, from, to, reason}`.
-A rung's configured `thinking` (or model suffix) wins over the foreman's level, so the bottom rung never
-escalates thinking; the climb is by model.
-
-Harness-side auto-relaunch (not built): the adapter sees the run end (`RUN_END_EVENTS`) but has no API to start a
-`subagent` run itself. It could only inject a follow-up message asking the foreman to relaunch, which is a turn
-anyway, or call pi-subagents' internals, which would bypass the `tool_call` checks (allowlist, model map, rank
-policy, required child extensions, guards) every launch must pass. The foreman's own relaunch keeps those checks
-and costs one short foreman turn, so the shipped path is foreman relaunch plus harness-built handoff.
-
-Rank policy: `providers.<p>.ranks` = `[{match: <glob>, tier: <0 = top>}, ...]`, highest first;
-`ladder.childPolicy` = `below` (default) | `at-or-below` | `any`, one value for all providers because tiers are
-compared across providers (a model is looked up in its own provider's list first, then the others). With ranks
-configured, an unranked child or foreman model refuses every launch except under `any`; with no ranks anywhere
-the policy is inert, so the shipped defaults behave as before. Strong rungs and relaunches are checked like any
-launch. A refusal is traced `launch_refused {reason: rank_policy, policy, foreman, requested}`.
+Rank tiers compare across providers, with 0 highest. A listed pick need not rank below the foreman. An off-list trial needs a qualified model, a reason and a rank strictly below the base foreman. It must still meet any floor. The foreman's original child model lines are kept across reloads; a fresh launch receipt shows changed lines without rewriting the system prefix.
 
 ### Builder frugality (explorer brief, child read budget, child prompt)
 
@@ -215,7 +172,7 @@ How thinking reaches each provider (Pi 1.0.0 catalogue and source):
 | Codex subscription | Login through Pi's built-in `openai-codex` provider | Not run |
 | claude-bridge | Passed through | Hands-on 2026-10-03, Pi 1.0.0, pi-claude-bridge@0.9.1: `:high` → child `thinking_level_change high` |
 
-- **Per-launch override.** pi-subagents 0.75.0 accepts a level only on a full id. `explorer[model=<provider>/<model>:low]` works. `explorer[model=:high]` fails for native children with "Unknown subagent model" (hands-on 2026-10-03). So the adapter writes every launch's `model` (top level, or each `tasks`/`chain` entry) as the role's mapped `<provider>/<model>:<thinking>` for the active provider; a level the foreman passed applies only to a rung with no configured thinking (clamped by `maxThinking`), and a different model it passed is replaced and traced as `model_override`. If a provider rejects suffixed ids, `subagents.disableThinking` applies.
+- **Per-launch model.** The adapter writes the selected `provider/id[:level]` into each launch entry. An entry suffix or role default sets the thinking level before caps. If a provider rejects suffixed ids, `subagents.disableThinking` applies.
 - **Explicit fallback.** `providers.<p>.fallback` names one provider. Fallback happens only on auth failure or unavailability. A role never escalates upward on its own.
 
 ## 5. Safety policy
@@ -326,9 +283,9 @@ Direction: **tighten** keys may be set by every layer; the project file (`.pi/fo
 | `roles.*.file` | 5 | loosen | ignored |
 | `roles.*.codemode`, `providers.*.roles.*.codemode` | 5 | `true` adds a tool | only `false` |
 | `providers.*.review` | 3 | a review model approves asks | ignored |
-| `providers.*.roles.*.strong` | launch | picks a stronger, costlier model | ignored |
-| `ladder.*`, `providers.*.ranks`, `providers.*.strongAbove`/`childMaxTurns`, `roles.*.strongAbove`/`childMaxTurns` | launch | the ladder and the child rank policy decide which models run | ignored |
-| `providers.*.strongOnRevision` | launch | `true` loosens (revision rounds run on the strong model) | only `false` |
+| `providers.*.roles.*.model`, child role `thinking` and provider fallback | launch | sets the trusted list or how it is resolved | ignored for child model selection |
+| `ladder.*`, `providers.*.ranks`, `providers.*.strongAbove`/`childMaxTurns`, `roles.*.strongAbove`/`childMaxTurns` | launch | handoff limits and ranks for child model selection | see the [layer rules](../docs/roles.md#further-role-and-provider-keys) |
+
 | `ceremony.requireTriage` | 6 | `false` loosens | only `true` |
 | `ceremony.heavySignals` | 6 | removing a signal loosens | union with the earlier layers |
 | `ceremony.default` | 6 | a lower tier loosens | only a higher tier |
@@ -400,9 +357,9 @@ At tier heavy a `subagent` launch that includes a `builder` (top level, `tasks`,
 
 **Required steps** (`ceremony.required.<tier>`, defaults standard `builder`, `reviewer`; heavy `builder`, `reviewer`). The adapter counts per session, from the run-end events of runs this session launched (single launches, `chain` and `tasks` entries alike; workflow-script launches only as far as pi-subagents reports them): `builder` = a builder run that completed (a failed, timed-out or stopped run does not count), `reviewer` = a reviewer run whose output has a verdict (PASS/FAIL). In the `agent_before_settle` hook, after the ledger stop gate, a triaged standard or heavy session with missing steps gets a refusal that names them (trace `finish_refused`) and the turn continues. The gate is silent while a child of this session still runs. After 2 refusals of the same unchanged state (missing steps and work) the finish passes, visibly: trace `ceremony_incomplete`, a warning notice and a transcript message "finished with ceremony incomplete: missing <steps>"; the bench counts it (`ceremony_incomplete` column). The count is kept in the persisted ceremony state; an owner prompt or a restore does not reset it, a change of the state (a builder run, a review verdict, new work) does. No-change valve: with no builder launched, no foreman project edit and an empty `git status --porcelain -- :/` (structured pathspecs anchored at the git toplevel, excluding the `.workflow/` folders from the session directory up and the scratch dir; `cleanTreeStatus`, `trivial.ts`), the finish passes without builder or reviewer (`ceremony_gate {reason: no_change}`); the high-stakes hold uses the same check; a git failure fails closed.
 
-**Revision rounds** (H2). A builder run after a review of built work is a revision. Revisions have no count limit; the loop guard (`reviewloop.ts`) stops builder and reviewer launches when a FAIL repeats the previous round's findings, or brings no new finding and no change, until an owner prompt, an answered `ask_user_question`, a parent brief or `/ceremony`. With `providers.<p>.strongOnRevision` true, a revision launch without a strength keyword runs on the builder's strong model (launch kind `strong-relaunch` in the usage log, else `revision`), unless it names an allowed explicit model with a `reason` (which stays on that model with launch kind `revision`). The relaunch is the foreman's own `subagent` call, so it passes the allowlist, the model map, the required child extensions and every guard. **Accepted limits:** only the `builder` role is counted; another role with edit tools (an overlay role) launched to apply a reviewer's findings is not a revision round. The verdict is read from the completion notice text, which carries the child's output: a reviewer can be made to print a PASS (planted text it quotes, another child's preview in a grouped notice), and a cut preview falls back to the order rule. `steer` to a running builder is not counted.
+**Revision rounds** (H2). A builder run after a review of built work is a revision. The loop guard (`reviewloop.ts`) stops launches when a FAIL repeats the previous findings, or brings no new finding and no change, until an owner prompt, an answered `ask_user_question`, a parent brief or `/ceremony`. An open FAIL gives the next builder launch a strong-entry floor for that checkout; a weaker listed entry needs a reason and is unavailable if a risk floor applies. The foreman relaunches through the normal `subagent` hooks. `steer` to a running builder is not a revision launch.
 
-**Model map checks.** At session start the foreman checks the active provider's map: each mapped model (default, strong, and the fallback provider's) must be in Pi's model registry, and each provider it uses must have auth; one warning per gap. `/foreman doctor` checks every provider in the map. A second warning appears when the reviewer shares the builder's model family (default or strong; a small name heuristic) while the provider offers a model of another family.
+**Model map checks.** At session start the foreman checks mapped models against Pi’s registry and provider auth. `/foreman doctor` also warns when the last builder or explorer list entry ranks below an earlier one. It warns when the reviewer shares a builder model family and another family is available.
 
 **`/retro` friction metrics (built).** `/retro` (foreman only) and `foreman retro` run `scripts/foreman_retro.py` on the Pi session JSONL, the gate's decision log, the trace and the usage log; each input is optional and a missing one prints "no data". Only counts, command families (first two words, three for `sudo`/`ssh`, digits and hex normalised), tool names and guard names are printed: never prompts, command text, file bodies or tool output. Output is at most 30 lines.
 
@@ -546,7 +503,7 @@ The `foreman` CLI (`bin/foreman`, `.cmd`, `.ps1`; `foreman update-check|retro|sy
 Every role is launched detached (`async: true` in the role frontmatter) with these properties:
 - The required child extensions from §5. The policy extensions are required in every child.
 - A strict tool allowlist. Extension tools are not inherited and must be listed with their path. Hands-on 2026-10-03: an unlisted tool was absent, and a listed one ran.
-- A model resolved from the provider map. The foreman picks a strength with `model: "default"` or `"strong"` (an optional `:<level>` suffix applies only to a rung with no configured thinking; `strong` needs a reason or a ladder trigger, see Role ladder). Without a keyword the builder runs on `providers.<p>.roles.builder.strong` on a heavy tier, every other launch on the default model. `strong` without a mapped strong model launches the default model and says so in the tool result. The strong model comes from the provider the role's `model` came from: the fallback provider's strong applies only when the role's `model` is the fallback's too. A raw model id is replaced by the map.
+- A model from the role’s list or a permitted off-list trial. `modellist.ts` proposes and checks picks; `launchchoice.ts` supplies the floor. The reviewer follows its separate [preference rule](../docs/review.md#different-model-rule).
 - A run-time limit: `timeoutMs` = `roles.<id>.timeoutMinutes`; a launch value wins in both directions, and every written value is capped at `ceremony.launchTimeoutCapMinutes` (default 120). For tasks/chain it is the parent deadline (highest entry for tasks, sum of steps for a chain), since pi-subagents 0.75.0 reads no per-entry limit.
 
 An explicit `async: false` in a call would beat the frontmatter, so the adapter rewrites every `subagent` call to `async: true` (and drops `foregroundOnly`), and the generated `subagents` block sets `forceTopLevelAsync: true`.
