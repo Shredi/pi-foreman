@@ -2,6 +2,8 @@
 // root. None of them becomes an answer about the files, and a copy that stops half way is removed again.
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
+import nodeFs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import { test, type TestContext } from "node:test";
 import { boardIo } from "../board.ts";
@@ -48,6 +50,55 @@ const answer = async (out: ReturnType<typeof main>): Promise<Record<string, any>
 const aborted = (e: unknown): boolean => e instanceof SafeOpsAbort;
 /** The tree and git's view of it; the refresh of the index that `git status` does is no change. */
 const state = (r: Rig): unknown => [treeOf(r.top), git(r.cwd, "status", "--porcelain")];
+
+test("T12: zero inodes with a known device allow copy, fallback move, rollback and recursive removal", async (t) => {
+  const r = rig(t);
+  write(r.cwd, "src/a", "a");
+  write(r.cwd, "src/sub/b", "b");
+  write(r.cwd, "source", "source");
+  const { lstatSync, fstatSync } = nodeFs;
+  const full = Object.assign(new Error("No space left on device"), { code: "ENOSPC" });
+  let otherDevice = false;
+  const foreign = path.join(r.cwd, "foreign");
+  const link = (): never => { throw Object.assign(new Error("no hard links"), { code: "EPERM" }); };
+  const failCopy: NonNullable<FileRoot["copyExclusive"]> = function (...args) {
+    return r.io.fs.copyExclusive!.apply({ ...r.io.fs, copyStat() {
+      otherDevice = args[1] === foreign;
+      throw full;
+    } }, args);
+  };
+  Object.assign(nodeFs, {
+    lstatSync(p: Parameters<typeof lstatSync>[0], opts?: Parameters<typeof lstatSync>[1]) {
+      if (!opts?.bigint) return lstatSync(p, opts);
+      const st = lstatSync(p, { ...opts, bigint: true });
+      if (st) Object.assign(st, { ino: 0n, dev: otherDevice && String(p) === foreign ? st.dev + 1n : st.dev });
+      return st;
+    },
+    fstatSync(fd: number, opts?: fs.StatOptions) {
+      return opts?.bigint ? Object.assign(fstatSync(fd, { bigint: true }), { ino: 0n }) : fstatSync(fd, opts);
+    },
+  });
+  syncBuiltinESMExports();
+  try {
+    const looked = r.io.fs.lstat!(path.join(r.cwd, "src"));
+    assert.equal(looked.id, null);
+    assert.equal(looked.dev, lstatSync(r.cwd, { bigint: true }).dev.toString());
+    assert.equal((await answer(run(r, "copy", "src", "copy"))).action, "copy_dir");
+    assert.equal((await answer(run(r, "move", "source", "moved", {}, { link }))).action, "rename_file");
+    assert.equal(fs.readFileSync(path.join(r.cwd, "copy", "sub", "b"), "utf8"), "b");
+    assert.equal(fs.readFileSync(path.join(r.cwd, "moved"), "utf8"), "source");
+    assert.equal(fs.existsSync(path.join(r.cwd, "source")), false);
+    await r.io.fs.rmtree!(path.join(r.cwd, "copy"));
+    assert.equal(fs.existsSync(path.join(r.cwd, "copy")), false);
+    assert.equal((await answer(run(r, "copy", "src", "rollback", {}, { copyExclusive: failCopy }))).error, "copy_failed");
+    assert.equal(fs.existsSync(path.join(r.cwd, "rollback")), false);
+    assert.equal((await answer(run(r, "copy", "src/a", "foreign", {}, { copyExclusive: failCopy }))).error, "copy_failed");
+    assert.equal(fs.readFileSync(foreign, "utf8"), "a", "a different device is not our entry even when neither inode is known");
+  } finally {
+    Object.assign(nodeFs, { lstatSync, fstatSync });
+    syncBuiltinESMExports();
+  }
+});
 
 // ------------------------------------------------------------------ refusals before a change
 
@@ -146,9 +197,9 @@ test("a cancel after the last git call: no link, no rename and no copy starts", 
     fs.mkdirSync(path.join(r.cwd, "none"));
     const before = state(r);
     const made: string[] = [];
-    const mkdirExclusive = (p: string, mode?: number): void => {
-      if (!p.includes("pf-nohooks-")) made.push(p);
-      r.io.fs.mkdirExclusive!(p, mode);
+    const mkdirExclusive: NonNullable<FileRoot["mkdirExclusive"]> = (...args) => {
+      if (!args[0].includes("pf-nohooks-")) made.push(args[0]);
+      r.io.fs.mkdirExclusive!(...args);
     };
     await assert.rejects(run(r, op, src, "new", {}, { mkdirExclusive }), aborted, `${op} ${src}`);
     assert.deepEqual(made, []);
@@ -183,9 +234,9 @@ test("a copy cancelled at any file change is removed again, in full, and is neve
     };
     const real = r.io.fs;
     const over: Partial<FileRoot> = {
-      mkdirExclusive: counted((p: string, mode?: number) => real.mkdirExclusive!(p, mode)),
-      copyExclusive: counted((from: string, to: string, budget?: number) => real.copyExclusive!(from, to, budget)),
-      copyStat: counted((from: string, to: string) => real.copyStat!(from, to)),
+      mkdirExclusive: counted(real.mkdirExclusive!.bind(real)),
+      copyExclusive: counted(real.copyExclusive!.bind(real)),
+      copyStat: counted(real.copyStat!.bind(real)),
     };
     await assert.rejects(run(r, "copy", "d", "e", {}, over), aborted, `change ${k}`);
     assert.equal(n, k, "no change after the cancel");
@@ -207,9 +258,9 @@ test("a long copy lets the event loop run: a cancel arrives while the source is 
       listed.push(path.basename(p));
       return real.readdir(p);
     },
-    mkdirExclusive: (p, mode) => {
-      if (!p.includes("pf-nohooks-")) made++;
-      real.mkdirExclusive!(p, mode);
+    mkdirExclusive: (...args) => {
+      if (!args[0].includes("pf-nohooks-")) made++;
+      real.mkdirExclusive!(...args);
     },
   }), aborted);
   assert.equal(made, 0);
@@ -219,9 +270,9 @@ test("a long copy lets the event loop run: a cancel arrives while the source is 
   r.io = { ...r.io, signal: stop.signal };
   let copied = 0;
   await assert.rejects(run(r, "copy", "d", "e", {}, {
-    copyExclusive: (from, to, budget) => {
+    copyExclusive: (...args) => {
       if (++copied === 1) setImmediate(() => stop.abort());
-      return real.copyExclusive!(from, to, budget);
+      return real.copyExclusive!(...args);
     },
   }), aborted);
   assert.ok(copied > 0 && copied <= 256, String(copied));
@@ -234,11 +285,45 @@ test("a bug or a path outside the root in the middle of a copy: the copy goes, t
     write(r.cwd, "d/a", "x");
     write(r.cwd, "d/b", "x");
     const before = state(r);
-    const copyExclusive = (from: string, to: string, budget?: number): number => {
-      if (from.endsWith("b")) throw new TypeError(text);
-      return r.io.fs.copyExclusive!(from, to, budget);
+    const copyExclusive: NonNullable<FileRoot["copyExclusive"]> = (...args) => {
+      if (args[0].endsWith("b")) throw new TypeError(text);
+      return r.io.fs.copyExclusive!(...args);
     };
     await assert.rejects(run(r, "copy", "d", "e", {}, { copyExclusive }), (e: Error) => e instanceof TypeError && e.message === text);
     assert.deepEqual(state(r), before);
+  }
+});
+
+test("a target folder swapped for a link out of the file root: `copy_failed`, nothing behind the link is written or deleted, a move keeps its source", async (t) => {
+  const link = (): never => { throw Object.assign(new Error("no hard links"), { code: "EPERM" }); };
+  for (const [op, src, dst, at, rel] of [["copy", "d", "hold/e", "copyExclusive", "hold/e/a"], ["copy", "d", "hold/e", "mkdirExclusive", "hold/e"], ["copy", "d", "hold/e", "copyStat", "hold/e"],
+    ["copy", "d/a", "hold/e", "copyExclusive", "hold/e"], ["move", "d/a", "hold/e", "copyExclusive", "hold/e"]] as const) {
+    const r = rig(t);
+    const outside = path.join(r.top, "outside");
+    write(r.cwd, "d/a", "ours");
+    fs.mkdirSync(path.join(r.cwd, "hold"));
+    write(outside, op === "copy" && src === "d" ? "e/a" : "keep", "theirs");
+    if (at === "mkdirExclusive") fs.rmSync(path.join(outside, "e"), { recursive: true });
+    const before = treeOf(outside);
+    const lookup = r.io.fs; // git lies outside the narrow root: only its lookup may go there
+    const root = createFileRoot(r.cwd);
+    r.io = { ...r.io, env: { ...r.io.env, TMPDIR: r.cwd, TEMP: r.cwd, TMP: r.cwd }, fs: { ...root, isExecutable: (p) => isExecutable(lookup, p) } };
+    let swapped = false;
+    const swap = (p: string): void => {
+      if (swapped || !p.startsWith(path.join(r.cwd, "hold"))) return;
+      swapped = true;
+      fs.renameSync(path.join(r.cwd, "hold"), path.join(r.cwd, "saved"));
+      fs.symlinkSync(outside, path.join(r.cwd, "hold"), win ? "junction" : "dir");
+    };
+    const a = await answer(run(r, op, src, dst, {}, {
+      link,
+      mkdirExclusive(...args) { if (at === "mkdirExclusive") swap(args[0]); root.mkdirExclusive!(...args); },
+      copyExclusive(...args) { if (at === "copyExclusive") swap(args[1]); return root.copyExclusive!(...args); },
+      copyStat(...args) { if (at === "copyStat") swap(args[1]); root.copyStat!(...args); },
+    }));
+    assert.ok(swapped);
+    assert.deepEqual([a.error, a.message], ["copy_failed", `copy_failed: the destination changed during the copy: ${rel} (entries that could not be checked were left in place)`], `${op} ${src} ${at}`);
+    assert.deepEqual(treeOf(outside), before, `${op} ${src} ${at}`);
+    assert.equal(fs.readFileSync(path.join(r.cwd, "d", "a"), "utf8"), "ours");
   }
 });

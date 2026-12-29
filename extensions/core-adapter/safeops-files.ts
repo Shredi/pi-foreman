@@ -1,28 +1,73 @@
 // `move` and `copy` of the safe_ops.py port (step 09 of the ts move). Nothing here replaces an existing target: a file moves by hard link and unlink, a copy creates each
-// entry exclusively and, on any failure, removes exactly what it created. A cancel is asked for before each git call and each file change and may arrive every 256 entries;
-// the rollback never asks. A cancel, a path outside the file root and a bug leave a failed copy as they are, never as `copy_failed`.
+// entry exclusively. A failed copy rolls back only entries that still match. A cancel is asked for before each git call and each file change and may arrive every 256 entries;
+// the rollback never asks. A cancel, a source path outside the file root and a bug stay errors of their own, never `copy_failed`.
 import { cmpCodePoints, type D, type V } from "./configvalue.ts";
 import { copyExclusive, copyStat, link, lstat, mkdirExclusive, renameEntry, rmdirEntry, unlink } from "./fsroot-compat.ts";
-import { type EntryStat, SizeCapError } from "./fsroot-ops.ts";
-import { pyFsError, pyOpenError } from "./hookio.ts";
+import { type CopyIds, EntryChanged, type EntryStat, type ExpectedIds, sameEntryId, SizeCapError } from "./fsroot-ops.ts";
+import { isSandboxRefusal, pyFsError, pyOpenError } from "./hookio.ts";
 import { encodeSurrogateEscapes, LoneSurrogatePathError } from "./paritykit.ts";
 import { pyPathFor as pathText } from "./pynorm.ts";
+import { pyPathFor } from "./pypath.ts";
 import { PyOSError, PyUncaught } from "./pytext.ts";
+import { cleanPath } from "./safeops-archive.ts";
 import { ActionError, checkAbort, checkedPaths, clean, type GitContext, isDevice, isDir, isFile, isLink, isOSError, join, lexists, opsConfig, type PathIo, type Paths, Precondition, realpath, type Step, stepper, tracked } from "./safeops-core.ts";
 
 type Io = GitContext["io"];
 
 const codeOf = (e: unknown): string | undefined => (e as NodeJS.ErrnoException | undefined)?.code;
+const dirname = (p: string): string => pyPathFor(process.platform).dirname(p);
+
+type Destination = { path: string; display: string; parent: ExpectedIds["parent"] };
+type Created = Destination & { entry: ExpectedIds["entry"] };
+
+class CopyChanged extends ActionError {
+  constructor(display: string) {
+    const rel = cleanPath(process.platform === "win32" ? display.replaceAll("\\", "/") : display);
+    super("copy_failed", `the destination changed during the copy: ${rel} (entries that could not be checked were left in place)`);
+  }
+}
+
+function copyIdentity(io: Io, p: string, kind: "dir" | "file", display: string): EntryStat {
+  try {
+    const stat = lstat(io.fs, p);
+    if (stat.kind === kind) return stat;
+  } catch (e) {
+    if (!isOSError(e) && !isSandboxRefusal(e)) throw e;
+  }
+  throw new CopyChanged(display);
+}
+
+const destination = (io: Io, path: string, display: string): Destination => ({
+  path, display, parent: copyIdentity(io, dirname(path), "dir", display),
+});
+
+function checkHolding(io: Io, dst: Destination): void {
+  if (!sameEntryId(copyIdentity(io, dirname(dst.path), "dir", dst.display), dst.parent)) throw new CopyChanged(dst.display);
+}
+
+function checkCreated(io: Io, dst: Created): void {
+  checkHolding(io, dst);
+  if (!sameEntryId(copyIdentity(io, dst.path, dst.entry.kind === "dir" ? "dir" : "file", dst.display), dst.entry)) throw new CopyChanged(dst.display);
+}
+
+function checkCopyError(io: Io, e: unknown, dst: Destination | Created): void {
+  if (e instanceof EntryChanged) throw new CopyChanged(dst.display);
+  if (isSandboxRefusal(e)) { // Only translate a sandbox refusal when the destination actually changed.
+    if ("entry" in dst) checkCreated(io, dst);
+    else checkHolding(io, dst);
+  }
+}
 
 /** The error Python raises for a failed file call; `names` are the paths as the program passed them. */
 const osError = (e: unknown, ...names: string[]): unknown => (isOSError(e) || e instanceof LoneSurrogatePathError ? pyFsError(e, names, process.platform) : e);
 
 /** Runs a file change on `names`; no change starts after a cancel. */
-function change<T>(io: Io, fn: () => T, ...names: string[]): T {
+function change<T>(io: Io, fn: () => T, names: string[], dst?: Destination): T {
   checkAbort(io);
   try {
     return fn();
   } catch (e) {
+    if (dst) checkCopyError(io, e, dst);
     throw osError(e, ...names);
   }
 }
@@ -30,26 +75,37 @@ function change<T>(io: Io, fn: () => T, ...names: string[]): T {
 const appeared = (before: string): Precondition => new Precondition("dst_exists", `the destination appeared before the ${before}`);
 
 /** `_exclusive_copy_file`; with `before`, an existing target is the refusal `dst_exists`. */
-function copyFile(io: Io, src: string, dst: string, budget?: bigint, before?: string): number {
+function copyFile(io: Io, src: string, dst: Destination, budget?: bigint, before?: string): { bytes: number; entry: Created["entry"] } {
   checkAbort(io);
+  const ids: CopyIds = { parent: dst.parent };
   try {
-    return copyExclusive(io.fs, src, dst, budget === undefined ? undefined : Number(budget));
+    const bytes = copyExclusive(io.fs, src, dst.path, budget === undefined ? undefined : Number(budget), ids);
+    if (!ids.entry) throw new CopyChanged(dst.display);
+    return { bytes, entry: ids.entry };
   } catch (e) {
+    checkCopyError(io, e, ids.entry ? { ...dst, entry: ids.entry } : dst);
     if (e instanceof SizeCapError) throw new ActionError("size_cap", "the source grew past copyMaxBytes during the copy");
     if (before !== undefined && codeOf(e) === "EEXIST") throw appeared(before);
     const file = isOSError(e) && ["open", "read", "write", "close"].includes((e as NodeJS.ErrnoException).syscall ?? ""); // else a call for mode or times
-    throw file ? pyOpenError(e, named(e, src, dst), process.platform) : osError(e, ...named(e, src, dst));
+    throw file ? pyOpenError(e, named(e, src, dst.path), process.platform) : osError(e, ...named(e, src, dst.path));
   }
 }
 
 /** `shutil.copystat`. */
-function copyFacts(io: Io, src: string, dst: string): void {
+function copyFacts(io: Io, src: string, dst: Created): void {
   checkAbort(io);
   try {
-    copyStat(io.fs, src, dst);
+    copyStat(io.fs, src, dst.path, dst);
   } catch (e) {
-    throw osError(e, ...named(e, src, dst));
+    checkCopyError(io, e, dst);
+    throw osError(e, ...named(e, src, dst.path));
   }
+}
+
+function noticeFolder(io: Io, dst: Destination): Created {
+  const entry = copyIdentity(io, dst.path, "dir", dst.display);
+  checkHolding(io, dst);
+  return { ...dst, entry };
 }
 
 /** The path of the two that a failed call names; none for a failed read or write. */
@@ -77,14 +133,14 @@ export async function opMove(ctx: GitContext, req: D): Promise<D> {
     } catch (e) {
       if (codeOf(e) === "EEXIST") throw appeared("move");
       if (!isOSError(e)) throw osError(e);
-      copyFile(io, p.src, p.dst, undefined, "move"); // hard links unsupported here
+      copyFile(io, p.src, destination(io, p.dst, p.relDst), undefined, "move"); // hard links unsupported here
     }
-    change(io, () => unlink(io.fs, p.src), p.src);
+    change(io, () => unlink(io.fs, p.src), [p.src]);
     return answerOf("rename_file", p);
   }
   // Directory or untracked symlink: check, then rename (on POSIX a file that appears in between is replaced, as in Python).
   if (lexists(io, p.dst)) throw appeared("move");
-  change(io, () => renameEntry(io.fs, p.src, p.dst), p.src, p.dst);
+  change(io, () => renameEntry(io.fs, p.src, p.dst), [p.src, p.dst]);
   return answerOf(isDir(io, p.dst) && !isLink(io, p.dst) ? "rename_dir" : "rename_link", p);
 }
 
@@ -145,43 +201,57 @@ export async function opCopy(ctx: GitContext, req: D): Promise<D> {
   if (kind === "link") throw new Precondition("src_symlink", "the source is a symlink or junction");
   if (kind === "file") {
     if (BigInt(size) > cap) throw tooLarge(cap);
-    return answerOf("copy_file", p, [["bytes", BigInt(copyFile(io, p.src, p.dst, cap, "copy"))]]);
+    const { bytes } = copyFile(io, p.src, destination(io, p.dst, p.relDst), cap, "copy");
+    return answerOf("copy_file", p, [["bytes", BigInt(bytes)]]);
   }
   if (kind !== "dir") throw new Precondition("src_not_regular", "the source is neither a regular file nor a directory");
+  const dst = destination(io, p.dst, p.relDst);
   const step = stepper(io);
   const entries = await scan(io, p.src, cap, step);
   checkAbort(io);
   try {
-    mkdirExclusive(io.fs, p.dst); // fails if it exists
+    mkdirExclusive(io.fs, p.dst, undefined, dst); // fails if it exists
   } catch (e) {
+    checkCopyError(io, e, dst);
     throw codeOf(e) === "EEXIST" ? appeared("copy") : osError(e, p.dst);
   }
-  const created: { path: string; dir: boolean }[] = [{ path: p.dst, dir: true }];
+  const top = noticeFolder(io, dst);
+  const created = new Map<string, Created>([[top.path, top]]);
   let budget = cap;
   try {
     for (const { rel, dir } of entries) {
       await step();
       const target = join(p.dst, rel);
-      if (dir) change(io, () => mkdirExclusive(io.fs, target), target);
-      else budget -= BigInt(copyFile(io, join(p.src, rel), target, budget));
-      created.push({ path: target, dir });
+      const item: Destination = { path: target, display: join(p.relDst, rel), parent: created.get(dirname(target))!.entry };
+      if (dir) {
+        change(io, () => mkdirExclusive(io.fs, target, undefined, item), [target], item);
+        created.set(target, noticeFolder(io, item));
+      } else {
+        const { bytes, entry } = copyFile(io, join(p.src, rel), item, budget);
+        budget -= BigInt(bytes);
+        created.set(target, { ...item, entry });
+      }
     }
     for (const { rel, dir } of entries.toReversed()) { // deepest first, so that the times of the folders stay
       if (!dir) continue;
       await step();
-      copyFacts(io, join(p.src, rel), join(p.dst, rel));
+      copyFacts(io, join(p.src, rel), created.get(join(p.dst, rel))!);
     }
-    copyFacts(io, p.src, p.dst);
+    copyFacts(io, p.src, top);
   } catch (e) {
-    // Exactly what this call created (all of it exclusively), and always to the end.
-    for (const { path, dir } of created.reverse()) {
+    let changed: CopyChanged | undefined;
+    for (const item of [...created.values()].reverse()) {
       try {
-        if (dir) rmdirEntry(io.fs, path);
-        else unlink(io.fs, path);
-      } catch {
-        // as in Python: what cannot be removed stays, the first error counts
+        checkCreated(io, item);
+        if (item.entry.kind === "dir") rmdirEntry(io.fs, item.path, undefined, item);
+        else unlink(io.fs, item.path, item);
+      } catch (failure) {
+        if (failure instanceof CopyChanged) changed ??= failure;
+        else if (failure instanceof EntryChanged) changed ??= new CopyChanged(item.display);
+        // The delete itself is best effort; always attempt the remaining entries.
       }
     }
+    if (changed && !(e instanceof CopyChanged) && (e instanceof ActionError || e instanceof PyOSError || e instanceof PyUncaught)) throw changed;
     throw e instanceof PyOSError || e instanceof PyUncaught ? new ActionError("copy_failed", `${e.message} (partial copy rolled back)`) : e;
   }
   return answerOf("copy_dir", p, [["files", BigInt(entries.filter((e) => !e.dir).length)]]);

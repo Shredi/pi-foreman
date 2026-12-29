@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test, type TestContext } from "node:test";
+import type { EntryOps } from "../fsroot-ops.ts";
 import { needPython } from "./_parity.ts";
 import { git, initRepo, type OpCase, type OpRun, type Patch, sameOp, write } from "./_safeops.ts";
 
@@ -100,12 +101,12 @@ os.${py} = ${py}`,
   port: (root, cwd) => {
     let open = true;
     return {
-      [member]: (...a: string[]) => {
-        if (open && a.some((x) => String(x).replaceAll("\\", "/").endsWith(`/${rel}`))) {
+      [member]: (...a: Parameters<EntryOps[typeof member]>) => {
+        if (open && a.some((x) => typeof x === "string" && x.replaceAll("\\", "/").endsWith(`/${rel}`))) {
           open = false;
           fs.writeFileSync(path.join(cwd, rel), text);
         }
-        return (root[member] as (...x: string[]) => void)(...a);
+        return (root[member] as (...x: typeof a) => void)(...a);
       },
     };
   },
@@ -121,9 +122,9 @@ def open_src(p, *a, **kw):
     return real_open(p, *a, **kw)
 os.open = open_src`,
   port: (root) => ({
-    copyExclusive(from: string, to: string, budget?: number) {
-      if (from.replaceAll("\\", "/").endsWith(rel)) port(from);
-      return root.copyExclusive!(from, to, budget);
+    copyExclusive(...args) {
+      if (args[0].replaceAll("\\", "/").endsWith(rel)) port(args[0]);
+      return root.copyExclusive!(...args);
     },
   }),
 });
@@ -164,9 +165,9 @@ def copystat(a, b, **kw):
     return real_stat(a, b, **kw)
 shutil.copystat = copystat`,
   port: (root) => ({
-    copyStat(from: string, to: string) {
-      if (to.replaceAll("\\", "/").endsWith(rel)) full();
-      root.copyStat!(from, to);
+    copyStat(...args) {
+      if (args[1].replaceAll("\\", "/").endsWith(rel)) full();
+      root.copyStat!(...args);
     },
   }),
 });
@@ -368,6 +369,213 @@ os.scandir = scandir`,
       } }),
     },
     check: both(error("os_error", win ? /WinError 2/ : /No such file or directory: '.*\/a'/), gone("e")),
+  },
+});
+
+/** What takes the place of the folder: a link to a folder outside the checkout (but inside the parity sandbox, so the identity check has to refuse it), a link to the
+ * folder itself under its new name, or that outside folder itself. */
+type Swap = "outside" | "itself" | "plain";
+function swapHolding(cwd: string, rel: string, to: Swap = "outside"): void {
+  const p = path.join(cwd, rel);
+  const other = path.join(cwd, "..", "outside");
+  fs.renameSync(p, `${p}-saved`);
+  if (to === "plain") fs.renameSync(other, p);
+  else fs.symlinkSync(to === "itself" ? `${p}-saved` : other, p, win ? "junction" : "dir");
+}
+const SWAP_HOLDING = `
+def swap_holding(rel, to="outside"):
+    p = os.path.join(here, rel)
+    outside = os.path.join(os.path.dirname(here), "outside")
+    os.rename(p, p + "-saved")
+    if to == "plain":
+        os.rename(outside, p)
+        return
+    if to == "itself":
+        outside = p + "-saved"
+    if sys.platform == "win32":
+        import subprocess
+        result = real(["cmd.exe", "/d", "/c", "mklink", "/J", p, outside], capture_output=True)
+        result.check_returncode()
+    else:
+        os.symlink(outside, p)
+`;
+const outside = (...files: string[]) => (cwd: string): void => {
+  const top = path.join(cwd, "..", "outside");
+  fs.mkdirSync(top);
+  for (const f of files) write(top, f, "foreign");
+};
+const changed = (rel: string): Check => ({ answer }) => assert.deepEqual(answer, {
+  ok: false, error: "copy_failed",
+  message: `copy_failed: the destination changed during the copy: ${rel} (entries that could not be checked were left in place)`,
+});
+const outsideHas = (...files: string[]): Check => ({ end }) => {
+  assert.deepEqual(end.filter(([p, kind]) => p.startsWith("outside/") && kind === "file").map(([p]) => p).sort(), files.map((f) => `outside/${f}`).sort());
+};
+
+/** The swap comes while the source is listed: after the first look at the holding folder, before the first `mkdir` and its check. */
+function swapInScan(src: string, hold: string): Patch {
+  return {
+    python: SWAP_HOLDING + `
+import contextlib
+real_scandir = os.scandir
+def scandir(p):
+    if os.path.relpath(p, here).replace(os.sep, "/") != ${JSON.stringify(src)}:
+        return real_scandir(p)
+    seen = list(real_scandir(p))
+    swap_holding(${JSON.stringify(hold)})
+    return contextlib.nullcontext(seen)
+os.scandir = scandir`,
+    port: (root, cwd) => ({ readdir(p) {
+      const seen = root.readdir(p);
+      if (path.relative(cwd, p).replaceAll("\\", "/") === src) swapHolding(cwd, hold);
+      return seen;
+    } }),
+  };
+}
+/** The swap comes right after the named folder was made, before the first look at it. */
+function swapAfterMkdir(rel: string, hold: string): Patch {
+  return {
+    python: SWAP_HOLDING + `
+real_mkdir = os.mkdir
+def mkdir(p, *a, **kw):
+    real_mkdir(p, *a, **kw)
+    if os.path.relpath(p, here).replace(os.sep, "/") == ${JSON.stringify(rel)}:
+        swap_holding(${JSON.stringify(hold)})
+os.mkdir = mkdir`,
+    port: (root, cwd) => ({ mkdirExclusive(...args) {
+      root.mkdirExclusive!(...args);
+      if (path.relative(cwd, args[0]).replaceAll("\\", "/") === rel) swapHolding(cwd, hold);
+    } }),
+  };
+}
+/** The swap comes after a file was copied; the source `lost` can go at the same point. */
+function swapAfterFile(rel: string, hold: string, to?: Swap, lost?: string): Patch {
+  return {
+    python: SWAP_HOLDING + `
+import shutil
+real_meta = shutil.copystat
+def copy_and_swap(a, b, **kw):
+    real_meta(a, b, **kw)
+    if os.path.relpath(b, here).replace(os.sep, "/") == ${JSON.stringify(rel)}:
+        ${lost ? `os.rename(os.path.join(here, ${JSON.stringify(lost)}), os.path.join(here, "lost"))` : "pass"}
+        swap_holding(${JSON.stringify(hold)}, ${JSON.stringify(to ?? "outside")})
+shutil.copystat = copy_and_swap`,
+    port: (root, cwd) => ({ copyExclusive(...args) {
+      const n = root.copyExclusive!(...args);
+      if (path.relative(cwd, args[1]).replaceAll("\\", "/") === rel) {
+        if (lost) fs.renameSync(path.join(cwd, lost), path.join(cwd, "lost"));
+        swapHolding(cwd, hold, to);
+      }
+      return n;
+    } }),
+  };
+}
+function swapAndFail(rel: string, hold: string, to?: Swap): Patch {
+  return {
+    python: SWAP_HOLDING + `
+import shutil
+real_meta = shutil.copystat
+def copy_and_fail(a, b, **kw):
+    if os.path.relpath(b, here).replace(os.sep, "/") == ${JSON.stringify(rel)}:
+        swap_holding(${JSON.stringify(hold)}, ${JSON.stringify(to ?? "outside")})
+        ${NO_SPACE}
+    return real_meta(a, b, **kw)
+shutil.copystat = copy_and_fail`,
+    port: (root, cwd) => ({ copyExclusive(...args) {
+      return root.copyExclusive!.apply({ ...root, copyStat(...facts: Parameters<NonNullable<typeof root.copyStat>>) {
+        if (path.relative(cwd, facts[1]).replaceAll("\\", "/") === rel) {
+          swapHolding(cwd, hold, to);
+          full();
+        }
+        root.copyStat!(...facts);
+      } }, args);
+    } }),
+  };
+}
+
+cases("copy destination identity", {
+  "T7: a swap before a later file create": {
+    request: copy("src", "out"), setup: withRepo(file("src/a"), file("src/b"), outside()),
+    patch: swapAfterFile("out/a", "out"), check: both(changed("out/b"), outsideHas()),
+  },
+  "T7: a swap before the first mkdir": {
+    request: copy("src", "hold/out"), setup: withRepo(file("src/a"), folder("hold"), outside()),
+    patch: swapInScan("src", "hold"), check: both(changed("hold/out"), outsideHas()),
+  },
+  "T7: a swap before a later mkdir": {
+    request: copy("src", "out"), setup: withRepo(file("src/a"), folder("src/sub"), outside()),
+    patch: swapAfterFile("out/a", "out"), check: both(changed("out/sub"), outsideHas()),
+  },
+  "T7: a swap after first mkdir before its look": {
+    request: copy("src", "hold/out"), setup: withRepo(file("src/a"), folder("hold"), outside(), folder("../outside/out")),
+    patch: swapAfterMkdir("hold/out", "hold"), check: both(changed("hold/out"), outsideHas()),
+  },
+  "T7: a swap after later mkdir before its look": {
+    request: copy("src", "out"), setup: withRepo(file("src/sub/a"), outside(), folder("../outside/sub")),
+    patch: swapAfterMkdir("out/sub", "out"), check: both(changed("out/sub"), outsideHas()),
+  },
+  "T7: a swap before folder times": {
+    request: copy("src", "out"), setup: withRepo(file("src/sub/a"), outside(), folder("../outside/sub"), old("../outside/sub")),
+    patch: swapAfterFile("out/sub/a", "out"), check: both(changed("out/sub"), outsideHas()),
+  },
+  "T7: a swap before folder times, and the source folder is gone: the swap counts": {
+    request: copy("src", "out"), setup: withRepo(file("src/sub/a"), outside(), folder("../outside/sub")),
+    patch: swapAfterFile("out/sub/a", "out", "outside", "src/sub"), check: both(changed("out/sub"), outsideHas()),
+  },
+  "T7: another plain folder before the times of the top folder": {
+    request: copy("src", "out"), setup: withRepo(file("src/a"), outside("keep"), old("../outside")),
+    patch: swapAfterFile("out/a", "out", "plain"), check: both(changed("out"), there("out/keep", "out-saved/a")),
+  },
+  "T7: the folder itself behind a link before a later file": {
+    request: copy("src", "out"), setup: withRepo(file("src/a"), file("src/b"), outside()),
+    patch: swapAfterFile("out/a", "out", "itself"), check: both(changed("out/b"), there("out-saved/a"), gone("out-saved/b")),
+  },
+  "T7: the folder itself behind a link before a later mkdir": {
+    request: copy("src", "out"), setup: withRepo(file("src/a"), folder("src/sub"), outside()),
+    patch: swapAfterFile("out/a", "out", "itself"), check: both(changed("out/sub"), gone("out-saved/sub")),
+  },
+  "T7: the folder itself behind a link before folder times": {
+    request: copy("src", "out"), setup: withRepo(file("src/sub/a"), outside()),
+    patch: swapAfterFile("out/sub/a", "out", "itself"), check: both(changed("out/sub"), there("out-saved/sub"), gone("out-saved/sub/a")), // `sub` still holds the own file: that goes
+  },
+  "T7: a target below a link inside the workspace still works": {
+    request: copy("src", "alias/out"), setup: withRepo(file("src/sub/a", "a", 0o640), folder("src/sub", 0o750), old("src/sub/a", "src/sub", "src"), folder("hold"),
+      (cwd) => fs.symlinkSync(path.join(cwd, "hold"), path.join(cwd, "alias"), win ? "junction" : "dir")),
+    check: both(did("copy_dir", { dst: path.join("hold", "out"), files: 1 }), there("hold/out/sub/a")),
+  },
+  "T8: rollback behind a link to the folder itself deletes nothing": {
+    request: copy("src", "hold/out"), setup: withRepo(file("src"), folder("hold"), outside()),
+    patch: swapAndFail("hold/out", "hold", "itself"), check: both(changed("hold/out"), there("src", "hold-saved/out")),
+  },
+  "T8: rollback leaves foreign entries but removes the own sibling": {
+    request: copy("src", "out"), setup: withRepo(file("src/a"), file("src/sub/a"), file("src/sub/z"), folder("src/sub/empty"), outside("a", "z"), folder("../outside/empty")),
+    patch: swapAndFail("out/sub/z", "out/sub"), check: both(changed("out/sub/z"), outsideHas("a", "z"), gone("out/a")),
+  },
+  "T8: single-file rollback leaves the foreign entry": {
+    request: copy("src", "hold/out"), setup: withRepo(file("src"), folder("hold"), outside("out")),
+    patch: swapAndFail("hold/out", "hold"), check: both(changed("hold/out"), outsideHas("out"), there("src", "hold-saved/out")),
+  },
+  "T14: a dangling link appears at the exclusive copy target": {
+    request: copy("src", "out"), setup: withRepo(file("src"), outside(), folder("../outside/hole")),
+    patch: atOpen("/src", `exec(${JSON.stringify(`
+hole = os.path.join(os.path.dirname(here), "outside", "hole")
+if sys.platform == "win32":
+    real(["cmd.exe", "/d", "/c", "mklink", "/J", os.path.join(here, "out"), hole], capture_output=True, check=True)
+else:
+    os.symlink(hole, os.path.join(here, "out"))
+os.rmdir(hole)
+`)})`, (p) => {
+      const hole = path.join(path.dirname(p), "..", "outside", "hole");
+      fs.symlinkSync(hole, path.join(path.dirname(p), "out"), win ? "junction" : "dir");
+      fs.rmdirSync(hole);
+    }),
+    check: both(refused("dst_exists", /appeared before the copy/), there("out"), outsideHas()),
+  },
+});
+cases("move destination identity", {
+  "T8: fallback rollback leaves the foreign entry and keeps the source": {
+    request: move("src", "hold/out"), setup: withRepo(file("src"), folder("hold"), outside("out")),
+    patch: and(NO_LINKS, swapAndFail("hold/out", "hold")), check: both(changed("hold/out"), outsideHas("out"), there("src", "hold-saved/out")),
   },
 });
 
