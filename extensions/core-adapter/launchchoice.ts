@@ -63,7 +63,10 @@ export function chooseLaunchModels(input: Json, facts: LaunchFacts): LaunchChoic
     picks.set(entry, pick);
     const model = cappedRung(pick.written, facts.maxThinking, facts.childMaxThinking);
     models.push([entry, model]);
-    const from = facts.ladder.live.get(role) ?? writtenModel(list[0]);
+    const everyday = writtenModel(list[0]);
+    const baseStrong = pick.picked === "foreman" ? pick.strong && pick.written !== everyday : facts.tier === "heavy" || (facts.reviewFailed && list.length > 1);
+    if (role === "builder" && baseStrong) p.base = "strong";
+    const from = facts.ladder.live.get(role) ?? everyday;
     const wasStrong = isStrongModel(list, from, facts.ranks);
     const reason = floor === "risk" ? "sizing" : floor === "handoff" ? retry?.cause : floor === "research" ? undefined : floor;
     const step = pick.strong && (!wasStrong || facts.ladder.live.has(role)) ? reason : undefined;

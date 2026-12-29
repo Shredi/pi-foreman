@@ -118,7 +118,7 @@ test("a large file alone keeps the default rung; with a strong risk tag it climb
   assert.equal(input.model, "fake/strong:medium");
   assert.deepEqual(a.events("rung_up").map((r) => [r.role, r.reason]), [["builder", "sizing"]]);
   const s = sizing(a).at(-1)!;
-  assert.deepEqual([s.role, s.rule, s.rung, s.floor, s.files, s.lines, s.modules], ["builder", "risk_strong", "strong", "risk", 1, 1700, 0]);
+  assert.deepEqual([s.role, s.rule, s.rung, s.base, s.floor, s.files, s.lines, s.modules], ["builder", "risk_strong", "strong", "default", "risk", 1, 1700, 0]);
   assert.ok(!("note" in s));
 });
 

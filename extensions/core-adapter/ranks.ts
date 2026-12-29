@@ -2,7 +2,7 @@
 import { get, type Json } from "./config.ts";
 import type { Rank } from "./modellist.ts";
 
-export { tierOf, type Rank } from "./modellist.ts";
+export { tierOf } from "./modellist.ts";
 const isObj = (v: unknown): v is Json => !!v && typeof v === "object" && !Array.isArray(v);
 
 /** Every provider's valid ranks entries, keyed by provider (key order kept). */

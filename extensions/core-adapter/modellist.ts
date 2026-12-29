@@ -4,7 +4,7 @@ import { splitLevel, THINKING, type Thinking } from "./model-ref.mjs";
 type Json = Record<string, unknown>;
 const isObj = (v: unknown): v is Json => !!v && typeof v === "object" && !Array.isArray(v);
 
-export interface ModelEntry {
+interface ModelEntry {
   /** The resolved reference and its effective thinking setting. */
   model: string;
   thinking: unknown;
@@ -58,7 +58,7 @@ export function strongEntries(list: readonly ModelEntry[], ranks: Map<string, Ra
   const tier = tierOf(ranks, last.model);
   const level = THINKING.findIndex((l) => l === last.level);
   if (tier === null || level < 0) return [last];
-  return list.filter((entry) => writtenModel(entry) === writtenModel(last) || meetsRankAndLevel(entry, tier, level, ranks));
+  return list.filter((entry, i) => i === list.length - 1 || meetsRankAndLevel(entry, tier, level, ranks));
 }
 
 const meetsRankAndLevel = (entry: ModelEntry, tier: number, level: number, ranks: RankTable): boolean => {

@@ -21,8 +21,8 @@ test("a rung's configured thinking wins over the foreman's level (no thinking es
   const input: Record<string, unknown> = { agent: "explorer", task: "t", model: ":medium" };
   applyLaunchModels(input, ROLES, "high", undefined);
   assert.equal(input.model, "p1/small:low");
-  assert.equal(mappedLaunchModel("explorer", ROLES, "high", undefined), "p1/small:low");
-  assert.equal(mappedLaunchModel("reviewer", ROLES, "high", undefined), "p1/big");
+  assert.equal(mappedLaunchModel("explorer", ROLES, "high", undefined, "p1/small:high"), "p1/small:low");
+  assert.equal(mappedLaunchModel("reviewer", ROLES, "high", undefined, ":medium"), "p1/big:medium");
 });
 
 test("childMaxThinking caps every child level, strong entries included; unset caps nothing", () => {
@@ -31,8 +31,13 @@ test("childMaxThinking caps every child level, strong entries included; unset ca
   const heavy: Record<string, unknown> = { agent: "builder" };
   plan(heavy, roles, new LadderState(), { tier: "heavy", maxThinking: "max", childMaxThinking: "high" });
   assert.equal(heavy.model, "p1/big:high");
-  assert.equal(mappedLaunchModel("reviewer", roles, "max", "medium"), "p1/big:medium");
+  assert.equal(mappedLaunchModel("reviewer", ROLES, "max", "medium", ":max"), "p1/big:medium");
   assert.equal(mappedLaunchModel("builder", roles, "max", undefined), "p1/mid:max");
+});
+
+test("foreman level above maxThinking is clamped on a reviewer without mapped thinking", () => {
+  assert.equal(mappedLaunchModel("reviewer", ROLES, "high", undefined, ":max"), "p1/big:high");
+  assert.equal(mappedLaunchModel("reviewer", ROLES, undefined, undefined, ":xhigh"), "p1/big:xhigh");
 });
 
 test("an explicit listed level is capped at maxThinking", () => {

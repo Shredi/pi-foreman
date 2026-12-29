@@ -38,7 +38,7 @@ export function claimCheckRequiredText(planPath: string): string {
 
 export const CLAIM_CHECK_ROLE_TEXT = "pi-foreman: launch refused [claim_check_role]: occasion: claim-check is for an explorer launch; launch the check as its own explorer, subagent({agent: \"explorer\", occasion: \"claim-check\", task: \"Check the code claims of <plan path>.\"}).";
 export const CLAIM_CHECK_SINGLE_TEXT = "pi-foreman: launch refused [claim_check_single]: a claim check is in a tasks or chain launch; launch the claim check alone: subagent({agent: \"explorer\", occasion: \"claim-check\", task: \"Check the code claims of <plan path>.\"}).";
-export const CLAIM_CHECK_MODEL_TEXT = "pi-foreman: launch refused [claim_check_model]: omit the model field for a claim check. The harness picks from the explorer's list, including on a retry.";
+const CLAIM_CHECK_MODEL_TEXT = "pi-foreman: launch refused [claim_check_model]: omit the model field for a claim check. The harness picks from the explorer's list, including on a retry.";
 export const CLAIM_CHECK_NO_PLAN_TEXT = "pi-foreman: launch refused [claim_check_no_plan]: the task names no readable plan file; name the plan file path in the task (plan-<topic>.md or plan-<topic>.html). A plan written in this same step does not exist yet at launch: write it first, launch the check in a later step.";
 
 export interface TakenClaimCheck {

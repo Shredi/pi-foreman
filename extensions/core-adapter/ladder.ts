@@ -156,7 +156,7 @@ export interface Handoff {
 
 /** One line for the foreman's launch result when a run ended early. */
 export function climbHint(h: Handoff): string {
-  return `pi-foreman ladder: run ${h.runId} (${h.role}) stopped early (${h.cause}). Relaunch it without a model field; the harness proposes a strong entry and prepends this run's report and the ledger items to the task.${h.strong ? " No stronger entry exists." : ""}`;
+  return `pi-foreman ladder: run ${h.runId} (${h.role}) ended climb-eligible (${h.cause}). Relaunch it without a model field; the harness proposes a strong entry and prepends this run's report and the ledger items to the task.${h.strong ? " No stronger entry exists." : ""}`;
 }
 
 // Same line format as core/scripts/ledger.py ITEM_RE (ledgercall.ts ITEM_LINE).

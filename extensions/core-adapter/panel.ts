@@ -84,7 +84,7 @@ export interface PendingView {
   launched: Set<string>;
 }
 
-export type ShadowRefusal = "child" | "not_single" | "not_reviewer" | "panel_off" | "not_configured" | "no_pending" | "occasion" | "duplicate";
+type ShadowRefusal = "child" | "not_single" | "not_reviewer" | "panel_off" | "not_configured" | "no_pending" | "occasion" | "duplicate";
 
 const REFUSAL_TEXT: Record<ShadowRefusal, string> = {
   child: "children never launch shadow reviews",

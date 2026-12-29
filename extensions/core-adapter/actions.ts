@@ -210,7 +210,6 @@ export interface ActionContext {
   ranks: Map<string, Rank[]>;
   foreman: string | null;
   recordedRisk?: boolean;
-  isChild?: boolean;
 }
 
 /** Result of the action check: a block reason, or a pass (with a note when a loosening key let it through). */
@@ -302,7 +301,6 @@ function resumeCheck(input: Json, c: ActionContext): ActionDecision {
   const resolved = c.resolution.roles[role];
   const list = listOf(resolved);
   if (!list.length) return fresh(role, `role '${role}' has no model for provider '${c.resolution.provider}'`);
-  if (c.isChild && !known.pick && list.some((entry) => splitLevel(entry.model).base === known.model)) return {};
   const floor: ModelFloor | undefined = role === "builder" && c.recordedRisk ? "risk" : known.pick?.floor;
   if (floor && resolved.modelListOutdated === true) return { code: "model_list_outdated", block: outdatedModelList(role, resolved, list, c.resolution.provider, "resume") };
   const written = known.pick?.written;

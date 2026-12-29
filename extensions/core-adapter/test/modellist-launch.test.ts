@@ -348,7 +348,7 @@ test("D16: sizing trace pins a risk floor and the source of the model pick", asy
   const a = await rig(t);
   await launched(a, b({ risk: ["design"] }), strong);
   await launched(a, b({ risk: [], model: strong }), strong);
-  await launched(a, e({ task: "[research] Verify the claim." }), explorerStrong);
+  await launched(a, e({ task: "[research] Verify the claim.", risk: [] }), explorerStrong);
   assert.deepEqual(a.events("launch_sizing").map(({ role, rule, rung, model, floor, picked }) => ({ role, rule, rung, model, floor, picked })), [
     { role: "builder", rule: "risk_strong", rung: "strong", model: strong, floor: "risk", picked: "harness" },
     { role: "builder", rule: "small", rung: "strong", model: strong, floor: undefined, picked: "foreman" },

@@ -185,5 +185,5 @@ test("the handoff stays pending after a refusal or another role's launch and is 
 test("the launch-result line names the relaunch", () => {
   const l = new LadderState();
   topRun(l, "t1", CAP_REPORT);
-  assert.match(climbHint(l.eligible.get("builder")!), /run t1 \(builder\) stopped early \(context\).*Relaunch it without a model field.*prepends this run's report.*No stronger entry exists\./);
+  assert.match(climbHint(l.eligible.get("builder")!), /run t1 \(builder\) ended climb-eligible \(context\).*Relaunch it without a model field.*prepends this run's report.*No stronger entry exists\./);
 });

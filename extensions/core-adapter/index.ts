@@ -298,7 +298,7 @@ import { foremanTriage, GATED_TOOLS, isTriaged, OUTWARD_TOOLS, SCOPED_LOWERING_R
 import { editModeAdvice, editModeBlock, editModeOf, projectChangeOf, scratchDirOf, scratchRoot as editScratchRoot } from "./editmode.ts";
 import type { EditMode } from "./editmode.ts";
 import { familyWarnings, listOrderWarnings, modelGaps, splitSpec } from "./modelcheck.ts";
-import { isStrongModel, listOf, type ModelPick } from "./modellist.ts";
+import { isStrongModel, listOf, writtenModel, type ModelPick } from "./modellist.ts";
 import { chooseLaunchModels } from "./launchchoice.ts";
 import { ChildLadder, childMaxTurns, climbHint, contextCap, LadderState, ledgerLines, runEndCause, strongAbove, type Climb } from "./ladder.ts";
 import { STEWARD_ENTRY, STEWARD_TEXT_TYPE, STEWARD_WAKE_TYPE, StewardWatch, stewardSettings } from "./steward.ts";
@@ -5549,10 +5549,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       let pendingWarn: Record<string, unknown> | null = null;
       let rounds: LaunchRounds | undefined;
       let kind: LaunchKind | undefined;
-      /** Set for a builder launch that is a revision (counted or same-prompt repeat); traced after the ladder chose the rung. */
-      let revisionTrace: "review_fail" | "none" | null = null;
-      let climbs: Climb[] = [];
-      let picks = new Map<Json, ModelPick>();
+      let revisionTrace: "review_fail" | "none" | null = null; // emitted after its model is picked
+      let climbs: Climb[] = [], picks = new Map<Json, ModelPick>();
       let rawLaunch: Record<string, unknown> = {};
       let confirmationInput: Record<string, unknown> | undefined;
       const reviewerTraces: Record<string, unknown>[] = [];
@@ -5657,7 +5655,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         roleSnapshot = await currentRoles(s, ctx);
         const resolution = actionOf(input) === "resume" && !s.isChild ? await liveReviewerRoles(s, ctx, roleSnapshot) : roleSnapshot;
         const allowWorkflow = get(s.config.config, "safety.subagents.allowWorkflow") === true;
-        const act = subagentActionCheck(input, { allowWorkflow, runs: s.runs, allowed: childRoleIds(get(s.config.config, "roles")), resolution, ranks: ranksOf(s.roleConfig.config), foreman: foremanBaseModel(ctx), isChild: s.isChild, recordedRisk: !s.isChild && modelRisks(recordedRisks).length > 0, hs: { run: (id) => s.hs.ownerOf(id) !== null, ranOn: (id) => (s.hs.incomplete()?.runId === id ? (s.hs.incomplete()?.model ?? null) : null) } });
+        const act = subagentActionCheck(input, { allowWorkflow, runs: s.runs, allowed: childRoleIds(get(s.config.config, "roles")), resolution, ranks: ranksOf(s.roleConfig.config), foreman: foremanBaseModel(ctx), recordedRisk: !s.isChild && modelRisks(recordedRisks).length > 0, hs: { run: (id) => s.hs.ownerOf(id) !== null, ranOn: (id) => (s.hs.incomplete()?.runId === id ? (s.hs.incomplete()?.model ?? null) : null) } });
         if (act.block) {
           if (act.code) s.trace?.emit({ event: "launch_refused", reason: act.code, tier: s.ceremony.tier, ...launchDeny(input) });
           return { block: true, reason: act.block };
@@ -5987,7 +5985,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           // R39: builders launched with a strong risk tag (sizing.ts): the next item or pre-pr reviewer is asked for bypass probes.
           if (s.ladder.probeRisks.size > 0) for (const [e, occ] of occasions) if ((occ === "item" || occ === "pre-pr") && typeof e.agent === "string" && REVIEW_ROLES.includes(e.agent) && typeof e.task === "string") e.task = prependProbe(e.task, s.ladder.probeRisks);
         }
-        // A fresh revision after FAIL has a floor; a resume keeps its previously admitted entry.
         const resumed = actionOf(input) === "resume";
         const steps = s.isChild ? [] : roundSteps(input, s.runs);
         let reviewFailed = false;
@@ -6004,8 +6001,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         }
         notices = reviewerNotes.slice();
         if (shadow.kind === "launch") input.model = shadow.model;
-        else if (s.isChild) applyLaunchModels(input, resolution.roles, maxThinking, childMaxThinking);
-        else if (actionOf(input) === null && sized) {
+        else if (s.isChild) {
+          const childPick = applyLaunchModels(input, resolution.roles, maxThinking, childMaxThinking, ranksOf(s.roleConfig.config));
+          if (childPick) capSet(modelPicks, event.toolCallId, childPick);
+        } else if (actionOf(input) === null && sized) {
           const launch = chooseLaunchModels(input, { resolution, ranks: ranksOf(s.roleConfig.config), foreman: foremanAt, tier: s.ceremony.tier,
             reviewFailed, recordedRisks, sizing: sized, ladder: s.ladder, claimCheck: claimLaunch, maxThinking: get(s.roleConfig.config, "maxThinking"),
             childMaxThinking: get(s.roleConfig.config, "childMaxThinking"), cwd: ctx.cwd });
@@ -6015,7 +6014,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           }
           ({ picks, climbs, plans: sizedPlans } = launch);
           notices.push(...launch.notices);
-          if (reviewFailed && [...picks].some(([e, p]) => e.agent === "builder" && p.strong)) kind = "strong-relaunch";
+          if (reviewFailed && [...picks].some(([e, p]) => e.agent === "builder" && p.strong && p.written !== writtenModel(listOf(resolution.roles.builder)[0]))) kind = "strong-relaunch";
           await s.reviewRuns.sync;
           if (reviewer && typeof reviewer.model === "string") {
             const occasion = occasions.get(reviewer);
@@ -6233,7 +6232,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       if (reviewOccasions.length > 0) capSet(launchOccasions, event.toolCallId, reviewOccasions);
       if (s.trace && sizedPlans.length > 0) {
         const callId = traceCallId(event.toolCallId);
-        for (const p of sizedPlans) if (p.role === "builder" || p.carried || picks.get(p.entry)?.floor) s.trace.emit(sizingTrace(p, picks.get(p.entry), callId));
+        for (const p of sizedPlans) if (p.role === "builder" || p.carried) s.trace.emit(sizingTrace(p, picks.get(p.entry), callId));
       }
       // Plan publication (show.ts): a `[plan-review]` launch is a ruling point for the plan its task names.
       for (const [e, o] of occasions) if (o === "plan-review" && typeof e.agent === "string" && REVIEW_ROLES.includes(e.agent)) s.show?.planReviewLaunched(strOf(e.task));
@@ -6466,7 +6465,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         limits = { bottom, maxTurns: childMaxTurns(s.config.config, p, single), ...(cap > 0 ? { contextCap: cap } : {}), ...(bottom ? { strongAbove: strongAbove(s.config.config, p, single) } : {}) };
       }
       if (event.toolName === "subagent" && !s.isChild) {
-        // High stakes: a builder's repository is seen (its first HEAD is the base fallback); a risk tag of the builder entries (read with the ladder or sizing off too) and a heavy task fire the review;
+        // High stakes: a builder's repository is seen (its first HEAD is the base fallback); a risk tag of the builder entries and a heavy task fire the review;
         // the findings of an uncleared FAIL go once into the next normal review task of that checkout,
         // as the last change to the task text, so no parser of the launch path reads them; the cited items are taken before.
         if (launchRoles(s, input).includes("builder") && await hsCanLaunch(s, ctx, roleSnapshot)) {
@@ -8104,7 +8103,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       s.finishKey = stateKey;
       s.finishRefusals = 0;
     }
-    // Ladder (e): after a FAIL with the builder still on its bottom rung, the revision climbs; this refusal
+    // After a FAIL with a weak builder, the revision has a floor; this refusal
     // counts as one of the state's two refusals (same counter), with its own message.
     if (missing.includes("reviewer") && gate.last === "fail" && s.finishRefusals < 2 && (await builderClimbOpen(s, ctx))) {
       s.finishRefusals++;

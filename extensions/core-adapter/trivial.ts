@@ -7,8 +7,8 @@
 // the tier too when a builder ran (the foreman's own edits alone are not checked then).
 //
 // The path: the ledger stays (`Tier: trivial`, the foreman marks items), explorer and
-// reviewer are skipped, one builder on its bottom rung makes the change (a `strong`
-// launch without a ladder trigger escalates). It is on while `ceremony.required.trivial` names
+// reviewer are skipped, one builder makes the change (a risk floor escalates; the model pick alone
+// does not). It is on while `ceremony.required.trivial` names
 // `builder` (the default); `required.trivial: []` restores the earlier trivial (no builder, any
 // non-explorer launch escalates). In `bounded` mode the foreman may make the change itself, so the builder step is not required there.
 import { createHash } from "node:crypto";

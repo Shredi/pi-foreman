@@ -159,7 +159,7 @@ test("per-entry sizing traces include measurements and distinguish undeclared an
   assert.deepEqual([a.model, b.model, c.model, d.model], ["p/mid", "p/small", "p/small", undefined]);
   assert.equal(p.climbs.length, 1);
   assert.deepEqual(p.plans.map((x) => x.rule), ["risk_strong", "small", "undeclared", "not_builder"]);
-  assert.deepEqual(sizingTrace(p.plans[0], p.picks.get(a), "call"), { event: "launch_sizing", role: "builder", rule: "risk_strong", rung: "strong",
+  assert.deepEqual(sizingTrace(p.plans[0], p.picks.get(a), "call"), { event: "launch_sizing", role: "builder", rule: "risk_strong", rung: "strong", base: "default",
     files: 1, lines: 1700, declaredLines: 0, modules: 1, declaredModules: 0, outside: 0, risk: "guard", floor: "risk", picked: "harness", callId: "call", model: "p/mid" });
   for (const reason of [undefined, "tiny edit"]) {
     const low = { agent: "builder", model: "p/small", size: { files: ["scripts/big.py"] }, risk: ["guard"], reason };
@@ -178,7 +178,7 @@ test("the heavy floor keeps strong for a small task, and a one-entry list can se
   const cwd = repo(t);
   const input = { agent: "builder", size: { files: [] } };
   const p = plan(input, ROLES, new LadderState(), { cwd, tier: "heavy" });
-  assert.deepEqual([p.plans[0].rule, p.picks.get(input)?.written], ["small", "p/mid"]);
+  assert.deepEqual([p.plans[0].rule, p.plans[0].base, p.picks.get(input)?.written], ["small", "strong", "p/mid"]);
   const risky = { agent: "builder", risk: ["security"] };
   const q = plan(risky, { builder: listed("p/small") }, new LadderState(), { cwd });
   assert.deepEqual([q.picks.get(risky)?.strong, q.picks.get(risky)?.written], [true, "p/small"]);

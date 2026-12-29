@@ -16,7 +16,7 @@
 import { isActionCall } from "./actions.ts";
 import { childBashTimeout } from "./bashtimeout.ts";
 import { splitLevel, THINKING } from "./model-ref.mjs";
-import { listOf } from "./modellist.ts";
+import { checkPick, listOf, type ModelPick, type Rank } from "./modellist.ts";
 import { launchEntries } from "./ladder.ts";
 
 export { splitLevel, THINKING };
@@ -42,22 +42,30 @@ export function cappedRung(rung: string, maxThinking: unknown, childMaxThinking:
 export type Tier = "trivial" | "standard" | "heavy";
 
 /** Write the mapped default for a child session or the already-selected reviewer model. */
-export function mappedLaunchModel(role: unknown, roles: Record<string, Json>, maxThinking: unknown, childMaxThinking: unknown): string | undefined {
+export function mappedLaunchModel(role: unknown, roles: Record<string, Json>, maxThinking: unknown, childMaxThinking: unknown, passed?: unknown): string | undefined {
   const first = typeof role === "string" ? listOf(roles[role])[0] : undefined;
   if (!first) return undefined;
   const { base, level } = splitLevel(first.model);
   const own = level ?? (isLevel(first.thinking) ? first.thinking : null);
-  return cappedRung(own === null ? base : `${base}:${own}`, maxThinking, childMaxThinking);
+  const thinking = own ?? (typeof passed === "string" ? splitLevel(passed.trim()).level : null);
+  return cappedRung(thinking === null ? base : `${base}:${thinking}`, maxThinking, childMaxThinking);
 }
 
-/** Child sessions skip the foreman's launch admission; they keep the mapped models. */
-export function applyLaunchModels(input: Json, roles: Record<string, Json>, maxThinking: unknown, childMaxThinking: unknown): void {
+/** Child launches keep the mapped model; return the uncapped pick for single-run provenance. */
+export function applyLaunchModels(input: Json, roles: Record<string, Json>, maxThinking: unknown, childMaxThinking: unknown, ranks?: Map<string, Rank[]>): ModelPick | undefined {
   if (isActionCall(input)) return;
+  const top = input.model;
   for (const e of launchEntries(input)) {
-    const model = mappedLaunchModel(e.agent, roles, maxThinking, childMaxThinking);
+    const model = mappedLaunchModel(e.agent, roles, maxThinking, childMaxThinking, e.model ?? top);
     if (model) e.model = model;
   }
-  if (Array.isArray(input.tasks) || Array.isArray(input.chain)) delete input.model;
+  if (Array.isArray(input.tasks) || Array.isArray(input.chain)) {
+    delete input.model;
+    return;
+  }
+  if (!ranks || typeof input.agent !== "string" || input.agent === "reviewer") return;
+  const pick = checkPick(listOf(roles[input.agent]), undefined, undefined, undefined, ranks, null);
+  return pick && !("code" in pick) ? pick : undefined;
 }
 
 /** The model each role of a (rewritten) `subagent` call launches on: the first entry per role, top level and tasks/chain/parallel. */

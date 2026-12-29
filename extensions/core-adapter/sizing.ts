@@ -432,6 +432,7 @@ export interface EntryPlan {
   entry: Json;
   role: string;
   rule: "not_builder" | "small" | "undeclared" | "risk_strong";
+  base: "default" | "strong";
   measured: Measured | null;
   risk: readonly string[];
   probe: string[];
@@ -453,7 +454,7 @@ export function planSizing(input: Json, taken: ReturnType<typeof takeSizing>, re
     const carried = taken.carried.has(entry);
     const measured = builder && carried ? measure(d?.size ?? null, typeof entry.cwd === "string" && entry.cwd ? entry.cwd : cwd, cwd) : null;
     if (measured?.invalid) return { block: measured.invalid };
-    plans.push({ entry, role, rule: !builder ? "not_builder" : probe.length ? "risk_strong" : carried ? "small" : "undeclared", measured, risk, probe, omitted, carried });
+    plans.push({ entry, role, rule: !builder ? "not_builder" : probe.length ? "risk_strong" : carried ? "small" : "undeclared", base: "default", measured, risk, probe, omitted, carried });
   }
   return { plans };
 }
@@ -466,6 +467,7 @@ export function sizingTrace(p: EntryPlan, pick: ModelPick | undefined, callId: s
     role: p.role,
     rule: p.rule,
     rung: pick?.strong ? "strong" : "default",
+    base: p.base,
     ...(m ? { files: m.files, lines: m.lines, declaredLines: m.declaredLines, modules: m.modules, declaredModules: m.declaredModules, outside: m.outside } : {}),
     ...(p.risk.length ? { risk: p.risk.join(",") } : {}),
     floor: pick?.floor,
