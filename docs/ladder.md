@@ -24,7 +24,7 @@ The receipt names the model, who picked it and the floor cause, for example `bui
 
 If the context (input + cache read + cache write) of a child on a weaker entry grows past `strongAbove` over its first call, the harness steers it once: return a handoff report starting `RUNG_UP: context`. The first call is not steered. The default growth limit is 100000 tokens, or 200000 for the explorer. `roles.<role>.strongAbove` wins over `providers.<p>.strongAbove`, which wins over `ladder.strongAbove`.
 
-Relaunch the role without a model after a handoff. The harness proposes a strong entry and prepends the previous report (up to 8000 characters), its result path and the relevant ledger items. The same applies after `RUNG_UP: turns`, `STATUS: stuck` or failed own checks. A run that was already strong still hands off when it reports one of these causes; the next receipt says no stronger entry exists. A provider policy refusal does not create a handoff. Handoffs stay in memory and do not survive a reload.
+Relaunch the role without a model after a handoff. The harness proposes a strong entry and prepends the previous report (up to 8000 characters), its result path and the relevant ledger items. Every entry of a group launch with that role gets the same pending report before it is consumed; ledger items are selected per entry. The same applies after `RUNG_UP: turns`, `STATUS: stuck` or failed own checks. A run that was already strong still hands off when it reports one of these causes; the next receipt says no stronger entry exists. Provider policy and repeated-refusal stops do not create a handoff. Handoffs stay in memory and do not survive a reload.
 
 ## Turn limit
 
@@ -58,7 +58,7 @@ A builder launched alone may carry `parts: <integer 1 to 20>`: how many numbered
 
 ## Reviewer models
 
-Reviewers use a separate [preference list](review.md#different-model-rule). A claim check is an explorer launch without a model field. If any named plan has a stuck check, its retry gets the handoff floor and includes that plan's report. It does not consume any ordinary explorer handoff.
+Reviewers use a separate [preference list](review.md#different-model-rule). A claim check is an explorer launch without a model field. If any readable named plan has an uncounted stuck check, the retry gets the handoff floor and includes the pending reports, once per stuck run. It does not consume any ordinary explorer handoff.
 
 ## Idle rung (foreman downshift)
 
@@ -130,7 +130,7 @@ The foreman extends Pi's copy of the `subagent` schema so the model can send lau
 
 ## Trace records
 
-A child's records carry `role` and `runId` (the launch id) in its own `trace-<launchId>.jsonl`; see [retro](retro.md).
+A child's records carry `role` and `runId` (the launch id) in its own `trace-<launchId>.jsonl`; see [retro](retro.md). `rung_up` counts are not comparable with older fixed-rung traces.
 
 | Event | Fields | When |
 |---|---|---|
