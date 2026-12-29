@@ -277,6 +277,24 @@ test("ordinary texts cut at phase one's limit share the exact phase's 256 slots 
   }
 });
 
+// A nested script or substitution only the exact reading finds (U+0085 or a typographic quote) beside an ordinary copy of the same nested text.
+const nestedForms: Array<[string, (body: string) => string, (body: string) => string]> = [
+  ["pwsh -c", (b) => `pwsh\u0085-c "${wrap(b)}"`, (b) => `pwsh -c "${wrap(b)}"`],
+  ["powershell -c", (b) => `powershell\u0085-c "${wrap(b)}"`, (b) => `powershell -c "${wrap(b)}"`],
+  ["cmd /c", (b) => `cmd\u0085/c "${wrap(b)}"`, (b) => `cmd /c "${wrap(b)}"`],
+  ["a substitution", (b) => `Write-Output 'a\u2018; "$(${wrap(b)})"; Write-Output 'b'`, (b) => `Write-Output "$(${wrap(b)})"`],
+  ["cmd /c around pwsh -c", (b) => `cmd\u0085/c pwsh -c "${wrap(b)}"`, (b) => `cmd /c pwsh -c "${wrap(b)}"`],
+  ["a substitution around pwsh -c", (b) => `Write-Output 'a\u2018; "$(pwsh -c ${wrap(b)})"; Write-Output 'b'`, (b) => `Write-Output "$(pwsh -c ${wrap(b)})"`],
+  ["pwsh -c around a substitution", (b) => `pwsh\u0085-c "Write-Output $(${wrap(b)})"`, (b) => `pwsh -c "Write-Output $(${wrap(b)})"`],
+];
+for (const [name, exact, ordinary] of nestedForms) test(`an ordinary copy of a text nested in ${name} hides no exact-only copy`, () => {
+  assert.ok(iexTexts(`${ordinary(token)}; ${exact(token)}`).added.has(token), "the exact reading keeps the nested text");
+  for (const child of [false, true]) for (const count of [0, 256]) {
+    // Past the limit only phase two reads the exact copy: the ordinary copy must not take it away, as the harmless twin does not.
+    for (const copy of [ordinary(harmless), ordinary(token)]) decoyKeepsBlock(fixedFixtures(count), copy, exact(token), depsOf(child), `${name}, child ${child}, ${count} fixtures`);
+  }
+});
+
 test("re-reading a text phase one inspected costs phase two no slot", () => {
   const deps = installDeps();
   const shared = wrap(installBody);

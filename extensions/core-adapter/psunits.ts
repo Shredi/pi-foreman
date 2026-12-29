@@ -407,11 +407,14 @@ export function psUnitTexts(rawCommand: string, units?: string[][], sources?: Ps
   const command = psDashes(rawCommand, false);
   const out: string[] = [command.trim(), command.trim().replace(/\s+/g, " ")];
   const pending: Array<{ src: string; depth: number }> = [];
-  const seen = Array.from({ length: MAX_DEPTH + 1 }, () => ({ posix: new Set<string>(), powershell: new Set<string>() }));
+  const sets = () => Array.from({ length: MAX_DEPTH + 1 }, () => ({ posix: new Set<string>(), powershell: new Set<string>() }));
+  // The added pass skips only its own repeats: a text the legacy pass visited is visited again as added, or its texts would miss the added set.
+  const seen = sets();
+  let seenAdded: typeof seen | undefined;
   const collect = (src: string, shell: "posix" | "powershell", depth: number, added = false): void => {
-    const texts = seen[depth][shell];
-    const repeated = texts.has(src);
-    if (added && repeated) return;
+    const repeated = seen[depth][shell].has(src);
+    const texts = (added ? (seenAdded ??= sets()) : seen)[depth][shell];
+    if (added && texts.has(src)) return;
     texts.add(src);
     const source = shell === "powershell" ? psSource(src) : { src, parsed: parseShell(src, shell) };
     if (source.parsed.differs && !repeated) pending.push({ src: source.src, depth });
