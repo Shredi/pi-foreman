@@ -223,12 +223,34 @@ its own. `/retro` and `/sync` read the foreman trace plus each child trace of th
 since the foreman process started. Launches through `tasks` or `chain`
 have no binding, so their children are not covered.
 
-## Reviewer models
+## Reviewer and builder models
 
 `foreman retro models [--since 30d] [--source live|panel|bench] [--json]` reads the reviewer findings store
 (`<agent dir>/pi-foreman/state/findings/`) and prints per model and rung: reviews, findings, accepted, rejected, unique,
 late misses, USD, USD per accepted finding, median and p90 seconds, plus the time to clean per ledger item. It only prints;
 it writes no report entry. Columns, outcomes and the store are in [review](review.md).
+
+The second table counts builder launches per model and thinking level, split by whether the launch had any of
+`guard`, `permission`, `security`, `parser` or `concurrency`. It reads `trace-*.jsonl` under `<agent dir>/pi-foreman/state/`.
+`--since` limits both the files opened (by modification time) and the builder launch timestamps. Without it, the builder
+window is the last 30 days; the reviewer table keeps its existing all-history default. `--source` filters reviewer findings
+only. The JSON adds a `builders` key with `window`, `rows` and `notJoined`; the reviewer keys are unchanged.
+
+Each trace is read once. Within that file, `launch_sizing.callId` links to `launch_bound.runId`, which links to
+`review_done.builderRunId`. It names the last completed builder run known in the reviewed checkout when the review
+started (or restarted on resume). Plan reviews and reviews without a known start snapshot omit the field.
+First-review FAIL is shown over launches with a first PASS or FAIL; shadow reviews and reviews without a decision do not
+count. Stuck counts launches whose builder `role_result` has a cause (`context`, `turns`, `stuck`, or `checks_failed`),
+joined by run id in the same trace. It is shown over launches with a builder result (`stuck` over `ended` in JSON);
+launches without a result are unknown. Older results without a cause field count in the base but cannot add to the
+stuck count. Cost sums reported `role_result.cost` values from the same join, with coverage shown as priced runs out of
+launches. No reported cost means unknown, not zero.
+
+`not joined` counts builder sizing records without a usable model and unambiguous single-launch binding, including
+sized group launches, failed launches and older records without ids. Calls with no sizing trace are not counted.
+The call hash is 48 bits; ambiguous matches are not joined, but a collision that leaves only one visible match cannot
+be detected. The model field retains the trace's 120-character limit, so longer names can share a displayed value. The
+risk groups can have different workloads; the counts are not a model ranking.
 
 ## Retro section of a compaction
 
@@ -275,5 +297,5 @@ waiter runs retro after the session ends; it calls no model and spends no tokens
 - Retro reads local files and writes local files. Nothing is sent anywhere.
 - Report text passes secret masking and a basename cut before it is stored; the store is never committed (it ignores itself).
 - The trace carries allowlisted fields only; a `report` event holds kind, subject, effect and id, never the text.
-- `retro models` reads local findings records only; the trace carries a finding's file as a basename.
+- `retro models` reads local findings records and allowlisted trace events; the trace carries a finding's file as a basename.
 - The one place a complete command is kept is the trace event of a flagged ask (secret-looking values masked); the report holds it masked and cut to 300 characters.

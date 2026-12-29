@@ -208,6 +208,13 @@ export function climbCause(summary: string): ClimbCause | null {
   return null;
 }
 
+/** Why the run ended stuck, regardless of rung; an open part counts unless the reporting tool was missing. */
+export function runEndCause(end: RunEnd, partsOpen?: string | null, claimCheck = false): ClimbCause | null {
+  // Policy and repeat-refusal stops are never climb-eligible; claim checks authorize only their own retry.
+  if (end.policyBlock || end.repeatRefusal || claimCheck) return null;
+  return climbCause(end.summary) ?? (partsOpen && partsOpen !== NO_TOOL_LINE ? "stuck" : null);
+}
+
 export interface Handoff {
   role: string;
   runId: string;
@@ -432,10 +439,8 @@ export class LadderState {
     if (!end) return null;
     const r = this.byRun.get(end.runId);
     this.byRun.delete(end.runId);
-    if (!r || claimCheck) return null;
-    if (end.policyBlock) return null; // policy_block (launchwait.ts): stopped, never climb-eligible, never relaunched
-    if (end.repeatRefusal) return null; // repeat_refusal (launchwait.ts, R12 item 4): the same family
-    const cause = climbCause(end.summary) ?? (partsOpen && partsOpen !== NO_TOOL_LINE ? "stuck" : null);
+    if (!r) return null;
+    const cause = runEndCause(end, partsOpen, claimCheck);
     if (!cause) return null;
     const h: Handoff = { role: r.role, runId: end.runId, cause, summary: end.summary, resultPath: end.resultPath };
     if (!r.bottom) {
