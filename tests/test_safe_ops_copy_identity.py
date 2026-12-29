@@ -22,8 +22,12 @@ class CopyIdentityTest(SafeOpsCase):
 
     def swap(self, folder, outside=None):
         saved = folder.with_name(folder.name + "-saved")
-        folder.rename(saved)
-        link_folder(folder, outside or self.outside)
+        try:
+            folder.rename(saved)
+            link_folder(folder, outside or self.outside)
+        except Exception as exc:  # the copy can answer a swap that failed half way like a whole one
+            self.addCleanup(self.fail, f"swap hook failed: {exc!r}")
+            raise
         return saved
 
     def assert_changed(self, result, rel):

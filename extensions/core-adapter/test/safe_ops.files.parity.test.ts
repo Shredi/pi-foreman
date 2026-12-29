@@ -118,12 +118,13 @@ real_open = os.open
 def open_src(p, *a, **kw):
     if str(p).replace(os.sep, "/").endswith(${JSON.stringify(rel)}):
         os.open = real_open
-        ${python}
+        with hook():
+            ${python}
     return real_open(p, *a, **kw)
 os.open = open_src`,
-  port: (root) => ({
+  port: (root, _cwd, hook) => ({
     copyExclusive(...args) {
-      if (args[0].replaceAll("\\", "/").endsWith(rel)) port(args[0]);
+      if (args[0].replaceAll("\\", "/").endsWith(rel)) hook(() => port(args[0]));
       return root.copyExclusive!(...args);
     },
   }),
@@ -131,9 +132,9 @@ os.open = open_src`,
 /** Two patches in one. */
 const and = (a: Patch, b: Patch): Patch => ({
   python: a.python + b.python,
-  port: (root, cwd) => {
-    const first = { ...root, ...a.port(root, cwd) };
-    return { ...first, ...b.port(first, cwd) };
+  port: (root, cwd, hook) => {
+    const first = { ...root, ...a.port(root, cwd, hook) };
+    return { ...first, ...b.port(first, cwd, hook) };
   },
   portEnd: (cwd) => [a, b].forEach((x) => x.portEnd?.(cwd)),
 });
@@ -383,8 +384,9 @@ function swapHolding(cwd: string, rel: string, to: Swap = "outside"): void {
   else fs.symlinkSync(to === "itself" ? `${p}-saved` : other, p, win ? "junction" : "dir");
 }
 const SWAP_HOLDING = `
+@hook()
 def swap_holding(rel, to="outside"):
-    p = os.path.join(here, rel)
+    p = os.path.normpath(os.path.join(here, rel))  # mklink reads a forward slash as a switch
     outside = os.path.join(os.path.dirname(here), "outside")
     os.rename(p, p + "-saved")
     if to == "plain":
@@ -427,9 +429,9 @@ def scandir(p):
     swap_holding(${JSON.stringify(hold)})
     return contextlib.nullcontext(seen)
 os.scandir = scandir`,
-    port: (root, cwd) => ({ readdir(p) {
+    port: (root, cwd, hook) => ({ readdir(p) {
       const seen = root.readdir(p);
-      if (path.relative(cwd, p).replaceAll("\\", "/") === src) swapHolding(cwd, hold);
+      if (path.relative(cwd, p).replaceAll("\\", "/") === src) hook(() => swapHolding(cwd, hold));
       return seen;
     } }),
   };
@@ -444,30 +446,32 @@ def mkdir(p, *a, **kw):
     if os.path.relpath(p, here).replace(os.sep, "/") == ${JSON.stringify(rel)}:
         swap_holding(${JSON.stringify(hold)})
 os.mkdir = mkdir`,
-    port: (root, cwd) => ({ mkdirExclusive(...args) {
+    port: (root, cwd, hook) => ({ mkdirExclusive(...args) {
       root.mkdirExclusive!(...args);
-      if (path.relative(cwd, args[0]).replaceAll("\\", "/") === rel) swapHolding(cwd, hold);
+      if (path.relative(cwd, args[0]).replaceAll("\\", "/") === rel) hook(() => swapHolding(cwd, hold));
     } }),
   };
 }
-/** The swap comes after a file was copied; the source `lost` can go at the same point. */
+/** The swap comes after a file was copied and both its files are closed (Windows renames no folder with an open file below it); the source `lost` can go at the same point. */
 function swapAfterFile(rel: string, hold: string, to?: Swap, lost?: string): Patch {
   return {
     python: SWAP_HOLDING + `
-import shutil
-real_meta = shutil.copystat
-def copy_and_swap(a, b, **kw):
-    real_meta(a, b, **kw)
+import safe_ops
+real_copy = safe_ops._exclusive_copy_file
+def copy_and_swap(a, b, *args, **kw):
+    out = real_copy(a, b, *args, **kw)
     if os.path.relpath(b, here).replace(os.sep, "/") == ${JSON.stringify(rel)}:
-        ${lost ? `os.rename(os.path.join(here, ${JSON.stringify(lost)}), os.path.join(here, "lost"))` : "pass"}
+        ${lost ? `with hook(): os.rename(os.path.normpath(os.path.join(here, ${JSON.stringify(lost)})), os.path.join(here, "lost"))` : "pass"}
         swap_holding(${JSON.stringify(hold)}, ${JSON.stringify(to ?? "outside")})
-shutil.copystat = copy_and_swap`,
-    port: (root, cwd) => ({ copyExclusive(...args) {
+    return out
+safe_ops._exclusive_copy_file = copy_and_swap
+runpy.run_path = lambda *a, **kw: sys.exit(safe_ops.main())`,
+    port: (root, cwd, hook) => ({ copyExclusive(...args) {
       const n = root.copyExclusive!(...args);
-      if (path.relative(cwd, args[1]).replaceAll("\\", "/") === rel) {
+      if (path.relative(cwd, args[1]).replaceAll("\\", "/") === rel) hook(() => {
         if (lost) fs.renameSync(path.join(cwd, lost), path.join(cwd, "lost"));
         swapHolding(cwd, hold, to);
-      }
+      });
       return n;
     } }),
   };
@@ -483,10 +487,10 @@ def copy_and_fail(a, b, **kw):
         ${NO_SPACE}
     return real_meta(a, b, **kw)
 shutil.copystat = copy_and_fail`,
-    port: (root, cwd) => ({ copyExclusive(...args) {
+    port: (root, cwd, hook) => ({ copyExclusive(...args) {
       return root.copyExclusive!.apply({ ...root, copyStat(...facts: Parameters<NonNullable<typeof root.copyStat>>) {
         if (path.relative(cwd, facts[1]).replaceAll("\\", "/") === rel) {
-          swapHolding(cwd, hold, to);
+          hook(() => swapHolding(cwd, hold, to));
           full();
         }
         root.copyStat!(...facts);
@@ -580,6 +584,16 @@ cases("move destination identity", {
     patch: and(NO_LINKS, swapAndFail("hold/out", "hold")), check: both(changed("hold/out"), outsideHas("out"), there("src", "hold-saved/out")),
   },
 });
+
+// The folder is moved away, then the step that puts something in its place fails: the operation answers "the destination changed", as after a whole swap.
+for (const [where, patch] of [["after a file", swapAfterFile("out/sub/z", "out/sub", "plain")], ["at a file that fails", swapAndFail("out/sub/z", "out/sub", "plain")]] as const) {
+  test(`a swap ${where} that stops half way fails the case with the hook's error, on both sides`, async (t) => {
+    if (!(await needPython(t))) return;
+    await assert.rejects(sameOp(t, { request: copy("src", "out"), setup: withRepo(file("src/sub/z")), patch }), {
+      message: /^Python patch hook failed: FileNotFoundError: .*\nTypeScript patch hook failed: Error: ENOENT: .*$/,
+    });
+  });
+}
 
 const RAW = Buffer.from([0x63, 0xe9]); // "c" and a byte that is not UTF-8
 const rawFile = (rel: string) => (cwd: string): void => {

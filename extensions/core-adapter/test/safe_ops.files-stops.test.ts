@@ -311,9 +311,9 @@ test("a target folder swapped for a link out of the file root: `copy_failed`, no
     let swapped = false;
     const swap = (p: string): void => {
       if (swapped || !p.startsWith(path.join(r.cwd, "hold"))) return;
-      swapped = true;
       fs.renameSync(path.join(r.cwd, "hold"), path.join(r.cwd, "saved"));
       fs.symlinkSync(outside, path.join(r.cwd, "hold"), win ? "junction" : "dir");
+      swapped = true; // only now: the copy can answer a swap that failed half way like a whole one
     };
     const a = await answer(run(r, op, src, dst, {}, {
       link,
