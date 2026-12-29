@@ -1,0 +1,43 @@
+// The session's first model lists are fixed system text. Later lists go in launch receipts.
+import type { Json } from "./config.ts";
+import { tableRate, type PriceTable } from "./cost.ts";
+import { listOf, strongEntries, tierOf, writtenModel, type Rank } from "./modellist.ts";
+import { reviewerModels } from "./reviewerpick.ts";
+import { splitLevel } from "./model-ref.mjs";
+
+export const MODEL_LISTS_ENTRY = "foreman_model_lists";
+const MAX_LINE = 512;
+const clean = (text: string): string => text.replace(/[\s\p{Cc}\p{Cf}]+/gu, " ").trim();
+const shorten = (text: string, max: number): string => text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+
+export function modelListLine(role: string, resolved: Json | undefined, ranks: Map<string, Rank[]>, prices: PriceTable | null): string {
+  const list = role === "reviewer" ? [] : listOf(resolved);
+  const strong = new Set(strongEntries(list, ranks));
+  const refs = role === "reviewer" ? reviewerModels(resolved?.model) : list.map(writtenModel);
+  let line = `${shorten(clean(role), 64)}:`;
+  if (!refs.length) return `${line} (not mapped)`;
+  for (const [i, ref] of refs.entries()) {
+    const tier = tierOf(ranks, ref);
+    const rate = tableRate(prices, splitLevel(ref).base, 0);
+    const marks = [strong.has(list[i]) ? "strong" : "", tier === null ? "" : `tier ${tier}`, rate ? `$${rate.input}/$${rate.output}` : ""].filter(Boolean);
+    const entry = `${i === 0 ? " " : ", "}${shorten(clean(ref), 160)}${marks.length ? ` (${marks.join(", ")})` : ""}`;
+    if (line.length + entry.length > MAX_LINE - 3) return `${line}, …`;
+    line += entry;
+  }
+  return line;
+}
+
+export function restoreModelLists(branch: readonly unknown[], sessionId: string): Map<string, string> | undefined {
+  for (const entry of branch) {
+    const e = entry as { type?: string; customType?: string; data?: { sessionId?: string; lines?: unknown } };
+    if (e?.type !== "custom" || e.customType !== MODEL_LISTS_ENTRY || e.data?.sessionId !== sessionId || !Array.isArray(e.data.lines)) continue;
+    const lines = new Map<string, string>();
+    for (const pair of e.data.lines as unknown[]) {
+      if (!Array.isArray(pair)) continue;
+      const [role, line] = pair as unknown[];
+      if (typeof role === "string" && typeof line === "string" && line.length <= MAX_LINE && line === clean(line)) lines.set(role, line);
+    }
+    return lines;
+  }
+  return undefined;
+}
