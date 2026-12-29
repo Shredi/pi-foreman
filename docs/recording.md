@@ -104,7 +104,7 @@ foreman parity report [--out f] [--driven]             # counts only, to pass to
 | Row | Needs |
 | --- | --- |
 | Window | records on at least 7 calendar days, at least 5 of them with records, on macOS and on Windows (the other OS comes from `--with` reports of real runs) |
-| Port version | outcomes only for the current port hash |
+| Port version | Only outcomes for the current port hash count; the hash treats CRLF as LF and preserves lone CR bytes. If you recorded outcomes on a CRLF checkout before this change, run `foreman parity replay --module m` once per affected module to refresh them. |
 | Compared calls | at least 200 distinct faithful records for `ledger`, `ledger_guard_write`, `ledger_guard_spawn`, `ledger_guard_stop`, `ledger_bind`, `shell_write_guard` and `foreman_config` (op `merged`); at least 50 for the others (a port may raise it) |
 | Breadth | every operation of the port has at least 3 distinct faithful records |
 | Differences | no `unexplained` |
