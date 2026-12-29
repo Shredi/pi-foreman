@@ -253,14 +253,14 @@ class WorkflowArchiveScan(fixtures.ArchiveBase):
         os.symlink(keep, old)
         new = old.with_name("moved")
         put(self.wt, ".workflow/note.md", "keep\n")
-        copy = shutil.copyfile
+        copy = safe_ops._copy_note
 
-        def copy_and_move(src, dst, **kw):
+        def copy_and_move(src, dst, folder_ident):
             if Path(src).name == "note.md":
                 old.rename(new)
-            return copy(src, dst, **kw)
+            return copy(src, dst, folder_ident)
 
-        with mock.patch.object(shutil, "copyfile", side_effect=copy_and_move):
+        with mock.patch.object(safe_ops, "_copy_note", side_effect=copy_and_move):
             error = self.refused("worktree_dirty")
         self.assertIn("changed while it was archived", error.detail)
         self.assertTrue(os.path.lexists(new))

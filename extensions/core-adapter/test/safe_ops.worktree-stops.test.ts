@@ -93,17 +93,46 @@ test("a cancel while litter is deleted: the next entry stays, and git is not ask
   const r = rig(t);
   const { rmtree } = r.io.fs;
   const seen: string[] = [];
-  await assert.rejects(run(r, {}, { rmtree: async (p, step) => {
+  await assert.rejects(run(r, {}, { rmtree: async (p, step, ids) => {
     seen.push(path.basename(p));
     await rmtree!(p, async () => {
       await step!();
       r.stop.abort();
-    });
+    }, ids);
   } }), aborted);
   assert.equal(seen.length, 1);
   assert.equal(fs.readdirSync(path.join(r.wt, seen[0]!)).length, 1, "one entry went before the stop");
   assert.ok(!r.calls.includes("worktree remove"));
   assert.equal(trusted(r), true);
+});
+
+for (const point of ["before the member", "during the walk"] as const) test(`untracked delete refuses a replacement ${point}`, async (t) => {
+  const r = rig(t);
+  const hold = path.join(r.top, "hold"), other = path.join(r.top, "other");
+  const replace = (p: string): void => {
+    fs.renameSync(p, hold);
+    if (point === "before the member") write(p, "foreign", "replacement");
+    else fs.symlinkSync(other, p, WIN ? "junction" : "dir");
+  };
+  write(other, "a", "outside");
+  const { rmtree } = r.io.fs;
+  let replaced = false;
+  const a = await answer(run(r, { workflowArchive: null, config: { worktreeDisposable: ["build/", "dist/", ".workflow/"] } }, { async rmtree(p, step, ids) {
+    if (p !== path.join(r.wt, "build")) return rmtree!(p, step, ids);
+    if (point === "before the member") { replace(p); replaced = true; }
+    await rmtree!(p, async () => {
+      await step!();
+      if (!replaced) { replace(p); replaced = true; }
+    }, ids);
+  } }));
+  assert.ok(replaced);
+  assert.deepEqual([a.ok, a.error, a.message], [false, "untracked_outside", "untracked_outside: build/ changed during the removal"]);
+  assert.ok(!r.calls.includes("worktree remove"));
+  assert.ok(fs.existsSync(path.join(r.wt, ".git")));
+  assert.equal(fs.readFileSync(path.join(other, "a"), "utf8"), "outside");
+  assert.equal(fs.readFileSync(path.join(hold, "a"), "utf8"), "x");
+  if (point === "before the member") assert.equal(fs.readFileSync(path.join(r.wt, "build/foreign"), "utf8"), "replacement");
+  else assert.ok(fs.lstatSync(path.join(r.wt, "build")).isSymbolicLink());
 });
 
 test("a cancel while git removes the worktree: the trust entry goes with it, and the branch stays", async (t) => {
