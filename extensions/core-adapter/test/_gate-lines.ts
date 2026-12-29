@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { gateEvaluate } from "../gate.ts";
 import type { GateRoots } from "../pathrules.ts";
+import { workTimeMs } from "./_growth.ts";
 
 const [given, job] = process.argv.slice(2);
 const { lines, runs } = JSON.parse(fs.readFileSync(job, "utf8")) as { lines: string[]; runs: [role: string, mode: "judge" | "allow"][] };
@@ -27,7 +28,7 @@ const verdict = (line: string, role: string, unclassified: "judge" | "allow"): {
 };
 for (const [i, line] of lines.entries()) {
   fs.writeSync(1, `${JSON.stringify({ i })}\n`);
-  const at = performance.now();
+  const at = workTimeMs();
   const answers = runs.map(([role, mode]) => verdict(line.replaceAll("$B", base.replaceAll("\\", "/")), role, mode));
-  fs.writeSync(1, `${JSON.stringify({ i, v: answers.map((a) => a.v), reasons: answers.map((a) => a.reason), ms: Math.round(performance.now() - at) })}\n`);
+  fs.writeSync(1, `${JSON.stringify({ i, v: answers.map((a) => a.v), reasons: answers.map((a) => a.reason), ms: workTimeMs() - at })}\n`);
 }

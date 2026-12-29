@@ -1,7 +1,7 @@
 // Test helper of parity-shadow.test.ts: a recorded toy world (agent dir, parity dir, toy scripts, a real hook record). Not a test.
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { spawnSync } from "node:child_process";
+import { runChildSync } from "./_childrun.ts";
 import { HOOK_PATH, parityDir } from "../parityflag.mjs";
 import { listRecords } from "../paritycorpus.ts";
 import type { RecordRef } from "../paritycorpus.ts";
@@ -67,7 +67,7 @@ export function writeScript(w: World, module: string, body: string): string {
 }
 
 /** Runs the script once through the hook's record mode; returns the new record. */
-export function record(py: PythonInfo, w: World, module: string, args: string[] = [], extraEnv: Record<string, string> = {}): RecordRef {
+export function record(py: PythonInfo, w: World, module: string, args: string[] = [], extraEnv: Record<string, string> = {}, expectedStatus = 0): RecordRef {
   const before = new Set(listRecords(w.pdir, module).map((r) => r.id));
   const env: Record<string, string> = {
     PATH: process.env.PATH ?? "",
@@ -83,9 +83,14 @@ export function record(py: PythonInfo, w: World, module: string, args: string[] 
     ...extraEnv,
   };
   if (process.env.SystemRoot) env.SystemRoot = process.env.SystemRoot;
-  const r = spawnSync(py.executable, ["-B", HOOK_PATH, "record", "--dir", w.pdir, "--entry", "adapter", "--", path.join(w.scripts, `${module}.py`), ...args], { cwd: w.cwd, env, encoding: "utf8", input: "" });
-  if (r.status !== 0) throw new Error(`record failed: ${r.status} ${r.stderr}`);
+  const r = runChildSync(py.executable, ["-B", HOOK_PATH, "record", "--dir", w.pdir, "--entry", "adapter", "--", path.join(w.scripts, `${module}.py`), ...args], { cwd: w.cwd, env, encoding: "utf8", input: "" });
+  const failure = (reason: string): never => {
+    const log = path.join(w.pdir, "hook-errors.log");
+    const hookErrors = fs.existsSync(log) ? fs.readFileSync(log, "utf8") : "(missing)";
+    throw new Error(`${reason}\nstatus: ${r.status}\nsignal: ${r.signal}\nerror: ${r.error?.stack ?? r.error}\nstdout: ${r.stdout}\nstderr: ${r.stderr}\nhook-errors.log: ${hookErrors}`);
+  };
+  if (r.status !== expectedStatus) failure(`record failed (expected status ${expectedStatus})`);
   const fresh = listRecords(w.pdir, module).filter((x) => !before.has(x.id));
-  if (fresh.length === 0) throw new Error(`no record written: ${r.stderr} ${fs.existsSync(path.join(w.pdir, "hook-errors.log")) ? fs.readFileSync(path.join(w.pdir, "hook-errors.log"), "utf8") : ""}`);
+  if (fresh.length === 0) failure("no record written");
   return fresh[0]!;
 }

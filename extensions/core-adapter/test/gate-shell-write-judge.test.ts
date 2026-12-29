@@ -43,7 +43,7 @@ async function setup(t: TestContext, o: { headless?: boolean; ceremony?: Record<
   }) as Spawner;
   const abort = new AbortController();
   t.after(() => abort.abort());
-  const config = { gate: { reviewTimeoutMs: 200, ...o.gate }, providers: { fake: { review: { model: "m" }, roles: { builder: { model: "fake/builder" } } } } };
+  const config = { gate: o.gate, providers: { fake: { review: { model: "m" }, roles: { builder: { model: "fake/builder" } } } } };
   const rig = await r11Rig(t, o.ceremony ?? {}, { ctx: { ui, modelRegistry, signal: abort.signal, ...(o.headless ? { hasUI: false, mode: "print" } : {}) }, config, deps: { spawner } });
   const bash = (command: string): Promise<Block> => rig.call("bash", { command });
   const limitRows = () => (fs.existsSync(gateLogFile(rig.agentDir)) ? fs.readFileSync(gateLogFile(rig.agentDir), "utf8") : "").split("\n").filter((l) => /judge-limit-(row|total)/.test(l));
@@ -216,7 +216,7 @@ test("git that writes in the workspace is refused with no judge look when it can
 
 test("no clear refuses with both reasons, without a dialog and without a limit question, whatever the cause", { skip }, async (t) => {
   for (const reply of NO_CLEAR) {
-    const r = await setup(t);
+    const r = await setup(t, reply === "timeout" ? { gate: { reviewTimeoutMs: 200 } } : {});
     r.state.reply = reply;
     for (let i = 0; i < 4; i++) {
       const res = await r.bash(`mv "$P/x${i}" "$P/gone"`);
@@ -238,7 +238,7 @@ test("a second danger on the line keeps its place, the judge sees both reasons, 
   ];
   for (const [label, line] of lines) {
     for (const reply of NO_CLEAR) {
-      const r = await setup(t);
+      const r = await setup(t, reply === "timeout" ? { gate: { reviewTimeoutMs: 200 } } : {});
       r.state.reply = reply;
       for (let i = 0; i < 4; i++) assert.match(String((await r.bash(`${line} # ${i}`))?.reason), refusal, `${label} ${reply}`);
       assert.equal(r.state.dialogs, 0, `${label} ${reply}`);

@@ -4,11 +4,9 @@ import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { runChildSync } from "./_childrun.ts";
-import { HOOK_PATH } from "../parityflag.mjs";
 import { findDirectAccess, needPython } from "./_parity.ts";
 import { cleanup, mk, record, TOY_ECHO, TOY_RAND, world, writeScript, type World } from "./_shadow-world.ts";
-import { blobsDir, corpusDir, listRecords, loadRecordJson, type RecordRef } from "../paritycorpus.ts";
+import { blobsDir, corpusDir, loadRecordJson, type RecordRef } from "../paritycorpus.ts";
 import { Normaliser, blobText, compareObserved, createFileRoot, fromHookRecord, observedOfRecord, replaySpawner, tempMap, type Effect, type PortMain, type RecordedChild } from "../paritykit.ts";
 import { PORTS, portHash, pkgVersion } from "../parity-ports.ts";
 import { shadowRecord, type OutcomeLine } from "../parityreplay.ts";
@@ -329,15 +327,7 @@ describe("N4 revision 1: child cwd equal to the script folder, SystemExit/atexit
     const w = world();
     writeScript(w, module, body);
     process.env.PI_FOREMAN_PARITY_SCRIPTS_DIR = w.scripts;
-    let ref: RecordRef;
-    if (failing) {
-      // the script exits nonzero; `record` would throw, so run the hook directly
-      const env: Record<string, string> = { PATH: process.env.PATH ?? "", HOME: w.home, TMPDIR: w.tmp, TEMP: w.tmp, TMP: w.tmp, PI_CODING_AGENT_DIR: w.agent };
-      runChildSync(py.executable, ["-B", HOOK_PATH, "record", "--dir", w.pdir, "--entry", "adapter", "--", path.join(w.scripts, `${module}.py`)], { cwd: w.cwd, env, encoding: "utf8", input: "" });
-      ref = listRecords(w.pdir, module)[0]!;
-    } else {
-      ref = record(py, w, module);
-    }
+    const ref = failing ? record(py, w, module, [], {}, 1) : record(py, w, module);
     PORTS[module] = { load: async () => port, files: [], ops: [] } as never;
     try {
       return await shadowRecord({ parityDir: w.pdir, ref, tmpDir: mk("pt-"), python: py });
