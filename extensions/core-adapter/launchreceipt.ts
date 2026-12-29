@@ -1,8 +1,19 @@
 // The rung note of a `subagent` launch receipt: the triggers the ladder and sizing already computed for the launch (Climb[] and
 // the sizing plans), put in one short phrase per role. Nothing is recalculated here.
+import { sha256 } from "./checkpoint.ts";
 import type { Json } from "./config.ts";
 import { ABOVE_STRONG_REASON, RANK_CAPPED_REASON, type Climb } from "./ladder.ts";
+import { subagentAgents } from "./payload.ts";
+import { shortHash } from "./scriptapproval.ts";
 import type { EntryPlan, SizingConfig } from "./sizing.ts";
+
+/** Join launch traces without writing provider tool call ids that the trace would mask. */
+export const traceCallId = (id: string): string => shortHash(sha256(Buffer.from(id, "utf8")));
+
+export function launchDeny(input: Json): { role: string; command: string } {
+  const roles = subagentAgents(input).join("+");
+  return { role: roles, command: `subagent ${roles}`.trim() };
+}
 
 const HANDOFF = new Set(["context", "turns", "stuck", "checks_failed"]);
 

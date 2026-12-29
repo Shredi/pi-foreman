@@ -547,9 +547,24 @@ def parse_hunks(diff_text):
     return out
 
 
-def git_hunks(cwd):
-    """Hunk accessor over the repo at `cwd`: hunks(old_head, new_head) -> parse_hunks result, or None on failure."""
+def git_hunks(cwd, records=()):
+    """Hunk accessor over the repo at `cwd`; preflight recorded object ids in one Git process."""
+    heads = {h for r in records if isinstance(h := r.get("head"), str) and re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", h)}
+    missing = set()
+    if heads:
+        # The store can cover many checkouts or repos. One diff per pair of unavailable objects is expensive.
+        try:
+            probe = subprocess.run(["git", "-C", str(cwd), "cat-file", "--batch-check"],
+                                   input=("\n".join(sorted(heads)) + "\n").encode("ascii"), capture_output=True)
+            if probe.returncode == 0:
+                missing = {h for line in probe.stdout.decode("ascii", "replace").splitlines()
+                           if (h := line.removesuffix(" missing")) != line and h in heads}
+        except OSError:
+            pass  # fall back to the existing per-pair diff
+
     def hunks(a, b):
+        if a in missing or b in missing:
+            return None
         rc, out, _e = _git(cwd, "-c", "core.quotepath=off", "diff", "-U0", "--no-color", a, b)
         return parse_hunks(out.decode("utf-8", "replace")) if rc == 0 else None
     return hunks
@@ -566,7 +581,7 @@ def _near(g, f, slack):
     return a is None or b is None or abs(a - b) <= slack
 
 
-def outcomes(records, hunks=None):
+def outcomes(records, hunks=None, *, keep=None):
     """Outcome of every distinct finding, keyed (session, model, id) of its first record (a finding re-reported by the
     same model is the same finding). `hunks(old_head, new_head)` returns {file: [(first, last)]} old-side ranges or
     None (unknown). Result value: {"outcome": accepted|rejected|confirmed_late|open, "late": bool, "miss": (model, rung)
@@ -575,7 +590,8 @@ def outcomes(records, hunks=None):
       file:line+-3 of the finding at its own head;
     - rejected: dismissed, or untouched at the next primary PASS review (unknown without a diff: open);
     - confirmed_late: found after a primary PASS review (the nearest one before it) that did not report it;
-    - else open. `late` is also set on an accepted finding that qualifies."""
+    - else open. `late` is also set on an accepted finding that qualifies.
+    `keep` selects first findings to classify without removing the surrounding review context."""
     sess = lambda r: r.get("session") or r.get("_src")  # noqa: E731
     dismissed = {(sess(r), r.get("id")) for r in records if r.get("type") == "dismiss"}
     dismissed_any = {i for s, i in dismissed if s is None}
@@ -613,6 +629,8 @@ def outcomes(records, hunks=None):
             if f.get("type") != "finding" or key in seen:
                 continue
             seen.add(key)
+            if keep is not None and not keep(f):
+                continue
             later = [r for r in recs[i + 1:] if r.get("type") == "review" and r.get("runId") != f.get("runId")]
             nxt = next((k for k, r in enumerate(later) if _pass(r)), None)
             scope = later if nxt is None else later[:nxt + 1]
@@ -667,12 +685,11 @@ def _reviewer_cost(lines, rates):
 def models_table(records, *, usage=None, rates=None, hunks=None, since=None, source=None):
     """Per model x rung rows over review/finding records. `usage(session) -> [usage lines]`, `rates` as retro's
     usage_metrics. `since`: cutoff epoch seconds. Returns {"rows", "timeToClean", "shadows"}."""
-    outs = outcomes(records, hunks)
-    models_of, _d = _finding_rows(records)
-
     def keep(r):
         return (not source or r.get("source") == source) and (since is None or (parse_ts(r.get("ts")) or 0) >= since)
 
+    outs = outcomes(records, hunks, keep=keep)
+    models_of, _d = _finding_rows(records)
     rows = {}
 
     def row(m, rung):
@@ -690,17 +707,16 @@ def models_table(records, *, usage=None, rates=None, hunks=None, since=None, sou
     shadow = {}
     for o in outs.values():
         f = o["finding"]
-        if keep(f):
-            x = row(f.get("model"), f.get("rung"))
-            x["findings"] += 1
-            x["accepted"] += o["outcome"] == "accepted"
-            x["rejected"] += o["outcome"] == "rejected"
-            uniq = models_of.get(f.get("id")) == {f.get("model")}
-            x["unique"] += uniq
-            if uniq and o["outcome"] == "accepted" and not f.get("primary"):
-                shadow.setdefault(f.get("model"), []).append(f.get("id"))
-            if o["late"]:
-                row(*o["miss"])["lateMisses"] += 1
+        x = row(f.get("model"), f.get("rung"))
+        x["findings"] += 1
+        x["accepted"] += o["outcome"] == "accepted"
+        x["rejected"] += o["outcome"] == "rejected"
+        uniq = models_of.get(f.get("id")) == {f.get("model")}
+        x["unique"] += uniq
+        if uniq and o["outcome"] == "accepted" and not f.get("primary"):
+            shadow.setdefault(f.get("model"), []).append(f.get("id"))
+        if o["late"]:
+            row(*o["miss"])["lateMisses"] += 1
     used = set()
     for r in reviews:
         end = parse_ts(r.get("ts"))

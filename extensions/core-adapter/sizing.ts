@@ -603,8 +603,8 @@ export function planSizing(input: Json, taken: Map<Json, Declared>, carried: Rea
   return { plans, climbs };
 }
 
-/** The `launch_sizing` record of a planned entry; `final` is the rung of the model the entry launches on. */
-export function sizingTrace(p: EntryPlan, final: Rung): Record<string, unknown> {
+/** The `launch_sizing` record of a planned entry; a launch frame keeps the written model and any capped rating. */
+export function sizingTrace(p: EntryPlan, final: Rung, launch?: { callId: string; rankCapped: boolean }): Record<string, unknown> {
   const m = p.measured;
   return {
     event: "launch_sizing",
@@ -615,6 +615,8 @@ export function sizingTrace(p: EntryPlan, final: Rung): Record<string, unknown> 
     ...(m ? { files: m.files, lines: m.lines, declaredLines: m.declaredLines, modules: m.modules, declaredModules: m.declaredModules, outside: m.outside } : {}),
     ...(p.risk.length ? { risk: p.risk.join(",") } : {}),
     ...(p.combo.note.length ? { note: p.combo.note.join(",") } : {}),
+    ...(launch ? { callId: launch.callId, model: typeof p.entry.model === "string" ? p.entry.model : undefined } : {}),
+    ...(launch?.rankCapped ? { rated: p.target, note: [...p.combo.note, "rank_capped"].join(",") } : {}),
   };
 }
 

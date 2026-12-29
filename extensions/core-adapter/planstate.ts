@@ -121,6 +121,8 @@ export interface CeremonyStateEntry {
   capLast?: CapState["capLast"];
   /** Model of the last completed builder run, keyed by checkout. */
   builderModels?: Record<string, string>;
+  /** Run id beside each builder model; absent in older session entries. */
+  builderRunIds?: Record<string, string>;
   /** Absent in an entry from before the gate progress was recorded (index.ts rebuilds it from the PASS reviews). */
   gate?: PersistedGate;
   /** A parent sent the work back (a `rework-<k>` marker, index.ts reworkScan) and no `[pre-pr]` PASS followed; absent: false. */
@@ -176,7 +178,7 @@ export function emptyCeremonyState(): CeremonyStateEntry {
   return { v: 1, plan: null, lineages: [], userTier: null, tier: null, tierSource: null, planPhase: false, reviews: [] };
 }
 
-export function buildCeremonyState(o: { plan: PlanRecord | null; lineages: PersistedLineage[]; userTier?: Tier; tier?: Tier; tierSource?: TierSource; risks?: readonly string[]; planPhase: boolean; planPhaseOrigin?: PlanPhaseOrigin; reviews?: readonly ReviewRecord[]; loopStop?: LoopStop | null; cap?: CapState; builderModels?: Record<string, string>; gate?: PersistedGate; sentBack?: boolean; sentBackHeads?: readonly string[]; reworkSeen?: number; highStakes?: HsState; pause?: PersistedWork; hold?: { note: string; since: string } | null; hsReminded?: readonly string[] | null; ledgerRev?: number; lastFailFindings?: string | null; reviewMemory?: Record<string, CheckoutFacts>; baseline?: string | null }): CeremonyStateEntry {
+export function buildCeremonyState(o: { plan: PlanRecord | null; lineages: PersistedLineage[]; userTier?: Tier; tier?: Tier; tierSource?: TierSource; risks?: readonly string[]; planPhase: boolean; planPhaseOrigin?: PlanPhaseOrigin; reviews?: readonly ReviewRecord[]; loopStop?: LoopStop | null; cap?: CapState; builderModels?: Record<string, string>; builderRunIds?: Record<string, string>; gate?: PersistedGate; sentBack?: boolean; sentBackHeads?: readonly string[]; reworkSeen?: number; highStakes?: HsState; pause?: PersistedWork; hold?: { note: string; since: string } | null; hsReminded?: readonly string[] | null; ledgerRev?: number; lastFailFindings?: string | null; reviewMemory?: Record<string, CheckoutFacts>; baseline?: string | null }): CeremonyStateEntry {
   const p = o.plan;
   return {
     v: 1,
@@ -192,6 +194,7 @@ export function buildCeremonyState(o: { plan: PlanRecord | null; lineages: Persi
     ...(o.loopStop ? { loopStop: o.loopStop } : {}),
     ...capFields(o.cap),
     ...(o.builderModels && Object.keys(o.builderModels).length > 0 ? { builderModels: o.builderModels } : {}),
+    ...(o.builderRunIds && Object.keys(o.builderRunIds).length > 0 ? { builderRunIds: o.builderRunIds } : {}),
     ...(o.gate ? { gate: o.gate } : {}),
     ...(o.sentBack ? { sentBack: true } : {}),
     ...(o.sentBackHeads && (o.sentBackHeads.length > 0 || o.sentBack) ? { sentBackHeads: [...o.sentBackHeads] } : {}),
@@ -262,6 +265,11 @@ export function latestCeremonyState(entries: unknown[]): CeremonyStateEntry | nu
     if (d.builderModels && typeof d.builderModels === "object" && !Array.isArray(d.builderModels)) {
       const pairs = Object.entries(d.builderModels).filter(([checkout, model]) => checkout !== "" && typeof model === "string" && model !== "");
       if (pairs.length > 0) out.builderModels = Object.fromEntries(pairs);
+    }
+    const models = out.builderModels;
+    if (models && d.builderRunIds && typeof d.builderRunIds === "object" && !Array.isArray(d.builderRunIds)) {
+      const pairs = Object.entries(d.builderRunIds).filter(([checkout, id]) => Object.hasOwn(models, checkout) && typeof id === "string" && id !== "");
+      if (pairs.length > 0) out.builderRunIds = Object.fromEntries(pairs);
     }
     const g = gateOfEntry(d.gate);
     if (g) out.gate = g;

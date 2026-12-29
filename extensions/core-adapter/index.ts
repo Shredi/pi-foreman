@@ -306,14 +306,14 @@ import type { RegistryLike } from "./modelcheck.ts";
 import { countsForItems, launchOccasion, occasionLinesOf, occasionOf, reviewLaunchOf, reviewResultsOfRunEnd, runEndChildren, withOccasionMarker, type LaunchOccasion, type Occasion, type ReviewLaunch, type ReviewResult } from "./occasion.ts";
 import { panelConfig, PendingPanels, primaryPanel, shadowInstruction, shadowLaunch, type ShadowDecision } from "./panel.ts";
 import { closeLines } from "./reviewrounds.ts";
-import { currentBranch, repoOf, workspaceKeyOf } from "./workspacekey.ts";
+import { currentBranch, realDir, repoOf, workspaceKeyOf } from "./workspacekey.ts";
 import { appendPrRow, diffLinesOf, filesOfDiff, findingId, findingsOfResult, onReviewRunEnd, planReviewFiles, RECORD_TIMEOUT_MS, storedFindingIds, type RunEndFindings } from "./findings.ts";
 import { buildCeremonyState, buildDirtyBase, CEREMONY_ENTRY, DIRTY_BASE_ENTRY, restoreDirtyBase, emptyCeremonyState, latestCeremonyState, persistedGate, RUNNING_BUILDERS_CAP, type PersistedWork, type PlanPhaseOrigin, type WorkCount, restorableApproval, sentBackMark, sentBackRestore, sentBackUnmark, type CeremonyStateEntry } from "./planstate.ts";
 import { PLAN_SAME_BATCH_LINE, PlanReviews, claimsHintLine, planDiffLines, planFactsBlock, earlierLinesOf, planPathsOf, planReviewLostNotice, planReviewOn, planReviewRounds, planReviewRefusalText, planReviewResults, planReviewSection } from "./planreview.ts";
 import { restoreRoundState, ROUND_STATE_FILE, roundStateDir, writeRoundState } from "./roundstate.ts";
 import { launchEntries } from "./ladder.ts";
 import { ensureSessionFolder, folderLine, primaryCheckout, refreshSessionFolder, type FolderChildState, type SessionFolder } from "./sessionfolder.ts";
-import { climbNotesOf, rungNote } from "./launchreceipt.ts";
+import { climbNotesOf, launchDeny, rungNote, traceCallId } from "./launchreceipt.ts";
 import { liftSizing, mcpDescription, misplacedHint, subagentDescription, planSizing, prependProbe, rungOfModel, sizingConfig, sizingTrace, takeLaunchFlags, takeSizing, topModel as sizingTopModel, type EntryPlan, type RungContext } from "./sizing.ts";
 import { ManifestRecorder, manifestOwner, recordEntries } from "./manifest.ts";
 import { asyncRunDirs, bashOutputLogs, recordBashOutputLog, childSurface, hubWorkflowDirs, mainWorkflowReadable, ownTaskReadable, roundWorktrees, sessionOwnedSplit } from "./roundsurface.ts";
@@ -343,10 +343,6 @@ function sessionDirOf(ctx: ExtensionContext): string | undefined {
   }
 }
 
-function launchDeny(input: Record<string, unknown>): { role: string; command: string } {
-  const roles = subagentAgents(input).join("+");
-  return { role: roles, command: `subagent ${roles}`.trim() };
-}
 const ORIGINAL_PI_FOREMAN_PYTHON = process.env.PI_FOREMAN_PYTHON;
 
 /** A ledger hint that failed after the rename retries: a `hint_write_failed` trace record, not a silent drop. */
@@ -525,6 +521,7 @@ interface Session {
   attention: AttentionNotices;
   /** The most recent completed builder model per checkout, persisted with the ceremony state. */
   builderModels: Map<string, string>;
+  builderRunIds: Map<string, string>;
   reviewerLaunches: ReviewerLaunches;
   reviewerRoles: LiveReviewerRoles;
   /** Foreman only: the loop guard's stop (reviewloop.ts): builder and reviewer launches are refused while set; persisted in the ceremony-state entry (planstate.ts). */
@@ -1421,7 +1418,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       handledIntercom: new HandledIntercom(),
       settleTurn: new SettleTurn({ ms: CLOSE_START_DEADLINE_MS, isIdle: () => s.idleCtx?.isIdle() ?? true, released: () => close.resume(s.id) }),
       attention: new AttentionNotices(),
-      builderModels: new Map(), reviewerLaunches,
+      builderModels: new Map(), builderRunIds: new Map(), reviewerLaunches,
       reviewerRoles: new LiveReviewerRoles(agentDir, provider, config, (p) => loadMergedConfig({ python: pyPath(s), pkgRoot: PKG_ROOT, provider: p, agentDir, projectDir: cwd, trusted, spawner }), () => reviewerLaunches.skips.listChanged()),
       loopStop: null,
       cap: capOfEntry({}),
@@ -1783,6 +1780,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       loopStop: s.loopStop,
       cap: s.cap,
       builderModels: Object.fromEntries(s.builderModels),
+      builderRunIds: Object.fromEntries(s.builderRunIds),
       gate: persistedGate({ ...s.steps }, s.reviewGates, s.passMarks, s.runningBuilders),
       sentBack: s.sentBack,
       sentBackHeads: s.sentBackHeads,
@@ -1944,15 +1942,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     const root = await rootOf(dir ?? s.cwd);
     if (root && s.hs.revision(root)) persistCeremonyState(s);
   }
-
-  /** The checkout key of a directory outside git (and of a launch's root there): its realpath, else the resolved path; both sides of a same-directory compare use it. */
-  const realDir = (d: string): string => {
-    try {
-      return fs.realpathSync.native(d);
-    } catch {
-      return path.resolve(d);
-    }
-  };
 
   /**
    * A normal PASS (item or [pre-pr]) of run `runId` was recorded in `cwd` at `head`: when the run got the findings of the uncleared high-stakes FAIL it clears it, in the FAIL's
@@ -2645,6 +2634,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     s.loopStop = e.loopStop ?? null;
     s.cap = capOfEntry({ ...e });
     s.builderModels = new Map(Object.entries(e.builderModels ?? {}));
+    s.builderRunIds = new Map(Object.entries(e.builderRunIds ?? {}));
     if (reason !== "fork") restoreGate(s, e);
     if (reason !== "fork") s.hsReminded = e.hsReminded ?? null;
     s.baseline = e.baseline ?? null; // a fork keeps its parent's fingerprint too: the parent's unreviewed work is still in the checkout
@@ -4261,7 +4251,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           if ((s.launchedRoles.get(runId) ?? []).includes("builder")) s.work.builders++;
           const builders = s.ledgerByRun.get(runId)?.builders;
           const completed = !!builders?.length && ended?.status === "completed";
-          if (completed) for (const { checkout, model } of builders) s.builderModels.set(checkout, model);
+          if (completed) for (const { checkout, model } of builders) {
+            s.builderModels.set(checkout, model);
+            s.builderRunIds.set(checkout, runId);
+          }
           if (s.runningBuilders.delete(runId) || completed) persistCeremonyState(s);
         }
         // the part report of a builder launch with `parts` (worktool.ts): read once here, also for a run launched before a reload (its route says so)
@@ -4297,7 +4290,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             const roles = s.launchedRoles.get(runId) ?? [];
             // Lane 3f: review_done for every review run (re-reviews and panel shadows too, kind shadow); a review that ended without a result is a no-verdict.
             const done = reviewResults.length > 0 ? reviewResults.map((r) => ({ role: r.role, decision: r.verdict ?? (r.incomplete ? "incomplete" : "no-verdict"), shadow: r.shadow !== null })) : roles.filter((r) => REVIEW_ROLES.includes(r)).map((role) => ({ role, decision: "no-verdict", shadow: shadowRun(reviewLaunch) }));
-            for (const d of done) s.trace?.emit({ event: "review_done", role: d.role, decision: d.decision, runId, ...(d.shadow ? { kind: "shadow" } : {}), ...(hsOwner !== null ? { occasion: "high-stakes" } : {}) });
+            const checkout = hsOwner ?? reviewLaunch?.traceCheckout;
+            const builderRunId = checkout === undefined ? undefined : s.builderRunIds.get(checkout);
+            for (const d of done) s.trace?.emit({ event: "review_done", role: d.role, decision: d.decision, runId, builderRunId, ...(d.shadow ? { kind: "shadow" } : {}), ...(hsOwner !== null ? { occasion: "high-stakes" } : {}) });
             // Item-only re-review: the failed items of the latest FAIL verdict, cleared by a pass.
             for (const r of reviewResults) if (r.counts) {
               s.trace?.emit(s.critique.onReview(r.findings, r.role, runId, reviewLaunch?.lines));
@@ -5568,7 +5563,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       let reviewerAdmission: ReviewerAdmission | undefined, reviewerEntry: ReviewerEntry | undefined, roleSnapshot: SnapshotRoles | undefined;
       let sized: ReturnType<typeof takeSizing> | null = null;
       let sizedPlans: EntryPlan[] = [];
-      let sizingRecords: Record<string, unknown>[] = [];
       let pendingBottom: Map<string, string> | null = null;
       let heavyDefault: Json[] = []; // builder entries the heavy tier put on the strong rung (launchModel's tier default; no Climb record)
       let sizingClimbs: ReadonlySet<Json> = new Set();
@@ -6130,19 +6124,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const strongB = (resolution.roles.builder as { strong?: { model?: unknown } } | undefined)?.strong?.model;
         if (s.ceremony.tier === "heavy" && typeof strongB === "string") heavyDefault = launchEntries(input).filter((e) => e.agent === "builder" && unmodelled.has(e) && typeof e.model === "string" && splitLevel(e.model).base === splitLevel(strongB).base && !climbs.some((c) => c.entry === e));
         if (bottomWhy.size > 0) pendingBottom = bottomWhy;
-        if (sizedPlans.length > 0) {
-          // The top rung is written after the mapped models, like the research floor; its rung_up names it.
-          for (const p of sizedPlans) {
-            if (!p.combo.climb || p.target !== "top" || !sizingTop || climbs.some((c) => c.entry === p.entry && c.skipped)) continue;
-            p.entry.model = sizingTop;
-            for (const c of climbs) if (c.entry === p.entry) c.to = splitLevel(sizingTop).base;
-          }
-          const rungs: RungContext = { roles: resolution.roles, ranks: ranksOf(s.config.config), top: sizingTop };
-          // a skipped climb (rank policy) keeps the rung that was rated (`rated`) next to the rung launched (`rung`)
-          sizingRecords = sizedPlans.map((p) => {
-            const rec = sizingTrace(p, p.role === "builder" && typeof p.entry.model === "string" ? (rungOfModel(p.entry.model, rungs) ?? "default") : "default");
-            return climbs.some((c) => c.entry === p.entry && c.skipped && c.source?.startsWith("sizing")) ? { ...rec, rated: p.target, note: [...p.combo.note, "rank_capped"].join(",") } : rec;
-          });
+        // The top rung is written after the mapped models, like the research floor; its rung_up names it.
+        for (const p of sizedPlans) {
+          if (!p.combo.climb || p.target !== "top" || !sizingTop || climbs.some((c) => c.entry === p.entry && c.skipped)) continue;
+          p.entry.model = sizingTop;
+          for (const c of climbs) if (c.entry === p.entry) c.to = splitLevel(sizingTop).base;
         }
         const equalLines: string[] = []; // the launch lines of the builders that ladder.equalOnStrongRisk let run on the foreman's own model
         // Panel shadows keep their own model, rank-checked in shadowLaunch.
@@ -6315,6 +6301,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           const files = !first ? [] : occ === "plan-review" ? planReviewFiles(strOf(first.task), boundLedger(s.markerDir, s.id)) : filesOfDiff(diffText);
           const sh = shadow.kind === "launch" ? shadow : null;
           const rl = reviewLaunchOf(input, occasions, new Map(sh ? [[input, sh.base]] : []), { started: Date.now(), files, panel: sh ? { gate: sh.pending.gate, primary: sh.pending.primary, shadows: [sh.base] } : panel?.panel ?? null });
+          if (rl && first && rl.entries.length === 1 && s.trace) {
+            const dir = hsDirOf(ctx, input, first);
+            rl.traceCheckout = (await rootOf(dir)) ?? realDir(dir);
+          }
           if (rl && panel) rl.task = panel.task;
           if (rl && sh) rl.bind = sh.pending.id;
           if (rl && diffText !== null) rl.lines = diffLinesOf(diffText);
@@ -6405,7 +6395,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const cn = climbNotesOf(climbs, sizedPlans, sizingConfig(s.config.config), heavyDefault);
         if (cn.size > 0) capSet(climbNotes, event.toolCallId, cn);
       }
-      for (const r of sizingRecords) s.trace?.emit(r);
+      if (s.trace && ladderRoles && sizedPlans.length > 0) {
+        const callId = traceCallId(event.toolCallId);
+        const rungs: RungContext = { roles: ladderRoles, ranks: ranksOf(s.config.config), top: sizingTop };
+        for (const p of sizedPlans) s.trace.emit(sizingTrace(p, p.role === "builder" && typeof p.entry.model === "string" ? (rungOfModel(p.entry.model, rungs) ?? "default") : "default",
+          { callId, rankCapped: climbs.some((c) => c.entry === p.entry && !!c.skipped && c.source?.startsWith("sizing")) }));
+      }
       // Plan publication (show.ts): a `[plan-review]` launch is a ruling point for the plan its task names.
       for (const [e, o] of occasions) if (o === "plan-review" && typeof e.agent === "string" && REVIEW_ROLES.includes(e.agent)) s.show?.planReviewLaunched(strOf(e.task));
       if (pendingWarn) {
@@ -7831,7 +7826,11 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         recordLaunch(s.runs, event.input, event.details, event.isError, !!honoured && typeof launchModelOf === "string" && honoured.has(splitLevel(launchModelOf).base));
         recordLaunchRoles(s.launchedRoles, event.input, event.details, event.isError);
         const runId = launchId(event.input, event.details, event.isError);
-        const target = runId && !s.isChild && actionOf(event.input as Record<string, unknown>) === "resume" ? resumeTarget(event.input as Record<string, unknown>) : null;
+        const launchInput = event.input as Record<string, unknown>;
+        if (s.trace && !s.isChild && runId && singleLaunchRole(launchInput) && launchInput.workflow === undefined) {
+          s.trace.emit({ event: "launch_bound", callId: traceCallId(event.toolCallId), runId });
+        }
+        const target = runId && !s.isChild && actionOf(launchInput) === "resume" ? resumeTarget(launchInput) : null;
         if (runId && target) {
           if (s.hs.ownerOf(target) !== null && !s.launchedRoles.has(runId)) s.launchedRoles.set(runId, ["reviewer"]);
           if (hsResume?.model && !s.runs.has(runId)) capSet(s.runs, runId, { role: "reviewer", model: hsResume.model });

@@ -844,9 +844,104 @@ def selftest():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+BUILDER_MODELS_DAYS = 30
+BUILDER_MODEL_EVENTS = re.compile(r'"event"\s*:\s*"(?:launch_sizing|launch_bound|review_done|role_result)"')
+BUILDER_STRONG_RISKS = {"guard", "permission", "security", "parser", "concurrency"}
+
+
+def _builder_trace(path, since, parse_ts):
+    """Join in one pass over one session's trace; the order of the links need not be the order of the lines."""
+    launches, bounds, reviews, costs = [], {}, {}, {}
+    calls, bound_calls, bound_runs = (collections.Counter() for _ in range(3))
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            if not BUILDER_MODEL_EVENTS.search(line):
+                continue
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(rec, dict):
+                continue
+            event = rec.get("event")
+            if event == "launch_sizing":
+                call = rec.get("callId")
+                if isinstance(call, str) and call:
+                    calls[call] += 1
+                if rec.get("role") == "builder" and (parse_ts(rec.get("ts")) or 0) >= since:
+                    launches.append(rec)
+            elif event == "launch_bound":
+                call, run = rec.get("callId"), rec.get("runId")
+                if isinstance(call, str) and call and isinstance(run, str) and run:
+                    bounds[call] = run
+                    bound_calls[call] += 1
+                    bound_runs[run] += 1
+            elif event == "review_done":
+                run, decision = rec.get("builderRunId"), rec.get("decision")
+                if isinstance(run, str) and run and decision in ("pass", "fail") and rec.get("kind") != "shadow":
+                    reviews.setdefault(run, decision)
+            elif event == "role_result" and rec.get("role") == "builder":
+                run, cost = rec.get("runId"), rec.get("cost")
+                if isinstance(run, str) and run and type(cost) in (int, float):
+                    costs.setdefault(run, cost)
+
+    for rec in launches:
+        call, model = rec.get("callId"), rec.get("model")
+        run = bounds.get(call) if isinstance(call, str) else None
+        if not run or calls[call] != 1 or bound_calls[call] != 1 or bound_runs[run] != 1 or not isinstance(model, str) or not model:
+            yield None
+        else:
+            risk = rec.get("risk")
+            strong = isinstance(risk, str) and not BUILDER_STRONG_RISKS.isdisjoint(risk.split(","))
+            yield model, strong, reviews.get(run), costs.get(run)
+
+
+def builder_models(state, since, window, parse_ts):
+    rows = {}
+    not_joined = 0
+    try:
+        with os.scandir(state) as entries:
+            for entry in entries:
+                if not entry.name.startswith("trace-") or not entry.name.endswith(".jsonl"):
+                    continue
+                try:
+                    if not entry.is_file() or entry.stat().st_mtime < since:
+                        continue
+                    for launch in _builder_trace(entry.path, since, parse_ts):
+                        if launch is None:
+                            not_joined += 1
+                            continue
+                        model, strong, decision, cost = launch
+                        row = rows.setdefault((model, strong), dict(model=model, strongRisk=strong, launches=0,
+                                              stuck=None, firstReviewed=0, firstReviewFail=0, usd=None, costed=0))
+                        row["launches"] += 1
+                        row["firstReviewed"] += decision is not None
+                        row["firstReviewFail"] += decision == "fail"
+                        if cost is not None:
+                            row["costed"] += 1
+                            row["usd"] = (row["usd"] or 0) + cost
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    for row in rows.values():
+        if row["usd"] is not None:
+            row["usd"] = round(row["usd"], 4)
+    return {"window": window, "rows": [rows[k] for k in sorted(rows)], "notJoined": not_joined}
+
+
+def render_builder_models(table):
+    lines = ["builders (%s):" % table["window"], "model  strong risk  launches  stuck  first-review FAIL  USD (coverage)"]
+    for r in table["rows"]:
+        fails = "%d/%d" % (r["firstReviewFail"], r["firstReviewed"]) if r["firstReviewed"] else "unknown"
+        cost = "$%.4f (%d/%d)" % (r["usd"], r["costed"], r["launches"]) if r["usd"] is not None else "unknown"
+        lines.append("%s  %s  %d  unknown  %s  %s" % (r["model"], "yes" if r["strongRisk"] else "no", r["launches"], fails, cost))
+    lines.append("not joined: %d" % table["notJoined"])
+    return "\n".join(lines)
+
+
 def models_main(argv):
-    """`foreman retro models [--since 30d] [--source live|panel|bench] [--json]`: per model x rung review stats from the
-    findings store (scripts/foreman_findings.py). Writes nothing."""
+    """Per-model reviewer findings and builder launch outcomes. Writes nothing."""
     import foreman_findings as ff
     p = argparse.ArgumentParser(prog="foreman retro models")
     p.add_argument("--since")
@@ -878,12 +973,17 @@ def models_main(argv):
                                                      ff._session_id(session) + ".jsonl"))
         return cache[session]
 
-    table = ff.models_table(ff.load_records(agent), usage=usage, rates=rates, hunks=ff.git_hunks(cwd), since=since,
-                            source=args.source)
+    records = ff.load_records(agent)
+    table = ff.models_table(records, usage=usage, rates=rates, hunks=ff.git_hunks(cwd, records), since=since, source=args.source)
+    builder_since = since if since is not None else ff.parse_since(f"{BUILDER_MODELS_DAYS}d")
+    window = "since " + args.since if args.since else f"last {BUILDER_MODELS_DAYS} days (default)"
+    table["builders"] = builder_models(os.path.join(agent, "pi-foreman", "state"), builder_since, window, ff.parse_ts)
     if args.json:
         print(json.dumps(table, indent=2, sort_keys=True))
     else:
         print(ff.render_models(table))
+        print()
+        print(render_builder_models(table["builders"]))
     return 0
 
 
