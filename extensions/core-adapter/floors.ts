@@ -1247,7 +1247,7 @@ export function iexTexts(line: string): { legacy: Set<string>; added: Set<string
   const sources: PsSource[] = [];
   psUnits(line, undefined, sources);
   const legacy = new Set(iexCalls(sources.filter((s) => !s.added)).bodies.filter((body) => body.trim() !== ""));
-  return { legacy, added: new Set(iexCalls(sources.filter((s) => s.added)).bodies.filter((body) => body.trim() !== "" && !legacy.has(body))) };
+  return { legacy, added: new Set(iexCalls(sources.filter((s) => s.added)).bodies.filter((body) => body.trim() !== "")) };
 }
 
 /** The value attached to a single-dash `-Command` (or its abbreviation) with a colon. */

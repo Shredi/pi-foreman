@@ -498,25 +498,30 @@ function powershellGate(input: unknown, cwd: string, deps: GateDeps): GateOutcom
     // Phase one can discover some deeper added texts before phase two starts. Hold them by depth until then.
     const exactQueue = Array.from({ length: MAX_DEPTH + 2 }, () => new Set<string>());
     const seen = new Set<string>();
+    // Phase one's depth and legacy texts for each text it inspected; null when it dropped some of them at a bound.
+    const read = new Map<string, { depth: number; legacy: Set<string> | null }>();
     let limited = false;
-    const enqueue = (inp: Record<string, unknown>, depth: number, exact = false): void => {
+    const enqueue = (inp: Record<string, unknown>, depth: number, exact = false): Set<string> | null => {
       const line = expandedCommand(tool, inp, deps.roots?.(cwd), deps.env(cwd).platform);
-      if (line === null) return;
+      if (line === null) return new Set();
       const { legacy, added } = iexTexts(line);
+      let whole: Set<string> | null = legacy;
       for (const body of legacy) {
-        if (seen.has(body)) continue;
         if (exact) {
           exactQueue[depth].add(body);
           continue;
         }
+        if (seen.has(body)) continue;
         if (depth > MAX_DEPTH || queue.length >= IEX_TEXT_LIMIT) {
           limited = true;
+          whole = null;
           break;
         }
         seen.add(body);
         queue.push({ body, depth });
       }
-      for (const body of added) if (!seen.has(body)) exactQueue[depth].add(body);
+      for (const body of added) exactQueue[depth].add(body);
+      return whole;
     };
     let strictest = outer;
     const merge = (next: GateOutcome): void => {
@@ -531,7 +536,8 @@ function powershellGate(input: unknown, cwd: string, deps: GateDeps): GateOutcom
       const next = gateRun(tool, inp, cwd, deps);
       merge(next);
       if (next.result && "block" in next.result) return true;
-      enqueue(inp, depth + 1, exact);
+      const legacy = enqueue(inp, depth + 1, exact);
+      if (!exact) read.set(body, { depth, legacy });
       return false;
     };
     const noteLimit = (): void => {
@@ -541,16 +547,29 @@ function powershellGate(input: unknown, cwd: string, deps: GateDeps): GateOutcom
     enqueue((input && typeof input === "object" ? input : {}) as Record<string, unknown>, 1);
     for (const { body, depth } of queue) if (inspect(body, depth)) return strictest;
     if (limited) noteLimit();
+    // Phase two skips a text only when phase one read it and all its nested texts at the same or a smaller depth.
+    const done = new Map<string, boolean>();
+    const complete = (body: string): boolean => {
+      const legacy = read.get(body)?.legacy;
+      if (!done.has(body)) done.set(body, Boolean(legacy && [...legacy].every(complete)));
+      return done.get(body)!;
+    };
+    const exactSeen = new Set<string>();
     let exactCount = 0;
     for (const [depth, bodies] of exactQueue.entries()) for (const body of bodies) {
-      if (seen.has(body)) continue;
-      if (depth > MAX_DEPTH || exactCount >= IEX_TEXT_LIMIT) {
+      const first = read.get(body);
+      if (exactSeen.has(body) || (first && first.depth <= depth && complete(body))) continue;
+      if (depth > MAX_DEPTH || (!first && exactCount >= IEX_TEXT_LIMIT)) {
         noteLimit();
         return strictest;
       }
-      seen.add(body);
-      exactCount++;
-      if (inspect(body, depth, true)) return strictest;
+      exactSeen.add(body);
+      // Phase one's verdict on a text it inspected stands at no slot; only the nested texts are taken up again.
+      if (first) enqueue({ command: body }, depth + 1, true);
+      else {
+        exactCount++;
+        if (inspect(body, depth, true)) return strictest;
+      }
     }
     return strictest;
   } catch (e) {

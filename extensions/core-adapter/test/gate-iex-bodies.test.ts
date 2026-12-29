@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as path from "node:path";
 import { gateEvaluate, type GateDeps, type GateOutcome } from "../gate.ts";
+import { iexTexts } from "../floors.ts";
 import type { GateRoots } from "../pathrules.ts";
 import type { ProtectedEntry } from "../permconfig.ts";
 import { MAX_DEPTH } from "../psunits.ts";
@@ -129,11 +130,9 @@ for (const count of [254, 255, 256]) test(`exact-only text does not displace mai
   const deps = installDeps();
   for (const added of [[], [exactWrap("Write-Output extra")]]) {
     const out = answer([...legacy, ...added].join("; "), deps);
-    if (count < 256) block(out, "install-root-write", added.length ? "with exact text" : "legacy only");
-    else {
-      assert.equal(out.result, undefined);
-      assert.ok(out.dangers?.includes(judge));
-    }
+    // At 256 phase one cuts the nested text at the limit. The doubled quotes make the exact reading hold the cut parent too,
+    // so phase two reads it on its own budget and finds the block (a decoy line with the same text sets must block).
+    block(out, "install-root-write", added.length ? "with exact text" : "legacy only");
   }
 });
 
@@ -167,6 +166,129 @@ test("the exact phase keeps the original fixed-text depth bound", () => {
   const over = answer([...legacy, wrap(exactWrap(nest(installBody, MAX_DEPTH - 1)))].join("; "), installDeps());
   assert.equal(over.result, undefined);
   assert.equal(over.danger?.name, judge);
+});
+
+// A legacy decoy reaches the shared text S too, but drops what is nested in S at a bound (or never reaches S).
+// The exact reading reaches S on its own; the answer must stay as strict as for the line without the decoy.
+const shadowFixtures = () => [
+  { body: "Set-Content .workflow/permissions.json x", deps: depsOf(), name: "foreman floor" },
+  { body: "Set-Content .workflow/permissions.json x", deps: depsOf(true), name: "child floor" },
+  { body: installBody, deps: installDeps(), name: "child install root" },
+];
+function decoyKeepsBlock(prefix: string[], decoy: string, exact: string, deps: GateDeps & { cwd: string }, name: string) {
+  const alone = answer([...prefix, exact].join("; "), deps).result;
+  assert.ok(alone && "block" in alone, `${name}: the line without the decoy blocks`);
+  for (const [order, pair] of [["decoy first", [decoy, exact]], ["exact first", [exact, decoy]]] as const) {
+    block(answer([...prefix, ...pair].join("; "), deps), alone.rule, `${name}, ${order}`);
+  }
+}
+
+test("iexTexts keeps a text both readings hold in both sets", () => {
+  const shared = "Write-Output shared";
+  for (const line of [[wrap(shared), exactWrap(shared)], [exactWrap(shared), wrap(shared)]]) {
+    assert.deepEqual(iexTexts(line.join("; ")), { legacy: new Set([shared]), added: new Set([shared]) });
+  }
+});
+
+test("review probes: a decoy at the depth bound, in the last slot or past the limit hides no exact text", () => {
+  const deps = installDeps();
+  const inner = wrap(installBody);
+  block(answer([nest(inner, MAX_DEPTH), exactWrap(inner)].join("; "), deps), "install-root-write");
+  block(answer([nest(wrap("Set-Content .workflow/permissions.json x"), MAX_DEPTH), exactWrap(wrap("Set-Content .workflow/permissions.json x"))].join("; ")), "floor-policy-file");
+  block(answer([...fixedFixtures(254), wrap(wrap(inner)), exactWrap(inner)].join("; "), deps), "install-root-write");
+  block(answer([...fixedFixtures(256), wrap(installBody), exactWrap(installBody)].join("; "), deps), "install-root-write");
+});
+
+for (let levels = 0; levels < MAX_DEPTH; levels++) test(`a legacy decoy at the depth bound hides no shallower exact text (${levels} nested levels)`, () => {
+  for (const { body, deps, name } of shadowFixtures()) {
+    const shared = nest(body, levels);
+    // The decoy reads S at depth MAX_DEPTH + 1 - levels, so the body falls one level past the bound.
+    const decoy = nest(shared, MAX_DEPTH + 1 - levels);
+    for (let depth = 1; depth + levels <= MAX_DEPTH; depth++) decoyKeepsBlock([], decoy, nest(exactWrap(shared), depth - 1), deps, `${name}, exact depth ${depth}`);
+  }
+});
+
+for (const slot of [255, 256]) test(`a legacy decoy in slot ${slot} whose nested texts fall past the limit hides no exact text`, () => {
+  for (const { body, deps, name } of shadowFixtures()) {
+    const shared = nest(body, 257 - slot);
+    for (const [prefix, decoy] of [[fixedFixtures(slot - 1), wrap(shared)], [fixedFixtures(slot - 2), nest(shared, 2)]] as const) {
+      decoyKeepsBlock(prefix, decoy, exactWrap(shared), deps, `${name}, decoy depth ${decoy === wrap(shared) ? 1 : 2}`);
+    }
+  }
+});
+
+for (const slot of [257, 258]) test(`a legacy text past the limit (slot ${slot}) hides no exact text`, () => {
+  for (const { body, deps, name } of shadowFixtures()) for (const levels of [0, 1]) {
+    const shared = nest(body, levels);
+    decoyKeepsBlock(fixedFixtures(slot - 1), wrap(shared), exactWrap(shared), deps, `${name}, ${levels} nested levels`);
+  }
+});
+
+test("a text whose own nested texts were all taken up is read again when a deeper one fell past the limit", () => {
+  // S holds C in single quotes without doubling, so the exact reading of S does not find C again; C's nested text is cut.
+  for (const child of [false, true]) for (const [body, expected] of [[token, deny], ["sudo ls", "floor-privilege"]]) {
+    const shared = wrap(`iex "${body}"`);
+    decoyKeepsBlock(fixedFixtures(254), wrap(shared), exactWrap(shared), depsOf(child), `${expected}, child ${child}`);
+    // Alone the line blocks too: the doubled quotes of wrap(S) let the exact reading reach S, whose nested text phase one cut.
+    block(answer([...fixedFixtures(254), wrap(shared)].join("; "), depsOf(child)), expected, `alone, ${expected}, child ${child}`);
+  }
+  for (const child of [false, true]) {
+    const out = answer([...fixedFixtures(254), wrap(wrap(`iex "${harmless}"`))].join("; "), depsOf(child));
+    assert.equal(out.result, undefined, `harmless, child ${child}`);
+    assert.ok(out.dangers?.includes(judge), `harmless, child ${child}`);
+  }
+});
+
+test("at the exact phase's own limit of 256 texts the answer is a judge look, not a free run", () => {
+  const deps = installDeps();
+  const legacy = (count: number) => fixedFixtures(count);
+  const exact = (count: number) => fixedFixtures(count, (body) => exactWrap(`${body}-exact`));
+  const decoy = nest(installBody, 2);
+  // Phase two also reads what phase one cut at 256 (the last fixture, the decoy's wrap(body)), so the body becomes its 257th text.
+  // In the third line both cut texts come before the body, so its last blocking count is one fixture lower.
+  const tails = [
+    [256, [decoy, exactWrap(installBody)], 254],
+    [257, [exactWrap(installBody)], 254],
+    [257, [decoy, exactWrap(installBody)], 253],
+    [257, [exactWrap(installBody), decoy], 254],
+  ] as const;
+  for (const [count, tail, below] of tails) {
+    const name = `${count} legacy, tail ${tail.length === 1 ? "exact" : tail[0] === decoy ? "decoy first" : "exact first"}`;
+    for (let fixtures = below + 1; fixtures <= 255; fixtures++) {
+      const over = answer([...legacy(count), ...exact(fixtures), ...tail].join("; "), deps);
+      assert.equal(over.result, undefined, `${name}, ${fixtures} exact fixtures`);
+      assert.ok(over.dangers?.includes(judge), `${name}, ${fixtures} exact fixtures`);
+    }
+    block(answer([...legacy(count), ...exact(below), ...tail].join("; "), deps), "install-root-write", `${name}, ${below} exact fixtures`);
+  }
+});
+
+test("ordinary texts cut at phase one's limit share the exact phase's 256 slots with one exact-only text", () => {
+  const deps = installDeps();
+  // Cut ordinary texts and exact-only texts share phase two's 256 slots, and past them the judge looks.
+  block(answer([...fixedFixtures(511), exactWrap(installBody)].join("; "), deps), "install-root-write", "511 fixtures, exact last");
+  for (const count of [512, 513]) {
+    const over = answer([...fixedFixtures(count), exactWrap(installBody)].join("; "), deps);
+    assert.equal(over.result, undefined, `${count} fixtures, exact last`);
+    assert.ok(over.dangers?.includes(judge), `${count} fixtures, exact last`);
+  }
+  for (const count of [511, 512, 513]) {
+    block(answer([exactWrap(installBody), ...fixedFixtures(count)].join("; "), deps), "install-root-write", `${count} fixtures, exact first`);
+  }
+});
+
+test("re-reading a text phase one inspected costs phase two no slot", () => {
+  const deps = installDeps();
+  const shared = wrap(installBody);
+  // Phase two re-reads S (no slot), then 255 exact-only texts and the body fill its 256 slots.
+  const exact = fixedFixtures(255, (body) => exactWrap(`${body}-exact`));
+  for (const lines of [[nest(shared, MAX_DEPTH), exactWrap(shared), ...exact], [exactWrap(shared), ...exact, nest(shared, MAX_DEPTH)]]) {
+    block(answer(lines.join("; "), deps), "install-root-write");
+  }
+  // One more exact-only text pushes the body past the limit: the judge looks.
+  const over = answer([nest(shared, MAX_DEPTH), exactWrap(shared), ...exact, exactWrap("Write-Output extra")].join("; "), deps);
+  assert.equal(over.result, undefined);
+  assert.ok(over.dangers?.includes(judge));
 });
 
 for (const kind of ["command", "host"] as const) test(`opaque ${kind} check wins over a plain ask and retains danger labels`, () => {
