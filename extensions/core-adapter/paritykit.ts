@@ -363,7 +363,7 @@ export function createFileRoot(root: string, opts: { cwd?: string; onEffect?: (e
     return real;
   };
   return {
-    ...createEntryOps({ win, root: base, resolve, resolveEntry, normalized, note, recording: opts.onEffect !== undefined, fsArg, fsdecode, blobOfBytes }),
+    ...createEntryOps({ win, root: base, resolve, resolveEntry, realpath: (p) => realpath(p, true), normalized, note, recording: opts.onEffect !== undefined, fsArg, fsdecode, blobOfBytes }),
     root: base,
     resolve(p) {
       checked(p, true);

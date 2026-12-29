@@ -5,6 +5,7 @@
 import { randomInt } from "node:crypto";
 import { isDirStrictP, isFileStrictP, isDict, openName, realpathStrictP, type D, type V } from "./configvalue.ts";
 import { lexists as rootLexists, lstat, mkdirExclusive, realpathRaw, rmdirEntry } from "./fsroot-compat.ts";
+import type { EntryStat } from "./fsroot-ops.ts";
 import { isSandboxRefusal, memoTempdir, pyFsError, pyPathPredicate } from "./hookio.ts";
 import { programLaunch, whichProgram } from "./npmlaunch.ts";
 import { fsdecode, LoneSurrogatePathError, refuseLoneSurrogate, type PortIo } from "./paritykit.ts";
@@ -141,6 +142,22 @@ export function realpath(io: PathIo, p: string): string {
     const from = p.lastIndexOf("/", at) + 1;
     const name = p.slice(from).split("/")[0]!;
     throw pyFsError(new LoneSurrogatePathError(join(realpath(io, p.slice(0, from) || "."), name), p.codePointAt(at)!), [], PLATFORM);
+  }
+}
+
+/**
+ * The look at the folder that holds `path`, or null unless it is a plain folder at its own real path: no link took its place or that of a folder above it. Only for
+ * a path whose parent was resolved before.
+ */
+export function realParent(io: PathIo, path: string): EntryStat | null {
+  const parent = pyPathFor(PLATFORM).dirname(path);
+  try {
+    if (norm(io, realpath(io, parent)) !== norm(io, parent)) return null;
+    const st = lstat(io.fs, parent);
+    return st.kind === "dir" ? st : null;
+  } catch (e) {
+    if (isOSError(e) || isSandboxRefusal(e)) return null;
+    throw e;
   }
 }
 

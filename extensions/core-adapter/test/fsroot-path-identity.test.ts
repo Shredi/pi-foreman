@@ -128,3 +128,31 @@ test("checked unlink uses the live device, and a bare root must not fall back to
     assert.equal(r.entryExists("note"), false);
   });
 });
+
+test("a folder above the holding one moved away and linked back: every checked call of a copy refuses, a checked unlink only when it asks for a plain parent", async () => {
+  await inTempAsync(async (dir) => {
+    const r = rootAt(dir);
+    r.writeFile("src", "source");
+    const at = (...names: string[]): string => path.join(r.root, "top", "sub", ...names);
+    fs.mkdirSync(at("folder"), { recursive: true });
+    fs.writeFileSync(at("file"), "file");
+    const parent = r.lstat(at());
+    const file = { parent, entry: r.lstat(at("file")) }, folder = { parent, entry: r.lstat(at("folder")) };
+    const { mtimeNs } = r.lstat(at("file"));
+    fs.renameSync(path.join(r.root, "top"), path.join(r.root, "saved"));
+    fs.symlinkSync(path.join(r.root, "saved"), path.join(r.root, "top"), process.platform === "win32" ? "junction" : "dir");
+    assert.deepEqual([r.lstat(at()).dev, r.lstat(at()).id], [parent.dev, parent.id], "the same folder by its identity");
+    for (const [name, call] of Object.entries({
+      mkdirExclusive: () => r.mkdirExclusive(at("new"), undefined, { parent }),
+      copyExclusive: () => r.copyExclusive("src", at("new"), undefined, { parent }),
+      copyStat: () => r.copyStat("src", at("file"), file),
+      unlink: () => r.unlink(at("file"), { ...file, plainParent: true }),
+      rmdirEntry: () => r.rmdirEntry(at("folder"), true, folder),
+    })) assert.throws(call, { name: "EntryChanged", message: "the holding folder changed" }, name);
+    assert.deepEqual(fs.readdirSync(at()).sort(), ["file", "folder"]);
+    assert.equal(r.lstat(at("file")).mtimeNs, mtimeNs);
+    r.unlink(at("file"), file); // as `delete_untracked` asks: a parent link inside the worktree is allowed
+    r.rmdirEntry(at("folder"), undefined, folder);
+    assert.deepEqual(fs.readdirSync(at()), []);
+  });
+});

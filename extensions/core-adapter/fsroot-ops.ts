@@ -52,8 +52,13 @@ export interface EntryStat {
 
 export type EntryId = Pick<EntryStat, "dev" | "id">;
 /** The checked entry can also carry its kind, so a change of kind is detectable without an inode. */
-export interface ExpectedIds { parent: EntryId; entry: EntryId & { kind?: EntryKind } }
-/** The identity of the holding folder, which must be a plain folder for the calls of a copy; a successful `copyExclusive` fills in the one of the new file. */
+export interface ExpectedIds {
+  parent: EntryId;
+  entry: EntryId & { kind?: EntryKind };
+  /** For `unlink`: the holding folder must also still be its own real path. */
+  plainParent?: boolean;
+}
+/** The identity of the holding folder, which must be a plain folder at its own real path for the calls of a copy; a successful `copyExclusive` fills in the one of the new file. */
 export type CopyIds = Pick<ExpectedIds, "parent"> & Partial<Pick<ExpectedIds, "entry">>;
 export const sameEntryId = (a: EntryId, b: EntryId): boolean => a.dev === b.dev && (a.id ?? null) === (b.id ?? null);
 
@@ -106,6 +111,8 @@ export interface EntryContext {
   root: string;
   resolve(p: string, write: boolean): string;
   resolveEntry(p: string, write: boolean): string;
+  /** `os.path.realpath(p)`. */
+  realpath(p: string): string;
   normalized(p: string): string;
   note(e: Effect): void;
   /** Someone listens to `note`: only then is a copy read back for its bytes. */
@@ -454,6 +461,25 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
     if (current.kind !== "dir" || !sameEntryId(current, expected)) throw new EntryChanged("the holding folder changed");
   };
 
+  /** Is the folder that holds `abs` still its own real path: did no link take its place or that of a folder above it? Only for a path whose parent was resolved before. */
+  const parentIsReal = (abs: string): boolean => {
+    const parent = path.dirname(abs);
+    const real = c.realpath(parent);
+    return win ? real.toLowerCase() === parent.toLowerCase() : real === parent;
+  };
+
+  /** The holding folder of a path that was resolved before: the plain folder that was looked at, still at its own real path. An error is a mismatch. */
+  const checkRealParent = (abs: string, expected: EntryId): void => {
+    checkParentId(abs, expected, true);
+    let real: boolean;
+    try {
+      real = parentIsReal(abs);
+    } catch (e) {
+      throw new EntryChanged("the holding folder changed", { cause: e });
+    }
+    if (!real) throw new EntryChanged("the holding folder changed");
+  };
+
   const entryForChange = (abs: string): Look => {
     try {
       return look(abs);
@@ -483,10 +509,15 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
     checkEntryId(entryForChange(abs), ids.entry);
   };
 
-  /** For the calls of a copy: a missing entry is a mismatch too, and the holding folder must be a plain one (Python resolves the target before it notes the folder). */
+  const checkRealIds = (abs: string, ids: ExpectedIds): void => {
+    checkRealParent(abs, ids.parent);
+    checkEntryId(entryForChange(abs), ids.entry);
+  };
+
+  /** For the calls of a copy, whose target is resolved before its folder is noted: a missing entry is a mismatch too. */
   const checkCopyIds = (abs: string, ids: ExpectedIds): void => {
     try {
-      checkIds(abs, ids, true);
+      checkRealIds(abs, ids);
     } catch (e) {
       if (codeOf(e) === "ENOENT") throw new EntryChanged("the entry changed", { cause: e });
       throw e;
@@ -504,7 +535,7 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
         if (codeOf(e) !== "ENOENT") throw new EntryChanged("the entry changed", { cause: e });
       }
     } else if (win) occupied = exists(abs);
-    if (ids) checkParentId(abs, ids.parent, true);
+    if (ids) checkRealParent(abs, ids.parent);
     if (occupied) throw errnoError("EEXIST", "open", abs);
     return fs.openSync(fsArg(abs), "wx", mode);
   };
@@ -694,28 +725,20 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
     },
     unlink(p, ids) {
       const abs = c.resolveEntry(p, true);
-      unlinkAt(abs, lookBeforeChange(abs, ids), ids && (() => checkIds(abs, ids)));
+      unlinkAt(abs, lookBeforeChange(abs, ids), ids && (() => (ids.plainParent ? checkRealIds : checkIds)(abs, ids)));
       c.note({ op: "remove", path: c.normalized(p) });
     },
     rmdirEntry(p, plainParent, ids) {
       const abs = c.resolveEntry(p, true);
       rmdirAt(abs, plainParent || ids ? () => {
-        if (plainParent) {
-          const parent = path.dirname(abs);
-          if (!ids && !fs.lstatSync(fsArg(parent)).isDirectory()) throw errnoError("ENOTDIR", "rmdir", abs);
-          const real = this.realpathRaw?.(parent) ?? this.realpath(parent);
-          if (win ? real.toLowerCase() !== parent.toLowerCase() : real !== parent) {
-            if (ids) throw new EntryChanged("the holding folder changed");
-            throw errnoError("ENOTDIR", "rmdir", abs);
-          }
-        }
-        if (ids) checkIds(abs, ids, plainParent);
+        if (ids) (plainParent ? checkRealIds : checkIds)(abs, ids);
+        else if (!fs.lstatSync(fsArg(path.dirname(abs))).isDirectory() || !parentIsReal(abs)) throw errnoError("ENOTDIR", "rmdir", abs);
       } : undefined);
       c.note({ op: "rmdir", path: c.normalized(p) });
     },
     mkdirExclusive(p, mode = 0o777, ids) {
       const abs = c.resolveEntry(p, true);
-      if (ids) checkParentId(abs, ids.parent, true);
+      if (ids) checkRealParent(abs, ids.parent);
       fs.mkdirSync(fsArg(abs), { mode });
       c.note({ op: "mkdir", path: c.normalized(p) });
     },

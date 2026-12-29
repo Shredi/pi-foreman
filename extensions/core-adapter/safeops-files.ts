@@ -10,7 +10,7 @@ import { pyPathFor as pathText } from "./pynorm.ts";
 import { pyPathFor } from "./pypath.ts";
 import { PyOSError, PyUncaught } from "./pytext.ts";
 import { cleanPath } from "./safeops-archive.ts";
-import { ActionError, checkAbort, checkedPaths, clean, type GitContext, isDevice, isDir, isFile, isLink, isOSError, join, lexists, opsConfig, type PathIo, type Paths, Precondition, realpath, type Step, stepper, tracked } from "./safeops-core.ts";
+import { ActionError, checkAbort, checkedPaths, clean, type GitContext, isDevice, isDir, isFile, isLink, isOSError, join, lexists, opsConfig, type PathIo, type Paths, Precondition, realParent, realpath, type Step, stepper, tracked } from "./safeops-core.ts";
 
 type Io = GitContext["io"];
 
@@ -37,12 +37,14 @@ function copyIdentity(io: Io, p: string, kind: "dir" | "file", display: string):
   throw new CopyChanged(display);
 }
 
-const destination = (io: Io, path: string, display: string): Destination => ({
-  path, display, parent: copyIdentity(io, dirname(path), "dir", display),
-});
+function destination(io: Io, path: string, display: string): Destination {
+  const parent = realParent(io, path);
+  if (!parent) throw new CopyChanged(display);
+  return { path, display, parent };
+}
 
 function checkHolding(io: Io, dst: Destination): void {
-  if (!sameEntryId(copyIdentity(io, dirname(dst.path), "dir", dst.display), dst.parent)) throw new CopyChanged(dst.display);
+  if (!sameEntryId(destination(io, dst.path, dst.display).parent, dst.parent)) throw new CopyChanged(dst.display);
 }
 
 function checkCreated(io: Io, dst: Created): void {
@@ -243,8 +245,8 @@ export async function opCopy(ctx: GitContext, req: D): Promise<D> {
     for (const item of [...created.values()].reverse()) {
       try {
         checkCreated(io, item);
-        if (item.entry.kind === "dir") rmdirEntry(io.fs, item.path, undefined, item);
-        else unlink(io.fs, item.path, item);
+        if (item.entry.kind === "dir") rmdirEntry(io.fs, item.path, true, item);
+        else unlink(io.fs, item.path, { ...item, plainParent: true });
       } catch (failure) {
         if (failure instanceof CopyChanged) changed ??= failure;
         else if (failure instanceof EntryChanged) changed ??= new CopyChanged(item.display);

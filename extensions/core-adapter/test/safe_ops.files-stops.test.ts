@@ -327,3 +327,80 @@ test("a target folder swapped for a link out of the file root: `copy_failed`, no
     assert.equal(fs.readFileSync(path.join(r.cwd, "d", "a"), "utf8"), "ours");
   }
 });
+
+/** Moves `folder` to `saved` and puts a link to `to` in its place. */
+const relink = (folder: string, saved: string, to = saved): void => {
+  fs.renameSync(folder, saved);
+  fs.symlinkSync(to, folder, win ? "junction" : "dir");
+};
+const changedAt = (rel: string): string => `copy_failed: the destination changed during the copy: ${rel} (entries that could not be checked were left in place)`;
+
+test("unknown inodes: a foreign folder behind an ancestor swapped for a link gets nothing and loses nothing", async (t) => {
+  const r = rig(t);
+  for (const rel of ["src/sub/a", "src/sub/b"]) write(r.cwd, rel, "own");
+  write(r.top, "other/sub/a", "foreign");
+  const before = treeOf(path.join(r.top, "other"));
+  const sub = path.join(r.top, "other", "sub");
+  fs.utimesSync(sub, 1_000_000_000, 1_000_000_000);
+  const { lstatSync, fstatSync } = nodeFs;
+  Object.assign(nodeFs, {
+    lstatSync(p: Parameters<typeof lstatSync>[0], opts?: Parameters<typeof lstatSync>[1]) {
+      if (!opts?.bigint) return lstatSync(p, opts);
+      const st = lstatSync(p, { ...opts, bigint: true });
+      return st && Object.assign(st, { ino: 0n });
+    },
+    fstatSync: (fd: number, opts?: fs.StatOptions) => (opts?.bigint ? Object.assign(fstatSync(fd, { bigint: true }), { ino: 0n }) : fstatSync(fd, opts)),
+  });
+  syncBuiltinESMExports();
+  let swapped = false;
+  try {
+    const a = await answer(run(r, "copy", "src", "out", {}, { copyExclusive(...args) {
+      const n = r.io.fs.copyExclusive!(...args);
+      if (args[1] === path.join(r.cwd, "out", "sub", "a")) {
+        relink(path.join(r.cwd, "out"), path.join(r.cwd, "saved"), path.join(r.top, "other"));
+        swapped = true;
+      }
+      return n;
+    } }));
+    assert.equal(a.message, changedAt(path.join("out", "sub", "b")));
+  } finally {
+    Object.assign(nodeFs, { lstatSync, fstatSync });
+    syncBuiltinESMExports();
+  }
+  assert.ok(swapped);
+  assert.deepEqual(treeOf(path.join(r.top, "other")).map(([p, kind]) => [p, kind]), before.map(([p, kind]) => [p, kind]));
+  assert.equal(fs.readFileSync(path.join(sub, "a"), "utf8"), "foreign");
+  assert.equal(fs.statSync(sub).mtimeMs, 1_000_000_000_000);
+});
+
+for (const [what, member, victim] of [["file", "unlink", "out/x/sub/a"], ["folder", "rmdirEntry", "out/x/sub/empty"]] as const) {
+  for (const hold of ["out/x/sub", "out/x", "out"]) {
+    test(`a rollback deletes no ${what} behind ${hold} when it becomes a link between the check and the delete`, async (t) => {
+      const r = rig(t);
+      const at = (rel: string): string => path.join(r.cwd, ...rel.split("/"));
+      write(r.cwd, "src/x/sub/a", "a");
+      write(r.cwd, "src/x/z", "z");
+      fs.mkdirSync(at("src/x/sub/empty"));
+      const real = r.io.fs;
+      let swapped = false;
+      const swap = (p: string): void => {
+        if (swapped || p !== at(victim)) return;
+        relink(at(hold), at("saved"));
+        swapped = true; // only now: the rollback swallows an error of the swap
+      };
+      const a = await answer(run(r, "copy", "src", "out", {}, {
+        copyStat(...args) {
+          if (args[1] === at("out/x/sub")) throw Object.assign(new Error("No space left on device"), { code: "ENOSPC" });
+          real.copyStat!(...args);
+        },
+        [member]: (...args: [string]) => {
+          swap(args[0]);
+          (real[member] as (...x: typeof args) => void)(...args);
+        },
+      }));
+      assert.ok(swapped);
+      assert.ok(fs.existsSync(path.join(at("saved"), path.relative(at(hold), at(victim)))), "it is still there");
+      assert.equal(a.message, changedAt(path.join(...victim.split("/"))));
+    });
+  }
+}
