@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from driver import PROVIDER_A, load_fixture, tool_results, wait_until
 from test_replay import REASON, ReplayCase
 
-STRONG = {"providers": {PROVIDER_A: {"roles": {"builder": {"strong": {"model": "%s/finalizer" % PROVIDER_A}}}}}}
+STRONG = {"providers": {PROVIDER_A: {"roles": {"builder": {"model": ["%s/builder" % PROVIDER_A, "%s/finalizer" % PROVIDER_A]}}}}}
 # The heavy rigs here test triage and revision rounds, not the plan review before the checkpoint.
 NO_PLAN_REVIEW = {"planReview": {"heavy": False}}
 

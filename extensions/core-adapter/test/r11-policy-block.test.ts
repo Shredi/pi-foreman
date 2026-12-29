@@ -39,7 +39,7 @@ async function rig(t: { after(fn: () => void | Promise<void>): void }) {
   delete process.env.PI_FOREMAN_PRESSURE_FIXTURE;
   const roles = ["explorer", "builder", "reviewer"];
   const l2 = {
-    providers: { fake: { review: { model: "m" }, roles: Object.fromEntries(roles.map((r) => [r, { model: `fake/${r}`, ...(r === "builder" ? { strong: { model: "fake/strong" } } : {}) }])) } },
+    providers: { fake: { review: { model: "m" }, roles: Object.fromEntries(roles.map((r) => [r, { model: r === "builder" ? [`fake/${r}`, "fake/strong"] : `fake/${r}` }])) } },
     trace: { enabled: true },
     ceremony: { launchWait: "detach" },
   };

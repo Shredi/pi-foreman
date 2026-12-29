@@ -18,7 +18,7 @@ type T = Parameters<typeof r11Rig>[0];
 type Def = { name: string; prepareLoadout?: (l: { declared: { name: string; description?: string; parameters?: unknown }[] }) => { descriptions?: Record<string, string> } | undefined };
 
 const FIELDS = ["reason", "items", "occasion", "reads", "install", "size", "risk"];
-const ROLES = Object.fromEntries(["explorer", "builder", "reviewer"].map((r) => [r, { model: `fake/${r}`, ...(r === "builder" ? { strong: { model: "fake/builder-s" } } : {}) }]));
+const ROLES = Object.fromEntries(["explorer", "builder", "reviewer"].map((r) => [r, { model: r === "builder" ? [`fake/${r}`, "fake/builder-s"] : `fake/${r}` }]));
 const config = { providers: { fake: { roles: ROLES } } };
 const ledgerText = `# LF\nTier: standard\n\n${Array.from({ length: 4 }, (_, i) => `- [ ] ${i + 1}. item ${i + 1}`).join("\n")}\n- [ ] V. verify\n`;
 const settle = (ms = 800): Promise<void> => new Promise((r) => setTimeout(r, ms));

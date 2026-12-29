@@ -15,9 +15,7 @@ const ROLES = {
   explorer: { model: "fake/explorer" },
   reviewer: { model: "fake/reviewer" },
   builder: {
-    model: "fake/builder",
-    thinking: "low",
-    strong: { model: "fake/strong", thinking: "high" },
+    model: ["fake/builder:low", "fake/strong:high"],
   },
 };
 

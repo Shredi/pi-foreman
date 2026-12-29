@@ -13,7 +13,7 @@ const RANKS = [{ match: "above", tier: 0 }, { match: "foreman", tier: 1 }, { mat
 /** A foreman on fake/foreman; the builder maps to fake/builder with the strong rung `strong`. */
 async function rig(t: Parameters<typeof r11Rig>[0], opts: { ranks?: boolean; strong?: string } = {}): Promise<{ a: Rig; notes: string[] }> {
   const notes: string[] = [];
-  const roles = { explorer: { model: "fake/explorer" }, reviewer: { model: "fake/reviewer" }, builder: { model: "fake/builder", strong: { model: opts.strong ?? "fake/strongb" } } };
+  const roles = { explorer: { model: "fake/explorer" }, reviewer: { model: "fake/reviewer" }, builder: { model: ["fake/builder", opts.strong ?? "fake/strongb"] } };
   const base = reviewAllowOpts();
   const ui = { notify: (m: string) => void notes.push(m), confirm: async () => false, select: async () => "approve", setStatus: () => undefined, setWidget: () => undefined };
   const a = await r11Rig(t, { default: "standard" }, {

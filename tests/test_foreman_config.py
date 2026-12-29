@@ -273,24 +273,26 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(fc.resolve_role(cfg, "explorer", "p1")["model"], "p2/e")
         self.assertEqual(fc.resolve_role(cfg, "builder", "p1")["model"], "p1/b")
 
-    def test_strong_resolves_capped_and_via_fallback(self):
+    def test_list_resolves_capped_and_via_fallback(self):
         self.l2({"maxThinking": "high", "providers": {
-            "p1": {"roles": {"builder": {"model": "p1/b", "strong": {"model": "p1/big", "thinking": "max"}}},
+            "p1": {"roles": {"builder": {"model": ["p1/b", "p1/big:max"]}},
                    "fallback": {"provider": "p2"}},
-            "p2": {"roles": {"explorer": {"model": "p2/e", "strong": {"model": "p2/E"}},
+            "p2": {"roles": {"explorer": {"model": ["p2/e", "p2/E"]},
                              "reviewer": {"model": "p2/r"}}}}})
         cfg = self.load()["config"]
-        self.assertEqual(fc.resolve_role(cfg, "builder", "p1")["strong"], {"model": "p1/big", "thinking": "high"})
-        self.assertEqual(fc.resolve_role(cfg, "explorer", "p1")["strong"], {"model": "p2/E", "thinking": None})
-        self.assertNotIn("strong", fc.resolve_role(cfg, "reviewer", "p1"))
+        self.assertEqual(fc.resolve_role(cfg, "builder", "p1")["entries"][1], {"model": "p1/big", "level": "max", "thinking": "high"})
+        self.assertEqual(fc.resolve_role(cfg, "explorer", "p1")["entries"][1], {"model": "p2/E", "level": None, "thinking": None})
+        reviewer = fc.resolve_role(cfg, "reviewer", "p1")
+        self.assertNotIn("strong", reviewer)
+        self.assertNotIn("entries", reviewer)
 
-    def test_strong_only_from_the_provider_model_came_from(self):
-        # MINOR-8: p maps builder.model itself, so q's strong never applies, even with q as fallback.
+    def test_list_only_from_the_provider_model_came_from(self):
+        # The whole list comes from the source provider, never partly from its fallback.
         self.l2({"providers": {"p": {"roles": {"builder": {"model": "p/b"}}, "fallback": {"provider": "q"}},
-                               "q": {"roles": {"builder": {"model": "q/b", "strong": {"model": "q/STRONG"}}}}}})
+                               "q": {"roles": {"builder": {"model": ["q/b", "q/STRONG"]}}}}})
         cfg = self.load()["config"]
         self.assertEqual(fc.resolve_role(cfg, "builder", "p")["model"], "p/b")
-        self.assertNotIn("strong", fc.resolve_role(cfg, "builder", "p"))
+        self.assertEqual(len(fc.resolve_role(cfg, "builder", "p")["entries"]), 1)
 
     def test_resolve_all_includes_overlay_roles(self):
         self.l2({"roles": {"auditor": {"tools": ["read"]}},

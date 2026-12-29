@@ -6,7 +6,7 @@ import { r11Rig, reviewAllowOpts } from "./_r11rig.ts";
 import { lightSpawner } from "./_light-spawner.ts";
 
 type Rig = Awaited<ReturnType<typeof r11Rig>>;
-const ROLES = { explorer: { model: "fake/explorer" }, reviewer: { model: "fake/reviewer" }, builder: { model: "fake/builder", strong: { model: "fake/strong" } } };
+const ROLES = { explorer: { model: "fake/explorer" }, reviewer: { model: "fake/reviewer" }, builder: { model: ["fake/builder", "fake/strong"] } };
 const ladderOf = (input: Record<string, unknown>) => ((input.extensionBindings as Record<string, { ladder?: Record<string, unknown> }> | undefined)?.["pi-foreman/1"])?.ladder;
 
 const rig = (t: Parameters<typeof r11Rig>[0], ladder?: Record<string, unknown>): Promise<Rig> =>

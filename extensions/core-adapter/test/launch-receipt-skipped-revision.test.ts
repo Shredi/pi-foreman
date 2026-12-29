@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { r11Rig, reviewAllowOpts } from "./_r11rig.ts";
 
 test("a rank-skipped climb after a FAIL names the revision after FAIL", async (t) => {
-  const roles = { explorer: { model: "fake/explorer" }, reviewer: { model: "fake/reviewer" }, builder: { model: "fake/builder", strong: { model: "fake/strong" } } };
+  const roles = { explorer: { model: "fake/explorer" }, reviewer: { model: "fake/reviewer" }, builder: { model: ["fake/builder", "fake/strong"] } };
   const ranks = [{ match: "foreman*", tier: 2 }, { match: "strong", tier: 2 }, { match: "*", tier: 5 }];
   const a = await r11Rig(t, { default: "standard" }, { ctx: reviewAllowOpts().ctx, config: { providers: { fake: { review: { model: "m" }, roles, ranks } } } });
   const first = { agent: "builder", task: "build it" };

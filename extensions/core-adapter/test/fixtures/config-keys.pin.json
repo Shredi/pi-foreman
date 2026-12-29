@@ -332,14 +332,22 @@
   "providers.*.roles.*.idle.model",
   "providers.*.roles.*.idle.thinking",
   "providers.*.roles.*.model",
-  "providers.*.roles.*.strong.model",
-  "providers.*.roles.*.strong.thinking",
   "providers.*.roles.*.thinking",
+  "providers.*.roles.foreman.codemode",
+  "providers.*.roles.foreman.idle.model",
+  "providers.*.roles.foreman.idle.thinking",
+  "providers.*.roles.foreman.model",
+  "providers.*.roles.foreman.thinking",
   "providers.*.roles.reviewer.codemode",
   "providers.*.roles.reviewer.idle.model",
   "providers.*.roles.reviewer.idle.thinking",
   "providers.*.roles.reviewer.model",
   "providers.*.roles.reviewer.thinking",
+  "providers.*.roles.session-foreman.codemode",
+  "providers.*.roles.session-foreman.idle.model",
+  "providers.*.roles.session-foreman.idle.thinking",
+  "providers.*.roles.session-foreman.model",
+  "providers.*.roles.session-foreman.thinking",
   "providers.*.strongAbove",
   "providers.*.strongOnRevision",
   "python.path",
@@ -461,5 +469,8 @@
   "wait.maxSeconds",
   "wait.maxTimers"
  ],
- "formatChange": "Owner approved (20 Dec): providers.*.roles.reviewer.model accepts a string or a non-empty ordered list of strings; other roles still accept a string."
+ "formatChange": "Owner approved (20 Dec): providers.*.roles.reviewer.model accepts a string or a non-empty ordered list of strings; other roles still accept a string.",
+ "formatChanges": {
+  "providers.*.roles.*.model": "Owner approved 29.12.2026 (D1/D14): child roles accept an ordered model list; the separate strong setting is removed. Foreman and session-foreman remain string-only."
+ }
 }

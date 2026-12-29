@@ -46,7 +46,7 @@ async function rig(t: { after(fn: () => unknown): void }, o: { strong: boolean }
   process.env.PI_CODING_AGENT_DIR = agentDir;
   delete process.env.PI_SUBAGENT_CHILD;
   delete process.env.PI_FOREMAN_PRESSURE_FIXTURE;
-  const roles = Object.fromEntries(ROLES.map((r) => [r, r === "builder" ? { model: "fake/bottom", ...(o.strong ? { strong: { model: "fake/strong" } } : {}) } : { model: `fake/${r}` }]));
+  const roles = Object.fromEntries(ROLES.map((r) => [r, r === "builder" ? { model: o.strong ? ["fake/bottom", "fake/strong"] : "fake/bottom" } : { model: `fake/${r}` }]));
   fs.writeFileSync(path.join(agentDir, "foreman.json"), JSON.stringify({ providers: { fake: { review: { model: "m" }, roles } }, trace: { enabled: true }, ceremony: { launchWait: "detach" } }));
   const handlers = new Map<string, Handler>();
   const channels = new Map<string, (d: unknown) => void>();

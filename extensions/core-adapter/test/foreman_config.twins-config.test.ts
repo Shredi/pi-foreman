@@ -250,22 +250,24 @@ describe("test_foreman_config.ConfigTest", () => {
     assert.equal(resolveRole(cfg, "explorer", "p1").get("model"), "p2/e");
     assert.equal(resolveRole(cfg, "builder", "p1").get("model"), "p1/b");
   });
-  test("test_strong_resolves_capped_and_via_fallback", () => {
+  test("test_list_resolves_capped_and_via_fallback", () => {
     const f = fx();
     f.l2({ maxThinking: "high", providers: {
-      p1: { roles: { builder: { model: "p1/b", strong: { model: "p1/big", thinking: "max" } } }, fallback: { provider: "p2" } },
-      p2: { roles: { explorer: { model: "p2/e", strong: { model: "p2/E" } }, reviewer: { model: "p2/r" } } } } });
+      p1: { roles: { builder: { model: ["p1/b", "p1/big:max"] } }, fallback: { provider: "p2" } },
+      p2: { roles: { explorer: { model: ["p2/e", "p2/E"] }, reviewer: { model: "p2/r" } } } } });
     const cfg = f.cfg();
-    assert.deepEqual(P(resolveRole(cfg, "builder", "p1")).strong, { model: "p1/big", thinking: "high" });
-    assert.deepEqual(P(resolveRole(cfg, "explorer", "p1")).strong, { model: "p2/E", thinking: null });
-    assert.ok(!resolveRole(cfg, "reviewer", "p1").has("strong"));
+    assert.deepEqual(P(resolveRole(cfg, "builder", "p1")).entries[1], { model: "p1/big", level: "max", thinking: "high" });
+    assert.deepEqual(P(resolveRole(cfg, "explorer", "p1")).entries[1], { model: "p2/E", level: null, thinking: null });
+    const reviewer = resolveRole(cfg, "reviewer", "p1");
+    assert.ok(!reviewer.has("strong"));
+    assert.ok(!reviewer.has("entries"));
   });
-  test("test_strong_only_from_the_provider_model_came_from", () => {
+  test("test_list_only_from_the_provider_model_came_from", () => {
     const f = fx();
-    f.l2({ providers: { p: { roles: { builder: { model: "p/b" } }, fallback: { provider: "q" } }, q: { roles: { builder: { model: "q/b", strong: { model: "q/STRONG" } } } } } });
+    f.l2({ providers: { p: { roles: { builder: { model: "p/b" } }, fallback: { provider: "q" } }, q: { roles: { builder: { model: ["q/b", "q/STRONG"] } } } } });
     const cfg = f.cfg();
     assert.equal(resolveRole(cfg, "builder", "p").get("model"), "p/b");
-    assert.ok(!resolveRole(cfg, "builder", "p").has("strong"));
+    assert.equal(P(resolveRole(cfg, "builder", "p")).entries.length, 1);
   });
   test("test_resolve_all_includes_overlay_roles", () => {
     const f = fx();

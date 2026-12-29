@@ -6,7 +6,7 @@ import { PrWatches } from "../prwatch.ts";
 import { build, commitIn, end, git, launch, persisted, pr, settle, setup, traces, worktree } from "./_hsrig.ts";
 import { tick } from "./_r46world.ts";
 
-const cfg = (model: string | string[]) => ({ providers: { fake: { review: { model: "fake/review" }, ranks: [{ match: "foreman", tier: 0 }, { match: "*", tier: 2 }], roles: { foreman: { model: "fake/foreman" }, builder: { model: "fake/builder" }, explorer: { model: "fake/explorer", strong: { model: "fake/explorer-strong" } }, reviewer: { model } } } } });
+const cfg = (model: string | string[]) => ({ providers: { fake: { review: { model: "fake/review" }, ranks: [{ match: "foreman", tier: 0 }, { match: "*", tier: 2 }], roles: { foreman: { model: "fake/foreman" }, builder: { model: "fake/builder" }, explorer: { model: ["fake/explorer", "fake/explorer-strong"] }, reviewer: { model } } } } });
 const base = (input: Record<string, unknown>) => String(input.model).split(":")[0];
 
 test("reviewer pick follows completed builders by checkout, across prompt, reload and fork", async (t) => {

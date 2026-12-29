@@ -23,7 +23,7 @@ test("listOf puts strong last and records whether a level came from the id or th
   const entries = listOf({ model: "p/default:medium", strong: { model: "p/other:xhigh", thinking: "high" } });
   assert.deepEqual(entries.map(({ model, level, levelIn }) => ({ model, level, levelIn })), [
     { model: "p/default:medium", level: "medium", levelIn: "model" },
-    { model: "p/other:xhigh", level: "high", levelIn: "thinking" },
+    { model: "p/other:xhigh", level: "xhigh", levelIn: "model" },
   ]);
   assert.equal(strongOf(entries), entries[1]);
 });

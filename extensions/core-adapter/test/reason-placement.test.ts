@@ -39,7 +39,7 @@ test("the tool description patch names reason with size and risk", () => {
 });
 
 test("adapter: options.reason with model strong reaches the ladder with the reason and is not refused", async (t) => {
-  const roles = Object.fromEntries(["explorer", "builder", "reviewer"].map((r) => [r, { model: `fake/${r}`, ...(r === "builder" ? { strong: { model: "fake/builder-s" } } : {}) }]));
+  const roles = Object.fromEntries(["explorer", "builder", "reviewer"].map((r) => [r, { model: r === "builder" ? [`fake/${r}`, "fake/builder-s"] : `fake/${r}` }]));
   const r = await r11Rig(t, {}, { config: { providers: { fake: { roles } } } });
   const input: Record<string, unknown> = { agent: "builder", task: "build", model: "strong", options: { reason: "the default model cannot do it" } };
   const { res } = await r.launch(input);

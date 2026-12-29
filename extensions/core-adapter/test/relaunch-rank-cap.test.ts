@@ -23,7 +23,7 @@ type Rig = Awaited<ReturnType<typeof r11Rig>>;
 const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
 
 async function rig(t: Parameters<typeof r11Rig>[0], map: Map_, policy: Policy, key?: boolean, providerRevision?: boolean): Promise<Rig> {
-  const roles = { explorer: { model: "fake/explorer" }, reviewer: { model: "fake/reviewer" }, builder: { model: "fake/builder", strong: { model: MAPS[map] } } };
+  const roles = { explorer: { model: "fake/explorer" }, reviewer: { model: "fake/reviewer" }, builder: { model: ["fake/builder", MAPS[map]] } };
   const base = reviewAllowOpts();
   return r11Rig(t, { default: "standard", revisionRounds: { standard: 1 } }, {
     piExtra: { registerCommand: (name: string, def: { handler: (args: string, ctx: unknown) => Promise<void> }) => void commands.set(name, def) },

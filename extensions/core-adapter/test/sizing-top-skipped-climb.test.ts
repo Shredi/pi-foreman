@@ -11,7 +11,7 @@ async function rig(t: Parameters<typeof r11Rig>[0]) {
   const roles = {
     explorer: { model: "fake/explorer" },
     reviewer: { model: "fake/reviewer" },
-    builder: { model: "fake/builder", strong: { model: "fake/strong" } },
+    builder: { model: ["fake/builder", "fake/strong"] },
   };
   const ctx = { ...reviewAllowOpts().ctx, model: { provider: "fake", id: "foreman" } };
   return r11Rig(t, { default: "standard" }, { ctx, config: { providers: { fake: { review: { model: "m" }, roles, ranks } }, ladder: { sizing: { topRung: "fake/top" } } } });

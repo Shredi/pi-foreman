@@ -28,7 +28,7 @@ async function rig(t: Parameters<typeof r11Rig>[0], o: Opts = {}): Promise<Rig> 
   const roles: Record<string, unknown> = {
     explorer: { model: o.explorer ?? "fake/explorer" },
     reviewer: { model: o.reviewer ?? "fake/reviewer" },
-    builder: { model: o.builder ?? "fake/builder", ...(o.strong === null ? {} : { strong: { model: o.strong ?? "fake/foreman" } }) },
+    builder: { model: o.strong === null ? o.builder ?? "fake/builder" : [o.builder ?? "fake/builder", o.strong ?? "fake/foreman"] },
   };
   const ctx = { ...reviewAllowOpts().ctx, model: { provider: "fake", id: o.model ?? "foreman" } };
   return r11Rig(t, { default: "standard" }, {

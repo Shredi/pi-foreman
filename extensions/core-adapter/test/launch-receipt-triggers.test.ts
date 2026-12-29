@@ -9,7 +9,7 @@ import { r11Rig, reviewAllowOpts } from "./_r11rig.ts";
 type Rig = Awaited<ReturnType<typeof r11Rig>>;
 
 async function rig(t: Parameters<typeof r11Rig>[0], o: { ceremony?: Record<string, unknown>; ranks?: unknown[]; top?: boolean; sizing?: Record<string, unknown> } = {}): Promise<Rig> {
-  const roles = { explorer: { model: "fake/explorer" }, reviewer: { model: "fake/reviewer" }, builder: { model: "fake/builder", strong: { model: "fake/strong" } } };
+  const roles = { explorer: { model: "fake/explorer" }, reviewer: { model: "fake/reviewer" }, builder: { model: ["fake/builder", "fake/strong"] } };
   const ladder = { sizing: { ...(o.top ? { topRung: "fake/top" } : {}), ...o.sizing } };
   return r11Rig(t, { default: "standard", ...o.ceremony }, { ctx: reviewAllowOpts().ctx, config: { providers: { fake: { review: { model: "m" }, roles, ...(o.ranks ? { ranks: o.ranks } : {}) } }, ladder } });
 }
@@ -41,7 +41,7 @@ test("a large file or many modules alone name no trigger: the receipt keeps the 
 
 test("the heavy tier default names the strong rung", async (t) => {
   const tools = new Map<string, { execute: (...a: unknown[]) => Promise<{ details: { decision: string } }> }>();
-  const roles = { explorer: { model: "fake/explorer" }, reviewer: { model: "fake/reviewer" }, builder: { model: "fake/builder", strong: { model: "fake/strong" } } };
+  const roles = { explorer: { model: "fake/explorer" }, reviewer: { model: "fake/reviewer" }, builder: { model: ["fake/builder", "fake/strong"] } };
   const a = await r11Rig(t, { default: "heavy", revisionRounds: { standard: 1 } }, { ctx: reviewAllowOpts().ctx, config: { providers: { fake: { review: { model: "m" }, roles } } }, piExtra: { registerTool: (d: { name: string }) => void tools.set(d.name, d as never) } });
   fs.mkdirSync(path.join(a.project, ".workflow", "scratch"), { recursive: true });
   fs.writeFileSync(path.join(a.project, ".workflow", "scratch", "plan-widget.md"), "# Widget\n\n## For the owner\n\nGoal: ship the widget.\n\n## Goal\nShip it.\n\n## Where this belongs\nThe harness.\n");

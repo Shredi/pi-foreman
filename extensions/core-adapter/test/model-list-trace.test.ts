@@ -18,8 +18,8 @@ async function call(a: Rig, id: string, input: Record<string, unknown>) {
 
 test("launch_sizing names the final model and level of builders and non-builders", async (t) => {
   const a = await r11Rig(t, { default: "standard" }, { ...reviewAllowOpts(), config: { providers: { fake: { roles: {
-    builder: { model: "fake/builder", strong: { model: "fake/strong", thinking: "high" } },
-    explorer: { model: "fake/explorer", strong: { model: "fake/strong-explorer", thinking: "medium" } },
+    builder: { model: ["fake/builder", "fake/strong:high"] },
+    explorer: { model: ["fake/explorer", "fake/strong-explorer:medium"] },
     reviewer: { model: "fake/reviewer" },
   } } } } });
   const inputs = [

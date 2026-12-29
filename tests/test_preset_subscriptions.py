@@ -27,14 +27,13 @@ def run(argv):
 
 
 def role_models(prov):
-    """Yield (role, model id, thinking) for every model a provider block maps, strong rungs included."""
+    """Yield (role, model id, thinking) for every model a provider block maps."""
     for role, spec in prov.get("roles", {}).items():
         if "model" not in spec:
             continue
         for model in spec["model"] if isinstance(spec["model"], list) else [spec["model"]]:
-            yield role, model, spec.get("thinking")
-        if "strong" in spec:
-            yield role + ".strong", spec["strong"]["model"], spec["strong"].get("thinking")
+            provider, model_id, suffix = fc.model_ref(model, "")
+            yield role, f"{provider}/{model_id}", suffix or spec.get("thinking")
 
 
 class SubscriptionPresetsTest(unittest.TestCase):
@@ -55,8 +54,8 @@ class SubscriptionPresetsTest(unittest.TestCase):
 
     def test_openai_strong_rung_is_terra_and_order(self):
         prov = preset("openai")["providers"]["openai"]
-        self.assertEqual(prov["roles"]["explorer"]["strong"]["model"], "openai/gpt-6.1-terra")
-        self.assertEqual(prov["roles"]["builder"]["strong"]["model"], "openai/gpt-6.1-terra")
+        self.assertEqual(prov["roles"]["explorer"]["model"][-1], "openai/gpt-6.1-terra:medium")
+        self.assertEqual(prov["roles"]["builder"]["model"][-1], "openai/gpt-6.1-terra:medium")
         self.assertEqual(prov["roles"]["reviewer"]["model"], ["openai/gpt-6-luna", "openai/gpt-6.1-sol"])
         tiers = {m["match"]: m["tier"] for m in prov["ranks"]}
         self.assertEqual(tiers, {"gpt-*-astra*": 0, "gpt-*-sol*": 2, "gpt-*-terra*": 3, "gpt-*-luna*": 4})
@@ -64,8 +63,8 @@ class SubscriptionPresetsTest(unittest.TestCase):
     def test_codex_map(self):
         prov = preset("openai-codex")["providers"]["openai-codex"]
         self.assertEqual(prov["roles"]["foreman"]["model"], "openai-codex/gpt-6-astra")
-        self.assertEqual(prov["roles"]["explorer"]["model"], "openai-codex/gpt-6-luna")
-        self.assertEqual(prov["roles"]["builder"]["strong"]["model"], "openai-codex/gpt-6.1-terra")
+        self.assertEqual(prov["roles"]["explorer"]["model"][0], "openai-codex/gpt-6-luna:low")
+        self.assertEqual(prov["roles"]["builder"]["model"][-1], "openai-codex/gpt-6.1-terra:medium")
         self.assertEqual(prov["roles"]["reviewer"]["model"], "openai-codex/gpt-6.1-sol")
 
     def test_copilot_map(self):
@@ -73,9 +72,8 @@ class SubscriptionPresetsTest(unittest.TestCase):
         prov = data["providers"]["github-copilot"]
         self.assertEqual(prov["roles"]["foreman"]["model"], "github-copilot/claude-opus-5.5")
         self.assertEqual(prov["roles"]["session-foreman"]["model"], "github-copilot/claude-opus-5.5")
-        self.assertEqual(prov["roles"]["explorer"]["thinking"], "low")
-        self.assertEqual(prov["roles"]["explorer"]["strong"]["thinking"], "low")
-        self.assertEqual(prov["roles"]["builder"]["strong"]["model"], "github-copilot/gpt-6.1-terra")
+        self.assertEqual(prov["roles"]["explorer"]["model"], ["github-copilot/gpt-6-luna:low", "github-copilot/gpt-6.1-terra:low"])
+        self.assertEqual(prov["roles"]["builder"]["model"][-1], "github-copilot/gpt-6.1-terra:medium")
         self.assertEqual(prov["roles"]["reviewer"]["model"], ["github-copilot/gpt-6.1-sol", "github-copilot/claude-opus-5.5"])
         self.assertEqual(data["compaction"], {"maxTokens": 200000})
         self.assertNotIn("cache", prov)

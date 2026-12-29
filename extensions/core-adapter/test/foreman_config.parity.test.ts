@@ -48,7 +48,15 @@ for (const cmd of ["merged", "validate"]) {
 }
 add("resolve foreman", ["resolve", ...DIRS, "--role", "foreman", "--provider", "x"], USER({ providers: { x: { roles: { foreman: { model: "m1", thinking: "high" } } } } }));
 add("resolve foreman --json", ["resolve", ...DIRS, "--json", "--role", "foreman", "--provider", "x"], USER({ providers: { x: { roles: { foreman: { model: "m1", thinking: "high" } } } } }));
-add("resolve builder with idle and strong", ["resolve", ...DIRS, "--json", "--role", "builder", "--provider", "x"], USER({ maxThinking: "medium", providers: { x: { roles: { builder: { model: "m2", thinking: "xhigh", strong: { model: "s", thinking: "max" }, idle: { model: "i" } } } } } }));
+add("resolved child list keeps idle, written levels, and both caps", ["resolve", ...DIRS, "--json", "--role", "builder", "--provider", "x"], USER({ maxThinking: "medium", childMaxThinking: "low", providers: { x: { roles: { builder: { model: ["m2:high", "s", "y/third:max"], thinking: "xhigh", idle: { model: "i" } } } } } }));
+add("child model provenance and outdated warning across fallback, project and session", ["merged", ...DIRS, ...TP, "--provider", "x", "--json", "--l3", "overlay.json", "--session-json", J({ providers: { x: { fallback: { provider: "other" } }, y: { roles: { worker: { model: ["x/session"], thinking: "off", strong: {} } } } } })], {
+  ...USER({ roles: { worker: {} }, providers: { x: { fallback: { provider: "y" } }, y: { roles: { worker: { model: "y/own:xhigh", thinking: "low" } } } } }),
+  ...PROJ({ maxThinking: "medium", childMaxThinking: "minimal", providers: { x: { fallback: { provider: "other" } }, y: { roles: { worker: { model: "x/project", thinking: "off", strong: {} } } } } }),
+  "overlay.json": J({ providers: { y: { roles: { worker: { strong: {} } } } } }),
+});
+for (const [role, model] of [["foreman", ["p/a"]], ["session-foreman", ["p/a"]], ["explorer", []], ["builder", ["p/a", "　"]], ["custom", " "]] as const) {
+  add(`invalid ${role} model ${J(model)}`, ["validate", ...DIRS, "--json"], USER({ providers: { p: { roles: { [role]: { model } } } } }));
+}
 add("resolve no model exit 3", ["resolve", ...DIRS, "--role", "builder", "--provider", "x"]);
 add("resolve fallback provider", ["resolve", ...DIRS, "--role", "reviewer", "--provider", "x", "--json"], USER({ providers: { x: { fallback: { provider: "y" } }, y: { roles: { reviewer: { model: "ym", thinking: "low" } } } } }));
 add("resolve codemode per provider role false", ["resolve", ...DIRS, "--role", "builder", "--provider", "x", "--json"], USER({ providers: { x: { roles: { builder: { model: "m", codemode: false } } } } }));

@@ -7,7 +7,7 @@ const FAIL = "Overall verdict: FAIL\n1. the parser drops the last line\n";
 const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
 
 test("the climb refusal for an own FAIL stays as before (the hint already gives the reason; no path sentence)", async (t) => {
-  const roles = { explorer: { model: "fake/explorer" }, reviewer: { model: "fake/reviewer" }, builder: { model: "fake/builder", strong: { model: "fake/foreman" } } };
+  const roles = { explorer: { model: "fake/explorer" }, reviewer: { model: "fake/reviewer" }, builder: { model: ["fake/builder", "fake/foreman"] } };
   const base = reviewAllowOpts();
   const a = await r11Rig(t, { default: "standard", revisionRounds: { standard: 1 } }, {
     piExtra: { registerCommand: (name: string, def: { handler: (args: string, ctx: unknown) => Promise<void> }) => void commands.set(name, def) },

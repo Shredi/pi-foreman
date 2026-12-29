@@ -20,7 +20,7 @@ from test_replay import REASON, ReplayCase
 from test_replay_ceremony_gate import gate_messages
 from test_replay_review_flow import usage
 
-CONFIG = {"providers": {PROVIDER_A: {"roles": {"builder": {"strong": {"model": "%s/finalizer" % PROVIDER_A}}}}}}
+CONFIG = {"providers": {PROVIDER_A: {"roles": {"builder": {"model": ["%s/builder" % PROVIDER_A, "%s/finalizer" % PROVIDER_A]}}}}}
 HINT = "Relaunch the builder for the revision; it climbs to its strong rung."
 
 

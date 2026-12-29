@@ -55,7 +55,7 @@ test("the marker stands beside other head tags in any order, after a harness lin
 });
 
 test("launch handler: a builder task that mentions [research] launches on its own model; the head tag is refused by the rank policy with the marker named", async (t) => {
-  const roles = { explorer: { model: "fake/explorer" }, reviewer: { model: "fake/reviewer" }, builder: { model: "fake/builder", strong: { model: "fake/foreman" } } };
+  const roles = { explorer: { model: "fake/explorer" }, reviewer: { model: "fake/reviewer" }, builder: { model: ["fake/builder", "fake/foreman"] } };
   const ranks = [{ match: "foreman", tier: 1 }, { match: "*", tier: 3 }];
   const ctx = { ...reviewAllowOpts().ctx, model: { provider: "fake", id: "foreman" } };
   const a = await r11Rig(t, { default: "standard" }, { ctx, config: { providers: { fake: { review: { model: "m" }, roles, ranks } } } });

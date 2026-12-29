@@ -17,7 +17,7 @@ type Adapter = Awaited<ReturnType<ReturnType<typeof world>["adapter"]>>;
 async function fixture(t: TestContext, variant?: "none" | "same" | "rank", scratchDir?: string) {
   const sent: NonNullable<WorldOpts["sent"]> = [];
   const roles = {
-    explorer: { model: "fake/explorer", ...(variant === "none" ? {} : { strong: { model: variant === "same" ? "fake/explorer:high" : STRONG } }) },
+    explorer: { model: variant === "none" ? "fake/explorer" : ["fake/explorer", variant === "same" ? "fake/explorer:high" : STRONG] },
     builder: { model: "fake/builder" }, reviewer: { model: "fake/reviewer" },
   };
   const ranks = [{ match: "lead", tier: 0 }, { match: "foreman", tier: 1 }, { match: "explorer-strong", tier: 1 }, { match: "*", tier: 2 }];

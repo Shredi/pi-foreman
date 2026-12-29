@@ -13,7 +13,7 @@ const RANKS = [{ match: "foreman*", tier: 0 }, { match: "huge", tier: 1 }, { mat
 
 function providers(o: { strong?: boolean; ranks?: unknown[] } = {}): Record<string, unknown> {
   const roles: Record<string, unknown> = Object.fromEntries(ROLE_IDS.map((r) => [r, { model: `fake/${r}` }]));
-  roles.builder = { model: "fake/builder", ...(o.strong === false ? {} : { strong: { model: "fake/strong" } }) };
+  roles.builder = { model: o.strong === false ? "fake/builder" : ["fake/builder", "fake/strong"] };
   return { fake: { review: { model: "m" }, roles, ...(o.ranks ? { ranks: o.ranks } : {}) } };
 }
 

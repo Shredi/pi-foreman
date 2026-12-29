@@ -19,7 +19,7 @@ from test_replay import REASON, ReplayCase
 
 CONFIG = {
     "ceremony": {"launchWait": "block"},
-    "providers": {"foreman-fake": {"strongAbove": 1000, "roles": {"builder": {"strong": {"model": "foreman-fake/senior-reviewer"}}}}},
+    "providers": {"foreman-fake": {"strongAbove": 1000, "roles": {"builder": {"model": ["foreman-fake/builder", "foreman-fake/senior-reviewer"]}}}},
 }
 HANDOFF = "[pi-foreman rung-up handoff] The previous builder run"
 

@@ -7,7 +7,7 @@ import { bindingOf } from "./_verdict-rig.ts";
 
 type Rig = Awaited<ReturnType<typeof r11Rig>>;
 const setup = (t: Parameters<typeof r11Rig>[0]) => r11Rig(t, { default: "standard" }, { ...reviewAllowOpts(), config: { providers: { fake: { roles: {
-  builder: { model: "fake/builder", strong: { model: "fake/strong", thinking: "high" } },
+  builder: { model: ["fake/builder", "fake/strong:high"] },
   explorer: { model: "fake/explorer" }, reviewer: { model: "fake/reviewer" },
 } } } } });
 
