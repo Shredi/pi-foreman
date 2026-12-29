@@ -13,7 +13,7 @@ const explorerStrong = "fake/explore-more:high";
 const offList = "fake/trial:high";
 const ranks = [
   { match: "above", tier: 0 }, { match: "foreman", tier: 1 },
-  { match: "strong", tier: 2 }, { match: "trial", tier: 2 }, { match: "everyday", tier: 3 },
+  { match: "strong", tier: 2 }, { match: "trial", tier: 2 }, { match: "everyday", tier: 3 }, { match: "explore-more", tier: 2 },
 ];
 const roles = { builder: { model: [weak, strong] }, explorer: { model: [explorer, explorerStrong] }, reviewer: { model: "fake/reviewer" } };
 const providers = { fake: { roles, ranks, review: { model: "fake/review" } } };
@@ -70,7 +70,8 @@ test("D5/D6: handoff proposes strong; a weak pick needs a reason; strong handoff
   const retry = b();
   const receipt = await launched(a, retry, strong, "retry");
   assert.match(String(retry.task), /Try a fresh run/);
-  assert.match(receipt, /no stronger entry exists/);
+  assert.match(receipt, /builder on fake\/strong:high \(strong: handoff; picked by harness\)/);
+  assert.match(receipt, /no stronger entry exists for builder; the earlier run was already strong\./);
 });
 
 test("D5/D6: heavy and research propose strong and require a reason for a listed weak pick", async (t) => {
@@ -129,7 +130,7 @@ test("D7: recorded risks persist, explicit risk lists stand, and explorers do no
   const w = world(t, { ceremony: { default: "standard", planReview: false }, config: { providers, presence: { enabled: false } } });
   let a = await w.adapter("startup");
   await a.writeLedger("# Ledger\nTier: standard\n\n- [ ] 1. Build the item.\n");
-  const triaged = await a.tool("foreman_triage")!.execute("tr", { tier: "standard", risk: ["guard"], reason: "Changes a guard." }, undefined, undefined, a.ctx);
+  const triaged = await a.tool("foreman_triage")!.execute("tr", { tier: "standard", risk: ["guard", "parser"], reason: "Changes a guard and parser." }, undefined, undefined, a.ctx);
   assert.match(content(triaged), /standard/);
   assert.match((await a.agentLaunch("builder", "Build.", { model: weak })).blocked ?? "", fail);
   await a.down();
@@ -139,11 +140,15 @@ test("D7: recorded risks persist, explicit risk lists stand, and explorers do no
   assert.equal(a.inputOf(explore.id)?.model, explorer, explore.blocked ?? "");
   const omitted = await a.call("subagent", b({ risk: [], model: weak }));
   assert.equal(omitted.block, undefined);
-  assert.match(omitted.note, /recorded.*guard/i);
+  const omission = /builder launch omitted recorded floor risks: guard, parser\./;
+  assert.match(omitted.note, omission);
   assert.equal((await a.checkpoint()).decision, "approve");
   const format = await a.call("subagent", b({ risk: ["format"], model: weak, reason: "Only serialization." }));
   assert.equal(format.block, undefined);
-  assert.match(format.note, /recorded.*guard/i);
+  assert.match(format.note, omission);
+  const partial = await a.call("subagent", b({ risk: ["parser"], model: strong }));
+  assert.equal(partial.block, undefined);
+  assert.match(partial.note, /builder launch omitted recorded floor risks: guard\./);
 });
 
 test("D4/D8: free upward pick; a bare id takes the first match that meets the floor; keywords are not entries", async (t) => {
@@ -337,6 +342,18 @@ test("D10: doctor warns about role list order, not rank permission; an above-for
   assert.doesNotMatch(lines, /not launchable|rank policy/);
 });
 
+test("D2: a reviewer result without a model still records findings against its launched model", async (t) => {
+  const w = world(t, { git: "files", ceremony: { default: "standard" }, config: { providers, presence: { enabled: false } } });
+  const a = await w.adapter("startup");
+  const r = await a.reviewLaunch("Review item 1.");
+  assert.equal(r.blocked, null, String(r.blocked));
+  await a.endRun(r.id, "Overall verdict: FAIL\n1. FAIL src/parser.ts:12 dropped the last line.");
+  const next = await a.reviewLaunch("[second-opinion] Review item 1."); // Flush the first review's record.
+  assert.equal(next.blocked, null, String(next.blocked));
+  const found = (await w.traceEvents()).filter((e) => e.event === "finding");
+  assert.equal(found[0]?.model, "fake/reviewer", JSON.stringify(found));
+});
+
 test("D16: sizing trace pins a risk floor and the source of the model pick", async (t) => {
   const a = await rig(t);
   await launched(a, b({ risk: ["design"] }), strong);
@@ -349,6 +366,45 @@ test("D16: sizing trace pins a risk floor and the source of the model pick", asy
   ]);
   assert.ok(a.events("research_rung").every((r) => r.marker === "research"));
   assert.equal(a.events("launch_top").length, 0);
+});
+
+test("Launch (b) scenario matrix captured from the real hook", async (t) => {
+  for (const floor of ["ordinary", "risk", "heavy", "handoff", "review_fail", "research"] as const) await t.test(floor, async (st) => {
+    const w = world(st, { git: floor === "review_fail" ? "files" : "none", ceremony: { default: floor === "heavy" ? "heavy" : "standard", planReview: false, revisionRounds: { standard: 10 } }, config: { providers, presence: { enabled: false } } });
+    const a = await w.adapter("startup");
+    if (floor === "heavy") assert.equal((await a.checkpoint()).decision, "approve");
+    const stuck = "STATUS: stuck\nNeed help.";
+    if (floor === "handoff" || floor === "review_fail") {
+      if (floor === "review_fail") fs.writeFileSync(path.join(w.project, "change.ts"), "export {};\n");
+      const built = await a.agentLaunch("builder", "Build.");
+      assert.equal(built.blocked, null, String(built.blocked));
+      await a.endRunAs(built.id, "builder", floor === "handoff" ? stuck : "Built.", undefined, floor === "handoff" ? stuck : undefined);
+      if (floor === "review_fail") {
+        const r = await a.reviewLaunch("Review item 1.");
+        assert.equal(r.blocked, null, String(r.blocked));
+        await a.endRun(r.id, "Overall verdict: FAIL\n1. A case was missed.");
+      }
+    }
+    const role = floor === "research" ? "explorer" : "builder";
+    const [low, high] = role === "explorer" ? [explorer, explorerStrong] : [weak, strong];
+    const below = "model_below_floor";
+    const seen: string[] = [];
+    const cases = [
+      [{}, floor === "ordinary" ? low : high],
+      [{ model: low }, floor === "ordinary" ? low : below],
+      [{ model: low, reason: "One small step." }, floor === "risk" ? below : low],
+      [{ model: high }, high],
+      [{ model: offList, reason: "Try a ranked alternative." }, offList],
+    ] as const;
+    for (const [fields, expected] of cases) {
+      const run = await a.agentLaunch(role, floor === "research" ? "[research] Verify a claim." : "Build.", { ...fields, ...(floor === "risk" ? { risk: ["guard"] } : {}) });
+      const outcome = run.blocked?.match(/\[(model_[a-z_]+)\]/)?.[1] ?? a.inputOf(run.id)?.model;
+      assert.equal(outcome, expected, run.blocked ?? JSON.stringify(fields));
+      seen.push(outcome);
+      if (floor === "handoff" && !run.blocked) await a.endRunAs(run.id, role, stuck, undefined, stuck);
+    }
+    st.diagnostic(`| ${floor} | ${seen.join(" | ")} |`);
+  });
 });
 
 test("D14/D15: refresh to an outdated owner string blocks both original and newly applicable risk floors on resume", async (t) => {
