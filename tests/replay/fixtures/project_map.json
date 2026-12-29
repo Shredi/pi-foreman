@@ -7,6 +7,7 @@
   ],
   "q2": [
    {"tools": [{"name": "subagent", "arguments": {"agent": "explorer", "task": "[[replay:child]] short task", "model": "foreman-fake-b/foreman"}}]},
+   {"tools": [{"name": "subagent", "arguments": {"agent": "explorer", "task": "[[replay:child]] short task"}}]},
    {"text": "Launched."},
    {"text": "Explorer reported."}
   ]

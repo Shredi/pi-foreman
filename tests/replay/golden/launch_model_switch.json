@@ -108,9 +108,20 @@
    "decision": "allowed"
   },
   {
-   "event": "model_override",
+   "event": "launch_refused",
    "role": "explorer",
-   "model": "foreman-fake-b/reviewer"
+   "tier": "standard"
+  },
+  {
+   "event": "llm",
+   "model": "foreman-fake-b/foreman"
+  },
+  {
+   "event": "guard",
+   "role": "foreman",
+   "toolFamily": "subagent",
+   "guard": "gate",
+   "decision": "allowed"
   },
   {
    "event": "guard",

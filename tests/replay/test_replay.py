@@ -386,9 +386,13 @@ class TestLaunchModel(ReplayCase):
         path.write_text(json.dumps(cfg), "utf-8")
         return rig
 
-    def _launch(self, rig, pi, tag, expect_model):
+    def _launch(self, rig, pi, tag, expect_model, *, refused=None):
         res = tool_results(pi.prompt("[[replay:%s]] start" % tag, timeout=60))
-        self.assertEqual([(n, e) for n, e, _ in res], [("subagent", False)], res)
+        expected = [("subagent", True)] if refused else []
+        self.assertEqual([(n, e) for n, e, _ in res], expected + [("subagent", False)], res)
+        if refused:
+            self.assertIn(refused, res[0][2])
+            self.assertIn(f"Current list for explorer: {expect_model}.", res[0][2])
         notice, _ = pi.wait_child_notify(timeout=90)
         self.assertIn("child result", notice)
         child = trace_of(rig.traces(), "child", expect_model)
@@ -411,14 +415,15 @@ class TestLaunchModel(ReplayCase):
         sid = pi.session_id()
         self._launch(rig, pi, "q1", PROVIDER_A + "/builder")
         pi.request({"type": "set_model", "provider": PROVIDER_B, "modelId": "foreman"})
-        # q2: the foreman names its own model; the provider B map replaces it.
-        self._launch(rig, pi, "q2", PROVIDER_B + "/reviewer")
+        # D9: B's list refuses the off-list pick and supplies the model for the retry.
+        self._launch(rig, pi, "q2", PROVIDER_B + "/reviewer", refused="[model_off_list]")
         pi.close()
         raw = rig.traces()["trace-" + sid]
         self.assert_default_role_launch(raw)  # ledger item 26: the launches no longer show as review 'allow' in the golden
         foreman = shape(raw)
-        self.assertEqual([r for r in foreman if r["event"] == "model_override"],
-                         [{"event": "model_override", "role": "explorer", "model": PROVIDER_B + "/reviewer"}])
+        self.assertEqual([r["reason"] for r in raw if r["event"] == "launch_refused"], ["model_off_list"])
+        self.assertEqual([r["model"] for r in foreman if r["event"] == "role_launch"],
+                         [PROVIDER_A + "/builder", PROVIDER_B + "/reviewer"])
         self.golden("launch_model_switch", {"foreman": foreman})
 
 
