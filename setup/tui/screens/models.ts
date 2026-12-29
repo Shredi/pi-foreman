@@ -12,11 +12,7 @@ export const createModels: ScreenFactory = (fixture, ctx): Component => {
   let row = 0;
   let col = 0;
 
-  /** "foreman idle", "explorer strong"; a lone "model" rung is "default" when the role also has other rungs. */
-  const label = (r: ModelRow): string => {
-    if (r.rung !== "model") return `${r.role} ${r.rung}`;
-    return grid.rows.some((o) => o.role === r.role && o.rung !== "model") ? `${r.role} default` : r.role;
-  };
+  const lines = (r: ModelRow): number => Math.max(1, ...grid.providers.map((p) => r.values[p]?.length ?? 0)) + (r.idle ? 1 : 0);
 
   return {
     invalidate() {},
@@ -28,14 +24,26 @@ export const createModels: ScreenFactory = (fixture, ctx): Component => {
       const rule = dim(pad + grid.providers.map(() => "─".repeat(cw)).join("  "));
       const tail = [...grid.warnings.map((w) => yellow(`! ${w}`))];
       const room = Math.max(1, ctx.rows() - 2 - tail.length - 2); // head and rule, blank, footer
-      const top = Math.min(Math.max(0, row - room + 1), Math.max(0, grid.rows.length - room));
-      const body = grid.rows.slice(top, top + room).map((r, i) => {
-        const cells = grid.providers.map((p, j) => {
-          const text = fit(cellText(r.values[p]), cw);
-          return top + i === row && j === col ? inverse(text) : text;
-        });
-        return `${top + i === row ? "> " : "  "}${fit(label(r), LABEL_WIDTH)}${cells.join("  ")}`;
-      });
+      let top = row;
+      let used = grid.rows[row] ? lines(grid.rows[row]!) : 0;
+      while (top > 0 && used + lines(grid.rows[top - 1]!) <= room) used += lines(grid.rows[--top]!);
+      const body: string[] = [];
+      for (let i = top; i < grid.rows.length && body.length < room; i++) {
+        const r = grid.rows[i]!;
+        const count = lines(r);
+        const risky = !["foreman", "session-foreman", "reviewer"].includes(r.role);
+        for (let k = 0; k < count && body.length < room; k++) {
+          const idle = k === count - 1 && r.idle;
+          const cells = grid.providers.map((p, j) => {
+            const entries = r.values[p] ?? [];
+            const entry = idle ? idle[p] : entries[k];
+            const label = idle && entry ? "idle: " : risky && entry && k === entries.length - 1 ? "risky work: " : "";
+            const text = fit(entry || k === 0 ? label + cellText(entry) : "", cw);
+            return i === row && j === col ? inverse(text) : text;
+          });
+          body.push(`${i === row && k === 0 ? "> " : "  "}${fit(k === 0 ? r.role : "", LABEL_WIDTH)}${cells.join("  ")}`);
+        }
+      }
       return [head, rule, ...body, "", ...tail, dim("p load preset, Enter edit cell, d show foreman.json diff")];
     },
     handleInput(data: string): void {

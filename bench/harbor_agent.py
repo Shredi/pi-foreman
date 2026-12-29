@@ -533,7 +533,7 @@ def _bench_helpers():
 
 
 def bridge_row(row):
-    """True when the row names the claude-bridge provider anywhere (provider, model, roles incl. strong, review model):
+    """True when the row names the claude-bridge provider anywhere (provider, model, ordered role models, review model):
     it then needs pi-claude-bridge, the Agent SDK and the native binary. Callers check `not self.fake` first."""
     return _bench_helpers().uses_bridge(row)
 

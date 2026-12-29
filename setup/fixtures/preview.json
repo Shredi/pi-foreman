@@ -77,14 +77,11 @@
   "modelGrid": {
     "providers": ["anthropic", "openai"],
     "rows": [
-      { "role": "foreman", "rung": "main", "values": { "anthropic": { "model": "claude-opus-5-5", "thinking": "high" }, "openai": { "model": "gpt-5", "thinking": "high" } } },
-      { "role": "foreman", "rung": "idle", "values": { "anthropic": { "model": "claude-sonnet-5-5", "thinking": "medium" }, "openai": { "model": "gpt-5-mini", "thinking": "medium" } } },
-      { "role": "session-foreman", "rung": "model", "values": { "anthropic": { "model": "claude-opus-5-5", "thinking": "medium" }, "openai": { "model": "gpt-5", "thinking": "medium" } } },
-      { "role": "explorer", "rung": "model", "values": { "anthropic": { "model": "claude-haiku-5-5" }, "openai": { "model": "gpt-5-mini" } } },
-      { "role": "explorer", "rung": "strong", "values": { "anthropic": { "model": "claude-sonnet-5-5" }, "openai": { "model": "gpt-5" } } },
-      { "role": "builder", "rung": "model", "values": { "anthropic": { "model": "claude-sonnet-5-5", "thinking": "medium" }, "openai": { "model": "gpt-5", "thinking": "medium" } } },
-      { "role": "builder", "rung": "strong", "values": { "anthropic": { "model": "claude-opus-5-5", "thinking": "medium" }, "openai": { "model": "gpt-5", "thinking": "high" } } },
-      { "role": "reviewer", "rung": "model", "values": { "anthropic": { "model": "claude-sonnet-5-5", "thinking": "high" }, "openai": { "model": "gpt-5", "thinking": "high" } } }
+      { "role": "foreman", "values": { "anthropic": [{ "model": "claude-opus-5-5", "thinking": "high" }], "openai": [{ "model": "gpt-5", "thinking": "high" }] }, "idle": { "anthropic": { "model": "claude-sonnet-5-5", "thinking": "medium" }, "openai": { "model": "gpt-5-mini", "thinking": "medium" } } },
+      { "role": "session-foreman", "values": { "anthropic": [{ "model": "claude-opus-5-5", "thinking": "medium" }], "openai": [{ "model": "gpt-5", "thinking": "medium" }] } },
+      { "role": "explorer", "values": { "anthropic": [{ "model": "claude-haiku-5-5" }, { "model": "claude-sonnet-5-5" }], "openai": [{ "model": "gpt-5-mini" }, { "model": "gpt-5" }] } },
+      { "role": "builder", "values": { "anthropic": [{ "model": "claude-sonnet-5-5", "thinking": "medium" }, { "model": "claude-opus-5-5", "thinking": "medium" }], "openai": [{ "model": "gpt-5", "thinking": "medium" }, { "model": "gpt-5", "thinking": "high" }] } },
+      { "role": "reviewer", "values": { "anthropic": [{ "model": "claude-sonnet-5-5", "thinking": "high" }], "openai": [{ "model": "gpt-5", "thinking": "high" }] } }
     ],
     "warnings": []
   },

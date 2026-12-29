@@ -45,12 +45,12 @@ State is the fresh-install state with the package defaults: `on`, `off` (a switc
 | [package-updates](#package-updates) | install |  | on | At most once a day a background process asks the npm registry or git repository each package in `updates.packages` was installed from for a newer version, with your own `npm` and `git` and without ever prompting. A waiting update gives one line at the start of a session, and `/foreman update-check` lists the last result (`--now` checks first). For a package pinned to a commit of a GitHub fork it names the commits and releases of the fork's source that the commit lacks. The check installs nothing, the notice does not reach the model, and a failed check says nothing. A session started with the sidebar's button or `foreman update-check --packages --hand-over <name>` installs a waiting update through one script you approve, with undo. | on by default | [install](install.md#update-notice) |
 | [profiles](#profiles) | install |  | on | `foreman setup` applies a named profile (`orchestration`, `standard` or `full`) and per-feature toggles to the user `foreman.json` and records the choice; `foreman features` lists the state of every toggleable feature and the profile's deviations. | on by default | [install](install.md#profiles-features-and-add-ons) |
 | [doctor-providers](#doctor-providers) | install |  | on | `/foreman doctor` prints `providers: <list>`, the providers the model registry holds in this session; a missing `claude-bridge` there means the bridge is not loaded or has not registered yet (see the opened-session note). | on by default | [sessions](sessions.md#providers-in-opened-sessions) |
-| [model-map](#model-map) | models |  | opt-in | Maps each role to a model and thinking level per provider; until a model is mapped, children run on Pi's default model and an interactive session shows one notice. | `{"providers": {"<provider>": {"roles": {"foreman": {"model": "<provider>/<big-model>"}, "builder": {"model": "<provider>/<mid-model>"}}}}}` | [install](install.md#what-setup-writes) |
-| [presets](#presets) | models |  | opt-in | Opt-in model maps under `config/presets/` (role models, ranks, builder and explorer strong rungs, reviewer lists) merged into your `foreman.json` on request, never by default. The `inexpensive` preset names roles by rank tier and resolves them from your `providers.<x>.ranks` at apply time (docs/presets.md). | `/foreman config apply-preset claude-bridge --dry-run` | [presets](presets.md) |
+| [model-map](#model-map) | models |  | opt-in | Maps each role to its model or ordered model list per provider. A child without a usable mapped model is refused. A thinking suffix on a builder, explorer or custom role's list entry wins over the role's thinking default. | `{"providers": {"<provider>": {"roles": {"foreman": {"model": "<provider>/<big-model>"}, "builder": {"model": "<provider>/<mid-model>"}}}}}` | [install](install.md#what-setup-writes) |
+| [presets](#presets) | models |  | opt-in | Opt-in model maps under `config/presets/` (role models, ranks, builder and explorer lists, reviewer lists) merged into your `foreman.json` on request, never by default. The `inexpensive` preset names roles by rank tier and resolves them from your `providers.<x>.ranks` at apply time (docs/presets.md). | `/foreman config apply-preset claude-bridge --dry-run` | [presets](presets.md) |
 | [roles](#roles) | models |  | on | Per-role prompt file, appended prompt text, tool allowlist and run-time default of the neutral roles; a launch timeoutMs wins, capped by ceremony.launchTimeoutCapMinutes. roles.<x>.mcp is the ceiling of MCP servers a child may load on demand through tool_search (a child gets only the servers or tools its launch mcp field names; without that field it gets no MCP). mcp.directProviders lists the providers that fix a turn's tool list (default claude-bridge): a child on one gets its allowed deferred MCP tools declared before the first prompt, none when they are more than mcp.directMaxTools (default 40). | on by default | [roles](roles.md#further-role-and-provider-keys) |
 | [display-names](#display-names) | ui |  | on | Shows roles under a display-name preset (`classic` personal names, `plain` ids) or your own map; no code compares a display name. | on by default | [roles](roles.md#roles) |
 | [codemode](#codemode) | tools | toggle | on | Gives a role the `codemode` tool, whose script calls each pass the guards and permissions on their own (on by default for every role: foreman, opened sessions, explorer, builder and reviewer). | on by default | [ceremony](ceremony.md#triage-and-delegation) |
-| [ladder](#ladder) | models |  | opt-in | A child climbs to its role's strong model through the foreman after a context, turns, stuck or review-FAIL handoff; with no strong rung mapped nothing climbs. | `{"providers": {"<provider>": {"roles": {"builder": {"strong": {"model": "<provider>/<stronger-model>"}}}}}}` | [ladder](ladder.md#rungs-and-the-live-rung) |
+| [ladder](#ladder) | models |  | opt-in | A child climbs to its role's strong model through the foreman after a context, turns, stuck or review-FAIL handoff; with no strong rung mapped nothing climbs. | `{"providers": {"<provider>": {"roles": {"builder": {"model": ["<provider>/<everyday-model>", "<provider>/<stronger-model>"]}}}}}` | [ladder](ladder.md#rungs-and-the-live-rung) |
 | [idle-downshift](#idle-downshift) | models | toggle | opt-in | A notice turn (child, wake, intercom, other) that starts on a cold cache runs on the foreman's idle rung; the owner's next input restores the base model. The rung may name a model of another provider, whose own `providers.<q>.cache` entry then supplies TTL and warms. With no idle rung mapped nothing changes. | `{"providers": {"<provider>": {"roles": {"foreman": {"idle": {"model": "<provider>/<cheaper-model>"}}}}}}` | [ladder](ladder.md) |
 | [rank-policy](#rank-policy) | models |  | opt-in | Ranks models into tiers so checked children may only launch below (or at) the foreman's tier. Primary reviewer picks (list or named) are exempt. With no ranks anywhere the policy does nothing. | `{"providers": {"<provider>": {"ranks": [{"match": "*big*", "tier": 0}, {"match": "*mid*", "tier": 1}]}}, "ladder": {"childPolicy": "below"}}` | [roles](roles.md#role-ladder-rank-policy-and-presets) |
 | [review-panel](#review-panel) | review |  | opt-in | Adds shadow reviewer models beside the primary on the named occasions; their findings are reported but never block, mark items or satisfy the PR gate. | `{"ladder": {"reviewPanel": {"shadows": ["<other-provider>/<other-model>"], "gates": ["pre-pr"]}}}` | [review](review.md#review-panel) |
@@ -184,12 +184,16 @@ No config key.
 
 ### model-map
 
-**Model map per provider and role.** Maps each role to a model and thinking level per provider; until a model is mapped, children run on Pi's default model and an interactive session shows one notice.
+**Model map per provider and role.** Maps each role to its model or ordered model list per provider. A child without a usable mapped model is refused. A thinking suffix on a builder, explorer or custom role's list entry wins over the role's thinking default.
 
 Switch: `providers` is non-empty.
 
 | Key | Default | Layer |
 |---|---|---|
+| `providers.<x>.roles.foreman.model` | unset | any layer |
+| `providers.<x>.roles.foreman.thinking` | unset | any layer |
+| `providers.<x>.roles.session-foreman.model` | unset | any layer |
+| `providers.<x>.roles.session-foreman.thinking` | unset | any layer |
 | `providers.<x>.roles.reviewer.thinking` | unset | any layer |
 | `providers.<x>.roles.<x>.model` | unset | any layer |
 | `providers.<x>.roles.<x>.thinking` | unset | any layer |
@@ -200,7 +204,7 @@ Switch: `providers` is non-empty.
 
 ### presets
 
-**Model presets.** Opt-in model maps under `config/presets/` (role models, ranks, builder and explorer strong rungs, reviewer lists) merged into your `foreman.json` on request, never by default. The `inexpensive` preset names roles by rank tier and resolves them from your `providers.<x>.ranks` at apply time (docs/presets.md).
+**Model presets.** Opt-in model maps under `config/presets/` (role models, ranks, builder and explorer lists, reviewer lists) merged into your `foreman.json` on request, never by default. The `inexpensive` preset names roles by rank tier and resolves them from your `providers.<x>.ranks` at apply time (docs/presets.md).
 
 | Key | Default | Layer |
 |---|---|---|
@@ -242,6 +246,8 @@ Switch: `roles.foreman.codemode` is true.
 | Key | Default | Layer |
 |---|---|---|
 | `roles.<x>.codemode` | `foreman`: `true`, `session-foreman`: `true`, `explorer`: `true`, `builder`: `true`, `reviewer`: `true` | tighten-only (only false is accepted) |
+| `providers.<x>.roles.foreman.codemode` | unset | tighten-only (only false is accepted) |
+| `providers.<x>.roles.session-foreman.codemode` | unset | tighten-only (only false is accepted) |
 | `providers.<x>.roles.reviewer.codemode` | unset | tighten-only (only false is accepted) |
 | `providers.<x>.roles.<x>.codemode` | unset | tighten-only (only false is accepted) |
 
@@ -249,15 +255,11 @@ Switch: `roles.foreman.codemode` is true.
 
 **Role ladder (strong rung and climbs).** A child climbs to its role's strong model through the foreman after a context, turns, stuck or review-FAIL handoff; with no strong rung mapped nothing climbs.
 
-Switch: `providers.*.roles.*.strong` is set.
-
 | Key | Default | Layer |
 |---|---|---|
 | `roles.<x>.strongAbove` | `explorer`: `200000` | not in project/session (the ladder comes from the user or overlay config) |
 | `roles.<x>.childMaxTurns` | `reviewer`: `100` | not in project/session (the ladder comes from the user or overlay config) |
 | `roles.<x>.strongOnRevision` | unset | tighten-only (only false is accepted) |
-| `providers.<x>.roles.<x>.strong.model` | unset | not in project/session (the strong model is picked in the user or overlay config) |
-| `providers.<x>.roles.<x>.strong.thinking` | unset | not in project/session (the strong model is picked in the user or overlay config) |
 | `providers.<x>.strongAbove` | unset | not in project/session (the ladder comes from the user or overlay config) |
 | `providers.<x>.childMaxTurns` | unset | not in project/session (the ladder comes from the user or overlay config) |
 | `providers.<x>.strongOnRevision` | unset | tighten-only (only false is accepted) |
@@ -951,6 +953,10 @@ Switch: `providers.*.cache.keepalive.enabled` is true.
 
 | Key | Default | Layer |
 |---|---|---|
+| `providers.<x>.roles.foreman.idle.model` | unset | not in project/session (the idle model is picked in the user or overlay config) |
+| `providers.<x>.roles.foreman.idle.thinking` | unset | not in project/session (the idle model is picked in the user or overlay config) |
+| `providers.<x>.roles.session-foreman.idle.model` | unset | not in project/session (the idle model is picked in the user or overlay config) |
+| `providers.<x>.roles.session-foreman.idle.thinking` | unset | not in project/session (the idle model is picked in the user or overlay config) |
 | `providers.<x>.roles.reviewer.idle.model` | unset | not in project/session (the idle model is picked in the user or overlay config) |
 | `providers.<x>.roles.reviewer.idle.thinking` | unset | not in project/session (the idle model is picked in the user or overlay config) |
 | `providers.<x>.roles.<x>.idle.model` | unset | not in project/session (the idle model is picked in the user or overlay config) |
@@ -1013,7 +1019,7 @@ Switch: `providers.*.cache.keepalive.enabled` is true.
 What a private or organisation overlay usually sets, in this order (see [overlays](overlays.md)):
 
 1. [model-map](#model-map): Map every role you use to a model per provider (or apply a preset first and adjust it). Example: `{"providers": {"<provider>": {"roles": {"foreman": {"model": "<provider>/<big-model>"}, "builder": {"model": "<provider>/<mid-model>"}}}}}`
-2. [ladder](#ladder): Give the builder and reviewer a strong rung so the ladder has somewhere to climb. Example: `{"providers": {"<provider>": {"roles": {"builder": {"strong": {"model": "<provider>/<stronger-model>"}}}}}}`
+2. [ladder](#ladder): Put the strongest model last in the builder and explorer lists. Example: `{"providers": {"<provider>": {"roles": {"builder": {"model": ["<provider>/<everyday-model>", "<provider>/<stronger-model>"]}}}}}`
 3. [sessions](#sessions): pi-intercom ships with the package; keep it unless you set up with --no-intercom, and leave remote intercom off.
 4. [sync](#sync): List the repositories `/sync` may pull, commit and push; user or overlay config only. Example: `{"sync": {"repos": [{"path": "<absolute path of a repository you trust>", "branch": "main", "paths": ["<glob of paths to sync>"]}]}}`
 5. [review-panel](#review-panel): Add a second vendor's model as a silent shadow before a PR; user or overlay config only. Example: `{"ladder": {"reviewPanel": {"shadows": ["<other-provider>/<other-model>"], "gates": ["pre-pr"]}}}`
@@ -1053,7 +1059,6 @@ Keys the project and session layers may not set (`IGNORED_KEYS`; `*` = any entry
 | `mcp.directProviders` | the providers that get MCP tools declared up front come from the user or overlay config |
 | `mcp.directMaxTools` | the cap of MCP tools declared up front comes from the user or overlay config |
 | `roles.*.skills` | the skills a role gets come from the user or overlay config |
-| `providers.*.roles.*.strong` | the strong model is picked in the user or overlay config |
 | `tools.prHost` | the PR host program comes from the user or overlay config |
 | `tools.prGithubHosts` | the GitHub hosts of the PR tracker come from the user or overlay config |
 | `tools.prReadyLabel` | the label the harness writes to the PR host comes from the user or overlay config |

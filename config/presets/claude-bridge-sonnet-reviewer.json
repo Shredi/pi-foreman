@@ -16,8 +16,8 @@
       "roles": {
         "foreman": { "model": "claude-bridge/claude-opus-5-5", "thinking": "high", "idle": { "model": "claude-bridge/claude-sonnet-5-5", "thinking": "medium" } },
         "session-foreman": { "model": "claude-bridge/claude-opus-5-5", "thinking": "high" },
-        "explorer": { "model": "claude-bridge/claude-sonnet-5-5", "thinking": "medium", "strong": { "model": "claude-bridge/claude-opus-5-5", "thinking": "medium" } },
-        "builder": { "model": "claude-bridge/claude-sonnet-5-5", "thinking": "medium", "strong": { "model": "claude-bridge/claude-opus-5-5", "thinking": "medium" } },
+        "explorer": { "model": ["claude-bridge/claude-sonnet-5-5:medium", "claude-bridge/claude-opus-5-5:medium"] },
+        "builder": { "model": ["claude-bridge/claude-sonnet-5-5:medium", "claude-bridge/claude-opus-5-5:medium"] },
         "reviewer": { "model": "claude-bridge/claude-sonnet-5-5", "thinking": "medium" }
       },
       "review": { "model": "claude-bridge/claude-sonnet-5-5" }

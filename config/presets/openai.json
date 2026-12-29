@@ -12,8 +12,8 @@
       "roles": {
         "foreman": { "model": "openai/gpt-6-astra", "thinking": "high" },
         "session-foreman": { "model": "openai/gpt-6-astra", "thinking": "high" },
-        "explorer": { "model": "openai/gpt-6-luna", "thinking": "medium", "strong": { "model": "openai/gpt-6.1-terra", "thinking": "medium" } },
-        "builder": { "model": "openai/gpt-6-luna", "thinking": "medium", "strong": { "model": "openai/gpt-6.1-terra", "thinking": "medium" } },
+        "explorer": { "model": ["openai/gpt-6-luna:medium", "openai/gpt-6.1-terra:medium"] },
+        "builder": { "model": ["openai/gpt-6-luna:medium", "openai/gpt-6.1-terra:medium"] },
         "reviewer": { "model": ["openai/gpt-6-luna", "openai/gpt-6.1-sol"], "thinking": "medium" }
       }
     }

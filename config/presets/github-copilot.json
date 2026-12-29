@@ -17,8 +17,8 @@
       "roles": {
         "foreman": { "model": "github-copilot/claude-opus-5.5", "thinking": "high" },
         "session-foreman": { "model": "github-copilot/claude-opus-5.5", "thinking": "high" },
-        "explorer": { "model": "github-copilot/gpt-6-luna", "thinking": "low", "strong": { "model": "github-copilot/gpt-6.1-terra", "thinking": "low" } },
-        "builder": { "model": "github-copilot/gpt-6-luna", "thinking": "medium", "strong": { "model": "github-copilot/gpt-6.1-terra", "thinking": "medium" } },
+        "explorer": { "model": ["github-copilot/gpt-6-luna:low", "github-copilot/gpt-6.1-terra:low"] },
+        "builder": { "model": ["github-copilot/gpt-6-luna:medium", "github-copilot/gpt-6.1-terra:medium"] },
         "reviewer": { "model": ["github-copilot/gpt-6.1-sol", "github-copilot/claude-opus-5.5"], "thinking": "high" }
       }
     }
