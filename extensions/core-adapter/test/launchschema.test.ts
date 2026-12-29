@@ -162,12 +162,18 @@ test("the gates accept the forms of the first group and refuse the second with t
   assert.match(ok({ items: ["x"] })[0] ?? "", /items is a list of item numbers/);
   assert.match(ok({ risk: ["nope"] })[0] ?? "", /unknown risk tag/);
   assert.match(ok({ reads: -2 })[0] ?? "", /reads is not a positive integer/);
-  // A blank reason does not permit a weak pick below the heavy floor.
+});
+
+test("the picker uses Pi's validated reason to admit a weak heavy-tier launch, but not a blank reason", () => {
+  const ext = extendedParameters(source(), ON) as Json;
   const roles = { builder: listed("p/small:medium", "p/big:medium") };
-  const weak = { agent: "builder", task: "t", model: "p/small:medium", reason: "  " };
-  const denied = choose(weak, roles, new LadderState(), { tier: "heavy" });
+  const weak = { agent: "builder", task: "t", model: "p/small:medium" };
+  const pick = (reason: string) => choose(validated(ext, { ...weak, reason }), roles, new LadderState(), { tier: "heavy" });
+  const accepted = pick("One line.");
+  assert.ok(!("code" in accepted));
+  assert.equal([...accepted.picks.values()][0]?.written, weak.model);
+  const denied = pick("  ");
   assert.ok("code" in denied && denied.code === "model_below_floor");
-  assert.ok(!("code" in choose({ ...weak, reason: "One line." }, roles, new LadderState(), { tier: "heavy" })));
 });
 
 test("a call with only declared keys passes Pi's check and the gates: reason, items, occasion, size and risk are honoured", () => {

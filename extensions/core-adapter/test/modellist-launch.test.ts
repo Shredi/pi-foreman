@@ -74,6 +74,21 @@ test("D5/D6: handoff proposes strong; a weak pick needs a reason; strong handoff
   assert.match(receipt, /no stronger entry exists for builder; the earlier run was already strong\./);
 });
 
+test("D6: a refused weak context retry traces once and leaves the report for the reasoned retry", async (t) => {
+  const a = await rig(t);
+  await launched(a, b(), weak, "context-source");
+  a.end({ runId: "context-source", agent: "builder", status: "completed", success: true, summary: "RUNG_UP: context\nResume with the parser tests." });
+  const denied = b({ model: weak });
+  assert.match((await a.launch(denied)).res?.reason ?? "", fail);
+  assert.equal(denied.task, "Build the item.");
+  assert.deepEqual(a.events("launch_refused").map((row) => row.reason), ["model_below_floor"]);
+
+  const accepted = b({ model: weak, reason: "Only the parser tests remain." });
+  await launched(a, accepted, weak);
+  assert.match(String(accepted.task), /^\[pi-foreman rung-up handoff\][\s\S]*Resume with the parser tests\./);
+  assert.deepEqual(a.events("launch_refused").map((row) => row.reason), ["model_below_floor"]);
+});
+
 test("D5/D6: heavy and research propose strong and require a reason for a listed weak pick", async (t) => {
   const w = world(t, { ceremony: { planReview: false }, config: { providers, presence: { enabled: false } } });
   const a = await w.adapter("startup");

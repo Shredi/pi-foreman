@@ -1,9 +1,10 @@
 // Trivial builder path (frugal-roles D6): the escalation decision at finish, the effective required
-// steps, and the launch rules at trivial. Pure functions; no git.
+// steps, and the launch rules at trivial.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { beforeSpawn, userOverride, initialCeremony } from "../ceremony.ts";
 import { diffFiles, effectiveRequired, isSchemaPath, trivialBuilderPath, trivialFacts, trivialVerdict } from "../trivial.ts";
+import { world } from "./_r46world.ts";
 
 const diff = (file: string, removed: string[], added: string[], extra = ""): string =>
   `diff --git a/${file} b/${file}\n${extra}--- a/${file}\n+++ b/${file}\n@@ -1,${removed.length} +1,${added.length} @@\n${removed.map((l) => `-${l}`).join("\n")}\n${added.map((l) => `+${l}`).join("\n")}\n`;
@@ -45,4 +46,26 @@ test("at trivial on the builder path a builder launch stays trivial", () => {
   assert.equal(b.trivialBuilder, true);
   assert.equal(beforeSpawn(t, ["builder"]).tier, "standard", "earlier trivial: any non-explorer launch escalates");
   assert.equal(beforeSpawn(t, ["reviewer"], true).tier, "standard");
+});
+
+test("a context handoff proposes a strong builder without leaving trivial", async (t) => {
+  const w = world(t, { ceremony: { default: "trivial", required: { trivial: ["builder"] } }, config: {
+    providers: { fake: { roles: { builder: { model: ["fake/builder:low", "fake/strong:high"] } } } },
+  } });
+  const a = await w.adapter("startup");
+  await a.writeLedger("# Ledger\nTier: trivial\n\n- [ ] 1. Build the item.\n");
+  await a.command("ceremony", "trivial");
+  const tier = () => (w.ceremonyEntries().at(-1)?.data as { tier: string } | undefined)?.tier;
+  const first = await a.agentLaunch("builder", "Build item 1.");
+  assert.equal(first.blocked, null, String(first.blocked));
+  assert.equal(a.inputOf(first.id)?.model, "fake/builder:low");
+  assert.equal(tier(), "trivial");
+  const report = "RUNG_UP: context\nDone: implementation. Remaining: tests.";
+  await a.endRunAs(first.id, "builder", report, undefined, report);
+
+  const retry = await a.agentLaunch("builder", "Continue item 1.");
+  assert.equal(retry.blocked, null, String(retry.blocked));
+  assert.equal(a.inputOf(retry.id)?.model, "fake/strong:high");
+  assert.match(String(a.inputOf(retry.id)?.task), /Remaining: tests\./);
+  assert.equal(tier(), "trivial");
 });

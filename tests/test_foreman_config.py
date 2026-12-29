@@ -470,6 +470,15 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(len(baks), 2)
         self.assertTrue(any(re.fullmatch(r"foreman\.json\.bak-\d{8}-\d{6}", b) for b in baks))
 
+    def test_apply_preset_wins_over_existing_foreman_model(self):
+        self.l2({"providers": {"google": {"roles": {"foreman": {"model": "google/gemini-3.8-flash"}}}}})
+        rc, _out, err = self.apply("google")
+        self.assertEqual(rc, 0, err)
+        got = json.loads((self.agent / "foreman.json").read_text(encoding="utf-8"))
+        preset = fc.read_json(fc.PRESETS_DIR / "google.json")
+        self.assertEqual(got["providers"]["google"]["roles"]["foreman"]["model"],
+                         preset["providers"]["google"]["roles"]["foreman"]["model"])
+
     def test_apply_preset_dry_run_and_foreman_override(self):
         rc, out, _e = self.apply("google", "--foreman", "google/other-model", "--dry-run")
         self.assertEqual(rc, 0)

@@ -107,9 +107,9 @@ test("live rung: single, tasks and parallel launches set the starting model of t
     const input = shape === "single" ? b : shape === "tasks" ? { tasks: [b] } : { chain: [{ parallel: [b] }] };
     assert.equal((await a.launch(input)).res, undefined);
     const risk = { agent: "builder", task: "t", risk: ["guard"] };
+    const before = a.events("rung_up").length;
     assert.equal((await a.launch(risk)).res, undefined);
-    assert.deepEqual(a.events("rung_up").at(-1)?.from, "fake/alternate:medium");
-    assert.deepEqual(a.events("rung_up").at(-1)?.to, "fake/big:high");
+    assert.deepEqual(a.events("rung_up").slice(before).map((row) => [row.from, row.to]), [["fake/alternate:medium", "fake/big:high"]], shape);
   }
 });
 

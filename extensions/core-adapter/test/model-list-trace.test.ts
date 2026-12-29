@@ -22,16 +22,20 @@ test("launch_sizing names the final model and level of builders and non-builders
     explorer: { model: ["fake/explorer", "fake/strong-explorer:medium"] },
     reviewer: { model: "fake/reviewer" },
   } } } } });
+  const undeclaredId = "fieldless-launch";
   const inputs = [
+    { agent: "builder", task: "ordinary change without sizing fields" },
     { agent: "builder", task: "make the change", risk: ["guard"] },
     { agent: "explorer", task: "[research] inspect the change", size: { files: ["example.ts"] } },
     { agent: "builder", task: "ordinary change", risk: [] },
   ];
-  for (const [i, input] of inputs.entries()) assert.equal(await call(a, callIds[i], input), undefined);
-  assert.deepEqual(a.events("launch_sizing").map(({ role, model, callId, rung, floor, picked }) => [role, model, callId, rung, floor, picked]), [
-    ["builder", "fake/strong:high", hash(callIds[0]), "strong", "risk", "harness"],
-    ["explorer", "fake/strong-explorer:medium", hash(callIds[1]), "strong", "research", "harness"],
-    ["builder", "fake/builder", hash(callIds[2]), "default", undefined, "harness"],
+  const ids = [undeclaredId, ...callIds];
+  for (const [i, input] of inputs.entries()) assert.equal(await call(a, ids[i], input), undefined);
+  assert.deepEqual(a.events("launch_sizing").map(({ role, model, callId, rung, floor, picked, rule }) => [role, model, callId, rung, floor, picked, rule]), [
+    ["builder", "fake/builder", hash(undeclaredId), "default", undefined, "harness", "undeclared"],
+    ["builder", "fake/strong:high", hash(callIds[0]), "strong", "risk", "harness", "risk_strong"],
+    ["explorer", "fake/strong-explorer:medium", hash(callIds[1]), "strong", "research", "harness", "not_builder"],
+    ["builder", "fake/builder", hash(callIds[2]), "default", undefined, "harness", "small"],
   ]);
 });
 

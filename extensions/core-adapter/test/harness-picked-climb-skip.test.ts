@@ -57,11 +57,11 @@ for (const preset of PRESETS) for (const foreman of ["claude-opus-5-5", "claude-
     assert.equal(base(ordinary.model), SONNET);
     for (const [rule, fields] of RULES) {
       const input = builder(fields);
+      const before = a.events("launch_sizing").length;
       const { res } = await a.launch(input);
       assert.equal(res, undefined, res?.reason);
       assert.equal(base(input.model), OPUS);
-      const trace = a.events("launch_sizing").at(-1);
-      assert.deepEqual([trace?.rule, trace?.rung, trace?.floor], [rule, "strong", "risk"]);
+      assert.deepEqual(a.events("launch_sizing").slice(before).map((trace) => [trace.rule, trace.rung, trace.floor]), [[rule, "strong", "risk"]]);
     }
     const explicit = builder({ model: OPUS, risk: [] });
     assert.equal((await a.launch(explicit)).res, undefined);
@@ -71,6 +71,11 @@ for (const preset of PRESETS) for (const foreman of ["claude-opus-5-5", "claude-
     assert.equal((await heavy.launch(h)).res, undefined);
     assert.equal(base(h.model), OPUS);
     assert.deepEqual(heavy.events("rung_top"), []);
+    const guarded = builder({ risk: ["guard"] });
+    const before = heavy.events("launch_sizing").length;
+    assert.equal((await heavy.launch(guarded)).res, undefined);
+    assert.equal(base(guarded.model), OPUS);
+    assert.deepEqual(heavy.events("launch_sizing").slice(before).map((trace) => [trace.rung, trace.floor]), [["strong", "risk"]]);
   });
 }
 

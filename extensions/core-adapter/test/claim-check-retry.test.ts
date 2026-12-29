@@ -98,14 +98,18 @@ test("strong retry accepts two stuck plans with readable task delimiters and ign
   const { a } = await fixture(t);
   // The handoff can itself mention unreadable plan forms: only the raw task is checked.
   await end(a, await check(a), `${STUCK}\n**plan-missing.md** was unrelated.`);
-  await end(a, await check(a, B), STUCK);
+  await end(a, await check(a, B), `${STUCK}\nThe other plan has its own report.`);
   for (const task of [
     `Check ${A} and ${B}`, `Check \`${A}\` and \`${B}\``, `Check '${A}' and "${B}"`,
     `Check [widget](${A}) and [other](${B})`, `Check ${A}, ${B}.`, `Check ${A}. Then ${B}, please.`,
     `Check ${A} and ${B}, not docs/my-plan-notes.md or my_plan-notes.md or my-plan-notes.md`,
     `Check ${path.normalize(A)} and ${path.normalize(B)}`,
   ]) {
-    assert.equal((await retryTask(a, task)).blocked, null, task);
+    const retry = await retryTask(a, task);
+    assert.equal(retry.blocked, null, task);
+    const childTask = String(a.inputOf(retry.id)?.task);
+    assert.ok(childTask.includes("**plan-missing.md** was unrelated."), task);
+    assert.ok(childTask.includes("The other plan has its own report."), task);
   }
 });
 
@@ -186,6 +190,30 @@ for (const variant of ["same", "rank"] as const) test(`stuck on a weak entry doe
   const retry = await check(a);
   assert.equal(retry.blocked, null);
   assert.equal(a.inputOf(retry.id)?.model, variant === "same" ? "fake/explorer:high" : STRONG);
+});
+
+test("a weak in-flight claim check stays weak after the owner list makes its entry strong", async (t) => {
+  const roles = { explorer: { model: ["fake/explorer", STRONG] }, reviewer: { model: "fake/reviewer" } };
+  const w = world(t, { config: { providers: { fake: { roles } } } });
+  const a = await w.adapter("startup");
+  const started = await check(a);
+  assert.equal(started.blocked, null);
+  assert.equal(a.inputOf(started.id)?.model, "fake/explorer");
+
+  const refreshed = { ...roles, explorer: { model: ["fake/explorer"] } };
+  const configPath = path.join(w.project, "..", "agent", "foreman.json");
+  const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
+  fs.writeFileSync(configPath, JSON.stringify({ ...config, providers: { fake: { roles: refreshed }, other: { roles: refreshed } } }));
+  a.ctx.model.provider = "other"; // A provider switch refreshes the owner list without restarting the adapter.
+  const ordinary = await a.agentLaunch("explorer", "Read a file.", { size: { files: ["example.ts"] } });
+  assert.equal(ordinary.blocked, null, String(ordinary.blocked));
+  assert.deepEqual((await w.traceEvents()).filter((e) => e.event === "launch_sizing").map((e) => [e.model, e.rung]), [["fake/explorer", "strong"]]);
+
+  await end(a, started, STUCK);
+  assert.match((await review(a)).blocked ?? "", REQUIRED);
+  const retry = await check(a);
+  assert.equal(retry.blocked, null, String(retry.blocked));
+  assert.match(String(a.inputOf(retry.id)?.task), /Need more time\./);
 });
 
 for (const [outcome, extra] of Object.entries({ failed: { success: false, state: "failed" }, "timed out": { timedOut: true }, stopped: { stopped: true } })) test(`a ${outcome} claim check never enters either ordinary handoff store`, async (t) => {
