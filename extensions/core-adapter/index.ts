@@ -101,7 +101,7 @@ import { topLevel } from "./gitask.ts";
 import { applyFactCriticalRungs, applyResearchFloor, entryTraces, floorMarker, markedEntries, researchTraces } from "./research.ts";
 import { descendsFrom, routeFail, type HsRun, dueReasons, dueReminder, required as hsRequiredOf, findingsBlock, finishNeeds, HighStakes, HS_RISKS, launchRefusal, hsResumeRefusal, incompleteBlock, outputPathOf, mergeBaseOf, reviewBaseOf, repoKeyOf, holdFacts, prRefusal, readyOverride, stakesTrace, taskLine, unrevisedRefusal } from "./highstakes.ts";
 import { occasionThinking, reviewerModels } from "./reviewerpick.ts";
-import { ReviewerLaunches, reviewRouteOf, reviewerConfirmationInput, reviewerPickTrace, reviewerResolution, type ReviewRoute, type ReviewerAdmission, type ReviewerEntry } from "./reviewerlaunch.ts";
+import { ReviewBuilderSnapshots, ReviewerLaunches, reviewRouteOf, reviewerConfirmationInput, reviewerPickTrace, reviewerResolution, type ReviewRoute, type ReviewerAdmission, type ReviewerEntry } from "./reviewerlaunch.ts";
 import { LiveReviewerRoles, type SnapshotRoles } from "./reviewerroles.ts";
 import { providerSessions } from "./providersession.ts";
 import { recordNodePath } from "./nodepath.ts";
@@ -559,12 +559,9 @@ interface Session {
   critique: CritiqueCounter;
   /** Foreman only: the 80 % budget warning was given (ceremony.budgetUsd). */
   budgetWarned: boolean;
-  /**
-   * Foreman only: review launches (occasion.ts) by tool call id, then by run id; the panel's shadow
-   * instruction of a run end; each run end's review results with their located findings (findings.ts); pending
-   * findings records (the climb waits for them).
-   */
-  reviewRuns: { byCall: Map<string, ReviewLaunch>; byRun: Map<string, ReviewLaunch>; blocks: Map<string, { text: Promise<string>; claimed: boolean }>; findings: Map<string, Promise<RunEndFindings["byResult"]>>; sync: Promise<void> };
+  /** Foreman only: review launches and builder trace snapshots by call then run id.
+   * Also holds the run's panel instructions and findings (the climb waits for pending findings). */
+  reviewRuns: { byCall: Map<string, ReviewLaunch>; byRun: Map<string, ReviewLaunch>; builderTrace: ReviewBuilderSnapshots; blocks: Map<string, { text: Promise<string>; claimed: boolean }>; findings: Map<string, Promise<RunEndFindings["byResult"]>>; sync: Promise<void> };
   /** Foreman only: review panels waiting for their shadow launches, by primary run id (panel.ts). */
   panels: PendingPanels;
   /** Foreman only: reviewer verdicts with the HEAD they covered, newest last, at most 50 (reviews.ts; the PR gate reads it). */
@@ -1450,7 +1447,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       riskByRun: new Map(),
       critique: new CritiqueCounter(),
       budgetWarned: false,
-      reviewRuns: { byCall: new Map(), byRun: new Map(), blocks: new Map(), findings: new Map(), sync: Promise.resolve() },
+      reviewRuns: { byCall: new Map(), byRun: new Map(), builderTrace: new ReviewBuilderSnapshots(), blocks: new Map(), findings: new Map(), sync: Promise.resolve() },
       panels: new PendingPanels({ send: (text) => pi.sendMessage({ customType: "pi-foreman-panel", content: text, display: true }, { triggerTurn: false }), trace: (r) => s.trace?.emit(r), extra: () => prChecksLine(s) }),
       reviews: [],
       hs: new HighStakes(),
@@ -4291,8 +4288,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             const roles = s.launchedRoles.get(runId) ?? [];
             // Lane 3f: review_done for every review run (re-reviews and panel shadows too, kind shadow); a review that ended without a result is a no-verdict.
             const done = reviewResults.length > 0 ? reviewResults.map((r) => ({ role: r.role, decision: r.verdict ?? (r.incomplete ? "incomplete" : "no-verdict"), shadow: r.shadow !== null })) : roles.filter((r) => REVIEW_ROLES.includes(r)).map((role) => ({ role, decision: "no-verdict", shadow: shadowRun(reviewLaunch) }));
-            const checkout = hsOwner ?? reviewLaunch?.traceCheckout;
-            const builderRunId = checkout === undefined ? undefined : s.builderRunIds.get(checkout);
+            const builderRunId = s.reviewRuns.builderTrace.end(runId);
             for (const d of done) s.trace?.emit({ event: "review_done", role: d.role, decision: d.decision, runId, builderRunId, ...(d.shadow ? { kind: "shadow" } : {}), ...(hsOwner !== null ? { occasion: "high-stakes" } : {}) });
             // Item-only re-review: the failed items of the latest FAIL verdict, cleared by a pass.
             for (const r of reviewResults) if (r.counts) {
@@ -6302,10 +6298,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           const files = !first ? [] : occ === "plan-review" ? planReviewFiles(strOf(first.task), boundLedger(s.markerDir, s.id)) : filesOfDiff(diffText);
           const sh = shadow.kind === "launch" ? shadow : null;
           const rl = reviewLaunchOf(input, occasions, new Map(sh ? [[input, sh.base]] : []), { started: Date.now(), files, panel: sh ? { gate: sh.pending.gate, primary: sh.pending.primary, shadows: [sh.base] } : panel?.panel ?? null });
-          if (rl && first && rl.entries.length === 1 && s.trace) {
-            const dir = hsDirOf(ctx, input, first);
-            rl.traceCheckout = (await rootOf(dir)) ?? realDir(dir);
-          }
+          const traceDir = rl?.entries.length === 1 && first && s.trace && occ !== "plan-review" ? hsDirOf(ctx, input, first) : null;
+          if (rl && traceDir !== null) rl.traceCheckout = (await rootOf(traceDir)) ?? realDir(traceDir);
           if (rl && panel) rl.task = panel.task;
           if (rl && sh) rl.bind = sh.pending.id;
           if (rl && diffText !== null) rl.lines = diffLinesOf(diffText);
@@ -6723,9 +6717,14 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         hsResumes.delete(event.toolCallId);
         return { block: true as const, reason: changedText(unlocked) };
       }
-      // Write has no alternate pick, so take its identity just before Pi can run. During preflight the
-      // harness can itself replace a generated plan copy while publishing its page.
+      // Capture start facts after preflight: it can replace plan copies and other runs can finish while it waits.
       if (event.toolName === "write") fileCalls.begin(event.toolCallId, event.toolName, event.input, fileOpts);
+      const traceSession = event.toolName === "subagent" ? sessionFor(ctx) : undefined;
+      if (traceSession?.trace && !traceSession.isChild) {
+        const input = event.input as Json, target = actionOf(input) === "resume" ? resumeTarget(input) : null;
+        const checkout = target ? traceSession.ledgerByRun.get(target)?.review?.traceCheckout ?? traceSession.reviewRuns.byRun.get(target)?.traceCheckout : traceSession.reviewRuns.byCall.get(event.toolCallId)?.traceCheckout;
+        if (checkout) traceSession.reviewRuns.builderTrace.start(event.toolCallId, traceSession.builderRunIds.get(checkout));
+      }
       if (event.toolName === "read" && ms && !ms.isChild && fileCall?.target) {
         const { file } = fileCall.target;
         const { offset, limit } = event.input as Record<string, unknown>;
@@ -7827,6 +7826,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         recordLaunch(s.runs, event.input, event.details, event.isError, !!honoured && typeof launchModelOf === "string" && honoured.has(splitLevel(launchModelOf).base));
         recordLaunchRoles(s.launchedRoles, event.input, event.details, event.isError);
         const runId = launchId(event.input, event.details, event.isError);
+        s.reviewRuns.builderTrace.bind(event.toolCallId, runId);
         const launchInput = event.input as Record<string, unknown>;
         if (s.trace && !s.isChild && runId && singleLaunchRole(launchInput) && launchInput.workflow === undefined) {
           s.trace.emit({ event: "launch_bound", callId: traceCallId(event.toolCallId), runId });
@@ -7904,14 +7904,14 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           if (resumedRoute?.review?.failed || s.rejectedRecords.has(runId)) { s.reviewRecords.delete(runId); s.rejectedRecords.delete(runId); } // a rejected record is read again from the resumed run's file
           if ((resumed.review || resumed.parts || resumed.builders || resumed.paths.some((p) => p !== null)) && resumeTarget(event.input as Record<string, unknown>) !== runId) persistRoute(runId, resumed);
         }
-        // a review launch's route carries its launch id, the ids its verdict tool accepts and its occasion (the notice after a reload reads them)
+        // The review route keeps verdict inputs and the trace checkout across reload.
         const reviewEntry = rl?.entries.find((e) => REVIEW_ROLES.includes(e.role));
         const attached = s.attachByCall.get(event.toolCallId);
         s.attachByCall.delete(event.toolCallId);
         const prRisk = s.riskByCall.get(event.toolCallId);
         s.riskByCall.delete(event.toolCallId);
         if (prRisk && runId && !event.isError) capSet(s.riskByRun, runId, prRisk);
-        const routeReview: LedgerRoute["review"] = reviewEntry && boundId && !event.isError ? { launch: boundId, items: s.launches.get(boundId)?.items ?? [], occasion: reviewEntry.occasion, shadow: reviewEntry.shadow !== null, ...(attached?.length ? { attach: attached.map((f) => ({ path: f.path, sha256: f.sha256 })) } : {}), ...(prRisk?.length ? { risk: prRisk } : {}) } : undefined;
+        const routeReview: LedgerRoute["review"] = reviewEntry && boundId && !event.isError ? { launch: boundId, items: s.launches.get(boundId)?.items ?? [], occasion: reviewEntry.occasion, shadow: reviewEntry.shadow !== null, ...(rl?.traceCheckout ? { traceCheckout: rl.traceCheckout } : {}), ...(attached?.length ? { attach: attached.map((f) => ({ path: f.path, sha256: f.sha256 })) } : {}), ...(prRisk?.length ? { risk: prRisk } : {}) } : undefined;
         // R-2: a builder launch with `parts` gets its route entry here, where the run id exists, whether or not a ledger is named (persisted: a reload still checks the run)
         const partsLaunch = boundId && !event.isError && !s.isChild ? s.launches.get(boundId) : undefined;
         const routeParts: LedgerRoute["parts"] = runId && partsLaunch?.parts ? { launch: boundId as string, count: partsLaunch.parts } : undefined;

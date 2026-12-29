@@ -124,7 +124,7 @@ export interface LaunchEntry {
 /** A launch with at least one review child, kept from tool_call to its run end. */
 export interface ReviewLaunch {
   entries: LaunchEntry[];
-  /** Checkout of a single review launch, for the builder id in its end trace. */
+  /** Checkout to snapshot for a single code review's builder attribution. */
   traceCheckout?: string;
   /** ms epoch at the tool_call. */
   started: number;

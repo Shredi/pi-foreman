@@ -237,7 +237,8 @@ window is the last 30 days; the reviewer table keeps its existing all-history de
 only. The JSON adds a `builders` key with `window`, `rows` and `notJoined`; the reviewer keys are unchanged.
 
 Each trace is read once. Within that file, `launch_sizing.callId` links to `launch_bound.runId`, which links to
-`review_done.builderRunId`. The latter names the last completed builder run of the reviewed checkout, when known.
+`review_done.builderRunId`. It names the last completed builder run known in the reviewed checkout when the review
+started (or restarted on resume). Plan reviews and reviews without a known start snapshot omit the field.
 First-review FAIL is shown over launches with a first PASS or FAIL; shadow reviews and reviews without a decision do not
 count. Stuck counts launches whose builder `role_result` has a cause (`context`, `turns`, `stuck`, or `checks_failed`),
 joined by run id in the same trace. It is shown over launches with a builder result (`stuck` over `ended` in JSON);
