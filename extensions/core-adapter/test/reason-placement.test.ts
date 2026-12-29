@@ -48,5 +48,5 @@ test("adapter: options.reason with a ranked off-list pick reaches the gate and i
   assert.equal("reason" in input, false);
   assert.equal(r.events("launch_refused").length, 0);
   assert.deepEqual(r.events("sizing_lifted").map((e) => e.from), ["options"]);
-  assert.equal(String(input.model).split(":")[0], "fake/builder-s");
+  assert.equal(input.model, "fake/trial");
 });

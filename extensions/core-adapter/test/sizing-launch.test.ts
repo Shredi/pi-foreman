@@ -147,7 +147,7 @@ test("risk tags: the rule ids and the strong rung; many modules pick no rung", a
     assert.equal(input.model, "fake/strong:medium", rule);
     assert.equal(sizing(a).at(-1)?.rule, rule);
   }
-  for (const extra of [{ size: { files: ["a/x/1.py", "b/y/2.py", "c/z/3.py"] } }]) {
+  for (const extra of [{ risk: [], size: { files: ["a/x/1.py", "b/y/2.py", "c/z/3.py"] } }]) {
     const input = builder(extra);
     await a.launch(input);
     assert.equal(input.model, "fake/builder", JSON.stringify(extra));

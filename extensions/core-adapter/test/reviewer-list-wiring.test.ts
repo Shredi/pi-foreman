@@ -56,7 +56,7 @@ test("the same reviewer pick serves pre-PR and high-stakes; a live foreman model
   assert.equal(base(hs.input), "fake/foreman");
 });
 
-test("reviewer list wins over below, but an owner-listed tied builder launches and the reviewer keyword is refused", async (t) => {
+test("reviewer and owner-listed builder may both use a model tied with the foreman", async (t) => {
   const config = cfg("fake/foreman");
   config.providers.fake.roles.builder.model = "fake/foreman";
   const { a } = await setup(t, { cfg: config });
@@ -64,7 +64,6 @@ test("reviewer list wins over below, but an owner-listed tied builder launches a
   assert.equal(review.blocked, null);
   assert.equal(base(review.input), "fake/foreman");
   assert.equal((await launch(a, "builder", "build")).blocked, null);
-  assert.match((await launch(a, "reviewer", "review", { model: "top" })).blocked ?? "", /model_off_list/);
 });
 
 test("the pick trace keeps bare and nested ids readable after scrubbing; explorer research still climbs", async (t) => {
@@ -78,7 +77,7 @@ test("the pick trace keeps bare and nested ids readable after scrubbing; explore
   const picked = (await w.traceEvents()).find((e) => e.event === "reviewer_pick");
   assert.equal(picked?.model, "fake/reviewer");
   assert.equal(picked.skipped, "foreman,foreman,vendor|nested");
-  const explorer = await launch(a, "explorer", "[fact-critical] inspect");
+  const explorer = await launch(a, "explorer", "[research] inspect");
   assert.equal(explorer.blocked, null);
   assert.equal(base(explorer.input), "fake/explorer-strong");
 });

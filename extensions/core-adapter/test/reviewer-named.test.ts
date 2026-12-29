@@ -24,7 +24,19 @@ test("named list entry with reason wins, caps thinking and traces named; without
   assert.equal((await review(a, { model: "fake/secondary", reason: undefined })).input.model, "fake/primary");
   assert.equal((await review(a, { model: "fake/secondary", reason: "second-opinion" })).input.model, "fake/primary");
   assert.equal((await review(a, { model: "secondary" })).input.model, "fake/primary");
-  for (const keyword of ["top", "strong", "default"]) assert.match((await review(a, { model: keyword })).blocked ?? "", /model_off_list/);
+});
+
+test("D8: retired reviewer keywords behave like any unknown bare name", async (t) => {
+  const { a } = await fixture(t);
+  for (const model of ["top", "strong", "default", "foo"]) {
+    const { block, note } = await a.call("subagent", { ...main, model });
+    assert.equal(block, undefined, model);
+    assert.ok(note.includes(`reviewer model ${model} was replaced by the reviewer list pick fake/primary.`), note);
+    assert.match(note, /give provider\/id and a reason/);
+    const r = await review(a, { model });
+    assert.equal(r.blocked, null, model);
+    assert.equal(r.input.model, "fake/primary", model);
+  }
 });
 
 for (const key of ["options", "args"]) {
