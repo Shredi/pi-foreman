@@ -21,6 +21,12 @@ test("top resolves to the highest tier across the whole role map", () => {
   assert.deepEqual(res.overrides, []);
 });
 
+test("the retained top keyword uses the ranked foreman's configured thinking before its suffix", () => {
+  const roles = { foreman: { model: "p2/huge:high", thinking: "medium" }, explorer: ROLES.explorer };
+  const top = topRoleEntry(CONFIG, roles);
+  assert.equal(launchModel("explorer", roles, "top", "high", { top })?.model, "p2/huge:medium");
+});
+
 test("a strong rung can be the top entry", () => {
   const cfg = { providers: { p1: { ranks: [{ match: "big", tier: 0 }, { match: "*", tier: 5 }] } } };
   assert.equal((topRoleEntry(cfg, ROLES) as { model: string }).model, "p1/big");

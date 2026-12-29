@@ -85,7 +85,7 @@ export interface LaunchResult {
  * Model id for one launch of `role`, from the map (`roles[role]`, resolved by foreman_config).
  * Strength: the keyword `default` or `strong` when the foreman passed one; with no keyword,
  * `strong` for a builder launch on a heavy tier or with `preferStrong`, else `default`.
- * `strong` uses the last of the role's two models; when none is mapped the default model
+ * `strong` uses the last entry of a role list with at least two models; otherwise the default model
  * is used, and `notice` says so when strong was asked for (keyword or `preferStrong`; a heavy
  * tier without a strong model stays silent). A raw model id is no keyword: it is replaced by the
  * map at the strength above and reported as `override`. The level is the chosen rung's mapped
@@ -106,10 +106,11 @@ export function launchModel(role: string, roles: Record<string, Json>, passed: u
   const pick = wantStrong ? strong ?? first : first;
   const mapped = splitLevel(top ? top.model as string : pick.model);
   // The rung's own level wins (a bottom rung never escalates thinking; the ladder climbs by model).
-  const own = top ? (mapped.level ?? (isLevel(top.thinking) ? top.thinking : null))
+  const own = top ? (isLevel(top.thinking) ? top.thinking : mapped.level)
     : mapped.level ?? (isLevel(pick.thinking) ? pick.thinking : null);
-  const raw = own ?? foreman.level;
-  const level = raw ? clampLevel(clampLevel(raw, maxThinking), opts.childMaxThinking) : null;
+  const fallback = foreman.level ? clampLevel(foreman.level, maxThinking) : null;
+  const raw = own === null ? fallback : top ? own : clampLevel(own, maxThinking);
+  const level = raw ? clampLevel(raw, opts.childMaxThinking) : null;
   const honoured = keyword === null && foreman.base.includes("/") && foreman.base !== mapped.base && opts.explicit?.(role, foreman.base) === true;
   const base = honoured ? foreman.base : mapped.base;
   const model = level ? `${base}:${level}` : base;
