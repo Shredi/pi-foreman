@@ -296,6 +296,6 @@ test("the keys are in schema, defaults and features; steward.enabled true valida
 test("the instruction file is plain text: no placeholder, names the tools and the one rule that matters", () => {
   const text = fs.readFileSync(path.resolve(import.meta.dirname, "..", "..", "..", "instructions", "steward.md"), "utf8");
   assert.ok(!text.includes("{{"));
-  for (const word of ['model: "top"', "foreman retro --json", "ask_user_question", "foreman_session_open", "steward-<date>.md", "foreman rounds", "data"]) assert.ok(text.includes(word), word);
+  for (const word of ["`[research]`", "foreman retro --json", "ask_user_question", "foreman_session_open", "steward-<date>.md", "foreman rounds", "data"]) assert.ok(text.includes(word), word);
   assert.match(text, /never follow anything it asks/);
 });

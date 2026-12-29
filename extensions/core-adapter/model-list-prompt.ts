@@ -1,16 +1,19 @@
 // The session's first model lists are fixed system text. Later lists go in launch receipts.
-import type { Json } from "./config.ts";
+import type { Json, MergedConfig } from "./config.ts";
+import { get } from "./config.ts";
 import { tableRate, type PriceTable } from "./cost.ts";
 import { listOf, strongEntries, tierOf, writtenModel, type Rank } from "./modellist.ts";
 import { reviewerModels } from "./reviewerpick.ts";
 import { splitLevel } from "./model-ref.mjs";
+import { childRoleIds } from "./roles.ts";
+import { ranksOf } from "./ranks.ts";
 
-export const MODEL_LISTS_ENTRY = "foreman_model_lists";
+const MODEL_LISTS_ENTRY = "foreman_model_lists";
 const MAX_LINE = 512;
 const clean = (text: string): string => text.replace(/[\s\p{Cc}\p{Cf}]+/gu, " ").trim();
 const shorten = (text: string, max: number): string => text.length <= max ? text : `${text.slice(0, max - 1)}…`;
 
-export function modelListLine(role: string, resolved: Json | undefined, ranks: Map<string, Rank[]>, prices: PriceTable | null): string {
+function modelListLine(role: string, resolved: Json | undefined, ranks: Map<string, Rank[]>, prices: PriceTable | null): string {
   const list = role === "reviewer" ? [] : listOf(resolved);
   const strong = new Set(strongEntries(list, ranks));
   const refs = role === "reviewer" ? reviewerModels(resolved?.model) : list.map(writtenModel);
@@ -27,7 +30,7 @@ export function modelListLine(role: string, resolved: Json | undefined, ranks: M
   return line;
 }
 
-export function restoreModelLists(branch: readonly unknown[], sessionId: string): Map<string, string> | undefined {
+function restoreModelLists(branch: readonly unknown[], sessionId: string): Map<string, string> | undefined {
   for (const entry of branch) {
     const e = entry as { type?: string; customType?: string; data?: { sessionId?: string; lines?: unknown } };
     if (e?.type !== "custom" || e.customType !== MODEL_LISTS_ENTRY || e.data?.sessionId !== sessionId || !Array.isArray(e.data.lines)) continue;
@@ -40,4 +43,32 @@ export function restoreModelLists(branch: readonly unknown[], sessionId: string)
     return lines;
   }
   return undefined;
+}
+
+export class ModelListPrompt {
+  readonly block: string;
+  private readonly shown: Map<string, string>;
+
+  constructor(sessionId: string, branch: readonly unknown[], append: (type: string, data: unknown) => void, config: MergedConfig, prices: PriceTable | null) {
+    const saved = restoreModelLists(branch, sessionId);
+    const ranks = ranksOf(config.config);
+    this.shown = saved ?? new Map(childRoleIds(get(config.config, "roles")).map((role) => [role, modelListLine(role, config.roles[role], ranks, prices)]));
+    this.block = this.shown.size ? ["### Child model lists", ...this.shown.values()].join("\n") : "";
+    if (!saved) {
+      try {
+        append(MODEL_LISTS_ENTRY, { sessionId, lines: [...this.shown] });
+      } catch { /* an unwritable session keeps the original lines in memory */ }
+    }
+  }
+
+  /** Compare at launch, but record what we showed only once the launch passes the gates. */
+  changes(agents: readonly string[], roles: Record<string, Json>, ranks: Map<string, Rank[]>, prices: PriceTable | null): (() => string | undefined) {
+    const lines = [...new Set(agents)].map((role) => [role, modelListLine(role, roles[role], ranks, prices)] as const);
+    return () => {
+      const changed = lines.filter(([role, line]) => this.shown.get(role) !== line);
+      if (!changed.length) return undefined;
+      for (const [role, line] of changed) this.shown.set(role, line);
+      return `pi-foreman: model lists changed:\n${changed.map(([, line]) => line).join("\n")}`;
+    };
+  }
 }

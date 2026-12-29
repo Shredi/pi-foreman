@@ -53,7 +53,7 @@ function watch(cwd: string, over: Record<string, unknown> = {}, extra: Partial<S
 
 test("the instruction binds the standing ledger before it launches the helper, and reads the counters from the tool", () => {
   const ledger = INSTRUCTION.indexOf("foreman_ledger");
-  const launch = INSTRUCTION.indexOf('model: "top"');
+  const launch = INSTRUCTION.indexOf("Launch one `explorer` with `[research]`");
   assert.ok(ledger > 0 && launch > ledger, "ledger step first");
   assert.match(INSTRUCTION, /topic `steward`/);
   assert.match(INSTRUCTION, /in every pass/);

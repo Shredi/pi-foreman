@@ -299,7 +299,7 @@ import { editModeAdvice, editModeBlock, editModeOf, projectChangeOf, scratchDirO
 import type { EditMode } from "./editmode.ts";
 import { familyWarnings, listOrderWarnings, modelGaps, splitSpec } from "./modelcheck.ts";
 import { isStrongModel, listOf, writtenModel, type ModelPick } from "./modellist.ts";
-import { MODEL_LISTS_ENTRY, modelListLine, restoreModelLists } from "./model-list-prompt.ts";
+import { ModelListPrompt } from "./model-list-prompt.ts";
 import { chooseLaunchModels } from "./launchchoice.ts";
 import { ChildLadder, childMaxTurns, climbHint, contextCap, LadderState, ledgerLines, runEndCause, strongAbove, type Climb } from "./ladder.ts";
 import { STEWARD_ENTRY, STEWARD_TEXT_TYPE, STEWARD_WAKE_TYPE, StewardWatch, stewardSettings } from "./steward.ts";
@@ -416,8 +416,7 @@ interface Session {
   foremanSection?: string;
   /** Orientation packet, built on the first foreman prompt ("" = none). */
   orientation?: string;
-  /** Original model list lines for stable system text, and the lines last shown to the foreman. */
-  promptModelLists?: { block: string; shown: Map<string, string> };
+  promptModelLists?: ModelListPrompt;
   notified: Set<string>;
   outageScan?: ReturnType<typeof setInterval>;
   trace: TraceWriter | null;
@@ -3732,21 +3731,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       s.orientation = get(s.config.config, "ceremony.orientation.enabled") === false ? "" : await collectOrientation(ctx.cwd, { reads: readLimits(get(s.config.config, "ceremony.foremanReads")).before, maxLines: Math.max(1, Number(get(s.config.config, "ceremony.orientation.maxLines")) || 120), roots: await piRootsOf(s), platform, msysNoPathconv: Object.keys(msysEnv(platform, s.config.config)).length > 0 });
       s.trace?.emit({ event: "orientation", lines: s.orientation ? s.orientation.split("\n").length : 0 });
     }
-    if (!s.promptModelLists) {
-      let lines = restoreModelLists(ctx.sessionManager.getBranch?.() ?? [], s.id);
-      if (!lines) {
-        const ranks = ranksOf(s.roleConfig.config);
-        const prices = loadPrices(PKG_ROOT);
-        lines = new Map(childRoleIds(get(s.config.config, "roles")).map((role) => [role, modelListLine(role, s.config.roles[role], ranks, prices)]));
-        try {
-          pi.appendEntry(MODEL_LISTS_ENTRY, { sessionId: s.id, lines: [...lines] });
-        } catch { /* an unwritable session keeps the original lines in memory */ }
-      }
-      s.promptModelLists = { block: lines.size ? ["### Child model lists", ...lines.values()].join("\n") : "", shown: lines };
-    }
+    s.promptModelLists ??= new ModelListPrompt(s.id, ctx.sessionManager.getBranch?.() ?? [], (type, data) => pi.appendEntry(type, data), s.config, loadPrices(PKG_ROOT));
     // Fixed text only: changing values go in the state message or a launch receipt, not in this section.
-    const text = [applyVariants(instructionsCache ?? "", promptVariants(s)), s.orientation, s.promptModelLists.block].filter(Boolean).join("\n\n");
-    s.foremanSection = text;
+    s.foremanSection = [applyVariants(instructionsCache ?? "", promptVariants(s)), s.orientation, s.promptModelLists.block].filter(Boolean).join("\n\n");
     event.systemPromptOptions.sections["pi-foreman"] = s.foremanSection;
     return triageHint ? { message: { customType: "foreman_triage_hint", content: triageHint, display: false } } : undefined;
   });
@@ -5541,7 +5528,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const blocked = childLaunchBlock(s, event.toolName);
       if (blocked) return { block: true, reason: blocked };
       let notices: string[] = [];
-      let changedModelLists: [string, string][] = [];
+      let modelListChanges: (() => string | undefined) | undefined;
       let folderNote = "";
       let primaryBuilder = false;
       let launchMcp: string[] | undefined;
@@ -6013,14 +6000,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           }
         }
         notices = reviewerNotes.slice();
-        if (!s.isChild && s.promptModelLists && actionOf(input) === null && shadow.kind !== "launch") {
-          const ranks = ranksOf(s.roleConfig.config);
-          const prices = loadPrices(PKG_ROOT);
-          changedModelLists = subagentAgents(input).flatMap((role) => {
-            const line = modelListLine(role, live.roles[role], ranks, prices);
-            return s.promptModelLists?.shown.get(role) === line ? [] : [[role, line]];
-          });
-        }
+        if (actionOf(input) === null && shadow.kind !== "launch") modelListChanges = s.promptModelLists?.changes(subagentAgents(input), live.roles, ranksOf(s.roleConfig.config), loadPrices(PKG_ROOT));
         if (shadow.kind === "launch") input.model = shadow.model;
         else if (s.isChild) {
           const childPick = applyLaunchModels(input, resolution.roles, maxThinking, childMaxThinking, ranksOf(s.roleConfig.config));
@@ -6472,13 +6452,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           if (tags?.length) addBuilderRisk(builderRiskFile(path.join(s.agentDir, "pi-foreman", "state"), s.id), await keyOfDir(s, hsDirOf(ctx, input, e)), tags);
         }
       }
-      if (changedModelLists.length > 0) {
-        const changes = changedModelLists.map(([role, line]) => {
-          s.promptModelLists?.shown.set(role, line);
-          return line;
-        });
-        s.launchNotices.set(event.toolCallId, [...(s.launchNotices.get(event.toolCallId) ?? []), `pi-foreman: model lists changed:\n${changes.join("\n")}`]);
-      }
+      const listNote = modelListChanges?.();
+      if (listNote) s.launchNotices.set(event.toolCallId, [...(s.launchNotices.get(event.toolCallId) ?? []), listNote]);
       if (claimLaunch) s.claimChecks.noteLaunch(event.toolCallId, claimLaunch.plans, s.launchBatch.generation, picks.get(claimLaunch.entry)?.strong);
       if (claimLaunch) prependPlanFindings(claimLaunch, (p) => s.planReviews.lineage(p)?.latest, () => { if (!hsCited.has(event.toolCallId)) capSet(hsCited, event.toolCallId, citedItems(subagentTaskText(input))); });
       let limits: LadderLimits | undefined;
@@ -8491,11 +8466,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       name: TRIAGE_TOOL,
       label: "Record the tier",
       executionMode: "sequential", // a same-message launch and triage do not run concurrently
-      // Bug fix (sizing): the `subagent` schema is upstream, so the foreman's tool description gets the sentence that places size/risk.
       prepareLoadout: (loadout: { declared: readonly { name: string; description?: string; parameters?: unknown }[] }) => {
         const hasMcpRole = (roles: unknown): boolean => typeof roles === "object" && roles !== null && Object.keys(roles).some((r) => roleMcpEntries(roles, r).length > 0);
         const mcpOn = [...sessions.values()].some((x) => hasMcpRole(get(x.config.config, "roles")));
-        // The launch fields the gates read get a typed, loose declaration on Pi's wrapper of the `subagent` tool (launchschema.ts), so a model that sends only declared keys can send them.
         extendSubagentDeclaration(loadout.declared, { sizing: true, mcp: mcpOn });
         const description = subagentDescription(loadout.declared);
         return description ? { descriptions: { subagent: description } } : undefined;
