@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
+import { tmpdir } from "node:os";
 import * as path from "node:path";
 import type { TestContext } from "node:test";
 import { boardIo } from "../board.ts";
@@ -14,6 +15,7 @@ import { IGNORED_WALK_CAP, type WorktreeCheck } from "../safeops-archive.ts";
 import { opsConfig, type OpsConfig, Precondition, withGitContext } from "../safeops-core.ts";
 import { type CheckOptions, checkWorktree, removeWorktree } from "../safeops-worktree.ts";
 import { defaultSpawner, type Spawner } from "../spawn.ts";
+import { gitTemplate } from "./_git-template.ts";
 import { needPython, runLive, type LiveCase, type LiveResult, type VolatileField } from "./_parity.ts";
 import { SANDBOX, SCRIPTS } from "./_pylib.ts";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
@@ -173,13 +175,35 @@ export function write(root: string, rel: string, text: string): void {
   fs.writeFileSync(p, text);
 }
 
-/** The repository `SafeOpsCase` starts from, in `cwd`. */
-export function initRepo(cwd: string): void {
+const repoTemplate = gitTemplate(tmpdir, (cwd) => {
   git(cwd, "init", "-q", "-b", "main");
   write(cwd, "tracked.txt", "one\n");
   write(cwd, ".gitignore", "*.log\nnode_modules/\n");
   git(cwd, "add", "tracked.txt", ".gitignore");
   git(cwd, "commit", "-q", "-m", "init");
+});
+
+/** The repository `SafeOpsCase` starts from, in `cwd`. Its index holds the template's file stamps until Git refreshes it; cases comparing index bytes refresh it in setup. */
+export function initRepo(cwd: string): void {
+  repoTemplate.into(cwd);
+}
+
+const worktreeTemplate = gitTemplate(tmpdir, (root, variant) => {
+  const [ignore, detach] = JSON.parse(variant) as [string | null, boolean];
+  const repo = path.join(root, "repo");
+  fs.mkdirSync(repo);
+  initRepo(repo);
+  if (ignore !== null) {
+    write(repo, ".gitignore", ignore);
+    git(repo, "commit", "-q", "-a", "-m", "ignore");
+  }
+  git(repo, "worktree", "add", "-q", ...(detach ? ["--detach"] : ["-b", "feat"]), path.join(root, "wt"));
+});
+
+/** Copy a repository `<top>/repo` with its linked worktree `<top>/wt`. */
+export function initWorktree(top: string, { ignore, detach = false }: { ignore?: string; detach?: boolean } = {}): { repo: string; wt: string } {
+  worktreeTemplate.into(top, JSON.stringify([ignore ?? null, detach]));
+  return { repo: path.join(top, "repo"), wt: path.join(top, "wt") };
 }
 
 /** What changes the folder, or lets a file call fail, at the same point on both sides. */
@@ -355,17 +379,12 @@ export async function precondition(p: Promise<unknown>, name: string): Promise<P
 }
 
 /** `ignore` replaces the `.gitignore` of `initRepo`; `detach`: a worktree without a branch. */
-export function worktreeRig(t: TestContext, { ignore, detach = false }: { ignore?: string; detach?: boolean } = {}): WorktreeRig {
+export function worktreeRig(t: TestContext, options?: { ignore?: string; detach?: boolean }): WorktreeRig {
   const tmp = fs.realpathSync.native(mkTestTmp("pf-safeops-wt-"));
   t.after(() => rmTestTmp(tmp));
-  const [repo, wt, agent] = ["repo", "wt", "agent"].map((n) => path.join(tmp, n)) as [string, string, string];
-  for (const dir of [repo, agent]) fs.mkdirSync(dir);
-  initRepo(repo);
-  if (ignore !== undefined) {
-    write(repo, ".gitignore", ignore);
-    git(repo, "commit", "-q", "-a", "-m", "ignore");
-  }
-  git(repo, "worktree", "add", "-q", ...(detach ? ["--detach"] : ["-b", "feat"]), wt);
+  const { repo, wt } = initWorktree(tmp, options);
+  const agent = path.join(tmp, "agent");
+  fs.mkdirSync(agent);
   const branches = (): string[] => git(repo, "branch", "--format=%(refname:short)").split("\n").filter(Boolean);
   const kept = async <T>(run: () => Promise<T>): Promise<T> => {
     const state = (): unknown => [treeOf(wt), git(repo, "for-each-ref")];

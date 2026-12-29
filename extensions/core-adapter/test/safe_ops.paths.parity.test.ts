@@ -41,7 +41,7 @@ const TABLE: Table = {
   }),
 };
 
-async function answers(t: TestContext, calls: Call[], links = false): Promise<any[] | undefined> {
+async function answers(t: TestContext, calls: Call[], links = false, setupRepo = initRepo): Promise<any[] | undefined> {
   const folder = mkTestTmp("pf-safeops-paths-");
   t.after(() => rmTestTmp(folder));
   fs.writeFileSync(path.join(folder, "paths_driver.py"), MODULE);
@@ -50,7 +50,7 @@ async function answers(t: TestContext, calls: Call[], links = false): Promise<an
     setup: ({ cwd }) => {
       const repo = path.join(cwd, "repo");
       fs.mkdirSync(repo);
-      initRepo(repo);
+      setupRepo(repo);
       for (const p of ["sub/a.txt", "new.txt", "[x].txt"]) write(repo, p, "x\n");
       git(repo, "add", "sub/a.txt");
       write(cwd, "plain/f.txt", "x\n");
@@ -100,6 +100,9 @@ test("Paths: links", { skip: win && "symlinks need a privilege on Windows", time
 
 test("tracked and clean", { timeout: 120_000 }, async (t) => {
   const rels = ["tracked.txt", "sub/a.txt", "sub", "new.txt", "nope", "[x].txt", "../plain", "."];
-  const got = await answers(t, [...rels.flatMap((r): Call[] => [["tracked", "repo", r], ["clean", "repo", r]]), ["tracked", "plain", "f.txt"], ["clean", "plain", "f.txt"]]);
+  const got = await answers(t, [...rels.flatMap((r): Call[] => [["tracked", "repo", r], ["clean", "repo", r]]), ["tracked", "plain", "f.txt"], ["clean", "plain", "f.txt"]], false, (repo) => {
+    initRepo(repo);
+    git(repo, "update-index", "--refresh");
+  });
   if (got) assert.deepEqual(got.slice(0, 8), [true, true, true, false, true, false, false, false]);
 });

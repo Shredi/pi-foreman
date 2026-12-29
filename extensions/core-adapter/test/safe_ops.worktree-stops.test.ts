@@ -16,20 +16,20 @@ import { removeWorktree } from "../safeops-worktree.ts";
 import { defaultSpawner, type SpawnResult, type Spawner } from "../spawn.ts";
 import { NotProven, usePython, volumeOf, WIN, withMountAsync } from "./_oskinds.ts";
 import { needPython } from "./_parity.ts";
-import { git, initRepo, treeOf, write } from "./_safeops.ts";
+import { git, initWorktree, treeOf, write } from "./_safeops.ts";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 
 type Around = (n: number, real: () => Promise<SpawnResult>, stop: AbortController) => Promise<SpawnResult>;
 interface Rig { top: string; cwd: string; wt: string; adir: string; io: PortIo; calls: string[]; stop: AbortController }
 
-/** A repository in `<top>/cwd`, its merged worktree `<top>/wt` with litter and notes, and a trust entry pi-foreman added for it. */
+/** A repository in `<top>/repo`, its merged worktree `<top>/wt` with litter and notes, and a trust entry pi-foreman added for it. */
 function rig(t: TestContext, around: Around = (_n, real) => real()): Rig {
   const top = fs.realpathSync.native(mkTestTmp("pf-safeops-stops-"));
   t.after(() => rmTestTmp(top));
-  const [cwd, wt, tmp, adir] = ["cwd", "wt", "tmp", "agent"].map((n) => path.join(top, n)) as [string, string, string, string];
-  for (const dir of [cwd, tmp, adir]) fs.mkdirSync(dir);
-  initRepo(cwd);
-  git(cwd, "worktree", "add", "-q", "-b", "feat", wt);
+  const { repo: cwd, wt } = initWorktree(top);
+  const tmp = path.join(top, "tmp");
+  const adir = path.join(top, "agent");
+  for (const dir of [tmp, adir]) fs.mkdirSync(dir);
   for (const rel of ["build/a", "build/b", "dist/a", ".workflow/a.md", ".workflow/b.md"]) write(wt, rel, "x");
   write(adir, "trust.json", JSON.stringify({ [wt]: true }));
   write(adir, "pi-foreman/state/sessions.json", JSON.stringify({ version: 1, sessions: [{ id: "a", trusted: wt }] }));
