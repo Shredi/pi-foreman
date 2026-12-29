@@ -5,9 +5,8 @@ import { classifierTarget } from "../classifier.ts";
 import type { Json } from "../config.ts";
 import { resolveAll, resolveRole } from "../configload.ts";
 import { firstRunNotice } from "../firstrun.ts";
-import { launchModel } from "../launchmodel.ts";
+import { mappedLaunchModel } from "../launchmodel.ts";
 import { familyWarnings, mappedModels, modelGaps } from "../modelcheck.ts";
-import { allowedExplicitModels, topRoleEntry } from "../ranks.ts";
 import { autoReviewTarget } from "../review.ts";
 import { pickReviewer, reviewerModels } from "../reviewerpick.ts";
 import { fx, plain } from "./_configtwin.ts";
@@ -49,12 +48,7 @@ for (const { name, ref, base, level } of forms) {
       await t.test("picker and scalar launch use the same qualified model", () => {
         const pick = pickReviewer(reviewerModels(r.model), "p/control", null);
         assert.equal(pick?.model, rung);
-        assert.equal(launchModel("reviewer", { reviewer: { ...r, model: pick?.model } }, undefined, undefined)?.model, rung);
-      });
-      await t.test("top rank and allowed-model hints see the qualified reference", () => {
-        const top = topRoleEntry(cfg, resolved);
-        assert.equal(launchModel("explorer", resolved, "top", undefined, { top })?.model, rung);
-        assert.ok(allowedExplicitModels(cfg, "p/foreman", "builder", reviewerModels(r.model)).includes(base));
+        assert.equal(mappedLaunchModel("reviewer", { reviewer: { ...r, model: pick?.model } }, undefined, undefined), rung);
       });
       await t.test("automatic judge finds the bare model id on the right provider", () => {
         assert.equal(autoReviewTarget(cfg, "p", registry)?.modelId, "id");

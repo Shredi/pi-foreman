@@ -2,7 +2,7 @@
 // steps, and the launch rules at trivial. Pure functions; no git.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { beforeSpawn, onStrongLaunch, userOverride, initialCeremony } from "../ceremony.ts";
+import { beforeSpawn, userOverride, initialCeremony } from "../ceremony.ts";
 import { diffFiles, effectiveRequired, isSchemaPath, trivialBuilderPath, trivialFacts, trivialVerdict } from "../trivial.ts";
 
 const diff = (file: string, removed: string[], added: string[], extra = ""): string =>
@@ -38,13 +38,11 @@ test("required steps at trivial: builder path only with a ledger, builder droppe
   assert.deepEqual(effectiveRequired(["builder", "reviewer"], "standard", { bounded: true, ledger: false }), ["builder", "reviewer"]);
 });
 
-test("at trivial on the builder path a builder launch stays trivial; a strong launch without a trigger escalates", () => {
+test("at trivial on the builder path a builder launch stays trivial", () => {
   const t = userOverride(initialCeremony("standard"), "trivial");
   const b = beforeSpawn(t, ["builder"], true);
   assert.equal(b.tier, "trivial");
   assert.equal(b.trivialBuilder, true);
   assert.equal(beforeSpawn(t, ["builder"]).tier, "standard", "earlier trivial: any non-explorer launch escalates");
   assert.equal(beforeSpawn(t, ["reviewer"], true).tier, "standard");
-  assert.equal(onStrongLaunch(b, ["foreman"]).tier, "standard");
-  assert.equal(onStrongLaunch(b, ["context"]).tier, "trivial", "a ladder trigger keeps trivial");
 });

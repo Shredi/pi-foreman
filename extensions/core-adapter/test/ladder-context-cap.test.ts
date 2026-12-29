@@ -1,27 +1,29 @@
 // D70: builders have no coded read budget (a configured one says "write the code"), and ladder.contextCap makes a child stop and hand off at an
-// absolute context size; a top-rung handoff lets the foreman relaunch a fresh run with model "strong".
+// absolute context size; a strong handoff proposes the last list entry on the next launch.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ChildReads, childReadLimits } from "../childreads.ts";
-import { ChildLadder, contextCap, LadderState, topClimbHint } from "../ladder.ts";
+import { ChildLadder, contextCap, LadderState, climbHint } from "../ladder.ts";
+import { choose, listed, plan } from "./_listlaunch.ts";
 import type { Json } from "../config.ts";
 import { bindLaunch, readBinding, recordUsageLaunch, BINDINGS_ENV } from "../usage.ts";
 
 const ROLES = {
-  builder: { model: "p/small", thinking: "medium", strong: { model: "p/big", thinking: "medium" } },
-  explorer: { model: "p/small", thinking: "low" },
+  builder: listed("p/small:medium", "p/big:medium"),
+  explorer: listed("p/small:low"),
 };
-const NO_STRONG = { builder: { model: "p/small", thinking: "medium" } };
+const SINGLE = { builder: listed("p/small:medium") };
 const CAP_REPORT = "RUNG_UP: context\nDone: parser\nRemaining: tests\nFiles touched: a.rs";
 const end = (runId: string, summary: string, extra: Record<string, unknown> = {}) => ({ runId, status: "completed", role: "builder", summary, resultPath: `/r/${runId}`, ...extra });
 
 /** A top-rung (strong model) single launch of `role` that ended with `summary`. */
 function topRun(l: LadderState, runId: string, summary: string, extra: Record<string, unknown> = {}, bottom = false): void {
+  l.live.set("builder", bottom ? "p/small:medium" : "p/big:medium");
   l.onLaunch(`call-${runId}`, "builder", bottom);
   l.onLaunched(`call-${runId}`, runId);
   l.onRunEnd(end(runId, summary, extra));
 }
-const relaunch = (extra: Record<string, unknown> = {}): Json => ({ agent: "builder", task: "item 2 again", model: "strong", ...extra });
+const relaunch = (extra: Record<string, unknown> = {}): Json => ({ agent: "builder", task: "item 2 again", ...extra });
 const noop = () => [] as string[];
 
 // ------------------------------------------------------------------ read budget
@@ -105,96 +107,83 @@ test("binding: contextCap round-trips through the launch binding and the child's
 
 // ------------------------------------------------------------------ foreman side
 
-test("onRunEnd: a top-rung RUNG_UP: context is kept as the role's top handoff; stuck, turns, policy block and repeat refusal are not", () => {
+test("strong context, stuck and turns become handoffs, but policy block and repeat refusal do not", () => {
   const l = new LadderState();
   topRun(l, "t1", CAP_REPORT);
-  assert.equal(l.topHandoffs.get("builder")?.runId, "t1");
-  assert.equal(l.eligible.size, 0, "never climb-eligible");
+  assert.deepEqual([l.eligible.get("builder")?.runId, l.eligible.get("builder")?.strong], ["t1", true]);
+  topRun(l, "t2", "STATUS: stuck\nneed a decision");
+  assert.equal(l.eligible.get("builder")?.runId, "t2");
+  topRun(l, "t3", "RUNG_UP: turns\nDone: x");
+  assert.equal(l.eligible.get("builder")?.runId, "t3");
   const other = new LadderState();
-  topRun(other, "t2", "STATUS: stuck\nneed a decision");
-  topRun(other, "t3", "RUNG_UP: turns\nDone: x");
   topRun(other, "t4", CAP_REPORT, { policyBlock: true });
   topRun(other, "t5", CAP_REPORT, { repeatRefusal: true });
-  assert.equal(other.topHandoffs.size, 0);
-  const bottom = new LadderState();
-  topRun(bottom, "b1", CAP_REPORT, {}, true);
-  assert.equal(bottom.eligible.get("builder")?.runId, "b1");
-  assert.equal(bottom.topHandoffs.size, 0, "a bottom-rung run stays eligible only");
+  assert.equal(other.eligible.size, 0);
+  topRun(other, "b1", CAP_REPORT, {}, true);
+  assert.deepEqual([other.eligible.get("builder")?.runId, other.eligible.get("builder")?.strong], ["b1", undefined]);
 });
 
-test("the next single launch with a foreman-written strong takes the handoff: no reason needed, strong kept, report prepended, once", () => {
+test("the next single launch proposes strong, prepends the context report once and traces rung_top", () => {
   const l = new LadderState();
   topRun(l, "t1", CAP_REPORT);
   const input = relaunch();
-  const p = l.plan(input, ROLES);
-  assert.equal(p.block, undefined, "no strong_no_reason");
-  assert.equal(input.model, "strong", "the relaunch stays on the strong rung");
+  const p = plan(input, ROLES, l);
+  assert.equal(input.model, "p/big:medium");
   assert.equal(p.climbs.length, 1);
-  assert.deepEqual([p.climbs[0].reason, p.climbs[0].top, p.climbs[0].fromTop, p.climbs[0].handoff?.runId, p.climbs[0].from, p.climbs[0].to], ["context", true, true, "t1", "p/big", "p/big"]);
-  assert.equal(l.topHandoffs.size, 1, "plan alone keeps it pending");
+  assert.deepEqual([p.climbs[0].reason, p.climbs[0].top, p.climbs[0].handoff?.runId, p.climbs[0].from, p.climbs[0].to], ["context", true, "t1", "p/big:medium", "p/big:medium"]);
+  assert.equal(l.eligible.size, 1, "plan alone keeps it pending");
   const traces = l.apply(p.climbs, () => ["- [ ] 2. the item"]);
-  assert.deepEqual(traces, [{ event: "rung_top", role: "builder", model: "p/big", reason: "context" }]);
+  assert.deepEqual(traces, [{ event: "rung_top", role: "builder", model: "p/big:medium", reason: "context" }]);
   assert.match(String(input.task), /^\[pi-foreman rung-up handoff\] The previous builder run t1 stopped \(context\)/);
   assert.match(String(input.task), /Done: parser/);
   assert.match(String(input.task), /- \[ \] 2\. the item/);
   assert.match(String(input.task), /item 2 again$/);
-  assert.equal(l.topHandoffs.size, 0, "taken");
-  // a second strong launch after it does not get the report again (and, with no trigger and no reason, is refused as before)
-  const again = relaunch({ reason: "bigger change" });
-  const p2 = l.plan(again, ROLES);
+  assert.equal(l.eligible.size, 0, "taken");
+  const again = relaunch({ model: "p/big:medium" });
+  const p2 = plan(again, ROLES, l);
   assert.equal(p2.climbs[0]?.handoff, undefined);
   l.apply(p2.climbs, noop);
   assert.doesNotMatch(String(again.task), /rung-up handoff/);
-  assert.match(l.plan(relaunch(), ROLES).block ?? "", /strong_no_reason/);
 });
 
-test("with no strong model mapped the keyword is dropped (the live model stays) and the handoff is still taken", () => {
+test("with a one-entry list the only model gets the context handoff", () => {
   const l = new LadderState();
-  l.noteLaunched({ agent: "builder", model: "p/small" });
   topRun(l, "t1", CAP_REPORT);
+  l.live.set("builder", "p/small:medium");
   const input = relaunch();
-  const p = l.plan(input, NO_STRONG);
-  assert.equal(p.block, undefined);
-  assert.equal(input.model, "p/small");
-  l.apply(p.climbs, noop);
+  l.apply(plan(input, SINGLE, l).climbs, noop);
+  assert.equal(input.model, "p/small:medium");
   assert.match(String(input.task), /rung-up handoff/);
-  assert.equal(l.topHandoffs.size, 0);
+  assert.equal(l.eligible.size, 0);
   const fresh = new LadderState();
   topRun(fresh, "t2", CAP_REPORT);
   const bare = relaunch();
-  fresh.plan(bare, NO_STRONG);
-  assert.equal("model" in bare, false, "no live model: the keyword is removed");
+  plan(bare, SINGLE, fresh);
+  assert.equal(bare.model, "p/small:medium");
 });
 
-test("a tasks entry, a launch without strong, a sizing-written strong and a rank-refused launch do not take it; it stays pending", () => {
-  const l = new LadderState();
-  topRun(l, "t1", CAP_REPORT);
-  const entry = relaunch();
-  const group = l.plan({ tasks: [entry] }, ROLES, {});
-  assert.equal(group.climbs.some((c) => c.fromTop || c.handoff), false, "tasks entry");
-  assert.match(group.block ?? "", /strong_no_reason/);
-  const chain = { chain: [{ agent: "builder", task: "x", model: "strong", reason: "r" }] };
-  assert.equal(l.plan(chain, ROLES).climbs.some((c) => c.handoff), false, "chain entry");
-  const plain = { agent: "builder", task: "x" };
-  assert.deepEqual(l.plan(plain, ROLES).climbs, [], "no strong keyword");
-  const explicit = { agent: "builder", task: "x", model: "p/big" };
-  assert.equal(l.plan(explicit, ROLES).climbs.some((c) => c.handoff), false, "explicit model");
-  const sized = relaunch();
-  const sp = l.plan(sized, ROLES, { sizing: new Set([sized]) });
-  assert.equal(sp.climbs.some((c) => c.handoff || c.fromTop), false, "sizing-written strong");
-  assert.equal(sp.climbs[0]?.reason, "sizing");
-  const refused = { agent: "builder", task: "x", model: "default" };
-  const rp = l.plan(refused, ROLES, { strongAllowed: () => false });
-  assert.equal(rp.climbs.some((c) => c.fromTop), false, "rank-refused launch");
-  assert.equal(l.topHandoffs.get("builder")?.runId, "t1", "still pending");
-  const eligible = new LadderState();
-  topRun(eligible, "t3", CAP_REPORT);
-  const reviewer = { agent: "reviewer", task: "x", model: "strong" };
-  assert.equal(eligible.plan(reviewer, ROLES).climbs.some((c) => c.fromTop), false, "another role");
+test("the handoff stays pending after a refusal or another role's launch and is attached once per group", () => {
+  for (const shape of ["tasks", "chain"] as const) {
+    const l = new LadderState();
+    topRun(l, "t1", CAP_REPORT);
+    const refused = choose(relaunch({ model: "p/small:medium" }), ROLES, l);
+    assert.ok("code" in refused && refused.code === "model_below_floor");
+    assert.deepEqual(plan({ agent: "explorer", task: "x" }, ROLES, l).climbs, []);
+    assert.equal(l.eligible.get("builder")?.runId, "t1");
+    const first = relaunch(), second = relaunch();
+    const p = plan({ [shape]: [first, second] }, ROLES, l);
+    assert.equal(p.climbs.filter((c) => c.handoff).length, 1);
+    assert.equal(first.model, "p/big:medium");
+    assert.equal(second.model, "p/big:medium");
+    l.apply(p.climbs, noop);
+    assert.match(String(first.task), /rung-up handoff/);
+    assert.doesNotMatch(String(second.task), /rung-up handoff/);
+    assert.equal(l.eligible.size, 0);
+  }
 });
 
 test("the launch-result line names the relaunch", () => {
   const l = new LadderState();
   topRun(l, "t1", CAP_REPORT);
-  assert.equal(topClimbHint(l.topHandoffs.get("builder")!), 'pi-foreman ladder: run t1 (builder) stopped at the context cap. Relaunch builder with model "strong" for a fresh run; the harness prepends this run\'s report.');
+  assert.match(climbHint(l.eligible.get("builder")!), /run t1 \(builder\) stopped early \(context\).*Relaunch it without a model field.*prepends this run's report.*No stronger entry exists\./);
 });

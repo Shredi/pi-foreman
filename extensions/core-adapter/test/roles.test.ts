@@ -85,11 +85,11 @@ test("model check: management calls pass, tasks and chain entries are checked", 
   assert.equal(roleModelBlock({ chain: [{ agent: "explorer" }, { parallel: [{ agent: "builder", task: "x" }] }] }, RESOLVED), NO_BUILDER);
 });
 
-test("model check: a strength keyword passes and a run on the mapped strong model may resume", () => {
-  const strong: RoleResolution = { ...RESOLVED, roles: { ...RESOLVED.roles, explorer: { model: "fake/explorer", strong: { model: "fake/big" } } } };
-  assert.equal(roleModelBlock({ agent: "explorer", task: "t", model: "strong" }, strong), undefined);
-  const runs: RunRegistry = new Map([["r1", { role: "explorer", model: "fake/big" }]]);
-  const c = { allowWorkflow: false, runs, allowed: ["explorer"], resolution: strong, maxThinking: "high" };
+test("model check: a listed strong entry passes and a run on that entry may resume", () => {
+  const strong: RoleResolution = { ...RESOLVED, roles: { ...RESOLVED.roles, explorer: { model: "fake/explorer", entries: [{ model: "fake/explorer" }, { model: "fake/big" }] } } };
+  assert.equal(roleModelBlock({ agent: "explorer", task: "t", model: "fake/big" }, strong), undefined);
+  const runs: RunRegistry = new Map([["r1", { role: "explorer", model: "fake/big", pick: { written: "fake/big", strong: true, offList: false, picked: "foreman" } }]]);
+  const c = { allowWorkflow: false, runs, allowed: ["explorer"], resolution: strong, ranks: new Map(), foreman: null };
   assert.deepEqual(subagentActionCheck({ action: "resume", id: "r1", message: "m" }, c), {});
   assert.match(subagentActionCheck({ action: "resume", id: "r1", message: "m" }, { ...c, resolution: RESOLVED }).block ?? "", /ran on fake\/big/);
 });

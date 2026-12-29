@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { applyLaunchModels, applyLaunchTimeouts, launchModel, splitLevel } from "../launchmodel.ts";
+import { applyLaunchModels, applyLaunchTimeouts, mappedLaunchModel, splitLevel } from "../launchmodel.ts";
+
+import { LadderState } from "../ladder.ts";
+import { choose, listed, plan } from "./_listlaunch.ts";
 
 const ROLES = {
   explorer: { model: "p1/small", thinking: "low" },
@@ -10,35 +13,42 @@ const ROLES = {
 
 test("no foreman model: the mapped model and thinking are set", () => {
   const input: Record<string, unknown> = { agent: "explorer", task: "t" };
-  assert.deepEqual(applyLaunchModels(input, ROLES, "high").overrides, []);
+  applyLaunchModels(input, ROLES, "high", undefined);
   assert.equal(input.model, "p1/small:low");
 });
 
 test("a rung's configured thinking wins over the foreman's level (no thinking escalation)", () => {
   const input: Record<string, unknown> = { agent: "explorer", task: "t", model: ":medium" };
-  assert.deepEqual(applyLaunchModels(input, ROLES, "high").overrides, []);
+  applyLaunchModels(input, ROLES, "high", undefined);
   assert.equal(input.model, "p1/small:low");
-  assert.equal(launchModel("explorer", ROLES, "p1/small:high", "high")?.model, "p1/small:low");
-  assert.equal(launchModel("reviewer", ROLES, ":medium", "high")?.model, "p1/big:medium");
+  assert.equal(mappedLaunchModel("explorer", ROLES, "high", undefined), "p1/small:low");
+  assert.equal(mappedLaunchModel("reviewer", ROLES, "high", undefined), "p1/big");
 });
 
-test("childMaxThinking caps every child level, strong rungs included; unset caps nothing", () => {
-  const roles = { builder: { model: "p1/mid", thinking: "max", strong: { model: "p1/big", thinking: "xhigh" } }, reviewer: { model: "p1/big" } };
-  assert.equal(launchModel("builder", roles, undefined, "max", { childMaxThinking: "high" })?.model, "p1/mid:high");
-  assert.equal(launchModel("builder", roles, "strong", "max", { childMaxThinking: "high" })?.model, "p1/big:high");
-  assert.equal(launchModel("reviewer", roles, ":max", "max", { childMaxThinking: "medium" })?.model, "p1/big:medium");
-  assert.equal(launchModel("builder", roles, undefined, "max")?.model, "p1/mid:max");
+test("childMaxThinking caps every child level, strong entries included; unset caps nothing", () => {
+  const roles = { builder: listed("p1/mid:max", "p1/big:xhigh"), reviewer: { model: "p1/big:max" } };
+  assert.equal(mappedLaunchModel("builder", roles, "max", "high"), "p1/mid:high");
+  const heavy: Record<string, unknown> = { agent: "builder" };
+  plan(heavy, roles, new LadderState(), { tier: "heavy", maxThinking: "max", childMaxThinking: "high" });
+  assert.equal(heavy.model, "p1/big:high");
+  assert.equal(mappedLaunchModel("reviewer", roles, "max", "medium"), "p1/big:medium");
+  assert.equal(mappedLaunchModel("builder", roles, "max", undefined), "p1/mid:max");
 });
 
-test("foreman level above maxThinking is clamped on a rung without thinking", () => {
-  assert.equal(launchModel("reviewer", ROLES, ":max", "high")?.model, "p1/big:high");
-  assert.equal(launchModel("reviewer", ROLES, ":xhigh", undefined)?.model, "p1/big:xhigh");
+test("an explicit listed level is capped at maxThinking", () => {
+  const roles = { explorer: listed("p1/small:low", "p1/small:xhigh") };
+  for (const maxThinking of ["high", undefined]) {
+    const input = { agent: "explorer", model: "p1/small:xhigh" };
+    plan(input, roles, new LadderState(), { maxThinking });
+    assert.equal(input.model, `p1/small:${maxThinking ?? "xhigh"}`);
+  }
 });
 
-test("a differing foreman model is replaced and reported", () => {
-  const input: Record<string, unknown> = { agent: "builder", task: "t", model: "p2/other:low" };
-  assert.deepEqual(applyLaunchModels(input, ROLES, "high").overrides, [{ role: "builder", model: "p1/mid", requested: "p2/other" }]);
-  assert.equal(input.model, "p1/mid:medium");
+test("a differing unlisted foreman model is refused, not silently replaced", () => {
+  const input = { agent: "builder", task: "t", model: "p2/other:low" };
+  const out = choose(input, ROLES, new LadderState());
+  assert.ok("code" in out && out.code === "model_off_list");
+  assert.equal(input.model, "p2/other:low");
 });
 
 test("tasks and chain entries each get their role's model; top-level model is dropped", () => {
@@ -46,48 +56,46 @@ test("tasks and chain entries each get their role's model; top-level model is dr
     model: "p2/x",
     tasks: [{ agent: "explorer", task: "a" }, { agent: "builder", task: "b" }],
   };
-  const flagged = applyLaunchModels(input, ROLES, "high").overrides;
+  applyLaunchModels(input, ROLES, "high", undefined);
   assert.deepEqual(input, { tasks: [{ agent: "explorer", task: "a", model: "p1/small:low" }, { agent: "builder", task: "b", model: "p1/mid:medium" }] });
-  assert.deepEqual(flagged, [{ role: "explorer", model: "p1/small", requested: "p2/x" }, { role: "builder", model: "p1/mid", requested: "p2/x" }]);
 
   const chain: Record<string, unknown> = { chain: [{ agent: "explorer" }, { parallel: [{ agent: "reviewer", task: "x" }, { agent: "builder", task: "y" }] }] };
-  assert.deepEqual(applyLaunchModels(chain, ROLES, "high").overrides, []);
+  applyLaunchModels(chain, ROLES, "high", undefined);
   assert.deepEqual(chain, {
     chain: [{ agent: "explorer", model: "p1/small:low" }, { parallel: [{ agent: "reviewer", task: "x", model: "p1/big" }, { agent: "builder", task: "y", model: "p1/mid:medium" }] }],
   });
 });
 
 test("thinking null gives no suffix; management calls are untouched", () => {
-  assert.equal(launchModel("reviewer", ROLES, undefined, "high")?.model, "p1/big");
+  assert.equal(mappedLaunchModel("reviewer", ROLES, "high", undefined), "p1/big");
   const mgmt: Record<string, unknown> = { action: "status", id: "r1", model: "p9/z" };
-  assert.deepEqual(applyLaunchModels(mgmt, ROLES, "high").overrides, []);
+  applyLaunchModels(mgmt, ROLES, "high", undefined);
   assert.equal(mgmt.model, "p9/z");
 });
 
-const STRONG = { ...ROLES, builder: { model: "p1/mid", thinking: "medium", strong: { model: "p1/big", thinking: "high" } } };
+const STRONG = { ...ROLES, builder: listed("p1/mid:medium", "p1/big:high") };
 
-test("strength: no keyword gives the builder its strong model on a heavy tier or with preferStrong", () => {
-  assert.equal(launchModel("builder", STRONG, undefined, "high", { tier: "standard" })?.model, "p1/mid:medium");
-  assert.equal(launchModel("builder", STRONG, undefined, "high", { tier: "heavy" })?.model, "p1/big:high");
-  assert.equal(launchModel("builder", STRONG, undefined, "high", { tier: "trivial", preferStrong: true })?.model, "p1/big:high");
-  assert.equal(launchModel("builder", STRONG, "default", "high", { tier: "heavy" })?.model, "p1/mid:medium");
-  assert.equal(launchModel("builder", STRONG, "strong:low", "high", { tier: "standard" })?.model, "p1/big:high");
-  assert.equal(launchModel("explorer", STRONG, undefined, "high", { tier: "heavy" })?.model, "p1/small:low");
+test("the builder proposes its strong entry on heavy and FAIL; the explorer is not affected by builder tier", () => {
+  for (const [agent, opts, expected] of [
+    ["builder", { tier: "standard" }, "p1/mid:medium"],
+    ["builder", { tier: "heavy" }, "p1/big:high"],
+    ["builder", { reviewFailed: true }, "p1/big:high"],
+    ["explorer", { tier: "heavy" }, "p1/small:low"],
+  ] as const) {
+    const input: Record<string, unknown> = { agent };
+    plan(input, STRONG, new LadderState(), opts);
+    assert.equal(input.model, expected);
+  }
+  const weak = { agent: "builder", model: "p1/mid:medium", reason: "One line." };
+  plan(weak, STRONG, new LadderState(), { tier: "heavy" });
+  assert.equal(weak.model, "p1/mid:medium");
 });
 
-test("strong without a mapped strong model: default model plus a notice naming it", () => {
-  const input: Record<string, unknown> = { agent: "explorer", task: "t", model: "strong" };
-  const r = applyLaunchModels(input, STRONG, "high", { tier: "heavy", provider: "p1" });
-  assert.equal(input.model, "p1/small:low");
-  assert.deepEqual(r.overrides, []);
-  assert.deepEqual(r.notices.map((n) => n.text), ["pi-foreman: no strong model mapped for explorer on p1; launched on p1/small:low"]);
-  assert.equal(launchModel("builder", ROLES, undefined, "high", { tier: "heavy" })?.notice, undefined);
-});
-
-test("a raw model id on a heavy tier is replaced by the builder's strong model and reported", () => {
-  const input: Record<string, unknown> = { agent: "builder", task: "t", model: "p2/other" };
-  assert.deepEqual(applyLaunchModels(input, STRONG, "high", { tier: "heavy" }).overrides, [{ role: "builder", model: "p1/big", requested: "p2/other" }]);
-  assert.equal(input.model, "p1/big:high");
+test("an unlisted model on a heavy tier is refused, not silently promoted", () => {
+  const input = { agent: "builder", task: "t", model: "p2/other" };
+  const out = choose(input, STRONG, new LadderState(), { tier: "heavy" });
+  assert.ok("code" in out && out.code === "model_off_list");
+  assert.equal(input.model, "p2/other");
 });
 
 test("timeouts: the role limit is written, a lower foreman value kept, a higher one kept up to the 120-minute cap", () => {
@@ -136,6 +144,6 @@ test("splitLevel on an astra model: no suffix, :off and :high keep the base id a
 
 test("a role map naming an astra model with :off or no thinking launches it as written (Pi raises an unsupported level itself)", () => {
   const roles = { reviewer: { model: "openai-codex/gpt-6.3-astra", thinking: "off" }, builder: { model: "openai-codex/gpt-6.3-astra", thinking: null } };
-  assert.equal(launchModel("reviewer", roles, undefined, "high")?.model, "openai-codex/gpt-6.3-astra:off");
-  assert.equal(launchModel("builder", roles, undefined, "high")?.model, "openai-codex/gpt-6.3-astra");
+  assert.equal(mappedLaunchModel("reviewer", roles, "high", undefined), "openai-codex/gpt-6.3-astra:off");
+  assert.equal(mappedLaunchModel("builder", roles, "high", undefined), "openai-codex/gpt-6.3-astra");
 });

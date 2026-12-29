@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { resolveRole } from "../configload.ts";
-import { launchModel } from "../launchmodel.ts";
+import { mappedLaunchModel } from "../launchmodel.ts";
 import { mappedModels } from "../modelcheck.ts";
 import { listOf, strongEntries } from "../modellist.ts";
 import { autoReviewTarget } from "../review.ts";
@@ -28,7 +28,7 @@ for (const role of ["builder", "explorer", "custom"]) {
     ]);
     const ranks = new Map([["p", [{ match: "*", tier: 0 }]]]);
     assert.deepEqual(strongEntries(listOf(resolved), ranks).map((e) => e.model), ["p/c"]);
-    assert.equal(launchModel(role, { [role]: resolved }, "strong", "medium")?.model, "p/c:minimal");
+    assert.equal(mappedLaunchModel(role, { [role]: { entries: (resolved.entries as unknown[]).slice(-1) } }, "medium", undefined), "p/c:minimal");
   });
 }
 

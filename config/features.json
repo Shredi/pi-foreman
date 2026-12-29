@@ -147,14 +147,14 @@
     {
       "id": "rank-policy",
       "area": "models",
-      "title": "Rank policy for child models",
-      "purpose": "Ranks models into tiers so checked children may only launch below (or at) the foreman's tier. Primary reviewer picks (list or named) are exempt. With no ranks anywhere the policy does nothing.",
+      "title": "Ranks for child model picks",
+      "purpose": "Ranks models into tiers to identify strong list entries and check off-list child picks. Listed models can run at any rank. An off-list builder or explorer pick needs a reason and a rank strictly below the foreman.",
       "doc": "docs/roles.md#role-ladder-rank-policy-and-presets",
       "keys": ["providers.<x>.ranks"],
       "commands": [],
       "switch": {"key": "providers.*.ranks", "on": "nonempty"},
       "state": "opt-in",
-      "enable": "{\"providers\": {\"<provider>\": {\"ranks\": [{\"match\": \"*big*\", \"tier\": 0}, {\"match\": \"*mid*\", \"tier\": 1}]}}, \"ladder\": {\"childPolicy\": \"below\"}}"
+      "enable": "{\"providers\": {\"<provider>\": {\"ranks\": [{\"match\": \"*big*\", \"tier\": 0}, {\"match\": \"*mid*\", \"tier\": 1}]}}}"
     },
     {
       "id": "review-panel",

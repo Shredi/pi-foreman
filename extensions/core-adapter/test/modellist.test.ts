@@ -1,31 +1,28 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { launchModel } from "../launchmodel.ts";
-import { listOf, strongEntries, strongOf } from "../modellist.ts";
+import { mappedLaunchModel } from "../launchmodel.ts";
+import { listOf, strongEntries } from "../modellist.ts";
 import { ranksOf } from "../ranks.ts";
 
 const ranks = ranksOf({ providers: { p: { ranks: [
   { match: "tier0", tier: 0 }, { match: "tier1*", tier: 1 }, { match: "tier2", tier: 2 },
 ] } } });
 
-const list = (...models: string[]) => models.flatMap((model) => listOf({ model }));
+const list = (...models: string[]) => listOf({ entries: models.map((model) => ({ model })) });
 
-test("listOf keeps just the default model when no strong model is mapped", () => {
-  const entries = listOf({ model: "p/default", thinking: "low" });
-  assert.deepEqual(entries.map(({ model, level, levelIn }) => ({ model, level, levelIn })), [
-    { model: "p/default", level: "low", levelIn: "thinking" },
-  ]);
-  assert.equal(strongOf(entries), undefined);
-  assert.equal(strongOf([]), undefined);
+test("listOf keeps the one resolved entry and ignores a retired strong field", () => {
+  const entries = listOf({ model: "p/default", thinking: "low", strong: { model: "p/retired" } });
+  assert.deepEqual(entries.map(({ model, level }) => ({ model, level })), [{ model: "p/default", level: "low" }]);
+  assert.deepEqual(strongEntries(entries, ranks), entries);
+  assert.deepEqual(strongEntries([], ranks), []);
 });
 
-test("listOf puts strong last and records whether a level came from the id or thinking", () => {
-  const entries = listOf({ model: "p/default:medium", strong: { model: "p/other:xhigh", thinking: "high" } });
-  assert.deepEqual(entries.map(({ model, level, levelIn }) => ({ model, level, levelIn })), [
-    { model: "p/default:medium", level: "medium", levelIn: "model" },
-    { model: "p/other:xhigh", level: "xhigh", levelIn: "model" },
+test("listOf keeps resolved entries in order and preserves their written levels", () => {
+  const entries = listOf({ entries: [{ model: "p/default", level: "medium" }, { model: "p/other:xhigh", thinking: "high" }] });
+  assert.deepEqual(entries.map(({ model, level }) => ({ model, level })), [
+    { model: "p/default", level: "medium" },
+    { model: "p/other:xhigh", level: "xhigh" },
   ]);
-  assert.equal(strongOf(entries), entries[1]);
 });
 
 test("strongEntries keeps only last if the alternatives have a worse tier or level", () => {
@@ -60,10 +57,10 @@ test("strongEntries with no ranks still keeps the last entry", () => {
 });
 
 test("strongEntries is unchanged when a launch thinking cap equalizes the levels", () => {
-  const roles = { builder: { model: "p/tier1a", thinking: "medium", strong: { model: "p/tier1:high" } } };
-  const entries = listOf(roles.builder);
+  const resolved = [{ model: "p/tier1a", level: "medium", thinking: "low" }, { model: "p/tier1", level: "high", thinking: "low" }];
+  const entries = listOf({ entries: resolved });
   assert.deepEqual(strongEntries(entries, ranks), [entries[1]]);
-  assert.equal(launchModel("builder", roles, "default", undefined, { childMaxThinking: "low" })?.model, "p/tier1a:low");
-  assert.equal(launchModel("builder", roles, "strong", undefined, { childMaxThinking: "low" })?.model, "p/tier1:low");
+  assert.equal(mappedLaunchModel("builder", { builder: { entries: resolved } }, "max", "low"), "p/tier1a:low");
+  assert.equal(mappedLaunchModel("builder", { builder: { entries: resolved.slice(1) } }, "max", "low"), "p/tier1:low");
   assert.deepEqual(strongEntries(entries, ranks), [entries[1]]);
 });
