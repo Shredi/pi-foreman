@@ -118,7 +118,11 @@ import { createRunRoot, leftovers, removeRunRoot } from "./test_tmp_root.mjs";
 // limit on the total count. Async children still running when a test process ended are listed as a warning only.
 const PROC_WATCH = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "extensions", "core-adapter", "test", "_proc-watch.cjs");
 
-const OPTIONS_WITH_VALUE = new Set(["--import", "--require", "-r", "--loader", "--env-file"]);
+const OPTIONS_WITH_VALUE = new Set([
+  "--import", "--require", "-r", "--loader", "--env-file", "--test-name-pattern", "--test-skip-pattern", "--test-reporter",
+  "--test-reporter-destination", "--test-timeout", "--test-concurrency", "--test-shard", "--conditions", "-C", "--experimental-loader", "--env-file-if-exists",
+]);
+const WRAPPER_OPTIONS = new Set(["--detach", "--timeout", "--targeted", "--light", "--session-paths", "--node-test"]);
 const POLL_MS = 250;
 export const ORPHAN_EXIT = 125;
 const TICKET_STALE_MS = 30_000;
@@ -1981,6 +1985,12 @@ function parseRunArgs(argv, env, detachedRun = false) {
     }
     [cmd, ...args] = rest;
   } else {
+    for (let i = 0; i < argv.length && argv[i] !== "--" && argv[i].startsWith("-"); i += OPTIONS_WITH_VALUE.has(argv[i]) ? 2 : 1) {
+      if (WRAPPER_OPTIONS.has(argv[i])) {
+        process.stderr.write(`foreman_test_run: ${argv[i]} goes at the start, before the node options and files\n`);
+        return undefined;
+      }
+    }
     cmd = process.execPath;
     args = nodeTestArgs(argv, targeted ? targetedCfg.concurrency : testConcurrency({ env }));
   }

@@ -10,6 +10,7 @@ import { cleanPath, disposable } from "../safeops-archive.ts";
 import { ActionError, DEFAULT_DISPOSABLE, opsConfig, Precondition } from "../safeops-core.ts";
 import { ignoredInfo, ignoredText } from "../safeops-nested.ts";
 import { crowded, git, initRepo, unreadable, worktreeRig, write, type WorktreeRig } from "./_safeops.ts";
+import { GIT_HOUSEKEEPING_OFF } from "./_git-housekeeping.mjs";
 
 const win = process.platform === "win32";
 const links = { skip: win && "symlinks need a privilege on Windows" };
@@ -109,6 +110,18 @@ test("test_the_other_ops_still_need_git", async (t) => {
 // ------------------------------------------------------------------ test_safe_ops_hardening.py: PlantedProgramTest
 
 test("test_worktree_remove_runs_no_planted_fsmonitor_or_hook", { skip: win && "the planted programs are POSIX shell scripts" }, async (t) => {
+  // Inherited command-scope settings can disable the control's fsmonitor before it runs.
+  const inherited = Object.entries(process.env).filter(([key]) => /^GIT_CONFIG_(?:COUNT|(?:KEY|VALUE)_\d+)$/.test(key));
+  for (const [key] of inherited) delete process.env[key];
+  const fixture = Object.fromEntries(GIT_HOUSEKEEPING_OFF.flatMap(([key, value], i) => [
+    [`GIT_CONFIG_KEY_${i}`, key], [`GIT_CONFIG_VALUE_${i}`, value],
+  ]));
+  fixture.GIT_CONFIG_COUNT = String(GIT_HOUSEKEEPING_OFF.length);
+  Object.assign(process.env, fixture);
+  t.after(() => {
+    for (const key of Object.keys(fixture)) delete process.env[key];
+    for (const [key, value] of inherited) if (value !== undefined) process.env[key] = value;
+  });
   const r = worktreeRig(t);
   const marker = path.join(r.tmp, "ran.txt");
   const script = `#!/bin/sh\necho ran >> '${marker}'\n`;

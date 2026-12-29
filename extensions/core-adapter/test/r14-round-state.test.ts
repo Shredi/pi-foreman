@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { removeTreeWithRetry } from "../../../scripts/rm_retry.mjs";
 import coreAdapter from "../index.ts";
 import { probeSpawner } from "./_probe-memo.ts";
 import { planVersionHash } from "../checkpoint.ts";
@@ -202,8 +203,8 @@ function world(t: { after(fn: () => void | Promise<void>): void }, env = true) {
   /** Starts a case from `copy`: the instances of the case before are shut down, the files replaced, the env set again. */
   async function reset(copy: string) {
     await settle();
-    // Windows: rmdir can hit EBUSY for a moment after the instances above shut down; node retries it with maxRetries/retryDelay
-    for (const name of fs.readdirSync(root)) fs.rmSync(path.join(root, name), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    // On Windows a just-ended process can still hold the folder. Node's first rmdir can throw EBUSY without retrying.
+    for (const name of fs.readdirSync(root)) removeTreeWithRetry(path.join(root, name));
     fs.cpSync(copy, root, { recursive: true, preserveTimestamps: true });
     entries.splice(0, entries.length, ...(JSON.parse(snapEntries) as unknown[]));
     applyEnv();

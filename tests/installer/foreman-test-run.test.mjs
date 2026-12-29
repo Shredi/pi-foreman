@@ -312,6 +312,21 @@ test("nodeTestArgs keeps leading options before --test", () => {
   assert.deepEqual(nodeTestArgs(["x.test.ts"], 1), ["--test", "--test-concurrency=1", "x.test.ts"]);
 });
 
+test("nodeTestArgs keeps separate and joined Node test option values before --test", () => {
+  const values = [
+    ["--test-name-pattern", "matching test"], ["--test-skip-pattern", "skipped test"],
+    ["--test-reporter", "dot"], ["--test-reporter-destination", "stdout"], ["--test-timeout", "5000"],
+    ["--test-concurrency", "2"], ["--test-shard", "1/2"], ["--conditions", "test"], ["-C", "test"],
+    ["--experimental-loader", "./loader.mjs"], ["--env-file-if-exists", "./optional.env"],
+  ];
+  for (const [option, value] of values) {
+    const forms = option === "-C" ? [[option, value]] : [[option, value], [`${option}=${value}`]];
+    for (const lead of forms) {
+      assert.deepEqual(nodeTestArgs([...lead, "example.test.mjs"], 2), [...lead, "--test", "--test-concurrency=2", "example.test.mjs"]);
+    }
+  }
+});
+
 // --- time limit, bounded lock wait, kill path ---
 
 /** Runs the wrapper with raw arguments (wrapper options first). */

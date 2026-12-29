@@ -7,8 +7,9 @@ import path from "node:path";
 import * as ask from "../gitask.ts";
 import { checkoutKey, resolveCheckout } from "../dirtybase.ts";
 import { PermStore } from "../permconfig.ts";
+import { CHILD_LIMIT_MS } from "./_childrun.ts";
 
-const MS = 5_000;
+const MS = CHILD_LIMIT_MS;
 const URL = "https://example.invalid/team/project.git";
 const real = fs.realpathSync.native;
 const root = real(fs.mkdtempSync(path.join(os.tmpdir(), "pf-gitask-")));
