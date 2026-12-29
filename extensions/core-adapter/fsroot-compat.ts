@@ -16,7 +16,7 @@
 // after 40 links). A Windows-shaped root (drive letter or backslash) walks with `\\` and drive roots through the same `readlink` (symlinks and junctions the root reports; 8.3 names and case are not resolved).
 // A link target that is not valid UTF-8 throws, like a path outside the root (step 05's FileRoot.realpath does the same). The readlink member decodes the
 // bytes as UTF-8, so a bad byte arrives as U+FFFD: a target holding U+FFFD is refused, which also refuses a target that really holds that character.
-import type { EntryOps, EntryStat, ExpectedIds } from "./fsroot-ops.ts";
+import type { CopyIds, EntryOps, EntryStat, ExpectedIds } from "./fsroot-ops.ts";
 import type { FileRoot } from "./paritykit.ts";
 import { ntpath } from "./pynorm.ts";
 import { rawPath as path } from "./rawpath.ts";
@@ -91,16 +91,17 @@ export const unlink = (fs: CompatRoot, p: string, ids?: ExpectedIds): void =>
   (fs.unlink ? fs.unlink(p, ids) : ids ? refuse(fs, p, "unlink a checked entry") : fs.remove(p));
 export const rmdirEntry = (fs: CompatRoot, p: string, plainParent?: boolean, ids?: ExpectedIds): void =>
   (fs.rmdirEntry ? fs.rmdirEntry(p, plainParent, ids) : plainParent || ids ? refuse(fs, p, "remove a directory through a checked parent") : fs.rmdir(p));
-export const mkdirExclusive = (fs: CompatRoot, p: string, bits?: number): void => (fs.mkdirExclusive ? fs.mkdirExclusive(p, bits) : fs.mkdir(p, { recursive: false }));
+export const mkdirExclusive = (fs: CompatRoot, p: string, bits?: number, ids?: Pick<ExpectedIds, "parent">): void =>
+  (fs.mkdirExclusive ? fs.mkdirExclusive(p, bits, ids) : ids ? refuse(fs, p, "make a directory through a checked parent") : fs.mkdir(p, { recursive: false }));
 export const lstat = (fs: CompatRoot, p: string): EntryStat => (fs.lstat ? fs.lstat(p) : refuse(fs, p, "look at an entry"));
 export const readPrefix = (fs: CompatRoot, p: string, maxBytes: number): Buffer => (fs.readPrefix ? fs.readPrefix(p, maxBytes) : refuse(fs, p, "read a bounded prefix"));
 export const readChecked = (fs: CompatRoot, p: string, ids: ExpectedIds): Buffer => (fs.readChecked ? fs.readChecked(p, ids) : refuse(fs, p, "read a checked file"));
 export const scandir = (fs: CompatRoot, p: string): ReturnType<EntryOps["scandir"]> => (fs.scandir ? fs.scandir(p) : refuse(fs, p, "list entries"));
 export const scanNames = (fs: CompatRoot, p: string): ReturnType<EntryOps["scanNames"]> => (fs.scanNames ? fs.scanNames(p) : refuse(fs, p, "list entries"));
 export const link = (fs: CompatRoot, from: string, to: string): void => (fs.link ? fs.link(from, to) : refuse(fs, to, "create a hard link"));
-export const copyExclusive = (fs: CompatRoot, from: string, to: string, budget?: number): number =>
-  (fs.copyExclusive ? fs.copyExclusive(from, to, budget) : refuse(fs, to, "copy to a free name"));
-export const copyStat = (fs: CompatRoot, from: string, to: string): void => (fs.copyStat ? fs.copyStat(from, to) : refuse(fs, to, "copy mode and times"));
+export const copyExclusive = (fs: CompatRoot, from: string, to: string, budget?: number, ids?: CopyIds): number =>
+  (fs.copyExclusive ? fs.copyExclusive(from, to, budget, ids) : refuse(fs, to, "copy to a free name"));
+export const copyStat = (fs: CompatRoot, from: string, to: string, ids?: ExpectedIds): void => (fs.copyStat ? fs.copyStat(from, to, ids) : refuse(fs, to, "copy mode and times"));
 export const writeTempExclusive = (fs: CompatRoot, dir: string, prefix: string, suffix: string, data: string | Uint8Array): string =>
   (fs.writeTempExclusive ? fs.writeTempExclusive(dir, prefix, suffix, data) : refuse(fs, dir, "create a temp file"));
 export async function rmtree(fs: CompatRoot, p: string, step?: () => void | Promise<void>, ids?: ExpectedIds): Promise<void> {
