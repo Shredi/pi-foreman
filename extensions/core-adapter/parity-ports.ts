@@ -17,7 +17,7 @@ export const PARITY_DATA_DIR = path.join(path.dirname(fileURLToPath(import.meta.
 export interface PortEntry {
   /** Loads the port's `main`. */
   load(): Promise<PortMain>;
-  /** Files (relative to the package root) whose bytes make the port: their sorted names and bytes give `portHash`. */
+  /** Files relative to the package root; `portHash` uses their sorted names and bytes, treating CRLF as LF. */
   files: string[];
   /** The operations the port covers; only these names and `other` ever appear in outcome lines and reports. */
   ops: string[];
@@ -244,7 +244,7 @@ export function portOf(module: string): PortEntry | undefined {
   return Object.prototype.hasOwnProperty.call(PORTS, module) ? PORTS[module] : undefined;
 }
 
-/** sha256 over the sorted files' relative paths and bytes; `none` for a module without a port. */
+/** sha256 over the sorted files' relative paths and bytes (CRLF becomes LF, lone CR stays); `none` without a port. */
 export function portHash(module: string, root: string = PACKAGE_ROOT): string {
   const e = portOf(module);
   if (!e) return "none";
@@ -253,7 +253,9 @@ export function portHash(module: string, root: string = PACKAGE_ROOT): string {
     h.update(rel);
     h.update("\0");
     try {
-      h.update(fs.readFileSync(path.join(root, ...rel.split("/"))));
+      // Latin-1 maps each byte to one character so the replacement leaves all other bytes intact.
+      const bytes = fs.readFileSync(path.join(root, ...rel.split("/")));
+      h.update(bytes.toString("latin1").replaceAll("\r\n", "\n"), "latin1");
     } catch {
       h.update("(missing)");
     }
