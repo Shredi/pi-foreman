@@ -333,6 +333,7 @@ const relink = (folder: string, saved: string, to = saved): void => {
   fs.renameSync(folder, saved);
   fs.symlinkSync(to, folder, win ? "junction" : "dir");
 };
+/** `rel` with `/`: the message has it on every OS. */
 const changedAt = (rel: string): string => `copy_failed: the destination changed during the copy: ${rel} (entries that could not be checked were left in place)`;
 
 test("unknown inodes: a foreign folder behind an ancestor swapped for a link gets nothing and loses nothing", async (t) => {
@@ -362,7 +363,7 @@ test("unknown inodes: a foreign folder behind an ancestor swapped for a link get
       }
       return n;
     } }));
-    assert.equal(a.message, changedAt(path.join("out", "sub", "b")));
+    assert.equal(a.message, changedAt("out/sub/b"));
   } finally {
     Object.assign(nodeFs, { lstatSync, fstatSync });
     syncBuiltinESMExports();
@@ -400,7 +401,7 @@ for (const [what, member, victim] of [["file", "unlink", "out/x/sub/a"], ["folde
       }));
       assert.ok(swapped);
       assert.ok(fs.existsSync(path.join(at("saved"), path.relative(at(hold), at(victim)))), "it is still there");
-      assert.equal(a.message, changedAt(path.join(...victim.split("/"))));
+      assert.equal(a.message, changedAt(victim));
     });
   }
 }
@@ -430,7 +431,7 @@ for (const [what, member, victim] of [["file", "unlink", "out/x/sub/a"], ["folde
         },
       }));
       assert.ok(swapped);
-      assert.equal(a.message, changedAt(path.join(...victim.split("/"))));
+      assert.equal(a.message, changedAt(victim));
     });
   }
 }
