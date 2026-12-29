@@ -70,7 +70,7 @@ Keys outside safety that the project and session layers cannot loosen either
     sidebar.strip                    ignored (the usage sources run programs, the interval is the user's: L1/L3/L2 only)
     sidebar.watch                    ignored (the watch sources run programs: L1/L3/L2 only)
     childMaxThinking                 lower only (off < ... < max)
-    ladder.* (except idleDownshift), providers.*.ranks   ignored (the ladder and the child rank policy: L1/L3/L2 only)
+    ladder.* (except idleDownshift), providers.*.ranks   ignored (L1/L3/L2 only)
     providers.*.modelDataFrom        ignored (it decides the reserve setup writes: L1/L3/L2 only)
     providers.*.strongAbove / childMaxTurns, roles.*.strongAbove / childMaxTurns   ignored (ladder)
     ceremony.requireTriage           only true is accepted (false lets the foreman edit untriaged)
@@ -253,12 +253,12 @@ IGNORED_KEYS = [
     (("ceremony", "checkpoint"), "the checkpoint mode (human only; parent is refused) comes from the user or overlay config"),
     (("ceremony", "reviewByOccasion"), "the per-occasion reviewer thinking comes from the user or overlay config"),
     (("resources", "sampleSeconds"), "the sampling interval comes from the user or overlay config"),
-    (("ladder", "strongAbove"), "the ladder and the child rank policy come from the user or overlay config"),
-    (("ladder", "childMaxTurns"), "the ladder and the child rank policy come from the user or overlay config"),
-    (("ladder", "maxTurns"), "the ladder and the child rank policy come from the user or overlay config"),
-    (("ladder", "contextCap"), "the ladder and the child rank policy come from the user or overlay config"),
+    (("ladder", "strongAbove"), "the ladder comes from the user or overlay config"),
+    (("ladder", "childMaxTurns"), "the ladder comes from the user or overlay config"),
+    (("ladder", "maxTurns"), "the ladder comes from the user or overlay config"),
+    (("ladder", "contextCap"), "the ladder comes from the user or overlay config"),
     (("ladder", "reviewPanel"), "the review panel's models come from the user or overlay config"),
-    (("providers", "*", "ranks"), "model ranks decide which children may launch: user or overlay config only"),
+    (("providers", "*", "ranks"), "model ranks come from the user or overlay config"),
     (("providers", "*", "modelDataFrom"), "it decides the reserve setup writes: user or overlay config only"),
     (("providers", "*", "strongAbove"), "the ladder comes from the user or overlay config"),
     (("providers", "*", "childMaxTurns"), "the ladder comes from the user or overlay config"),
@@ -404,6 +404,7 @@ def _map_get(node, key):
 
 
 STRONG_REPLACEMENT = 'write "model": ["<everyday>:<level>", "<strongest>:<level>"]'
+RANK_POLICY_REPLACEMENT = "; a model that is not on the list needs a `reason` and must rank below the foreman"
 REMOVED_MODEL_KEYS = [
     ("ladder.reviewerClimb.securityRung", ""),
     ("ladder.reviewerClimb", ""),
@@ -411,9 +412,9 @@ REMOVED_MODEL_KEYS = [
     ("ceremony.highStakes.model", ""),
     ("ceremony.reviewByOccasion.*.model", ""),
     ("providers.*.roles.*.strong", "; " + STRONG_REPLACEMENT),
-    ("ladder.childPolicy", ""),
-    ("ladder.rolePolicy", ""),
-    ("ladder.equalOnStrongRisk", ""),
+    ("ladder.childPolicy", RANK_POLICY_REPLACEMENT),
+    ("ladder.rolePolicy", RANK_POLICY_REPLACEMENT),
+    ("ladder.equalOnStrongRisk", RANK_POLICY_REPLACEMENT),
     ("ladder.strongOnRevision", ""),
     ("providers.*.strongOnRevision", ""),
     ("roles.*.strongOnRevision", ""),

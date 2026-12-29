@@ -53,12 +53,12 @@ export const IGNORED_KEYS: Row[] = [
   r("ceremony.checkpoint", "the checkpoint mode (human only; parent is refused) comes from the user or overlay config"),
   r("ceremony.reviewByOccasion", "the per-occasion reviewer thinking comes from the user or overlay config"),
   r("resources.sampleSeconds", "the sampling interval comes from the user or overlay config"),
-  r("ladder.strongAbove", "the ladder and the child rank policy come from the user or overlay config"),
-  r("ladder.childMaxTurns", "the ladder and the child rank policy come from the user or overlay config"),
-  r("ladder.maxTurns", "the ladder and the child rank policy come from the user or overlay config"),
-  r("ladder.contextCap", "the ladder and the child rank policy come from the user or overlay config"),
+  r("ladder.strongAbove", "the ladder comes from the user or overlay config"),
+  r("ladder.childMaxTurns", "the ladder comes from the user or overlay config"),
+  r("ladder.maxTurns", "the ladder comes from the user or overlay config"),
+  r("ladder.contextCap", "the ladder comes from the user or overlay config"),
   r("ladder.reviewPanel", "the review panel's models come from the user or overlay config"),
-  r("providers.*.ranks", "model ranks decide which children may launch: user or overlay config only"),
+  r("providers.*.ranks", "model ranks come from the user or overlay config"),
   r("providers.*.modelDataFrom", "it decides the reserve setup writes: user or overlay config only"),
   r("providers.*.strongAbove", "the ladder comes from the user or overlay config"),
   r("providers.*.childMaxTurns", "the ladder comes from the user or overlay config"),
@@ -67,6 +67,7 @@ export const IGNORED_KEYS: Row[] = [
   r("updates.packages", "it starts network calls: user or overlay config only"),
 ];
 
+const RANK_POLICY_REPLACEMENT = "; a model that is not on the list needs a `reason` and must rank below the foreman";
 const REMOVED_MODEL_KEYS: [string, string][] = [
   ["ladder.reviewerClimb.securityRung", ""],
   ["ladder.reviewerClimb", ""],
@@ -74,9 +75,9 @@ const REMOVED_MODEL_KEYS: [string, string][] = [
   ["ceremony.highStakes.model", ""],
   ["ceremony.reviewByOccasion.*.model", ""],
   ["providers.*.roles.*.strong", '; write "model": ["<everyday>:<level>", "<strongest>:<level>"]'],
-  ["ladder.childPolicy", ""],
-  ["ladder.rolePolicy", ""],
-  ["ladder.equalOnStrongRisk", ""],
+  ["ladder.childPolicy", RANK_POLICY_REPLACEMENT],
+  ["ladder.rolePolicy", RANK_POLICY_REPLACEMENT],
+  ["ladder.equalOnStrongRisk", RANK_POLICY_REPLACEMENT],
   ["ladder.strongOnRevision", ""],
   ["providers.*.strongOnRevision", ""],
   ["roles.*.strongOnRevision", ""],
