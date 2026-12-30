@@ -4,6 +4,7 @@
 // the merged config `roles` minus `foreman`, so overlay-added roles are allowed too.
 import { isManagementCall } from "./actions.ts";
 import { subagentAgents } from "./payload.ts";
+import { cleanLine } from "./strof.ts";
 
 type Json = Record<string, unknown>;
 
@@ -55,7 +56,7 @@ export function roleModelBlock(input: Json, res: RoleResolution): string | undef
   }
   const p = res.provider;
   if (!p) {
-    return `pi-foreman: no provider is active, so role '${agents[0]}' has no resolved model; the launch is blocked. Select a model and retry.`;
+    return `pi-foreman: no provider is active, so role '${cleanLine(agents[0], 64)}' has no resolved model; the launch is blocked. Select a model and retry.`;
   }
   const missing = agents.find((a) => {
     const model = res.roles[a]?.model;
@@ -63,5 +64,6 @@ export function roleModelBlock(input: Json, res: RoleResolution): string | undef
     return entries.length === 0 || !entries.every((entry) => typeof entry === "string" && entry.trim());
   });
   if (missing === undefined) return undefined;
-  return `pi-foreman: role '${missing}' has no model for provider '${p}' and no fallback; add providers.${p}.roles.${missing}.model to foreman.json (or a providers.${p}.fallback) and ${missing === "reviewer" ? "launch again" : "restart the session"}.`;
+  const role = cleanLine(missing, 64), provider = cleanLine(p, 64);
+  return `pi-foreman: role '${role}' has no model for provider '${provider}' and no fallback; add providers.${provider}.roles.${role}.model to foreman.json (or a providers.${provider}.fallback) and ${missing === "reviewer" ? "launch again" : "restart the session"}.`;
 }

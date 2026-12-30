@@ -6,6 +6,7 @@ import { checkPick, currentModelList, isStrongModel, listOf, outdatedModelList, 
 import { researchMarkerOf } from "./research.ts";
 import type { RoleResolution } from "./roles.ts";
 import { planSizing, type EntryPlan, type takeSizing } from "./sizing.ts";
+import { cleanLine } from "./strof.ts";
 
 interface LaunchFacts {
   resolution: RoleResolution;
@@ -73,9 +74,9 @@ export function chooseLaunchModels(input: Json, facts: LaunchFacts): LaunchChoic
     if (step || retry) climbs.push({ entry, role, from, to: pick.written, reason: step || undefined, top: wasStrong, handoff, claimHandoffs: claim?.handoffs });
     if (handoff?.strong && !noticedHandoffs.has(role)) {
       noticedHandoffs.add(role);
-      notices.push(`pi-foreman: no stronger entry exists for ${role}; the earlier run was already strong.`);
+      notices.push(`pi-foreman: no stronger entry exists for ${cleanLine(role, 64)}; the earlier run was already strong.`);
     }
-    if (p.omitted.length) notices.push(`pi-foreman: ${role} launch omitted recorded floor risks: ${p.omitted.join(", ")}.`);
+    if (p.omitted.length) notices.push(`pi-foreman: ${cleanLine(role, 64)} launch omitted recorded floor risks: ${p.omitted.join(", ")}.`);
   }
   delete input.reason;
   if (Array.isArray(input.tasks) || Array.isArray(input.chain)) delete input.model;

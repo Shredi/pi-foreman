@@ -2,6 +2,7 @@
 import { HANDOFF_CLOSE, HANDOFF_OPEN, neutraliseMarkers } from "./blockmarkers.ts";
 import { get, type Json } from "./config.ts";
 import type { RunEnd } from "./launchwait.ts";
+import { cleanLine } from "./strof.ts";
 import { NO_TOOL_LINE } from "./worktool.ts";
 
 export const DEFAULT_STRONG_ABOVE = 100_000;
@@ -156,7 +157,7 @@ export interface Handoff {
 
 /** One line for the foreman's launch result when a run ended early. */
 export function climbHint(h: Handoff): string {
-  return `pi-foreman ladder: run ${h.runId} (${h.role}) ended climb-eligible (${h.cause}). Relaunch it without a model field; the harness proposes a strong entry and prepends this run's report and the ledger items to the task.${h.strong ? " No stronger entry exists." : ""}`;
+  return `pi-foreman ladder: run ${cleanLine(h.runId, 128)} (${cleanLine(h.role, 64)}) ended climb-eligible (${h.cause}). Relaunch it without a model field; the harness proposes a strong entry and prepends this run's report and the ledger items to the task.${h.strong ? " No stronger entry exists." : ""}`;
 }
 
 // Same line format as core/scripts/ledger.py ITEM_RE (ledgercall.ts ITEM_LINE).
@@ -266,7 +267,7 @@ export { HANDOFF_CLOSE, HANDOFF_OPEN };
 export function handoffBlock(h: Handoff, ledger: string[]): string {
   const s = neutraliseMarkers(h.summary.length > HANDOFF_MAX ? `${h.summary.slice(0, HANDOFF_MAX)}\n[... cut at ${HANDOFF_MAX} characters; the full report is under the result path]` : h.summary || "(no output)");
   return [
-    `${HANDOFF_OPEN} The previous ${h.role} run ${neutraliseMarkers(h.runId)} stopped (${neutraliseMarkers(h.cause)}). Continue from its report; do not redo finished work.`,
+    `${HANDOFF_OPEN} The previous ${neutraliseMarkers(cleanLine(h.role, 64))} run ${neutraliseMarkers(cleanLine(h.runId, 128))} stopped (${neutraliseMarkers(h.cause)}). Continue from its report; do not redo finished work.`,
     `Previous report:\n${s}`,
     ...(h.resultPath ? [`Full result: ${neutraliseMarkers(h.resultPath)}`] : []),
     ...(ledger.length ? [`Ledger items:\n${neutraliseMarkers(ledger.join("\n"))}`] : []),

@@ -12,7 +12,7 @@ import { belowForeman, currentModelList, isStrongModel, listOf, outdatedModelLis
 import { modelIdOf, reviewerModels } from "./reviewerpick.ts";
 import type { RoleResolution } from "./roles.ts";
 import { launchSteps } from "./rounds.ts";
-import { strRaw } from "./strof.ts";
+import { cleanLine, strRaw } from "./strof.ts";
 
 type Json = Record<string, unknown>;
 
@@ -280,36 +280,37 @@ function resumeCheck(input: Json, c: ActionContext): ActionDecision {
   const target = resumeTarget(input);
   const known = target ? c.runs.get(target) : undefined;
   const fresh = (role: string | undefined, why: string): ActionDecision => ({
-    block: `pi-foreman: resume blocked: ${why}; launch a fresh ${role ?? "<role>"} instead.`,
+    block: `pi-foreman: resume blocked: ${why}; launch a fresh ${cleanLine(role ?? "<role>", 64)} instead.`,
   });
   if (input.dir !== undefined) return fresh(known?.role, "resume by async directory is not checked");
   if (Array.isArray(input.chain) || Array.isArray(input.tasks)) return fresh(known?.role, "resume with an attached chain is not checked");
   if (!target) return fresh(undefined, "no single run id (id/runId missing or different)");
+  const run = cleanLine(target, 128);
   const highStakes = c.hs?.run(target) === true;
   const role = highStakes ? "reviewer" : known?.role;
-  if (!role) return fresh(undefined, `run '${target}' was not launched by this session`);
-  if (!c.allowed.includes(role)) return fresh(undefined, `role '${role}' of run '${target}' is no longer an allowed role`);
+  if (!role) return fresh(undefined, `run '${run}' was not launched by this session`);
+  if (!c.allowed.includes(role)) return fresh(undefined, `role '${cleanLine(role, 64)}' of run '${run}' is no longer an allowed role`);
   if (role === "reviewer") {
     const ranOn = known?.model ?? (highStakes ? c.hs?.ranOn?.(target) : null);
-    if (!ranOn) return fresh(role, `the model of run '${target}' is not known`);
+    if (!ranOn) return fresh(role, `the model of run '${run}' is not known`);
     const models = c.resolution.source === "cli" && c.resolution.provider ? reviewerModels(c.resolution.roles.reviewer?.model) : [];
-    return models.some((m) => modelIdOf(m) === modelIdOf(ranOn)) ? {} : fresh(role, `run '${target}' ran on ${ranOn}, which is not in the current reviewer list`);
+    return models.some((m) => modelIdOf(m) === modelIdOf(ranOn)) ? {} : fresh(role, `run '${run}' ran on ${cleanLine(ranOn, 160)}, which is not in the current reviewer list`);
   }
-  if (!known) return fresh(role, `run '${target}' was not launched by this session`);
-  if (known.model === null) return fresh(known.role, `the model of run '${target}' is not known`);
+  if (!known) return fresh(role, `run '${run}' was not launched by this session`);
+  if (known.model === null) return fresh(known.role, `the model of run '${run}' is not known`);
   if (c.resolution.source !== "cli" || !c.resolution.provider) return fresh(known.role, "the role map is not resolved for an active provider");
   const resolved = c.resolution.roles[role];
   const list = listOf(resolved);
-  if (!list.length) return fresh(role, `role '${role}' has no model for provider '${c.resolution.provider}'`);
+  if (!list.length) return fresh(role, `role '${cleanLine(role, 64)}' has no model for provider '${cleanLine(c.resolution.provider, 64)}'`);
   const floor: ModelFloor | undefined = role === "builder" && c.recordedRisk ? "risk" : known.pick?.floor;
   if (floor && resolved.modelListOutdated === true) return { code: "model_list_outdated", block: outdatedModelList(role, resolved, list, c.resolution.provider, "resume") };
   const written = known.pick?.written;
   const listed = written !== undefined && list.some((entry) => writtenModel(entry) === written);
   if (written === undefined || (!listed && !(known.pick?.offList && belowForeman(written, c.foreman, c.ranks)))) {
-    return fresh(role, `run '${target}' ran on ${written ?? known.model}, which is not an allowed current pick. ${currentModelList(role, list)}`);
+    return fresh(role, `run '${run}' ran on ${cleanLine(written ?? known.model, 160)}, which is not an allowed current pick. ${currentModelList(role, list)}`);
   }
   if (floor === "risk" && !isStrongModel(list, written, c.ranks)) {
-    return { code: "model_below_floor", block: `pi-foreman: resume refused [model_below_floor]: run '${target}' ran on ${written}, below the current risk floor. ${currentModelList(role, list)} Launch a fresh ${role} instead.` };
+    return { code: "model_below_floor", block: `pi-foreman: resume refused [model_below_floor]: run '${run}' ran on ${cleanLine(written, 160)}, below the current risk floor. ${currentModelList(role, list)} Launch a fresh ${cleanLine(role, 64)} instead.` };
   }
   return {};
 }

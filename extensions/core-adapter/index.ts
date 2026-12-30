@@ -315,7 +315,7 @@ import { PLAN_SAME_BATCH_LINE, PlanReviews, claimsHintLine, planDiffLines, planF
 import { restoreRoundState, ROUND_STATE_FILE, roundStateDir, writeRoundState } from "./roundstate.ts";
 import { launchEntries } from "./ladder.ts";
 import { ensureSessionFolder, folderLine, primaryCheckout, refreshSessionFolder, type FolderChildState, type SessionFolder } from "./sessionfolder.ts";
-import { launchDeny, modelReceipt, traceCallId } from "./launchreceipt.ts";
+import { launchDeny, modelPlacement, modelReceipt, traceCallId } from "./launchreceipt.ts";
 import { liftSizing, misplacedHint, modelRisks, subagentDescription, prependProbe, sizingTrace, takeLaunchFlags, takeSizing, type EntryPlan } from "./sizing.ts";
 import { ManifestRecorder, manifestOwner, recordEntries } from "./manifest.ts";
 import { asyncRunDirs, bashOutputLogs, recordBashOutputLog, childSurface, hubWorkflowDirs, mainWorkflowReadable, ownTaskReadable, roundWorktrees, sessionOwnedSplit } from "./roundsurface.ts";
@@ -323,7 +323,7 @@ import { CustomSeen, isSubagentWake } from "./idlecustom.ts";
 import { HandledIntercom, SettleTurn, continuesForIntercom, registerHeldIntercom } from "./heldintercom.ts";
 import { intercomHcDoctor } from "./intercomhc.ts";
 import { INTERCOM_MESSAGE_TYPE, INTERCOM_TOOL, intercomBlock, intercomDeliveryHint, intercomInbound, intercomSender, remoteChildAddress, remoteChildCloseTarget } from "./intercomguard.ts";
-import { strOf, strRaw } from "./strof.ts";
+import { cleanLine, strOf, strRaw } from "./strof.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ENTRY = fileURLToPath(import.meta.url);
@@ -7796,9 +7796,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const launchedOn = roleModelsOf(event.input);
       for (const role of subagentAgents(event.input as Record<string, unknown>)) s?.trace?.emit({ event: "role_launched", role, exit: event.isError ? 1 : 0, pollBash: s.pollBash || undefined, ...(launchedOn.has(role) ? { model: launchedOn.get(role) } : {}) });
       if (s) s.pollBash = 0;
-      const receipts = modelReceipts.get(event.toolCallId) ?? [...launchedOn].map(([role, model]) => `${role} on ${model}`);
+      const receipts = modelReceipts.get(event.toolCallId) ?? [...launchedOn].map(([role, model]) => modelPlacement(role, model));
       modelReceipts.delete(event.toolCallId);
-      const modelLine = s && !s.isChild && !event.isError && receipts.length > 0 ? `pi-foreman: launched ${receipts.join(", ")}.` : null;
+      const modelLine = s && !s.isChild && !event.isError && receipts.length > 0 ? cleanLine(`pi-foreman: launched ${receipts.join(", ")}.`, 1024) : null;
       const recordedOccasions = launchOccasions.get(event.toolCallId) ?? [];
       launchOccasions.delete(event.toolCallId);
       // R27 item 4: a non-item review occasion is named in the launch result, so a misclassified review is visible before it runs.

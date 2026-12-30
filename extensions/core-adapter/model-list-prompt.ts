@@ -7,23 +7,22 @@ import { reviewerModels } from "./reviewerpick.ts";
 import { splitLevel } from "./model-ref.mjs";
 import { childRoleIds } from "./roles.ts";
 import { ranksOf } from "./ranks.ts";
+import { cleanLine } from "./strof.ts";
 
 const MODEL_LISTS_ENTRY = "foreman_model_lists";
 const MAX_LINE = 512;
-const clean = (text: string): string => text.replace(/[\s\p{Cc}\p{Cf}]+/gu, " ").trim();
-const shorten = (text: string, max: number): string => text.length <= max ? text : `${text.slice(0, max - 1)}…`;
 
 function modelListLine(role: string, resolved: Json | undefined, ranks: Map<string, Rank[]>, prices: PriceTable | null): string {
   const list = role === "reviewer" ? [] : listOf(resolved);
   const strong = new Set(strongEntries(list, ranks));
   const refs = role === "reviewer" ? reviewerModels(resolved?.model) : list.map(writtenModel);
-  let line = `${shorten(clean(role), 64)}:`;
+  let line = `${cleanLine(role, 64)}:`;
   if (!refs.length) return `${line} (not mapped)`;
   for (const [i, ref] of refs.entries()) {
     const tier = tierOf(ranks, ref);
     const rate = tableRate(prices, splitLevel(ref).base, 0);
     const marks = [strong.has(list[i]) ? "strong" : "", tier === null ? "" : `tier ${tier}`, rate ? `$${rate.input}/$${rate.output}` : ""].filter(Boolean);
-    const entry = `${i === 0 ? " " : ", "}${shorten(clean(ref), 160)}${marks.length ? ` (${marks.join(", ")})` : ""}`;
+    const entry = `${i === 0 ? " " : ", "}${cleanLine(ref, 160)}${marks.length ? ` (${marks.join(", ")})` : ""}`;
     if (line.length + entry.length > MAX_LINE - 3) return `${line}, …`;
     line += entry;
   }
@@ -38,7 +37,7 @@ function restoreModelLists(branch: readonly unknown[], sessionId: string): Map<s
     for (const pair of e.data.lines as unknown[]) {
       if (!Array.isArray(pair)) continue;
       const [role, line] = pair as unknown[];
-      if (typeof role === "string" && typeof line === "string" && line.length <= MAX_LINE && line === clean(line)) lines.set(role, line);
+      if (typeof role === "string" && typeof line === "string" && line === cleanLine(line, MAX_LINE)) lines.set(role, line);
     }
     return lines;
   }

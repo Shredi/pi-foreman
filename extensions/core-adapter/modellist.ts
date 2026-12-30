@@ -1,5 +1,6 @@
 // Ordered models of a resolved non-reviewer role. The resolvers and raw-settings readers keep their own shapes.
 import { splitLevel, THINKING, type Thinking } from "./model-ref.mjs";
+import { cleanLine } from "./strof.ts";
 
 type Json = Record<string, unknown>;
 const isObj = (v: unknown): v is Json => !!v && typeof v === "object" && !Array.isArray(v);
@@ -93,13 +94,15 @@ export function belowForeman(model: string, foreman: string | null, ranks: RankT
 }
 
 export function currentModelList(role: string, list: readonly ModelEntry[]): string {
-  return `Current list for ${role}: ${list.map(writtenModel).join(", ") || "(none)"}.`;
+  const refs = list.map((entry) => cleanLine(writtenModel(entry), 160));
+  return cleanLine(`Current list for ${cleanLine(role, 64)}: ${refs.join(", ") || "(none)"}.`);
 }
 
 /** The trusted config needs an explicit list before *any* floor can be used. */
 export function outdatedModelList(role: string, resolved: Json, list: readonly ModelEntry[], provider: string, action: "launch" | "resume"): string {
   const p = typeof resolved.modelListOutdatedProvider === "string" ? resolved.modelListOutdatedProvider : provider;
-  return `pi-foreman: ${action} refused [model_list_outdated]: providers.${p}.roles.${role}: write "model": [${JSON.stringify(writtenModel(list[0]))}, "<strongest>:<level>"]; <strongest>:<level> is the model the old strong key named. ${currentModelList(role, list)}`;
+  const first = JSON.stringify(cleanLine(writtenModel(list[0]), 160));
+  return cleanLine(`pi-foreman: ${action} refused [model_list_outdated]: providers.${cleanLine(p, 64)}.roles.${cleanLine(role, 64)}: write "model": [${first}, "<strongest>:<level>"]; <strongest>:<level> is the model the old strong key named. ${currentModelList(role, list)}`, 1024);
 }
 
 export interface ModelPick {
@@ -125,7 +128,7 @@ export function checkPick(list: readonly ModelEntry[], pick: unknown, floor: Mod
     return { written, strong: isStrongModel(list, written, ranks), picked: "harness", offList: false, floor };
   }
   const { base, level } = splitLevel(named);
-  const unlisted = (why: string) => ({ code: "model_off_list" as const, why: `${JSON.stringify(named)} ${why}` });
+  const unlisted = (why: string) => ({ code: "model_off_list" as const, why: `${JSON.stringify(cleanLine(named, 160))} ${why}` });
   if (["default", "strong", "top"].includes(base)) return unlisted("is a removed model keyword; name an entry or omit model.");
   const qualified = base.includes("/");
   const matches = list.filter((entry) => {
@@ -139,7 +142,7 @@ export function checkPick(list: readonly ModelEntry[], pick: unknown, floor: Mod
   const written = match ? writtenModel(match) : named;
   const strong = isStrongModel(list, written, ranks);
   if (!strong && floor !== undefined && (floor === "risk" || !match || !hasReason)) {
-    return { code: "model_below_floor", why: `${JSON.stringify(written)} is below the ${floor} floor. ${floor === "risk" || !match ? "Choose a strong entry or omit model." : "Choose a strong entry, omit model, or give a reason for the weaker listed entry."}` };
+    return { code: "model_below_floor", why: `${JSON.stringify(cleanLine(written, 160))} is below the ${floor} floor. ${floor === "risk" || !match ? "Choose a strong entry or omit model." : "Choose a strong entry, omit model, or give a reason for the weaker listed entry."}` };
   }
   return { written, strong, picked: "foreman", offList: !match, floor };
 }

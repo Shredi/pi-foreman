@@ -9,6 +9,7 @@
 import { modelRef } from "./model-ref.mjs";
 import { listOf, tierOf, writtenModel, type Rank } from "./modellist.ts";
 import { reviewerModels } from "./reviewerpick.ts";
+import { cleanLine } from "./strof.ts";
 
 type Json = Record<string, unknown>;
 const isObj = (v: unknown): v is Json => !!v && typeof v === "object" && !Array.isArray(v);
@@ -143,7 +144,7 @@ export function listOrderWarnings(roles: Record<string, Json>, ranks: Map<string
     if (tier === null) continue;
     for (const entry of list.slice(0, -1)) {
       const earlier = tierOf(ranks, entry.model);
-      if (earlier !== null && earlier < tier) warnings.push(`${role}'s last entry ${writtenModel(last)} ranks below ${writtenModel(entry)}; put the strongest entry last.`);
+      if (earlier !== null && earlier < tier) warnings.push(`${cleanLine(role, 64)}'s last entry ${cleanLine(writtenModel(last), 160)} ranks below ${cleanLine(writtenModel(entry), 160)}; put the strongest entry last.`);
     }
   }
   return warnings;
