@@ -3,7 +3,7 @@
 #   known-limits.md    rig facts (required by COPY; may be empty) for `/retro --known-limits` (see docs/bench.md)
 # gofmt and go vet ship with the toolchain and work for the non-root agent user (checked);
 # staticcheck and golangci-lint are not installed.
-FROM golang:1.27
+FROM golang:1.27@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a
 
 # bash and git come with the base image (Harbor needs bash; the agent can diff).
 # pi-foreman needs Python 3.13+; the base image carries none.
