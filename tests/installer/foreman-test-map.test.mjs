@@ -11,6 +11,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const script = fileURLToPath(new URL("../../scripts/foreman_test_map.mjs", import.meta.url));
+// Linux PIDs end at 4194304, macOS at 99999, and Windows PIDs are multiples of 4.
+const DEAD_PID = 2147483647;
 const dir = "extensions/core-adapter/test";
 const direct = `${dir}/direct.test.ts`;
 const other = `${dir}/other.test.ts`;
@@ -312,10 +314,8 @@ async function heldRecording(t, f) {
 test("record reclaims coverage with a dead owner", (t) => {
   const f = fixture(t);
   const coverage = coveragePath(f);
-  const dead = spawnSync(process.execPath, ["-e", ""]);
-  assert.equal(dead.status, 0);
   fs.mkdirSync(coverage, { recursive: true });
-  fs.writeFileSync(path.join(coverage, `owner-${dead.pid}-${Date.now()}`), "");
+  fs.writeFileSync(path.join(coverage, `owner-${DEAD_PID}-${Date.now()}`), "");
   fs.writeFileSync(path.join(coverage, "coverage-stale.json"), "not coverage");
   f.record();
   assert.equal(fs.existsSync(coverage), false);

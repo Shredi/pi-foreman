@@ -10,6 +10,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const SCRIPT = path.join(ROOT, "scripts", "foreman_test_run.mjs");
+// Linux PIDs end at 4194304, macOS at 99999, and Windows PIDs are multiples of 4.
+const DEAD_PID = 2147483647;
 const { testConcurrency, nodeTestArgs, acquireLock, LockWaitTimeout, killTree, targetedSettings, slotPaths } = await import(pathToFileURL(SCRIPT).href);
 
 const MADE = [];
@@ -178,8 +180,7 @@ test("a second run waits with one line until the first releases", async () => {
 test("a lock of a dead pid is taken over", async () => {
   const dir = tmp();
   try {
-    const dead = spawnSync(process.execPath, ["-e", ""]);
-    fs.writeFileSync(lockFile(dir), JSON.stringify({ pid: dead.pid ?? 2 ** 22 - 1, started: new Date().toISOString(), cwd: "/x" }));
+    fs.writeFileSync(lockFile(dir), JSON.stringify({ pid: DEAD_PID, started: new Date().toISOString(), cwd: "/x" }));
     const r = await finish(run(dir, `console.log("ran")`));
     assert.equal(r.code, 0);
     assert.match(r.out, /ran/);
@@ -276,8 +277,7 @@ test("invoked through a symlinked directory the wrapper still runs the child and
 test("concurrent waiters on a stale lock never hold the lock at the same time", async () => {
   const dir = tmp();
   try {
-    const dead = spawnSync(process.execPath, ["-e", ""]);
-    fs.writeFileSync(lockFile(dir), JSON.stringify({ pid: dead.pid ?? 2 ** 22 - 1, started: new Date().toISOString(), cwd: "/x" }));
+    fs.writeFileSync(lockFile(dir), JSON.stringify({ pid: DEAD_PID, started: new Date().toISOString(), cwd: "/x" }));
     const marker = path.join(dir, "marker");
     const code = `const fs=require("fs");try{fs.writeFileSync(${JSON.stringify(marker)},"x",{flag:"wx"})}catch{process.exit(9)}setTimeout(()=>{fs.rmSync(${JSON.stringify(marker)});},300)`;
     const results = await Promise.all(Array.from({ length: 4 }, () => finish(run(dir, code))));
@@ -292,8 +292,7 @@ test("concurrent waiters on a stale lock never hold the lock at the same time", 
 test("an abandoned takeover mutex does not block a stale-lock takeover", async () => {
   const dir = tmp();
   try {
-    const dead = spawnSync(process.execPath, ["-e", ""]);
-    fs.writeFileSync(lockFile(dir), JSON.stringify({ pid: dead.pid ?? 2 ** 22 - 1, started: new Date().toISOString(), cwd: "/x" }));
+    fs.writeFileSync(lockFile(dir), JSON.stringify({ pid: DEAD_PID, started: new Date().toISOString(), cwd: "/x" }));
     const mutex = `${lockFile(dir)}.takeover`;
     fs.writeFileSync(mutex, "1");
     const past = new Date(Date.now() - 60_000);
@@ -485,8 +484,7 @@ test("a release removes only the lock it was made for: a second call, or another
 test("acquireLock takes a dead holder's lock at once even with a short bound", async () => {
   const dir = tmp();
   try {
-    const dead = spawnSync(process.execPath, ["-e", ""]);
-    fs.writeFileSync(lockFile(dir), JSON.stringify({ pid: dead.pid, started: new Date().toISOString(), cwd: "/x" }));
+    fs.writeFileSync(lockFile(dir), JSON.stringify({ pid: DEAD_PID, started: new Date().toISOString(), cwd: "/x" }));
     const release = await acquireLock(lockFile(dir), { pollMs: 10, maxWaitMs: 1000, stderr: { write() {} } });
     release();
     assert.ok(!fs.existsSync(lockFile(dir)));
@@ -610,9 +608,8 @@ test("queue: a waiter touches its ticket as a heartbeat", async () => {
 test("queue: a dead-pid ticket at the head is skipped and removed", async () => {
   const dir = tmp();
   try {
-    const dead = spawnSync(process.execPath, ["-e", ""]);
     fs.mkdirSync(queueDir(dir), { recursive: true });
-    const name = `${"1".padStart(15, "0")}-000000-${dead.pid}.json`;
+    const name = `${"1".padStart(15, "0")}-000000-${DEAD_PID}.json`;
     fs.writeFileSync(path.join(queueDir(dir), name), "{}");
     const release = await acquireLock(lockFile(dir), { pollMs: 10, maxWaitMs: 2000, stderr: quiet });
     release();
@@ -804,9 +801,8 @@ test("--stop of an unknown id exits 1; a record of a dead pid is cleaned", async
     const r = await controlRun(dir, dir, ["--stop", "nope-1"]);
     assert.equal(r.code, 1);
     assert.match(r.err, /no running run nope-1/);
-    const dead = spawnSync(process.execPath, ["-e", ""]);
     fs.mkdirSync(runsDir(dir), { recursive: true });
-    fs.writeFileSync(path.join(runsDir(dir), "old-1.json"), JSON.stringify({ id: "old-1", pid: dead.pid, cwd: dir, command: "x", started: new Date().toISOString(), state: "running" }));
+    fs.writeFileSync(path.join(runsDir(dir), "old-1.json"), JSON.stringify({ id: "old-1", pid: DEAD_PID, cwd: dir, command: "x", started: new Date().toISOString(), state: "running" }));
     const d = await controlRun(dir, dir, ["--stop", "old-1"]);
     assert.equal(d.code, 1);
     assert.equal(recordOf(dir, "old-1"), undefined);
@@ -883,8 +879,7 @@ test("the wait line names id, cwd, since, command and queue position, and is pri
 test("a dead holder is taken over, and so is a live holder whose heartbeat is older than 60 s", async () => {
   const dir = tmp();
   try {
-    const dead = spawnSync(process.execPath, ["-e", ""]);
-    writeHolder(dir, "dead-1", { pid: dead.pid });
+    writeHolder(dir, "dead-1", { pid: DEAD_PID });
     (await acquireLock(lockFile(dir), { pollMs: 10, stderr: quiet, maxWaitMs: 1000 }))();
     writeHolder(dir, "stale-1");
     const past = new Date(Date.now() - 61_000);
@@ -1035,8 +1030,7 @@ test("targeted: a dead-pid slot holder is taken over", async () => {
   const dir = tmp();
   const cwd = tmp();
   try {
-    const dead = spawnSync(process.execPath, ["-e", ""]);
-    for (const k of [0, 1]) fs.writeFileSync(slotFile(dir, k), JSON.stringify({ id: `dead-${k}`, pid: dead.pid, started: new Date().toISOString(), cwd: "/x", command: "c" }));
+    for (const k of [0, 1]) fs.writeFileSync(slotFile(dir, k), JSON.stringify({ id: `dead-${k}`, pid: DEAD_PID, started: new Date().toISOString(), cwd: "/x", command: "c" }));
     const rel = path.join(cwd, "rel");
     fs.writeFileSync(rel, "");
     const t = targetedRun(dir, cwd, gateTest(cwd, rel));
