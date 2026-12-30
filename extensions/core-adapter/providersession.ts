@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 
 const MAX_TAIL = 256 * 1024;
+const CONTENT_STOP_CODES = new Set(["refusal", "sensitive", "content_filter", "content_filtered", "guardrail_intervened", "safety", "prohibited_content", "blocklist", "spii", "model_armor"]);
 const obj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const str = (v: unknown): string => typeof v === "string" && v.trim() ? v : "";
 
@@ -9,6 +10,8 @@ export interface ProviderSession {
   provider: string;
   model: string;
   error: string | null;
+  /** Absent when Pi did not record a code for the error. */
+  contentStop?: boolean;
   aborted: boolean;
   workflowKey?: string;
   completed?: boolean;
@@ -41,12 +44,13 @@ function assistantTail(file: string): Record<string, unknown> | null {
   return null;
 }
 
-/** The detached (or foreground) step result supplies the session path, not the provider error. */
+/** The run end supplies the session path, not the provider error. A foreground completion names one step directly. */
 export function providerSessions(data: unknown): ProviderSession[] {
-  if (!obj(data) || !Array.isArray(data.results)) return [];
+  if (!obj(data)) return [];
+  const results = Array.isArray(data.results) ? data.results : data.source === "foreground" ? [data] : [];
   const workflow = data.mode === "workflow";
   const group = workflow || data.mode === "parallel" || data.mode === "chain";
-  return data.results.flatMap((step: unknown) => {
+  return results.flatMap((step: unknown) => {
     if (!obj(step) || typeof step.sessionFile !== "string") return [];
     // workflowResultChildren emits success only for settled children, and timeout in terminalOutcome.
     if (workflow && (typeof step.success !== "boolean" || step.detached === true || step.interrupted === true || step.stopped === true ||
@@ -58,7 +62,9 @@ export function providerSessions(data: unknown): ProviderSession[] {
     const provider = str(last.provider);
     const model = str(last.model);
     if (!provider || !model) return [];
+    const rawCode = last.stopReason === "error" ? str(last.rawStopReason) : "";
     return [{ role, provider, model, error: last.stopReason === "error" ? str(last.errorMessage) || null : null,
+      ...(rawCode ? { contentStop: CONTENT_STOP_CODES.has(rawCode.slice(rawCode.lastIndexOf(".") + 1).toLowerCase()) } : {}),
       aborted: data.state === "aborted" || data.state === "paused" || data.aborted === true || data.interrupted === true || data.timedOut === true || !!data.processSignal || step.aborted === true || step.stopped === true || step.interrupted === true || step.timedOut === true || !!step.processSignal,
       ...(workflow && str(step.workflowKey) ? { workflowKey: str(step.workflowKey) } : {}),
       ...(tracksChildProvider(role) ? { completed: (step.success ?? data.success) === true }

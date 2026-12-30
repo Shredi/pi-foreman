@@ -1,5 +1,5 @@
 // R11 item 3 (P1c): a child run that ends with no verdict, exit 1 and a usage-policy block marker is policy_block:
-// stopped, never climb-eligible, never relaunched by the harness; trace `child_policy_block` is the stop record; the report says so.
+// stopped, never climb-eligible, never relaunched by the harness; trace `child_policy_block` is the stop record; the foreman gets a notice.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { reviewAllowOpts } from "./_r11rig.ts";
@@ -9,7 +9,7 @@ import * as path from "node:path";
 import coreAdapter from "../index.ts";
 import { probeSpawner } from "./_probe-memo.ts";
 import { LadderState } from "../ladder.ts";
-import { launchWaitText, POLICY_BLOCK_LINE, runEndOf } from "../launchwait.ts";
+import { launchWaitText, runEndOf } from "../launchwait.ts";
 import { rmTestTmp, waitQuiet } from "./_tmpbase.ts";
 
 type Handler = (event: unknown, ctx: unknown) => Promise<unknown>;
@@ -18,7 +18,7 @@ type Handler = (event: unknown, ctx: unknown) => Promise<unknown>;
 const BLOCKED = "The provider declined this request under its usage policy.";
 let rigs = 0;
 
-async function rig(t: { after(fn: () => void | Promise<void>): void }) {
+async function rig(t: { after(fn: () => void | Promise<void>): void }, launchWait = "detach") {
   const keys = ["PI_FOREMAN_PYTHON", "PI_FOREMAN_STATE_DIR", "PI_CODING_AGENT_DIR", "PI_SUBAGENT_CHILD", "PI_FOREMAN_PRESSURE_FIXTURE"];
   const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pf-r11-policy-")));
@@ -41,11 +41,12 @@ async function rig(t: { after(fn: () => void | Promise<void>): void }) {
   const l2 = {
     providers: { fake: { review: { model: "m" }, roles: Object.fromEntries(roles.map((r) => [r, { model: r === "builder" ? [`fake/${r}`, "fake/strong"] : `fake/${r}` }])) } },
     trace: { enabled: true },
-    ceremony: { launchWait: "detach" },
+    ceremony: { launchWait },
   };
   fs.writeFileSync(path.join(agentDir, "foreman.json"), JSON.stringify(l2));
   const handlers = new Map<string, Handler>();
   const channels = new Map<string, (d: unknown) => void>();
+  const sent: { customType: string; content: string; options: unknown }[] = [];
   const pi = {
     events: { on: (n: string, h: (d: unknown) => void) => void channels.set(n, h), emit: () => undefined },
     on: (n: string, h: Handler) => {
@@ -59,7 +60,7 @@ async function rig(t: { after(fn: () => void | Promise<void>): void }) {
     setActiveTools: () => undefined,
     setModel: async () => true,
     setThinkingLevel: () => undefined,
-    sendMessage: () => undefined,
+    sendMessage: (message: { customType: string; content: string }, options: unknown) => void sent.push({ ...message, options }),
   };
   const sessionId = `r11-policy-${++rigs}`;
   coreAdapter(pi as never, { pressureNow: () => Date.now(), pressureRun: async () => ({ ok: true, text: "" }), spawner: probeSpawner() });
@@ -87,7 +88,8 @@ async function rig(t: { after(fn: () => void | Promise<void>): void }) {
     assistant: (id: string, input: Record<string, unknown>) => handlers.get("message_end")!({ message: { role: "assistant", content: [{ type: "toolCall", id, name: "subagent", arguments: input }] } }, ctx),
     launch: (id: string, input: Record<string, unknown>) => handlers.get("tool_call")!({ toolName: "subagent", toolCallId: id, input }, ctx) as Promise<{ block?: boolean; reason?: string } | undefined>,
     started: (id: string, input: Record<string, unknown>, runId: string) => handlers.get("tool_result")!({ toolName: "subagent", toolCallId: id, input, details: { runId }, content: [{ type: "text", text: "started" }], isError: false }, ctx),
-    end: (data: Record<string, unknown>) => channels.get("subagent:async-complete")!(data),
+    end: (data: Record<string, unknown>, channel = "subagent:async-complete") => channels.get(channel)!(data),
+    messages: () => sent.filter((m) => m.customType === "pi-foreman-content-stop"),
   };
 }
 
@@ -112,6 +114,25 @@ test("policy_block_run_no_relaunch_stop_record", async (t) => {
   assert.deepEqual(a.events("rung_up"), []);
 });
 
+test("held content stop sends one quiet message even when both end channels fire, without the old line", async (t) => {
+  const a = await rig(t, "block");
+  const input = { agent: "builder", task: "fix item 1" };
+  await a.assistant("held", input);
+  assert.equal(await a.launch("held", input), undefined);
+  const pending = a.started("held", input, "held-stop");
+  const event = { runId: "held-stop", agent: "builder", success: false, error: BLOCKED, summary: "STATUS: stuck" };
+  // Wait until the held tool_result handler has bound the launch, not merely started.
+  for (let i = 0; i < 100 && !a.events("role_launched").length; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  a.end(event, "subagent:foreground-complete");
+  a.end(event);
+  assert.equal(a.messages().length, 1, "the cause arrives in the handler, before the held result");
+  assert.deepEqual(a.messages()[0].options, { triggerTurn: false });
+  const result = await pending as { content: { text: string }[] };
+  const text = result.content.map((c) => c.text).join("\n");
+  assert.match(text, /ended failed/);
+  assert.doesNotMatch(text, /stopped for a usage-policy block/);
+});
+
 test("policy_block: classification, no climb, report text without a relaunch hint", () => {
   const end = runEndOf({ runId: "r1", agent: "builder", success: false, summary: "STATUS: stuck", error: BLOCKED, asyncDir: "/runs/r1" });
   assert.equal(end?.policyBlock, true);
@@ -122,9 +143,7 @@ test("policy_block: classification, no climb, report text without a relaunch hin
   assert.equal(l.onRunEnd(end), null);
   assert.equal(l.eligible.size, 0);
   const text = launchWaitText({ outcome: "done", runId: "r1", role: "builder", ms: 1000, maxSeconds: 60, end: end! });
-  assert.ok(text.includes(POLICY_BLOCK_LINE));
-  assert.match(text, /stopped for a usage-policy block/);
-  assert.match(text, /not retried/);
+  assert.doesNotMatch(text, /stopped for a usage-policy block/);
   assert.doesNotMatch(text, /Relaunch it with model "strong"/);
 });
 
@@ -139,5 +158,5 @@ test("policy_block: not a completed run, not the child's own summary, not a fail
   l.onLaunched("c1", "c");
   assert.equal(l.onRunEnd(runEndOf({ runId: "c", agent: "builder", success: false, summary: "STATUS: stuck" }))?.cause, "stuck");
   const text = launchWaitText({ outcome: "done", runId: "c", role: "builder", ms: 1000, maxSeconds: 60, end: runEndOf({ runId: "c", success: false, summary: "x" })! });
-  assert.ok(!text.includes(POLICY_BLOCK_LINE));
+  assert.doesNotMatch(text, /stopped for a usage-policy block/);
 });

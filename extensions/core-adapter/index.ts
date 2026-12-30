@@ -103,7 +103,8 @@ import { descendsFrom, routeFail, type HsRun, dueReasons, dueReminder, required 
 import { occasionThinking, reviewerModels } from "./reviewerpick.ts";
 import { ReviewBuilderSnapshots, ReviewerLaunches, reviewRouteOf, reviewerConfirmationInput, reviewerPickTrace, reviewerResolution, type ReviewRoute, type ReviewerAdmission, type ReviewerEntry } from "./reviewerlaunch.ts";
 import { LiveReviewerRoles, type SnapshotRoles } from "./reviewerroles.ts";
-import { providerSessions } from "./providersession.ts";
+import { providerSessions, tracksChildProvider } from "./providersession.ts";
+import { noteContentStop } from "./contentstop.ts";
 import { recordNodePath } from "./nodepath.ts";
 import { runningPiRoot } from "./piroot.ts";
 import { updateCheckReport, updatesAtStart } from "./updatestart.ts";
@@ -4255,11 +4256,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           }
           if (s.runningBuilders.delete(runId) || completed) persistCeremonyState(s);
         }
-        // the part report of a builder launch with `parts` (worktool.ts): read once here, also for a run launched before a reload (its route says so)
-        // the foreman sees an open check as its own message beside the completion notice (detached and block launches alike, at every rung; append-only, no system text)
-        if (typeof runId === "string" && !s.isChild) {
-          const partsOpen = partCheckOf(s, runId);
-          if (partsOpen) pi.sendMessage({ customType: "pi-foreman-parts-not-done", content: `pi-foreman: run ${runId.slice(0, 8)} (builder) ${partsLine(partsOpen)}`, display: true }, { triggerTurn: false });
+        if (ended && !s.isChild) {
+          noteContentStop(pi, s, ended, evidence, data, platform, () => sessions.get(s.id) === s);
+          const partsOpen = partCheckOf(s, ended.runId);
+          if (partsOpen) pi.sendMessage({ customType: "pi-foreman-parts-not-done", content: `pi-foreman: run ${ended.runId.slice(0, 8)} (builder) ${partsLine(partsOpen)}`, display: true }, { triggerTurn: false });
         }
         // Before-reload launches have restored routes, not launched roles. T7 ignores failed records; D144 keeps an incomplete high-stakes run.
         if (ended && typeof runId === "string" && ended.status !== "completed" && !s.isChild && !s.launchedRoles.has(runId)) {
@@ -7748,7 +7748,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (runId && (namedLedger || routeParts)) {
           const route: LedgerRoute = { ...(namedLedger ?? { paths: [], cited: [] }), ...(routeReview ? { review: routeReview } : {}), ...(routeParts ? { parts: routeParts } : {}) };
           capSet(s.ledgerByRun, runId, route);
-          if (route.review || route.parts || route.builders || route.paths.some((p) => p !== null)) persistRoute(runId, route);
+          if (route.review || route.parts || route.builders || route.paths.some((p) => p !== null) || s.launchedRoles.get(runId)?.some(tracksChildProvider)) persistRoute(runId, route);
         }
         if (rl && runId) capSet(s.reviewRuns.byRun, runId, rl);
         // a resumed review run is a new run id: it takes the occasion and shadow of the run it resumes (every run-end consumer reads `byRun`); a gate primary does not reopen its panel
