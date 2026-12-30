@@ -287,10 +287,24 @@ export interface Climb {
   top: boolean;
 }
 
+interface LiveWrite {
+  model: string;
+  previous?: LiveWrite;
+  failed?: true;
+}
+
+interface LaunchChange {
+  handoffs: Map<string, Handoff>;
+  live: Map<string, LiveWrite>;
+}
+
 /** Foreman side: rung per launch, climb-eligible runs per role. */
 export class LadderState {
   private readonly byCall = new Map<string, { role: string; bottom: boolean }>();
   private readonly byRun = new Map<string, { role: string; bottom: boolean }>();
+  private readonly pending = new Map<string, LaunchChange>();
+  private readonly reserved = new Map<string, Handoff>();
+  private readonly liveHead = new Map<string, LiveWrite>();
   readonly eligible = new Map<string, Handoff>();
   /** The written model entry of the role's last launch. */
   readonly live = new Map<string, string>();
@@ -301,11 +315,59 @@ export class LadderState {
     capPut(this.byCall, callId, { role, bottom });
   }
 
-  /** tool_result: the run id the launch got. */
+  /** Settle the provisional changes on a result or a block. */
   onLaunched(callId: string, runId: string | null): void {
     const r = this.byCall.get(callId);
     this.byCall.delete(callId);
     if (r && runId) capPut(this.byRun, runId, r);
+    const change = this.pending.get(callId);
+    if (!change) return;
+    this.pending.delete(callId);
+    for (const [role, h] of change.handoffs) {
+      if (this.reserved.get(role) !== h) continue;
+      this.reserved.delete(role);
+      if (!runId && !this.eligible.has(role)) this.eligible.set(role, h);
+    }
+    for (const [role, write] of change.live) {
+      if (runId) {
+        delete write.previous; // A started launch supersedes every earlier model write.
+        continue;
+      }
+      write.failed = true;
+      if (this.liveHead.get(role) !== write) continue;
+      let previous = write.previous;
+      while (previous?.failed) previous = previous.previous;
+      if (previous) {
+        this.liveHead.set(role, previous);
+        this.live.set(role, previous.model);
+      } else {
+        this.liveHead.delete(role);
+        this.live.delete(role);
+      }
+    }
+  }
+
+  /** A turn has moved on without results for these calls. */
+  abortPending(): void {
+    for (const callId of this.pending.keys()) this.onLaunched(callId, null);
+  }
+
+  private changeFor(callId: string): LaunchChange {
+    let change = this.pending.get(callId);
+    if (!change) this.pending.set(callId, change = { handoffs: new Map(), live: new Map() });
+    return change;
+  }
+
+  noteLive(callId: string, role: string, model: string): void {
+    const writes = this.changeFor(callId).live;
+    const own = writes.get(role);
+    if (own) own.model = model; // A group can name the same role more than once.
+    else {
+      const write = { model, previous: this.liveHead.get(role) };
+      writes.set(role, write);
+      this.liveHead.set(role, write);
+    }
+    this.live.set(role, model);
   }
 
   /**
@@ -321,22 +383,27 @@ export class LadderState {
     const cause = runEndCause(end, partsOpen, claimCheck);
     if (!cause) return null;
     const h: Handoff = { role: r.role, runId: end.runId, cause, summary: end.summary, resultPath: end.resultPath, ...(!r.bottom ? { strong: true } : {}) };
+    this.reserved.delete(r.role); // Even if the newer report is used, do not restore an older one.
     this.eligible.set(r.role, h);
     return h;
   }
 
-  /** Apply the climbs: prepend handoffs to the task, consume them; the rung_up trace records. */
-  apply(climbs: Climb[], ledgerOf: (task: string, entry: Record<string, unknown>) => string[]): Record<string, unknown>[] {
+  /** Apply the climbs: prepend and reserve handoffs for this call; return the rung_up trace records. */
+  apply(callId: string, climbs: Climb[], ledgerOf: (task: string, entry: Record<string, unknown>) => string[]): Record<string, unknown>[] {
     const out: Record<string, unknown>[] = [];
     for (const c of climbs) {
       if (c.claimHandoffs) {
         const reports = [...new Map(c.claimHandoffs.map((h) => [h.runId, h])).values()];
         c.entry.task = reports.map((h) => handoffBlock(h, [])).join("\n") + (typeof c.entry.task === "string" ? c.entry.task : "");
       }
-      if (c.handoff) {
+      if (c.handoff && this.eligible.get(c.role) === c.handoff) {
+        this.changeFor(callId).handoffs.set(c.role, c.handoff);
+        this.reserved.set(c.role, c.handoff);
+        this.eligible.delete(c.role);
+      }
+      if (c.handoff && this.pending.get(callId)?.handoffs.get(c.role) === c.handoff) {
         const task = typeof c.entry.task === "string" ? c.entry.task : "";
         c.entry.task = handoffBlock(c.handoff, ledgerOf(task, c.entry)) + task;
-        if (this.eligible.get(c.role) === c.handoff) this.eligible.delete(c.role);
       }
       if (c.reason) out.push(c.top ? { event: "rung_top", role: c.role, model: c.to, reason: c.reason } : { event: "rung_up", role: c.role, from: c.from, to: c.to, reason: c.reason });
     }

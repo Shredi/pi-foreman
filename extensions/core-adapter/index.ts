@@ -3563,8 +3563,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   pi.on("cache_warming_decision", async () => ({ action: "stop" as const }));
   pi.on("turn_start", async (_event, ctx) => {
     const s = sessionFor(ctx);
-    // A launch whose tool_result never came does not keep finalization off past its turn.
-    s?.pendingLaunches.clear();
+    s?.ladder.abortPending();
+    s?.promptModelLists?.abortPending();
+    s?.pendingLaunches.clear(); // A launch whose tool_result never came does not keep finalization off past its turn.
     s?.mutating.clear();
     s?.commandCalls.clear();
     s?.questionCalls.forEach((id) => releaseQuestion(id));
@@ -5528,7 +5529,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const blocked = childLaunchBlock(s, event.toolName);
       if (blocked) return { block: true, reason: blocked };
       let notices: string[] = [];
-      let modelListChanges: (() => string | undefined) | undefined;
       let folderNote = "";
       let primaryBuilder = false;
       let launchMcp: string[] | undefined;
@@ -6000,7 +6000,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           }
         }
         notices = reviewerNotes.slice();
-        if (actionOf(input) === null && shadow.kind !== "launch") modelListChanges = s.promptModelLists?.changes(subagentAgents(input), live.roles, ranksOf(s.roleConfig.config), loadPrices(PKG_ROOT));
+        if (actionOf(input) === null && shadow.kind !== "launch") s.promptModelLists?.prepare(event.toolCallId, subagentAgents(input), live.roles, ranksOf(s.roleConfig.config), loadPrices(PKG_ROOT));
         if (shadow.kind === "launch") input.model = shadow.model;
         else if (s.isChild) {
           const childPick = applyLaunchModels(input, resolution.roles, maxThinking, childMaxThinking, ranksOf(s.roleConfig.config));
@@ -6432,7 +6432,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         const ledgerFile = boundLedger(s.markerDir, s.id);
         const readLedger = (f: string | null) => readLedgerPair(f).combined;
         if (climbs.some((c) => c.handoff && c.reason) && !kind) kind = "strong-relaunch";
-        for (const r of s.ladder.apply(climbs, (task, e) => ledgerLines(readLedger(entryLedger.has(e) ? entryLedger.get(e) ?? null : taskLedger(task, ctx.cwd, ledgerFile, [s.cwd, ctx.cwd]).path), task))) s.trace?.emit(r);
+        for (const r of s.ladder.apply(event.toolCallId, climbs, (task, e) => ledgerLines(readLedger(entryLedger.has(e) ? entryLedger.get(e) ?? null : taskLedger(task, ctx.cwd, ledgerFile, [s.cwd, ctx.cwd]).path), task))) s.trace?.emit(r);
       }
       if (revisionTrace) s.trace?.emit({ event: "revision", role: "builder", tier: s.ceremony.tier, decision: climbs.some((c) => c.role === "builder" && c.reason && !c.top) ? "climb" : "unchanged", reason: revisionTrace });
       const reviewerRefusal = reviewerAdmission && s.reviewerLaunches.consume(reviewerAdmission);
@@ -6443,7 +6443,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         s.trace?.emit(shadow.trace);
       }
       for (const p of sizedPlans) for (const t of p.probe) s.ladder.probeRisks.add(t);
-      for (const [e, p] of picks) if (typeof e.agent === "string") s.ladder.live.set(e.agent, p.written);
+      for (const [e, p] of picks) if (typeof e.agent === "string") s.ladder.noteLive(event.toolCallId, e.agent, p.written);
       if (picks.size > 0) capSet(modelReceipts, event.toolCallId, sizedPlans.flatMap((p) => typeof p.entry.model === "string" ? [modelReceipt(p, picks.get(p.entry), p.entry.model)] : []));
       // the builder's risk tags per checkout (builder-risk.json), read at the next `[pre-pr]` launch. No check after this point refuses a launch (only an error does, the catch below): a failed write blocks the launch, because a lost tag would understate the risk.
       if (event.toolName === "subagent" && !s.isChild && !isManagementCall(input) && launchRoles(s, input).includes("builder")) {
@@ -6452,8 +6452,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           if (tags?.length) addBuilderRisk(builderRiskFile(path.join(s.agentDir, "pi-foreman", "state"), s.id), await keyOfDir(s, hsDirOf(ctx, input, e)), tags);
         }
       }
-      const listNote = modelListChanges?.();
-      if (listNote) s.launchNotices.set(event.toolCallId, [...(s.launchNotices.get(event.toolCallId) ?? []), listNote]);
       if (claimLaunch) s.claimChecks.noteLaunch(event.toolCallId, claimLaunch.plans, s.launchBatch.generation, picks.get(claimLaunch.entry)?.strong);
       if (claimLaunch) prependPlanFindings(claimLaunch, (p) => s.planReviews.lineage(p)?.latest, () => { if (!hsCited.has(event.toolCallId)) capSet(hsCited, event.toolCallId, citedItems(subagentTaskText(input))); });
       let limits: LadderLimits | undefined;
@@ -6513,10 +6511,14 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       return { block: true, reason: `pi-foreman: adapter error before ${event.toolName} (${(err as Error).message}); the call is blocked. Run /foreman doctor.` };
     }
     })();
-    // a blocked call gets no tool_result, so it is not in flight
-    if (res) {
+    const unlocked = !res ? lockInput(event.toolName, event.input) : null;
+    // A blocked call gets no tool_result, including a refusal from the final input lock.
+    if (res || unlocked !== null) {
       fileCalls.discard(event.toolCallId);
       hsResumes.delete(event.toolCallId);
+      const s = event.toolName === "subagent" ? sessionFor(ctx) : undefined;
+      s?.ladder.onLaunched(event.toolCallId, null);
+      s?.promptModelLists?.settle(event.toolCallId, null);
     }
     if (res && ms) {
       ms.mutating.delete(event.toolCallId);
@@ -6542,14 +6544,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       const command = (event.input as { command?: unknown }).command;
       if (typeof command === "string") writeOpenCommand(process.env[SCRATCH_ENV]!, { toolCallId: event.toolCallId, command, startedAt: Date.now() });
     }
-    // D279: the call runs from here (this is the handler's only exit, after the last input write, bindLaunch's included): what runs is what was checked
+    // D279: the final input lock runs after the last input write, bindLaunch's included.
+    if (unlocked !== null) return { block: true as const, reason: changedText(unlocked) };
     if (!res) {
-      const unlocked = lockInput(event.toolName, event.input);
-      if (unlocked !== null) {
-        fileCalls.discard(event.toolCallId);
-        hsResumes.delete(event.toolCallId);
-        return { block: true as const, reason: changedText(unlocked) };
-      }
       // Capture start facts after preflight: it can replace plan copies and other runs can finish while it waits.
       if (event.toolName === "write") fileCalls.begin(event.toolCallId, event.toolName, event.input, fileOpts);
       const traceSession = event.toolName === "subagent" ? sessionFor(ctx) : undefined;
@@ -7657,6 +7654,8 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         modelPicks.delete(event.toolCallId);
         recordLaunchRoles(s.launchedRoles, event.input, event.details, event.isError);
         const runId = launchId(event.input, event.details, event.isError);
+        const listNote = s.promptModelLists?.settle(event.toolCallId, runId);
+        if (listNote) s.launchNotices.set(event.toolCallId, [...(s.launchNotices.get(event.toolCallId) ?? []), listNote]);
         s.reviewRuns.builderTrace.bind(event.toolCallId, runId);
         const launchInput = event.input as Record<string, unknown>;
         if (s.trace && !s.isChild && runId && singleLaunchRole(launchInput) && launchInput.workflow === undefined) {

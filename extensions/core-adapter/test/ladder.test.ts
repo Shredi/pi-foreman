@@ -83,7 +83,7 @@ test("a climb-eligible weak run proposes strong and its handoff is prepended onc
   const input: Record<string, unknown> = { agent: "builder", task: "Finish item 2." };
   const choices = plan(input, ROLES, l);
   const ledger = "# L\n- [x] 1. one\n- [ ] 2. two\n- [ ] 3. three\n";
-  const recs = l.apply(choices.climbs, (task) => ledgerLines(ledger, task));
+  const recs = l.apply("retry", choices.climbs, (task) => ledgerLines(ledger, task));
   assert.deepEqual(recs, [{ event: "rung_up", role: "builder", from: "p/small:medium", to: "p/big:medium", reason: "context" }]);
   const task = input.task as string;
   assert.ok(task.startsWith("[pi-foreman rung-up handoff] The previous builder run r1 stopped (context)."));
@@ -120,11 +120,11 @@ test("live rung: on the strong rung a climb is rung_top, not a stale rung_up fro
   l.onRunEnd(end("r1", "RUNG_UP: context\nDone: x"));
   const strong: Record<string, unknown> = { agent: "builder", task: "t" };
   const p1 = plan(strong, ROLES, l);
-  assert.deepEqual(l.apply(p1.climbs, () => []), [{ event: "rung_up", role: "builder", from: "p/small:medium", to: "p/big:medium", reason: "context" }]);
+  assert.deepEqual(l.apply("retry", p1.climbs, () => []), [{ event: "rung_up", role: "builder", from: "p/small:medium", to: "p/big:medium", reason: "context" }]);
   l.live.set("builder", String(strong.model));
   const revision: Record<string, unknown> = { agent: "builder", task: "fix" };
   const p2 = plan(revision, ROLES, l, { reviewFailed: true });
-  assert.deepEqual(l.apply(p2.climbs, () => []), [{ event: "rung_top", role: "builder", model: "p/big:medium", reason: "review_fail" }]);
+  assert.deepEqual(l.apply("revision", p2.climbs, () => []), [{ event: "rung_top", role: "builder", model: "p/big:medium", reason: "review_fail" }]);
   assert.equal(revision.model, "p/big:medium"); // the launch proceeds unchanged
   assert.equal(isStrongModel(listOf(ROLES.builder), l.live.get("builder")!, new Map()), true); // finish gate: no climb_available, the valve applies
 });
@@ -139,7 +139,7 @@ test("ledgerLines: named items, else the open ones; bounded handoff summary", ()
   l.onLaunched("c", "r");
   l.onRunEnd(end("r", `RUNG_UP: context\n${"x".repeat(9000)}`));
   const input: Record<string, unknown> = { agent: "builder", task: "t" };
-  l.apply(plan(input, ROLES, l).climbs, () => []);
+  l.apply("retry", plan(input, ROLES, l).climbs, () => []);
   assert.ok((input.task as string).length < 8500 && (input.task as string).includes("cut at 8000 characters"));
 });
 

@@ -74,6 +74,93 @@ test("D5/D6: handoff proposes strong; a weak pick needs a reason; strong handoff
   assert.match(receipt, /no stronger entry exists for builder; the earlier run was already strong\./);
 });
 
+function stuck(a: Rig, runId: string): void {
+  a.end({ runId, agent: "builder", status: "completed", success: true, summary: `STATUS: stuck\nReport from ${runId}.` });
+}
+
+test("failed handoff launch restores the report and live model, including a grouped launch", async (t) => {
+  for (const outcome of ["error", "no run id", "group error", "group start", "risk write throws", "later guard blocks"] as const) await t.test(outcome, async (st) => {
+    const a = await rig(st);
+    await launched(a, b(), weak, "source");
+    stuck(a, "source");
+    const entries = outcome.startsWith("group") ? [b(), b()] : [b(outcome === "risk write throws" ? { risk: ["parser"] } : {})];
+    const input = entries.length === 1 ? entries[0] : { tasks: entries };
+    if (outcome === "risk write throws") {
+      const file = path.join(a.agentDir, "pi-foreman", "state", "sessions", a.sessionId, "builder-risk.json");
+      fs.mkdirSync(file, { recursive: true });
+      assert.match((await a.launch(input)).res?.reason ?? "", /adapter error.*builder-risk\.json/);
+      fs.rmdirSync(file);
+    } else {
+      const result = await a.launch(input);
+      assert.equal(result.res, undefined, result.res?.reason);
+      if (outcome === "later guard blocks") await a.turnStart(); // Pi moved on without delivering a tool_result.
+      else if (outcome === "no run id") await a.fire("tool_result", { toolName: "subagent", toolCallId: result.id, input, details: {}, content: [], isError: false });
+      else if (outcome === "group start") await a.started(result.id, input, "group");
+      else await a.errored(result.id, input);
+    }
+    for (const entry of entries) {
+      assert.equal(entry.model, strong);
+      assert.match(String(entry.task), /Report from source\./);
+    }
+    const next = b({ risk: [] });
+    const climbs = a.events("rung_up").length;
+    if (outcome === "group start") {
+      await launched(a, next, weak);
+      assert.doesNotMatch(String(next.task), /Report from source/);
+    } else {
+      await launched(a, next, strong, "retry");
+      assert.match(String(next.task), /Report from source\./);
+      assert.equal(a.events("rung_up")[climbs]?.from, weak);
+      const after = b({ risk: [] });
+      await launched(a, after, weak);
+      assert.doesNotMatch(String(after.task), /Report from source/);
+    }
+  });
+});
+
+test("rolling back an earlier launch keeps newer handoffs and newer live writes", async (t) => {
+  for (const consume of [false, true]) await t.test(consume ? "newer report already used" : "newer report still pending", async (st) => {
+    const a = await rig(st);
+    await launched(a, b(), weak, "old-source");
+    await launched(a, b(), weak, "new-source");
+    stuck(a, "old-source");
+    const earlier = b();
+    const first = await a.launch(earlier);
+    assert.equal(first.res, undefined);
+    assert.match(String(earlier.task), /Report from old-source/);
+    const noDuplicate = b({ model: strong });
+    await launched(a, noDuplicate, strong, "same-live-model");
+    assert.doesNotMatch(String(noDuplicate.task), /Report from old-source/);
+    stuck(a, "new-source");
+    if (consume) {
+      const next = b();
+      await launched(a, next, strong, "used-newer");
+      assert.match(String(next.task), /Report from new-source/);
+    }
+    await a.errored(first.id, earlier);
+    const next = b(consume ? { risk: ["parser"] } : {});
+    const tops = a.events("rung_top").length;
+    await launched(a, next, strong);
+    assert.equal(a.events("rung_top").length, tops + 1);
+    if (!consume) assert.match(String(next.task), /Report from new-source/);
+    else assert.doesNotMatch(String(next.task), /Report from/);
+  });
+});
+
+test("a launch that never starts leaves the model-list change for the next receipt", async (t) => {
+  const a = await rig(t);
+  await a.noticeTurn(); // Capture the session-start list before switching provider.
+  fs.writeFileSync(path.join(a.agentDir, "foreman.json"), JSON.stringify({ providers: { ...providers, next: { ...providers.fake, roles: { ...roles, builder: { model: ["fake/new:low", strong] } } } } }));
+  a.setModel({ provider: "next", id: "foreman" });
+  const next = b();
+  const { res } = await a.launch(next);
+  assert.equal(res, undefined, res?.reason);
+  assert.equal(next.model, "fake/new:low");
+  await a.turnStart();
+  assert.match(await launched(a, b(), "fake/new:low", "new-model"), /model lists changed:\nbuilder: fake\/new:low/);
+  assert.doesNotMatch(await launched(a, b(), "fake/new:low", "new-model-again"), /model lists changed/);
+});
+
 test("D6: a refused weak context retry traces once and leaves the report for the reasoned retry", async (t) => {
   const a = await rig(t);
   await launched(a, b(), weak, "context-source");

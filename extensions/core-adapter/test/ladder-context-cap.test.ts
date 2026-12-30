@@ -133,7 +133,7 @@ test("the next single launch proposes strong, prepends the context report once a
   assert.equal(p.climbs.length, 1);
   assert.deepEqual([p.climbs[0].reason, p.climbs[0].top, p.climbs[0].handoff?.runId, p.climbs[0].from, p.climbs[0].to], ["context", true, "t1", "p/big:medium", "p/big:medium"]);
   assert.equal(l.eligible.size, 1, "plan alone keeps it pending");
-  const traces = l.apply(p.climbs, () => ["- [ ] 2. the item"]);
+  const traces = l.apply("retry", p.climbs, () => ["- [ ] 2. the item"]);
   assert.deepEqual(traces, [{ event: "rung_top", role: "builder", model: "p/big:medium", reason: "context" }]);
   assert.match(String(input.task), /^\[pi-foreman rung-up handoff\] The previous builder run t1 stopped \(context\)/);
   assert.match(String(input.task), /Done: parser/);
@@ -143,7 +143,7 @@ test("the next single launch proposes strong, prepends the context report once a
   const again = relaunch({ model: "p/big:medium" });
   const p2 = plan(again, ROLES, l);
   assert.equal(p2.climbs[0]?.handoff, undefined);
-  l.apply(p2.climbs, noop);
+  l.apply("next", p2.climbs, noop);
   assert.doesNotMatch(String(again.task), /rung-up handoff/);
 });
 
@@ -152,7 +152,7 @@ test("with a one-entry list the only model gets the context handoff", () => {
   topRun(l, "t1", CAP_REPORT);
   l.live.set("builder", "p/small:medium");
   const input = relaunch();
-  l.apply(plan(input, SINGLE, l).climbs, noop);
+  l.apply("retry", plan(input, SINGLE, l).climbs, noop);
   assert.equal(input.model, "p/small:medium");
   assert.match(String(input.task), /rung-up handoff/);
   assert.equal(l.eligible.size, 0);
@@ -173,7 +173,7 @@ for (const bottom of [true, false]) for (const shape of ["tasks", "chain", "para
     assert.ok("code" in refused && refused.code === "model_below_floor");
     assert.equal(rejectedFirst.task, "item 2 again");
     const explorer = { agent: "explorer", task: "Explore" };
-    assert.deepEqual(l.apply(plan(explorer, ROLES, l).climbs, noop), []);
+    assert.deepEqual(l.apply("other-role", plan(explorer, ROLES, l).climbs, noop), []);
     assert.equal(l.eligible.get("builder")?.runId, "t1");
     const first = relaunch(), second = relaunch({ task: "item 3 again" });
     const p = plan(group(first, second, explorer), ROLES, l);
@@ -183,12 +183,12 @@ for (const bottom of [true, false]) for (const shape of ["tasks", "chain", "para
     assert.equal(p.notices.filter((n) => /no stronger entry/.test(n)).length, bottom ? 0 : 1);
     const row = bottom ? { event: "rung_up", role: "builder", from: "p/small:medium", to: "p/big:medium", reason: "context" }
       : { event: "rung_top", role: "builder", model: "p/big:medium", reason: "context" };
-    assert.deepEqual(l.apply(p.climbs, noop), [row, row]);
+    assert.deepEqual(l.apply("group", p.climbs, noop), [row, row]);
     assert.match(String(first.task), /^\[pi-foreman rung-up handoff\][\s\S]*Done: parser[\s\S]*item 2 again$/);
     assert.match(String(second.task), /^\[pi-foreman rung-up handoff\][\s\S]*Done: parser[\s\S]*item 3 again$/);
     assert.equal(explorer.task, "Explore");
     assert.equal(l.eligible.size, 0);
-    assert.deepEqual(l.apply(plan(group(relaunch(), relaunch()), ROLES, l).climbs, noop), []);
+    assert.deepEqual(l.apply("next-group", plan(group(relaunch(), relaunch()), ROLES, l).climbs, noop), []);
   });
 }
 

@@ -48,6 +48,7 @@ function restoreModelLists(branch: readonly unknown[], sessionId: string): Map<s
 export class ModelListPrompt {
   readonly block: string;
   private readonly shown: Map<string, string>;
+  private readonly pending = new Map<string, (readonly [string, string])[]>();
 
   constructor(sessionId: string, branch: readonly unknown[], append: (type: string, data: unknown) => void, config: MergedConfig, prices: PriceTable | null) {
     const saved = restoreModelLists(branch, sessionId);
@@ -61,14 +62,22 @@ export class ModelListPrompt {
     }
   }
 
-  /** Compare at launch, but record what we showed only once the launch passes the gates. */
-  changes(agents: readonly string[], roles: Record<string, Json>, ranks: Map<string, Rank[]>, prices: PriceTable | null): (() => string | undefined) {
-    const lines = [...new Set(agents)].map((role) => [role, modelListLine(role, roles[role], ranks, prices)] as const);
-    return () => {
-      const changed = lines.filter(([role, line]) => this.shown.get(role) !== line);
-      if (!changed.length) return undefined;
-      for (const [role, line] of changed) this.shown.set(role, line);
-      return `pi-foreman: model lists changed:\n${changed.map(([, line]) => line).join("\n")}`;
-    };
+  /** Capture the list used at launch; remember what we showed only when there is a receipt. */
+  prepare(callId: string, agents: readonly string[], roles: Record<string, Json>, ranks: Map<string, Rank[]>, prices: PriceTable | null): void {
+    this.pending.set(callId, [...new Set(agents)].map((role) => [role, modelListLine(role, roles[role], ranks, prices)]));
+  }
+
+  settle(callId: string, runId: string | null): string | undefined {
+    const lines = this.pending.get(callId);
+    this.pending.delete(callId);
+    if (!lines || !runId) return undefined;
+    const changed = lines.filter(([role, line]) => this.shown.get(role) !== line);
+    if (!changed.length) return undefined;
+    for (const [role, line] of changed) this.shown.set(role, line);
+    return `pi-foreman: model lists changed:\n${changed.map(([, line]) => line).join("\n")}`;
+  }
+
+  abortPending(): void {
+    this.pending.clear();
   }
 }
