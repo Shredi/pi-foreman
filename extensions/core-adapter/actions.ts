@@ -10,6 +10,7 @@
 import { splitLevel } from "./launchmodel.ts";
 import { belowForeman, currentModelList, isStrongModel, listOf, outdatedModelList, writtenModel, type ModelFloor, type ModelPick, type Rank } from "./modellist.ts";
 import { modelIdOf, reviewerModels } from "./reviewerpick.ts";
+import { MAX_REVIEWS } from "./reviews.ts";
 import type { RoleResolution } from "./roles.ts";
 import { launchSteps } from "./rounds.ts";
 import { cleanLine, strRaw } from "./strof.ts";
@@ -118,6 +119,7 @@ export interface LaunchedRun {
   pick?: ModelPick;
 }
 export type RunRegistry = Map<string, LaunchedRun>;
+export type LaunchedRoles = string[] & { workflowEntries?: Map<string, { role: string; entry: string }> };
 
 const isObj = (v: unknown): v is Json => !!v && typeof v === "object" && !Array.isArray(v);
 
@@ -166,7 +168,7 @@ export function recordLaunch(runs: RunRegistry, input: unknown, details: unknown
  * roles of the run it resumed), for the ceremony gate (bound.ts): only run-end events of runs
  * listed here count toward `ceremony.required`.
  */
-export function recordLaunchRoles(launched: Map<string, string[]>, input: unknown, details: unknown, isError: boolean): void {
+export function recordLaunchRoles(launched: Map<string, LaunchedRoles>, input: unknown, details: unknown, isError: boolean, picks?: ReadonlyMap<Json, ModelPick>): void {
   const id = launchId(input, details, isError);
   if (!id || !isObj(input)) return;
   if (actionOf(input) === "resume") {
@@ -174,8 +176,34 @@ export function recordLaunchRoles(launched: Map<string, string[]>, input: unknow
     if (prev) launched.set(id, [...prev]);
     return;
   }
-  const roles = launchSteps(input).flat();
-  if (roles.length > 0) launched.set(id, roles);
+  const roles: LaunchedRoles = launchSteps(input).flat();
+  if (!roles.length) return;
+  if (picks && (Array.isArray(input.tasks) || Array.isArray(input.chain))) {
+    // pi-subagents structured-workflow-scripts.js gives every launch a key; completion arrays can omit unstarted steps.
+    const entries: NonNullable<LaunchedRoles["workflowEntries"]> = new Map();
+    const add = (step: unknown, key: string) => {
+      if (!isObj(step) || typeof step.agent !== "string") return;
+      const pick = picks.get(step);
+      if (pick) entries.set(key, { role: step.agent, entry: pick.written });
+    };
+    if (Array.isArray(input.tasks)) input.tasks.forEach((step, i) => add(step, `task-${i + 1}`));
+    else if (Array.isArray(input.chain)) input.chain.forEach((step, i) => {
+      const key = `step-${i + 1}`;
+      if (isObj(step) && Array.isArray(step.parallel)) step.parallel.forEach((child, j) => add(child, `${key}-${j + 1}`));
+      else add(step, key);
+    });
+    if (entries.size) {
+      roles.workflowEntries = entries;
+      // Bound the in-flight choices without dropping the existing role records used after run end.
+      let oldest: LaunchedRoles | undefined;
+      let count = 0;
+      for (const known of launched.values()) if (known.workflowEntries) {
+        oldest ??= known;
+        if (++count === MAX_REVIEWS) { delete oldest.workflowEntries; break; }
+      }
+    }
+  }
+  launched.set(id, roles);
 }
 
 /**

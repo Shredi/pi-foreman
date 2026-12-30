@@ -1,3 +1,4 @@
+import type { LaunchedRoles, LaunchedRun } from "./actions.ts";
 import { inputHash } from "./childask.ts";
 import { outageCategory } from "./judgeoutage.ts";
 import { cappedRung } from "./launchmodel.ts";
@@ -6,10 +7,10 @@ import { splitLevel } from "./model-ref.mjs";
 import { OCCASIONS, type Occasion } from "./occasion.ts";
 import { attachRefsOf, type AttachRef } from "./prattach.ts";
 import { takePressureOverride } from "./pressure.ts";
-import type { ProviderSession } from "./providersession.ts";
+import { tracksChildProvider, type ProviderSession } from "./providersession.ts";
 import { capSet } from "./reviews.ts";
 import { pickReviewer, reviewerModels, sameModelLine, type ReviewerPick } from "./reviewerpick.ts";
-import { entryState, ReviewerSkips } from "./reviewerskip.ts";
+import { ReviewerSkips, type OutageCause, type SkipFailure } from "./reviewerskip.ts";
 import type { RoleResolution } from "./roles.ts";
 import { stripBinding } from "./usage.ts";
 import { itemIdOf, type ItemId } from "./verdict.ts";
@@ -76,6 +77,13 @@ interface OffList { key: string; model: string; list: string[] }
 interface Confirmation { batch: number; at: number }
 export interface ReviewerAdmission { off: OffList; batch: number; allowed: Confirmation }
 export interface ReviewerPlan { picked: ReviewerPick; checkout: string; offList?: OffList }
+interface ReviewEnd { launch?: ReviewerEntry; hasVerdict: boolean; checkout?: string }
+
+function failureCause(error: string): OutageCause | "safety" | null {
+  if (POLICY_BLOCK_RE.test(error)) return "safety";
+  const cause = outageCategory(error);
+  return cause === "limit" || cause === "login" ? cause : null;
+}
 
 export class ReviewerLaunches {
   readonly skips = new ReviewerSkips();
@@ -94,10 +102,7 @@ export class ReviewerLaunches {
       const picked: ReviewerPick = { model, reason: "named", skipped: [], notes: [] };
       return { picked, checkout, ...(list.some((m) => splitLevel(m).base === base) ? {} : { offList: { key: inputHash([checkout, confirmationInput]), model: base, list } }) };
     }
-    const notes = this.skips.forCheckout(checkout);
-    const available = new Set<string>();
-    if (notes.length) try { for (const m of getAvailable()) available.add(`${m.provider}/${m.id}`); } catch { available.clear(); }
-    const picked = pickReviewer(list, foreman, builder, notes.length ? (entry) => entryState(entry, available, notes) : undefined);
+    const picked = pickReviewer(list, foreman, builder, this.skips.reviewerState(checkout, getAvailable));
     if (!picked) return null;
     if (model) {
       const why = single && qualified && reason && reason !== "second-opinion" && same ? "It is on the same model line as the foreman or last completed builder."
@@ -139,22 +144,56 @@ export class ReviewerLaunches {
     if (entry) capSet(this.resumes, runId, entry);
   }
 
-  finish(end: RunEnd, launch: ReviewerEntry | undefined, sessions: readonly ProviderSession[], hasVerdict: boolean, resumedCheckout: string | undefined): string | undefined {
-    launch = this.resumes.get(end.runId) ?? launch;
-    this.resumes.delete(end.runId);
-    const record = sessions.find((r) => r.role === "reviewer");
-    if (end.status === "completed") this.skips.completed(record?.provider ?? null, launch?.entry ?? null);
-    const checkout = launch?.checkout ?? resumedCheckout;
-    if (hasVerdict && checkout) this.skips.verdict(checkout);
-    if (!launch || end.status !== "failed" || !record?.error || record.aborted || hasVerdict) return;
-    const name = `${record.provider}/${record.model}`;
-    if (POLICY_BLOCK_RE.test(record.error)) {
-      if (checkout && this.skips.note(end.runId, launch.entry, { cause: "safety", checkout, model: name })) return `pi-foreman: ${name} refused this review for safety. A fresh review of this checkout skips that model and the failed entry when another allowed choice exists.`;
-    } else {
-      const cause = outageCategory(record.error);
-      if ((cause === "login" || cause === "limit") && this.skips.note(end.runId, launch.entry, { cause, provider: record.provider })) return `pi-foreman: reviewer provider ${record.provider} failed (${cause === "login" ? "login" : "usage limit"}). A fresh review skips that provider's exact entries and the failed entry when another allowed choice exists.`;
+  finish(end: RunEnd, sessions: readonly ProviderSession[], roles: LaunchedRoles, child: LaunchedRun | undefined, review?: ReviewEnd): string | undefined {
+    const workflowEntries = roles.workflowEntries;
+    delete roles.workflowEntries;
+    const failures: SkipFailure[] = [];
+    const successes: [provider: string | null, entry: string | null][] = [];
+    let notice: string | undefined;
+    let verdictCheckout: string | undefined;
+    if (review) {
+      const launch = this.resumes.get(end.runId) ?? review.launch;
+      this.resumes.delete(end.runId);
+      const record = sessions.find((r) => r.role === "reviewer");
+      const checkout = launch?.checkout ?? review.checkout;
+      if (review.hasVerdict) verdictCheckout = checkout;
+      if (end.status === "completed" || (end.status === "failed" && record?.completed && !record.error && !record.aborted)) {
+        successes.push([record?.provider ?? null, launch?.entry ?? null]);
+      }
+      if (launch && end.status === "failed" && record?.error && !record.completed && !record.aborted && !review.hasVerdict) {
+        const cause = failureCause(record.error);
+        if (cause === "safety") {
+          const name = `${record.provider}/${record.model}`;
+          if (checkout) {
+            failures.push({ entry: launch.entry, cause, checkout, model: name });
+            notice = `pi-foreman: ${name} refused this review for safety. A fresh review of this checkout skips that model and the failed entry when another allowed choice exists.`;
+          }
+        } else if (cause) {
+          failures.push({ entry: launch.entry, cause, provider: record.provider });
+          notice = `pi-foreman: reviewer provider ${record.provider} failed (${cause === "login" ? "login" : "usage limit"}). A fresh review skips that provider's exact entries and the failed entry when another allowed choice exists.`;
+        }
+      }
     }
-    return;
+    if (end.status === "failed" || end.status === "completed") for (const record of sessions) {
+      if (!tracksChildProvider(record.role) || !roles.includes(record.role) || record.aborted) continue;
+      const step = record.workflowKey ? workflowEntries?.get(record.workflowKey) : undefined;
+      const written = step?.role === record.role ? step.entry : child?.role === record.role ? child.pick?.written ?? child.model : undefined;
+      const entry = written ?? `${record.provider}/${record.model}`;
+      if (record.completed) successes.push([record.provider, entry]);
+      else if (end.status === "failed" && record.error) {
+        const cause = failureCause(record.error);
+        if (cause === "login" || cause === "limit") failures.push({ entry, cause, provider: record.provider });
+      }
+    }
+    if ((roles.length > 1 || failures.length) && !this.skips.noteRun(end.runId, failures)) return;
+    if (verdictCheckout) this.skips.verdict(verdictCheckout);
+    const outages = failures.filter((f) => f.cause !== "safety");
+    const failedProviders = new Set(outages.map((f) => f.provider));
+    const failedEntries = new Set(outages.map((f) => splitLevel(f.entry).base));
+    for (const [provider, entry] of successes) {
+      this.skips.completed(provider && !failedProviders.has(provider) ? provider : null, entry && !failedEntries.has(splitLevel(entry).base) ? entry : null);
+    }
+    return notice;
   }
 }
 
