@@ -12,7 +12,7 @@ import { pyPathFor as pathText } from "./pynorm.ts";
 import { pyPathFor } from "./pypath.ts";
 import { pyStrip } from "./pytext.ts";
 import { archiveBeforeRemove, below, cleanPath, cleanPathText, type Copies, disposable, disposableLink, offendingIgnored, type WorktreeCheck, workflowArchivable, workflowHasGit } from "./safeops-archive.ts";
-import { ActionError, checkAbort, checkRawNames, type GitContext, GitTimeout, isDir, isInside, isLink, isOSError, join, lexists, norm, opsConfig, type OpsConfig, type PathIo, Precondition, realpath, relpath, resolveBase, SafeOpsAbort, stepper, workspaceRoot, WorktreeRemains } from "./safeops-core.ts";
+import { ActionError, checkAbort, checkRawNames, type GitContext, GitTimeout, isDir, isInside, isLink, isOSError, join, lexists, norm, opsConfig, type OpsConfig, type PathIo, Precondition, realParent, realpath, relpath, resolveBase, SafeOpsAbort, stepper, workspaceRoot, WorktreeRemains } from "./safeops-core.ts";
 import { configValue, gitDirsAbove, isSymlink } from "./safeops-nested.ts";
 import { agentDir, isPythonError } from "./sessionregistry.ts";
 
@@ -267,22 +267,11 @@ function clearWorktreeLeftovers(io: PathIo, target: string, dev: string | undefi
       left.push(cleanPath(PLATFORM === "win32" ? rel.replaceAll("\\", "/") : rel));
     }
   };
-  const parentInfo = (path: string): EntryStat | null => {
-    const parent = pyPathFor(PLATFORM).dirname(path);
-    try {
-      if (norm(io, realpath(io, parent)) !== norm(io, parent)) return null;
-      const st = lstat(io.fs, parent);
-      return st.kind === "dir" ? st : null;
-    } catch (e) {
-      if (isOSError(e) || isSandboxRefusal(e)) return null;
-      throw e;
-    }
-  };
   const pending: { path: string; parent?: EntryId; expanded?: { before: number; entry: EntryStat } }[] = [{ path: target }];
   for (let todo = pending.pop(); todo !== undefined; todo = pending.pop()) {
     const { path, parent, expanded } = todo;
     if (expanded && expanded.before !== kept) continue;
-    const holder = parentInfo(path);
+    const holder = realParent(io, path); // `target` is already resolved by checkWorktree
     if (!holder || (parent && !sameEntryId(holder, parent))) {
       keep(path);
       continue;
@@ -310,7 +299,7 @@ function clearWorktreeLeftovers(io: PathIo, target: string, dev: string | undefi
       if ((e as NodeJS.ErrnoException).code !== "ENOENT") keep(path);
     }
   }
-  if (!kept && parentInfo(target)) {
+  if (!kept && realParent(io, target)) {
     try {
       lstat(io.fs, target);
     } catch (e) {

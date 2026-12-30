@@ -1,12 +1,13 @@
-// A tripwire, not a proof. The safe_ops port stays unwired while the recursive delete has an accepted gap (second opinion c1f10c72, finding 1, owner accepted
-// 2026-12-27): `rmtree` of fsroot-ops.ts can delete a tree outside its file root when a subfolder is missing for a moment and its parent is swapped for a link.
+// A tripwire, not a proof. The gap of the recursive delete that kept the safe_ops port unwired (second opinion c1f10c72, finding 1: `rmtree` of fsroot-ops.ts could
+// delete a tree outside its file root when a subfolder is missing for a moment and its parent is swapped for a link) is closed; the swap right between a check and
+// its system call stays (head comment of fsroot-ops.ts). Wiring the port is a decision of its own, so it stays unwired until a round makes it.
 // This test reads the syntax trees of the shipped sources (comments and text do not count) and the board. It fails when shipped code gets a plain, literal way to
 // the port or to `rmtree`: a static import, import(), require() or createRequire(...)("<path>") of a module that leads there; the registry parity-ports.ts
 // (PORTS.safe_ops.load, portOf("safe_ops")) loaded by another module or by more than `import { names }`; a `load` of a port outside parityreplay.ts, the route
 // that runs a port, in the replay sandbox; the name `rmtree`, also as "rmtree" in an import or a destructuring; safe_ops on the board.
 // Its limit: computed paths and computed names (import(dir + file), fs[op]) and a registry value handed on under another name are not caught, and files git does
-// not track are not scanned. The real protection is the condition of the acceptance: worktree_remove is not wired and Python is not retired for it before a
-// separate round settles the delete. board.test.ts only pins an empty board; it names neither the gap nor `rmtree` and the importers of the port.
+// not track are not scanned. The real protection is that worktree_remove is not wired and Python is not retired for it before a
+// separate round decides on the delete. board.test.ts only pins an empty board; it names neither the gap nor `rmtree` and the importers of the port.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -17,8 +18,8 @@ import { BOARD, BOARD_KEYS_FILE, readBoardKeys } from "../board.ts";
 
 const ROOT = path.join(import.meta.dirname, "..", "..", "..");
 const A = "extensions/core-adapter";
-const WHY = "the recursive delete (`rmtree`, fsroot-ops.ts) has an accepted gap (second opinion c1f10c72, finding 1): a separate round must settle the delete "
-  + "before a production caller reaches it, the safe_ops port is wired or safe_ops goes on the board";
+const WHY = "the reported gap of the recursive delete is closed, wiring it is a decision of its own. `rmtree` (fsroot-ops.ts) had an accepted gap (second opinion c1f10c72, finding 1): "
+  + "a separate round must settle the delete before a production caller reaches it, the safe_ops port is wired or safe_ops goes on the board";
 
 /** The files that may name `rmtree`, with the exact count of names: more is a new use, fewer an entry to update. */
 const RMTREE: Record<string, { count: number; reason: string }> = {

@@ -28,6 +28,15 @@ Documented limits:
   the resolved source against those paths without re-resolving the roots. A symlink swapped in
   after this process's path checks but before the action is not detected (same race as above).
   Files are opened with O_NOFOLLOW where available.
+- Copy and the copy fallback of move check destination identities around creates, before copying
+  metadata, and before each rollback deletion. The holding folder must also still be its own real
+  path, so a link put in place of a folder above it counts as a mismatch, also with inode zero. A
+  mismatch can leave part of the copy in place. The checks and filesystem calls are not atomic: a
+  swap between them, or several swaps, can still mislead the checks. A new folder's identity comes
+  from its first look after `mkdir`, so a plain folder substituted before that look can be mistaken
+  for it. With inode zero only the device and kind (plain folder or regular file, not a link) are
+  checked. That, or reuse of a deleted entry's inode, can make rollback mistake someone else's
+  entry for its own. Killing the process can leave any entries created so far.
 - `git worktree remove` would also delete ignored files; that is why ignored files block the
   removal unless they sit under a `worktreeDisposable` path component. Untracked files and folders under such a
   component do not block either: remove_worktree deletes exactly those (a link is unlinked, never followed; a folder
@@ -352,7 +361,8 @@ def op_move(req):
             raise Precondition("dst_exists", "the destination appeared before the move") from None
         except (OSError, NotImplementedError):
             try:
-                _exclusive_copy_file(p.src, p.dst)  # hard links unsupported here
+                _exclusive_copy_file(p.src, p.dst, parent_ident=_holding_ident(p.dst, p.rel_dst),
+                                     rel=p.rel_dst)  # hard links unsupported here
             except FileExistsError:
                 raise Precondition("dst_exists", "the destination appeared before the move") from None
         os.unlink(p.src)
@@ -372,13 +382,94 @@ def _open_src(path):
     return os.fdopen(os.open(path, flags), "rb")
 
 
-def _exclusive_copy_file(src, dst, budget=None):
-    """open(dst, 'xb') copy; returns the bytes copied. Removes dst again if the copy fails."""
+class _CopyChanged(ActionError):
+    def __init__(self, rel):
+        super().__init__("copy_failed", "the destination changed during the copy: %s "
+                         "(entries that could not be checked were left in place)" % clean_path(rel.replace(os.sep, "/")))
+
+
+def _copy_ident(path, kind, rel):
+    try:
+        st = os.lstat(path)
+    except OSError as exc:
+        raise _CopyChanged(rel) from exc
+    if stat.S_IFMT(st.st_mode) != kind or _link_stat(st):
+        raise _CopyChanged(rel)
+    return _ident(st)
+
+
+def _parent_is_real(path):
+    """True if the folder that holds `path` is still its own real path: no link took its place or
+    that of a folder above it. Only for a path whose parent was resolved before."""
+    parent = os.path.dirname(path)
+    try:
+        return norm(os.path.realpath(parent, strict=True)) == norm(parent)
+    except OSError:
+        return False
+
+
+def _holding_ident(path, rel):
+    # Paths already resolves a parent link that was present and allowed at the first look.
+    ident = _copy_ident(os.path.dirname(path), stat.S_IFDIR, rel)
+    if not _parent_is_real(path):
+        raise _CopyChanged(rel)
+    return ident
+
+
+def _check_copy_parent(path, parent_ident, rel):
+    if _holding_ident(path, rel) != parent_ident:
+        raise _CopyChanged(rel)
+
+
+def _check_copy_entry(path, parent_ident, ident, kind, rel):
+    _check_copy_parent(path, parent_ident, rel)
+    if _copy_ident(path, kind, rel) != ident:
+        raise _CopyChanged(rel)
+
+
+def _rollback_copy_entry(path, parent_ident, ident, kind, rel):
+    _check_copy_entry(path, parent_ident, ident, kind, rel)
+    try:
+        (os.rmdir if kind == stat.S_IFDIR else os.unlink)(path)
+    except OSError:
+        pass
+
+
+def _exclusive_copy_file(src, dst, budget=None, *, parent_ident=None, rel=None):
+    """Return the byte count and identity of an exclusive copy; roll back only if still ours."""
+    if rel is None:
+        rel = dst
+    if parent_ident is None:  # a direct call: its path may lead through a link above the holding folder
+        parent = os.path.dirname(dst) or os.curdir
+        parent_ident = _copy_ident(parent, stat.S_IFDIR, rel)
+        dst = os.path.join(os.path.realpath(parent), os.path.basename(dst))
     copied = 0
+    ident = None
     with _open_src(src) as fin:
+        exists = False
+        if sys.platform == "win32":  # 'xb' can follow a dangling link on Windows
+            try:
+                os.lstat(dst)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                raise _CopyChanged(rel) from exc
+            else:
+                exists = True
+        _check_copy_parent(dst, parent_ident, rel)
+        if exists:
+            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), dst)
         fout = open(dst, "xb")
         try:
             with fout:
+                try:
+                    opened = os.fstat(fout.fileno())
+                except OSError as exc:
+                    raise _CopyChanged(rel) from exc
+                if not stat.S_ISREG(opened.st_mode) or _link_stat(opened):
+                    raise _CopyChanged(rel)
+                ident = _ident(opened)
+                _check_copy_entry(dst, parent_ident, ident, stat.S_IFREG, rel)
                 while True:
                     chunk = fin.read(1024 * 1024)
                     if not chunk:
@@ -387,14 +478,17 @@ def _exclusive_copy_file(src, dst, budget=None):
                     if budget is not None and copied > budget:
                         raise ActionError("size_cap", "the source grew past copyMaxBytes during the copy")
                     fout.write(chunk)
+            _check_copy_entry(dst, parent_ident, ident, stat.S_IFREG, rel)
             shutil.copystat(src, dst, follow_symlinks=False)
-        except BaseException:
-            try:
-                os.unlink(dst)
-            except OSError:
-                pass
+        except BaseException as exc:
+            if ident is not None:
+                try:
+                    _rollback_copy_entry(dst, parent_ident, ident, stat.S_IFREG, rel)
+                except _CopyChanged as changed:
+                    if not isinstance(exc, _CopyChanged):
+                        raise changed from exc
             raise
-    return copied
+    return copied, ident
 
 
 def _scan(top, cap):
@@ -457,38 +551,59 @@ def op_copy(req):
         if st.st_size > cap:
             raise Precondition("size_cap", "the source is larger than copyMaxBytes (%d)" % cap)
         try:
-            n = _exclusive_copy_file(p.src, p.dst, budget=cap)
+            n, _ = _exclusive_copy_file(p.src, p.dst, budget=cap,
+                                        parent_ident=_holding_ident(p.dst, p.rel_dst), rel=p.rel_dst)
         except FileExistsError:
             raise Precondition("dst_exists", "the destination appeared before the copy") from None
         return {"action": "copy_file", "src": p.rel_src, "dst": p.rel_dst, "bytes": n}
     if not stat.S_ISDIR(st.st_mode):
         raise Precondition("src_not_regular", "the source is neither a regular file nor a directory")
+    parent_ident = _holding_ident(p.dst, p.rel_dst)
     entries, _ = _scan(p.src, cap)
+    created = {}
+
+    def mkdir(path, parent_ident, rel):
+        _check_copy_parent(path, parent_ident, rel)
+        os.mkdir(path)  # fails if it exists
+        ident = _copy_ident(path, stat.S_IFDIR, rel)
+        _check_copy_parent(path, parent_ident, rel)
+        created[path] = parent_ident, ident, stat.S_IFDIR, rel
+
+    def copy_facts(src, dst):
+        _check_copy_entry(dst, *created[dst])
+        shutil.copystat(src, dst, follow_symlinks=False)
+
     try:
-        os.mkdir(p.dst)  # fails if it exists
+        mkdir(p.dst, parent_ident, p.rel_dst)
     except FileExistsError:
         raise Precondition("dst_exists", "the destination appeared before the copy") from None
-    created = [(p.dst, True)]
     budget = cap
     try:
         for rel, is_dir in entries:
             target = os.path.join(p.dst, rel)
+            display = os.path.join(p.rel_dst, rel)
+            holding_ident = created[os.path.dirname(target)][1]
             if is_dir:
-                os.mkdir(target)
+                mkdir(target, holding_ident, display)
             else:
-                budget -= _exclusive_copy_file(os.path.join(p.src, rel), target, budget=budget)
-            created.append((target, is_dir))
+                n, ident = _exclusive_copy_file(os.path.join(p.src, rel), target, budget=budget,
+                                                parent_ident=holding_ident, rel=display)
+                budget -= n
+                created[target] = holding_ident, ident, stat.S_IFREG, display
         for rel, is_dir in reversed(entries):  # deepest first, so directory mtimes stick
             if is_dir:
-                shutil.copystat(os.path.join(p.src, rel), os.path.join(p.dst, rel), follow_symlinks=False)
-        shutil.copystat(p.src, p.dst, follow_symlinks=False)
+                copy_facts(os.path.join(p.src, rel), os.path.join(p.dst, rel))
+        copy_facts(p.src, p.dst)
     except BaseException as exc:
-        # Roll back exactly what this call created (all exclusive creates, so ours alone).
-        for path, is_dir in reversed(created):
+        changed = None
+        for path in reversed(created):
             try:
-                os.rmdir(path) if is_dir else os.unlink(path)
-            except OSError:
-                pass
+                _rollback_copy_entry(path, *created[path])
+            except _CopyChanged as mismatch:
+                if changed is None:
+                    changed = mismatch
+        if changed is not None and not isinstance(exc, _CopyChanged):
+            raise changed from exc
         if isinstance(exc, (Precondition, ActionError)):
             raise
         raise ActionError("copy_failed", "%s (partial copy rolled back)" % exc) from exc
@@ -1307,21 +1422,13 @@ def _clear_worktree_leftovers(target, dev):
         if len(left) < 3 and path != target:
             left.append(clean_path(os.path.relpath(path, target).replace(os.sep, "/")))
 
-    def parent_matches(path):
-        # `target` was already resolved by check_worktree, so each expected parent is its own real path.
-        parent = os.path.dirname(path)
-        try:
-            return norm(os.path.realpath(parent, strict=True)) == norm(parent)
-        except OSError:
-            return False
-
     # An expanded directory can be removed only if none of its descendants were kept.
     pending = [(target, None, None)]
     while pending:
         path, parent_ident, expanded = pending.pop()
         if expanded is not None and expanded[0] != kept:
             continue
-        if (not parent_matches(path)
+        if (not _parent_is_real(path)  # check_worktree already resolved `target`
                 or (parent_ident is not None and not _same_dir(os.path.dirname(path), parent_ident))):
             keep(path)
             continue
@@ -1349,7 +1456,7 @@ def _clear_worktree_leftovers(target, dev):
             pass  # the entry already went
         except OSError:
             keep(path)
-    if not kept and parent_matches(target):
+    if not kept and _parent_is_real(target):
         try:
             os.lstat(target)
         except FileNotFoundError:

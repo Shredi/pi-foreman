@@ -30,7 +30,7 @@ const ENV_KEYS = ["GIT_LITERAL_PATHSPECS", "GIT_TERMINAL_PROMPT", "LC_ALL", "GIT
 const OLD = 1_262_304_000;
 
 // argv: the scripts folder, safe_ops.py, the record file. `{cwd}` in the request is the folder of that side. The patch of a case replaces the line `# patch`.
-const WRAPPER = String.raw`import atexit, io, json, os, runpy, stat, subprocess, sys, traceback
+const WRAPPER = String.raw`import atexit, contextlib, io, json, os, runpy, stat, subprocess, sys, traceback
 scripts, script, record = sys.argv[1:4]
 sys.path.insert(0, scripts)
 here = os.getcwd()
@@ -68,6 +68,15 @@ def tree(folder, rel=""):
 def note(entry):
     with open(record, "a", encoding="utf-8") as f:
         f.write(json.dumps(entry) + "\n")
+
+
+@contextlib.contextmanager
+def hook():  # around a change of a patch: the operation may answer or swallow its error, so it is noted
+    try:
+        yield
+    except Exception as e:
+        note({"hookError": f"Python patch hook failed: {type(e).__name__}: {e}"})
+        raise
 
 
 real = subprocess.run
@@ -206,12 +215,15 @@ export function initWorktree(top: string, { ignore, detach = false }: { ignore?:
   return { repo: path.join(top, "repo"), wt: path.join(top, "wt") };
 }
 
+/** Runs a change of a patch. An error in it fails the test, whatever the operation makes of it; a fault the case injects on purpose stays outside. */
+export type Hook = <T>(change: () => T) => T;
+
 /** What changes the folder, or lets a file call fail, at the same point on both sides. */
 export interface Patch {
-  /** Runs in the wrapper before the script; `here` is the working folder. */
+  /** Runs in the wrapper before the script; `here` is the working folder, `with hook():` is the twin of `Hook`. */
   python: string;
   /** Members in place of those of the file root. */
-  port: (root: FileRoot, cwd: string) => Partial<FileRoot>;
+  port: (root: FileRoot, cwd: string, hook: Hook) => Partial<FileRoot>;
   /** Runs after the port, before anything is compared. */
   portEnd?: (cwd: string) => void;
 }
@@ -267,6 +279,14 @@ export function opCase(folder: string, c: OpCase): { live: LiveCase; records: ()
     const top = path.dirname(io.cwd);
     const stdin = io.stdin.replaceAll("{cwd}", JSON.stringify(io.cwd).slice(1, -1));
     const state = { n: 0 };
+    const hook: Hook = (change) => {
+      try {
+        return change();
+      } catch (e) {
+        tsHookErrors.push(`TypeScript patch hook failed: ${String(e)}`);
+        throw e;
+      }
+    };
     const spy = spyOn(defaultSpawner, ts, top);
     const real = realIo(io, async (command, args, opts) => {
       try {
@@ -287,7 +307,7 @@ export function opCase(folder: string, c: OpCase): { live: LiveCase; records: ()
       return out;
     });
     try {
-      return await (c.main ?? safeOps)(argv, { ...real, fs: { ...real.fs, ...c.patch?.port(real.fs, io.cwd) }, stdin });
+      return await (c.main ?? safeOps)(argv, { ...real, fs: { ...real.fs, ...c.patch?.port(real.fs, io.cwd, hook) }, stdin });
     } finally {
       c.patch?.portEnd?.(io.cwd);
       tsEnd = treeOf(top);
@@ -328,7 +348,7 @@ export async function sameOp(t: TestContext, c: OpCase): Promise<OpRun | null> {
     const [result] = (await runLive(py, live)) as [LiveResult];
     const { python } = result;
     // An operation can turn a thrown hook into a result or swallow it entirely.
-    const hooked = c.atGit || c.afterGit ? records() : undefined;
+    const hooked = c.atGit || c.afterGit || c.patch ? records() : undefined;
     assert.equal(result.comparison.equal, true, `${JSON.stringify(result.comparison.diffs, null, 1)}\npython: ${python.stdout}${python.stderr}\nport: ${result.ts.stdout}${result.ts.stderr}`);
     const run: OpRun = { answer: python.stdout ? JSON.parse(python.stdout) : {}, calls: [], end: [], exit: python.exit, stderr: python.stderr };
     if (c.unwrapped) return run;

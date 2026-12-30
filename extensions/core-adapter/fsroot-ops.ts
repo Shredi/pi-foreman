@@ -11,7 +11,7 @@
 //
 // Differences from Python that stay:
 // - Windows: a file that appears at the target between the check and the rename can be replaced.
-// - `rmtree` works by path (Node has no openat): like Python on Windows it checks each folder again before it lists it, but does not hold it open. Right before each
+// - `rmtree` works by path (Node has no openat): it checks each folder on both sides of the listing, but does not hold it open. Right before each
 //   unlink and rmdir it checks that the folder holding the entry is still the one it listed (one `lstat`; a link inside the root above the top must still be the
 //   same link to the same folder). A folder swapped for a link between that check and the system call (one call apart) still lets that one call act behind the
 //   link: one entry of that name, or one empty folder, outside the root. Before the walk the root checks the path of the top again; a link on it pointed out
@@ -20,13 +20,14 @@
 // - An untracked folder that changes during recursive removal can report `untracked_outside` here and `os_error` in Python. A swap between the final check and
 //   the call stays possible in both versions. The archive checks the open source file and its snapshotted parent before reading; it does not pin the archive
 //   destination or the identity of the whole notes folder across archive and removal.
-// - `copyExclusive` and `writeTempExclusive` after a failure remove the new file only when the folder at its path is still the one it was made in and the entry is
-//   still that file; otherwise the partial file stays and nothing else is touched (Python unlinks whatever the path names then).
+// - `writeTempExclusive` after a failure removes the new file only when the folder at its path is still the one it was made in and the entry is still that file;
+//   otherwise it stays (Python unlinks whatever the path names then).
 // - Windows `rmtree`: a folder with a foreign mark is refused at the top and never entered inside (Python walks into it when a driver answers): less is removed.
-// - Windows `copyExclusive` and `writeTempExclusive`: any existing entry at the target is EEXIST; Python creates the missing target of a dangling link.
+// - Windows `writeTempExclusive`: any existing entry at the target is EEXIST; Python creates the missing target of a dangling link.
 // - Windows, an entry access is denied to: `lstat`, `scandir` and `rmtree` refuse with EACCES where Python takes the facts from the listing; it always counts as there.
 // - A path that leads through an entry `lstat` fails on (ClosedStep) is refused with a sandbox refusal, never with the errno: ports go on after an EACCES or EPERM of a
 //   call (worktree setup, trust, registry), and Python lets the system try.
+// - `copyStat` with expected ids checks them again between the times and the mode; Python checks once, before `shutil.copystat`. A swap in between is refused here only.
 // - Copied times go through Node's float seconds: up to 2 microseconds off (`copyTimes`).
 import { randomInt } from "node:crypto";
 import * as fs from "node:fs";
@@ -51,7 +52,14 @@ export interface EntryStat {
 
 export type EntryId = Pick<EntryStat, "dev" | "id">;
 /** The checked entry can also carry its kind, so a change of kind is detectable without an inode. */
-export interface ExpectedIds { parent: EntryId; entry: EntryId & { kind?: EntryKind } }
+export interface ExpectedIds {
+  parent: EntryId;
+  entry: EntryId & { kind?: EntryKind };
+  /** For `unlink`: the holding folder must also still be its own real path. */
+  plainParent?: boolean;
+}
+/** The identity of the holding folder, which must be a plain folder at its own real path for the calls of a copy; a successful `copyExclusive` fills in the one of the new file. */
+export type CopyIds = Pick<ExpectedIds, "parent"> & Partial<Pick<ExpectedIds, "entry">>;
 export const sameEntryId = (a: EntryId, b: EntryId): boolean => a.dev === b.dev && (a.id ?? null) === (b.id ?? null);
 
 export interface EntryOps {
@@ -75,11 +83,11 @@ export interface EntryOps {
   /** `os.rmdir`, optionally only through a parent that is still its own real path. */
   rmdirEntry(p: string, plainParent?: boolean, ids?: ExpectedIds): void;
   /** `os.mkdir(p, mode)`: fails when `p` exists. */
-  mkdirExclusive(p: string, mode?: number): void;
-  /** Copies a regular file to a name that must be free, with its mode and times; returns the bytes. More than `budget` bytes throw SizeCapError. A failure removes the copy again. */
-  copyExclusive(from: string, to: string, budget?: number): number;
+  mkdirExclusive(p: string, mode?: number, ids?: Pick<ExpectedIds, "parent">): void;
+  /** Copies a regular file exclusively, with its mode and times; returns bytes, and fills ids.entry when given. A failure rolls back only the entry it made. */
+  copyExclusive(from: string, to: string, budget?: number, ids?: CopyIds): number;
   /** `shutil.copystat` between two files or two folders: times, then mode (no file flags, no extended attributes). */
-  copyStat(from: string, to: string): void;
+  copyStat(from: string, to: string, ids?: ExpectedIds): void;
   /** `tempfile.mkstemp` plus the write: a new file `<dir>/<prefix><random><suffix>` with mode 0600; returns its path. A failed write removes it. */
   writeTempExclusive(dir: string, prefix: string, suffix: string, data: string | Uint8Array): string;
   /** `shutil.rmtree`: links are leaves, the first error stops it. `step` runs before each removal; it may wait or throw. */
@@ -103,6 +111,8 @@ export interface EntryContext {
   root: string;
   resolve(p: string, write: boolean): string;
   resolveEntry(p: string, write: boolean): string;
+  /** `os.path.realpath(p)`. */
+  realpath(p: string): string;
   normalized(p: string): string;
   note(e: Effect): void;
   /** Someone listens to `note`: only then is a copy read back for its bytes. */
@@ -118,6 +128,14 @@ interface Look { st: fs.BigIntStats | null; link: boolean }
 const codeOf = (e: unknown): string | undefined => (e as NodeJS.ErrnoException | undefined)?.code;
 const errnoError = (code: string, syscall: string, p: string): Error => Object.assign(new Error(`${code}: ${syscall} '${p}'`), { code, syscall, path: p });
 const NAME_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789_";
+
+/** Node takes a negative number as "now" but accepts negative numeric strings. Format exact decimal seconds from ns. */
+export function utimeSeconds(ns: bigint): string {
+  const neg = ns < 0n ? "-" : "";
+  const abs = ns < 0n ? -ns : ns;
+  const frac = abs % 1_000_000_000n;
+  return frac === 0n ? `${neg}${abs / 1_000_000_000n}` : `${neg}${abs / 1_000_000_000n}.${String(frac).padStart(9, "0")}`;
+}
 
 /** An error of the system, not of Node. */
 export const errnoCode = (e: unknown): boolean => /^E[A-Z0-9]+$/.test(codeOf(e) ?? "");
@@ -401,7 +419,7 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
    * link). A link, junction or mounted volume put in its place, or in the place of a folder above it, is another file and has another identity; a held link must
    * be the same link and lead to the same folder. A folder that is gone lets the delete fail as before.
    */
-  const sameFolder = (held: Held) => (): void => {
+  const sameFolder = (held: Held, strict = false) => (): void => {
     if (!held) return;
     let now: fs.BigIntStats;
     try {
@@ -411,7 +429,11 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
         now = fs.statSync(fsArg(held.path), { bigint: true });
       } else if (now.isSymbolicLink()) throw topLink();
     } catch (e) {
-      if (isMissing(e)) return;
+      if (isMissing(e)) {
+        if (strict) throw errnoError("ENOENT", "lstat", held.path);
+        return;
+      }
+      if (strict) throw topLink();
       throw e;
     }
     if (!now.isDirectory() || !sameId(now, held.behind ?? held.st)) throw topLink();
@@ -439,6 +461,25 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
     if (current.kind !== "dir" || !sameEntryId(current, expected)) throw new EntryChanged("the holding folder changed");
   };
 
+  /** Is the folder that holds `abs` still its own real path: did no link take its place or that of a folder above it? Only for a path whose parent was resolved before. */
+  const parentIsReal = (abs: string, realpath = (p: string): string => c.realpath(p)): boolean => {
+    const parent = path.dirname(abs);
+    const real = realpath(parent);
+    return win ? real.toLowerCase() === parent.toLowerCase() : real === parent;
+  };
+
+  /** The holding folder of a path that was resolved before: the plain folder that was looked at, still at its own real path. An error is a mismatch. */
+  const checkRealParent = (abs: string, expected: EntryId, realpath?: EntryContext["realpath"]): void => {
+    checkParentId(abs, expected, true);
+    let real: boolean;
+    try {
+      real = parentIsReal(abs, realpath);
+    } catch (e) {
+      throw new EntryChanged("the holding folder changed", { cause: e });
+    }
+    if (!real) throw new EntryChanged("the holding folder changed");
+  };
+
   const entryForChange = (abs: string): Look => {
     try {
       return look(abs);
@@ -457,7 +498,7 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
     try {
       found = entryForChange(abs);
     } catch (e) {
-      if (codeOf(e) === "ENOENT") checkParentId(abs, ids.parent);
+      if (codeOf(e) === "ENOENT") (ids.plainParent ? checkRealParent : checkParentId)(abs, ids.parent);
       throw e;
     }
     checkEntryId(found, ids.entry);
@@ -468,24 +509,54 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
     checkEntryId(entryForChange(abs), ids.entry);
   };
 
+  const checkRealIds = (abs: string, ids: ExpectedIds, realpath?: EntryContext["realpath"]): void => {
+    checkRealParent(abs, ids.parent, realpath);
+    checkEntryId(entryForChange(abs), ids.entry);
+  };
+
+  /** For the calls of a copy, whose target is resolved before its folder is noted: a missing entry is a mismatch too. */
+  const checkCopyIds = (abs: string, ids: ExpectedIds): void => {
+    try {
+      checkRealIds(abs, ids);
+    } catch (e) {
+      if (codeOf(e) === "ENOENT") throw new EntryChanged("the entry changed", { cause: e });
+      throw e;
+    }
+  };
+
   /** Creates a file at a free name. An exclusive create on Windows follows a dangling link: any entry there is refused first. */
-  const createNew = (abs: string, mode?: number): number => {
-    if (win && exists(abs)) throw errnoError("EEXIST", "open", abs);
+  const createNew = (abs: string, mode?: number, ids?: Pick<ExpectedIds, "parent">): number => {
+    let occupied = false;
+    if (win && ids) {
+      try {
+        fs.lstatSync(fsArg(abs));
+        occupied = true;
+      } catch (e) {
+        if (codeOf(e) !== "ENOENT") throw new EntryChanged("the entry changed", { cause: e });
+      }
+    } else if (win) occupied = exists(abs);
+    if (ids) checkRealParent(abs, ids.parent);
+    if (occupied) throw errnoError("EEXIST", "open", abs);
     return fs.openSync(fsArg(abs), "wx", mode);
   };
 
-  /** What a create made, looked at right after it: the folder that holds the new file (null: unknown) and the file (null: no id known). */
-  type Made = { parent: Held; file: fs.BigIntStats | null };
-  const madeAt = (abs: string, fd: number): Made => {
-    const made: Made = { parent: null, file: null };
+  /** Rollback holds the folder from before the create, and the file from the open handle. */
+  const madeAt = (abs: string): { parent: Held; file: fs.BigIntStats | null } => {
     try {
-      made.parent = holdFolder(path.dirname(abs));
-    } catch { /* unknown: `discard` removes nothing */ }
+      return { parent: holdFolder(path.dirname(abs)), file: null };
+    } catch {
+      return { parent: null, file: null }; // unknown: `discard` removes nothing
+    }
+  };
+  type Made = ReturnType<typeof madeAt>;
+
+  const openedAt = (fd: number, checked = false): fs.BigIntStats | null => {
     try {
-      const st = fs.fstatSync(fd, { bigint: true });
-      if (fileIdOf(st) !== null) made.file = st;
-    } catch { /* no id: `discard` checks the folder only */ }
-    return made;
+      return fs.fstatSync(fd, { bigint: true });
+    } catch (e) {
+      if (checked) throw new EntryChanged("the entry changed", { cause: e });
+      return null;
+    }
   };
 
   /** Writes all of `data`: a write may take less than it was given. */
@@ -499,20 +570,31 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
    * its name stays). Last the root checks the path again: on a file system without file ids the identities hold only the kind, and a link on the path that was
    * pointed out of the root would pass them. Otherwise nothing is removed and no removal is noted.
    */
-  const discard = (fd: number | null, abs: string, p: string, made: Made): void => {
+  const discard = (fd: number | null, abs: string, p: string, made: Made, ids?: ExpectedIds): void => {
     c.note({ op: "write", path: c.normalized(p), blob: "", unknown: true });
     try {
       if (fd !== null) fs.closeSync(fd);
     } catch { /* the first error counts */ }
+    if (ids) checkCopyIds(abs, ids);
     try {
       unlinkAt(abs, look(abs), () => {
-        if (!made.parent) throw new Error("the folder of the new file is unknown");
-        sameFolder(made.parent)();
-        if (made.file && !sameFileId(fs.lstatSync(fsArg(abs), { bigint: true }), made.file)) throw new Error("another file is at the name of the new file");
-        c.resolveEntry(p, true);
+        if (ids) {
+          c.resolveEntry(p, true);
+          checkCopyIds(abs, ids);
+        } else {
+          if (!made.parent) throw new Error("the folder of the new file is unknown");
+          sameFolder(made.parent)();
+          if (made.file && fileIdOf(made.file) !== null && !sameFileId(fs.lstatSync(fsArg(abs), { bigint: true }), made.file)) {
+            throw new Error("another file is at the name of the new file");
+          }
+          c.resolveEntry(p, true);
+        }
       });
       c.note({ op: "remove", path: c.normalized(p) });
-    } catch { /* best effort, as in Python */ }
+    } catch (e) {
+      if (ids && e instanceof EntryChanged) throw e;
+      // The removal itself is best effort, as in Python.
+    }
   };
 
   const gone = (e: unknown): void => {
@@ -535,13 +617,23 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
         if ("files" in todo) files = todo.files;
         else {
           const { dir, seen } = todo;
-          const { st: now, link } = look(dir);
-          if (link || seen?.link || (seen?.st && (now?.ino !== seen.st.ino || now.dev !== seen.st.dev))) throw topLink(); // swapped since it was seen
+          const checkParent = sameFolder(todo.parent, true);
+          checkParent();
+          let found: Look;
+          try {
+            found = look(dir);
+          } finally {
+            checkParent();
+          }
+          const { st: now, link } = found;
+          if (link || seen?.link || (seen?.st && (!now || !sameId(now, seen.st)))) throw topLink(); // swapped since it was seen
           if (!now?.isDirectory()) throw errnoError("ENOTDIR", "scandir", dir);
+          holder = { path: dir, st: now }; // also the first identity for a folder missing at its listing look
           const all = children(dir);
+          sameFolder(holder, true)();
+          checkParent();
           const dirs = all.filter((e) => e.folder);
           files = all.filter((e) => !e.folder);
-          holder = { path: dir, st: now };
           const parent = holder;
           if (win) {
             stack.push({ files, parent }, ...dirs.map((d) => ({ rmdir: d.path, parent })).reverse(), ...dirs.map((d) => ({ dir: d.path, seen: d.seen, parent })).reverse());
@@ -633,39 +725,42 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
     },
     unlink(p, ids) {
       const abs = c.resolveEntry(p, true);
-      unlinkAt(abs, lookBeforeChange(abs, ids), ids && (() => checkIds(abs, ids)));
+      unlinkAt(abs, lookBeforeChange(abs, ids), ids && (() => (ids.plainParent ? checkRealIds : checkIds)(abs, ids)));
       c.note({ op: "remove", path: c.normalized(p) });
     },
     rmdirEntry(p, plainParent, ids) {
       const abs = c.resolveEntry(p, true);
+      const realpath = (parent: string): string => this.realpathRaw?.(parent) ?? this.realpath(parent); // through the root, so that a member put in its place is asked
       rmdirAt(abs, plainParent || ids ? () => {
-        if (plainParent) {
-          const parent = path.dirname(abs);
-          if (!ids && !fs.lstatSync(fsArg(parent)).isDirectory()) throw errnoError("ENOTDIR", "rmdir", abs);
-          const real = this.realpathRaw?.(parent) ?? this.realpath(parent);
-          if (win ? real.toLowerCase() !== parent.toLowerCase() : real !== parent) {
-            if (ids) throw new EntryChanged("the holding folder changed");
-            throw errnoError("ENOTDIR", "rmdir", abs);
-          }
-        }
-        if (ids) checkIds(abs, ids, plainParent);
+        if (ids && plainParent) checkRealIds(abs, ids, realpath);
+        else if (ids) checkIds(abs, ids);
+        else if (!fs.lstatSync(fsArg(path.dirname(abs))).isDirectory() || !parentIsReal(abs, realpath)) throw errnoError("ENOTDIR", "rmdir", abs);
       } : undefined);
       c.note({ op: "rmdir", path: c.normalized(p) });
     },
-    mkdirExclusive(p, mode = 0o777) {
-      fs.mkdirSync(fsArg(c.resolveEntry(p, true)), { mode });
+    mkdirExclusive(p, mode = 0o777, ids) {
+      const abs = c.resolveEntry(p, true);
+      if (ids) checkRealParent(abs, ids.parent);
+      fs.mkdirSync(fsArg(abs), { mode });
       c.note({ op: "mkdir", path: c.normalized(p) });
     },
-    copyExclusive(from, to, budget) {
+    copyExclusive(from, to, budget, ids) {
       // Windows cannot refuse a link at open: there the target of a link is checked too.
       const src = win ? c.resolve(from, false) : c.resolveEntry(from, false);
       const dst = c.resolveEntry(to, true);
       const fin = fs.openSync(fsArg(src), fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
       try {
-        let fout: number | null = createNew(dst);
-        const made = madeAt(dst, fout);
+        const made = madeAt(dst);
+        let fout: number | null = createNew(dst, undefined, ids);
         let copied = 0;
+        let facts: ExpectedIds | undefined;
         try {
+          made.file = openedAt(fout, ids !== undefined);
+          if (ids) {
+            if (!made.file?.isFile()) throw new EntryChanged("the entry changed");
+            facts = { parent: ids.parent, entry: entryStat({ st: made.file, link: false }) };
+            checkCopyIds(dst, facts);
+          }
           const chunk = Buffer.allocUnsafe(1024 * 1024);
           for (let n = fs.readSync(fin, chunk, 0, chunk.length, null); n > 0; n = fs.readSync(fin, chunk, 0, chunk.length, null)) {
             copied += n;
@@ -675,27 +770,50 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
           const fd = fout;
           fout = null;
           fs.closeSync(fd);
-          this.copyStat(from, to);
+          this.copyStat(from, to, facts);
         } catch (e) {
-          discard(fout, dst, to, made);
+          if (!ids || facts) {
+            try {
+              discard(fout, dst, to, made, facts);
+            } catch (changed) {
+              if (!(e instanceof EntryChanged)) throw changed;
+            }
+          } else if (fout !== null) {
+            try { fs.closeSync(fout); } catch { /* the first error counts */ }
+          }
           throw e;
         }
+        if (ids && facts) ids.entry = facts.entry;
         if (c.recording) c.note({ op: "write", path: c.normalized(to), blob: c.blobOfBytes(fs.readFileSync(fsArg(dst))) });
         return copied;
       } finally {
         fs.closeSync(fin);
       }
     },
-    copyStat(from, to) {
-      const { mode } = fs.statSync(fsArg(c.resolve(from, false)));
-      this.copyTimes!(from, to);
-      fs.chmodSync(fsArg(c.resolve(to, true)), mode & 0o7777);
+    copyStat(from, to, ids) {
+      const src = fsArg(c.resolve(from, false));
+      if (!ids) {
+        const { mode } = fs.statSync(src);
+        this.copyTimes!(from, to);
+        fs.chmodSync(fsArg(c.resolve(to, true)), mode & 0o7777);
+        return;
+      }
+      const dst = c.resolveEntry(to, true);
+      const arg = fsArg(dst);
+      checkCopyIds(dst, ids); // first, as in Python: a changed target counts before an error of the source
+      const { atimeNs, mtimeNs, mode } = fs.statSync(src, { bigint: true });
+      const atime = utimeSeconds(atimeNs), mtime = utimeSeconds(mtimeNs);
+      checkCopyIds(dst, ids);
+      fs.utimesSync(arg, atime, mtime);
+      checkCopyIds(dst, ids);
+      fs.chmodSync(arg, Number(mode & 0o7777n));
     },
     writeTempExclusive(dir, prefix, suffix, data) {
       const bytes = typeof data === "string" ? Buffer.from(data, "utf8") : data;
       for (let tries = 0; ; tries++) {
         const p = path.join(dir, `${prefix}${Array.from({ length: 8 }, () => NAME_CHARS[randomInt(NAME_CHARS.length)]).join("")}${suffix}`);
         const abs = c.resolveEntry(p, true);
+        const made = madeAt(abs);
         let fd: number | null;
         try {
           fd = createNew(abs, 0o600);
@@ -703,7 +821,7 @@ export function createEntryOps(c: EntryContext): EntryOps & ThisType<FileRoot & 
           if (codeOf(e) === "EEXIST" && tries < 100) continue;
           throw e;
         }
-        const made = madeAt(abs, fd);
+        made.file = openedAt(fd);
         try {
           writeAll(fd, bytes);
           const done = fd;
