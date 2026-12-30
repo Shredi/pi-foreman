@@ -92,7 +92,9 @@ export function countersLine(rep: unknown): string {
   const rv = r?.review && typeof r.review === "object" ? (r.review as Record<string, unknown>) : {};
   const guards = t.guard_blocks && typeof t.guard_blocks === "object" ? Object.values(t.guard_blocks as Record<string, unknown>).reduce<number>((a, v) => a + n(v), 0) : 0;
   const denies = guards + n(t.overlay_blocks) + n(rv.human_denied) + n(rv.review_deny);
-  return `counters: denies=${denies} rereviews=${n(t.rereviews)} budget_hits=${n(t.budget_hits)} rung_up=${n(t.rung_up)} child_read_budget=${n(t.child_read_budget)} review_defer_headless=${n(t.review_defer_headless)} turns=${n(t.turns)}`;
+  const picks = t.builder_model_picks && typeof t.builder_model_picks === "object" ? t.builder_model_picks as Record<string, unknown> : null;
+  const modelPicks = picks ? ` builder picks (foreman/harness)=${n(picks.foreman)}/${n(picks.harness)}` : "";
+  return `counters: denies=${denies} rereviews=${n(t.rereviews)} budget_hits=${n(t.budget_hits)} rung_up=${n(t.rung_up)} child_read_budget=${n(t.child_read_budget)} review_defer_headless=${n(t.review_defer_headless)} turns=${n(t.turns)}${modelPicks}`;
 }
 
 /** One dated entry of `.workflow/retro/<session>.md`. */

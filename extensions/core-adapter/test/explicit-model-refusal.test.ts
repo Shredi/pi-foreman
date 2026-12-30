@@ -1,7 +1,4 @@
-// D36: an explicit builder `model` the rank rules do not allow (or with no rank rules at all) is refused with the reason and, with ranks, the
-// allowed models. The role's mapped model, the keywords and the strong rung's own model are exempt. Other roles keep the replacement, and the
-// launch result names it (`model switched:`). A foreman session with no rank rules gets one boot notice.
-// One rig per setup (no ranks, ranks, ranks with a strong rung the ranks forbid); the cases of a setup run on it one after the other.
+// D9/D10: a trial needs a qualified model, a reason and a rank below the foreman; listed models bypass rank admission.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { r11Rig, reviewAllowOpts } from "./_r11rig.ts";
@@ -13,7 +10,7 @@ const RANKS = [{ match: "above", tier: 0 }, { match: "foreman", tier: 1 }, { mat
 /** A foreman on fake/foreman; the builder maps to fake/builder with the strong rung `strong`. */
 async function rig(t: Parameters<typeof r11Rig>[0], opts: { ranks?: boolean; strong?: string } = {}): Promise<{ a: Rig; notes: string[] }> {
   const notes: string[] = [];
-  const roles = { explorer: { model: "fake/explorer" }, reviewer: { model: "fake/reviewer" }, builder: { model: "fake/builder", strong: { model: opts.strong ?? "fake/strongb" } } };
+  const roles = { explorer: { model: "fake/explorer" }, reviewer: { model: "fake/reviewer" }, builder: { model: ["fake/builder", opts.strong ?? "fake/strongb"] } };
   const base = reviewAllowOpts();
   const ui = { notify: (m: string) => void notes.push(m), confirm: async () => false, select: async () => "approve", setStatus: () => undefined, setWidget: () => undefined };
   const a = await r11Rig(t, { default: "standard" }, {
@@ -35,11 +32,11 @@ test("no ranks", async (t) => {
     assert.deepEqual(a.events("model_override"), []);
   });
 
-  await t.test("an explicit builder model outside the ladder: refused naming the setup, no run", async () => {
-    const { res } = await a.launch(builder({ model: "fake/other" }));
+  await t.test("a qualified trial with a reason needs ranks", async () => {
+    const { res } = await a.launch(builder({ model: "fake/other", reason: "One-line trial." }));
     assert.equal(res?.block, true);
-    assert.match(res?.reason ?? "", /^pi-foreman: launch refused \[model_not_allowed\] fake\/other: no rank rules configured \(run foreman config apply-preset or set providers\.<p>\.ranks\)/);
-    assert.deepEqual(a.events("launch_refused").map((r) => r.reason), ["model_not_allowed"]);
+    assert.match(res?.reason ?? "", /^pi-foreman: launch refused \[model_off_list\]: "fake\/other".*rank strictly below the foreman/);
+    assert.deepEqual(a.events("launch_refused").map((r) => r.reason), ["model_off_list"]);
   });
 
   await t.test("the role's mapped model, and the strong rung's own model: launch as they are", async () => {
@@ -55,7 +52,7 @@ test("no ranks", async (t) => {
   await t.test("a bare model id without the provider: refused with the prefix reason", async () => {
     const { res } = await a.launch(builder({ model: "lower" }));
     assert.equal(res?.block, true);
-    assert.match(res?.reason ?? "", /\[model_not_allowed\] lower: model id needs the provider\/ prefix/);
+    assert.match(res?.reason ?? "", /\[model_off_list\]: "lower".*needs a provider\/id/);
   });
 
   await t.test("a reviewer's explicit model is replaced and the result names the reviewer list pick", async () => {
@@ -84,15 +81,14 @@ test("ranks", async (t) => {
     const { res } = await a.launch(bare);
     assert.equal(res, undefined, res?.reason);
     assert.equal(bare.model, "fake/strongb");
-    assert.doesNotMatch(JSON.stringify(a.events("launch_refused")), /strong_no_reason/);
+    assert.deepEqual(a.events("launch_refused"), []);
   });
 
   await t.test("an unranked explicit model: refused with the reason and the allowed list", async () => {
-    const { res } = await a.launch(builder({ model: "other/unknown" }));
+    const { res } = await a.launch(builder({ model: "other/unknown", reason: "One-line trial." }));
     assert.equal(res?.block, true);
-    assert.match(res?.reason ?? "", /\[model_not_allowed\] other\/unknown: model not ranked\./);
-    assert.match(res?.reason ?? "", /Allowed models for builder: .*fake\/lower/);
-    assert.match(res?.reason ?? "", /Drop `model` or pick one of them/);
+    assert.match(res?.reason ?? "", /\[model_off_list\]: "other\/unknown".*rank strictly below the foreman/);
+    assert.match(res?.reason ?? "", /Current list for builder: fake\/builder, fake\/strongb\./);
   });
 
   await t.test("an allowed explicit model: launches on it", async () => {
@@ -105,15 +101,13 @@ test("ranks", async (t) => {
   await t.test("a bare model id without the provider: refused with the prefix reason", async () => {
     const { res } = await a.launch(builder({ model: "lower" }));
     assert.equal(res?.block, true);
-    assert.match(res?.reason ?? "", /\[model_not_allowed\] lower: model id needs the provider\/ prefix/);
+    assert.match(res?.reason ?? "", /\[model_off_list\]: "lower".*needs a provider\/id/);
   });
 });
 
-test("ranks forbidding the strong rung's model: refused by the rank loop with the relaunch hint", async (t) => {
+test("a listed strong entry above the foreman still launches", async (t) => {
   const { a } = await rig(t, { ranks: true, strong: "fake/above" });
-  const { res } = await a.launch(builder({ model: "fake/above", reason: "hard" }));
-  assert.equal(res?.block, true);
-  assert.match(res?.reason ?? "", /rank_policy:below/);
-  assert.doesNotMatch(res?.reason ?? "", /model_not_allowed/);
-  assert.match(res?.reason ?? "", /Relaunch with model "default"/);
+  const input = builder({ model: "fake/above" });
+  assert.equal((await a.launch(input)).res, undefined);
+  assert.equal(input.model, "fake/above");
 });

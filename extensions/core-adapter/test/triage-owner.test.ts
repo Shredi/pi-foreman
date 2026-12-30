@@ -342,29 +342,27 @@ for (const restore of ["reload", "resume", "fork"]) {
   });
 }
 
-for (const enabled of [false, true]) {
-  test(`E.4e: after release only a fresh launch with sizing enabled re-adds the dropped kind (sizing=${enabled})`, async (t) => {
-    const { w, a } = await risky(t, ["migration", "guard"], { config: { ladder: { sizing: { enabled } } }, ceremony: { planReview: false } });
-    const sizedRisk = { size: { files: ["item.ts"] }, risk: ["migration"] };
-    await a.writeLedger(ledgerAt("heavy"));
-    w.state.answer = "approve";
-    assert.equal((await a.checkpoint()).decision, "approve");
-    const first = await a.agentLaunch("builder", "Make a change", sizedRisk);
-    assert.equal(first.blocked, null);
-    await a.endRunAs(first.id, "builder", "Completed");
-    w.state.answer = "lower";
-    assert.equal((await call(a, "standard", { scope: { ...scope, risks: ["migration"] } })).details.decision, "lowered");
-    const resumed = await a.agentLaunch("builder", "Continue", { action: "resume", id: `run-${first.id}`, message: "Continue", ...sizedRisk });
-    assert.equal(resumed.blocked, null);
-    assert.equal(entry(w).tier, "standard");
-    assert.deepEqual(entry(w).risks, ["guard"]);
-    await a.endRunAs(resumed.id, "builder", "Completed");
-    const fresh = await a.agentLaunch("builder", "Make a change", sizedRisk);
-    assert.equal(fresh.blocked, null);
-    assert.equal(entry(w).tier, enabled ? "heavy" : "standard");
-    assert.deepEqual(entry(w).risks, enabled ? ["guard", "migration"] : ["guard"]);
-  });
-}
+test("E.4e: after release only a fresh launch re-adds the dropped kind", async (t) => {
+  const { w, a } = await risky(t, ["migration", "guard"], { ceremony: { planReview: false } });
+  const sizedRisk = { size: { files: ["item.ts"] }, risk: ["migration"] };
+  await a.writeLedger(ledgerAt("heavy"));
+  w.state.answer = "approve";
+  assert.equal((await a.checkpoint()).decision, "approve");
+  const first = await a.agentLaunch("builder", "Make a change", sizedRisk);
+  assert.equal(first.blocked, null);
+  await a.endRunAs(first.id, "builder", "Completed");
+  w.state.answer = "lower";
+  assert.equal((await call(a, "standard", { scope: { ...scope, risks: ["migration"] } })).details.decision, "lowered");
+  const resumed = await a.agentLaunch("builder", "Continue", { action: "resume", id: `run-${first.id}`, message: "Continue", ...sizedRisk });
+  assert.equal(resumed.blocked, null);
+  assert.equal(entry(w).tier, "standard");
+  assert.deepEqual(entry(w).risks, ["guard"]);
+  await a.endRunAs(resumed.id, "builder", "Completed");
+  const fresh = await a.agentLaunch("builder", "Make a change", sizedRisk);
+  assert.equal(fresh.blocked, null);
+  assert.equal(entry(w).tier, "heavy");
+  assert.deepEqual(entry(w).risks, ["guard", "migration"]);
+});
 
 test("E.11: scoped trace masks quoted paths, caps scope at 320 and leaves unscoped releases absent", async (t) => {
   const { w, a } = await risky(t);

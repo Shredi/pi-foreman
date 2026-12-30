@@ -36,8 +36,7 @@
           "codemode": { "type": "boolean", "description": "Add the codemode tool to this role. Overridden per provider by providers.<p>.roles.<id>.codemode." },
           "timeoutMinutes": { "type": "integer", "minimum": 1, "description": "Run-time default of one launch of this role: the adapter writes it as the launch's timeoutMs when the launch sets none. A launch timeoutMs wins in either direction, capped at ceremony.launchTimeoutCapMinutes. A project or session can only lower it." },
           "strongAbove": { "type": "integer", "minimum": 1, "description": "Ladder: context growth (input + cacheRead + cacheWrite of a call, minus the first call's context, the fixed prompt/tool baseline) above which a child of this role on its bottom rung is steered to stop and hand off for a strong relaunch. Wins over providers.<p>.strongAbove and ladder.strongAbove. User or overlay config only." },
-          "childMaxTurns": { "type": "integer", "minimum": 1, "description": "Ladder: assistant turns after which a child of this role is steered once to stop: on its bottom rung with a RUNG_UP: turns handoff (climb-eligible), on its top rung to report. Wins over providers.<p>.childMaxTurns and ladder.childMaxTurns. User or overlay config only." },
-          "strongOnRevision": { "type": "boolean", "description": "Ladder: climb this role to its strong rung on a revision after a reviewer FAIL (see ladder.strongOnRevision). Wins over providers.<p>.strongOnRevision and ladder.strongOnRevision. A project or session can only set false." }
+          "childMaxTurns": { "type": "integer", "minimum": 1, "description": "Ladder: assistant turns after which a child of this role is steered once to stop: on its bottom rung with a RUNG_UP: turns handoff (climb-eligible), on its top rung to report. Wins over providers.<p>.childMaxTurns and ladder.childMaxTurns. User or overlay config only." }
         }
       }
     },
@@ -52,6 +51,42 @@
             "type": "object",
             "description": "Role to model map for this provider.",
             "properties": {
+              "foreman": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "model": { "type": "string" },
+                  "thinking": { "type": "string", "enum": ["off", "minimal", "low", "medium", "high", "xhigh", "max"] },
+                  "codemode": { "type": "boolean" },
+                  "idle": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["model"],
+                    "properties": {
+                      "model": { "type": "string" },
+                      "thinking": { "type": "string", "enum": ["off", "minimal", "low", "medium", "high", "xhigh", "max"] }
+                    }
+                  }
+                }
+              },
+              "session-foreman": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "model": { "type": "string" },
+                  "thinking": { "type": "string", "enum": ["off", "minimal", "low", "medium", "high", "xhigh", "max"] },
+                  "codemode": { "type": "boolean" },
+                  "idle": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["model"],
+                    "properties": {
+                      "model": { "type": "string" },
+                      "thinking": { "type": "string", "enum": ["off", "minimal", "low", "medium", "high", "xhigh", "max"] }
+                    }
+                  }
+                }
+              },
               "reviewer": {
                 "type": "object",
                 "additionalProperties": false,
@@ -75,19 +110,9 @@
               "type": "object",
               "additionalProperties": false,
               "properties": {
-                "model": { "type": "string", "description": "Full model id as Pi expects it, for example <provider>/<model>." },
-                "thinking": { "type": "string", "enum": ["off", "minimal", "low", "medium", "high", "xhigh", "max"], "description": "Thinking level, capped by maxThinking." },
+                "model": { "type": ["string", "array"], "minItems": 1, "items": { "type": "string", "minLength": 1 }, "description": "One model or a non-empty ordered list of <provider>/<model>[:<level>], everyday first and strongest last. User or overlay config only; a project or session cannot set this model or its fallback." },
+                "thinking": { "type": "string", "enum": ["off", "minimal", "low", "medium", "high", "xhigh", "max"], "description": "Default for list entries without a thinking suffix. Child launches are capped by maxThinking and childMaxThinking. User or overlay config only." },
                 "codemode": { "type": "boolean", "description": "Per role and provider override of roles.<id>.codemode." },
-                "strong": {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": ["model"],
-                  "description": "Stronger model for this role, picked by the strength keyword \"strong\" (the builder also on a heavy tier). User or overlay config only; a project or session value is ignored.",
-                  "properties": {
-                    "model": { "type": "string", "description": "Full model id, <provider>/<model>." },
-                    "thinking": { "type": "string", "enum": ["off", "minimal", "low", "medium", "high", "xhigh", "max"], "description": "Thinking level, capped by maxThinking." }
-                  }
-                },
                 "idle": {
                   "type": "object",
                   "additionalProperties": false,
@@ -105,7 +130,7 @@
           "childMaxTurns": { "type": "integer", "minimum": 1, "description": "Ladder: childMaxTurns for every role on this provider (see roles.<id>.childMaxTurns). User or overlay config only." },
           "ranks": {
             "type": "array",
-            "description": "Model ranks for ladder.childPolicy, highest first: {match: model-id glob (* and ?; with a slash it matches <provider>/<id>), tier: 0 = top}. Tiers are compared across providers; a model in no provider's list is unranked. User or overlay config only.",
+            "description": "Model ranks for strong entries and off-list picks, highest first: {match: model-id glob (* and ?; with a slash it matches <provider>/<id>), tier: 0 = top}. Tiers are compared across providers; a model in no provider's list is unranked. User or overlay config only.",
             "items": {
               "type": "object",
               "additionalProperties": false,
@@ -139,7 +164,6 @@
               }
             }
           },
-          "strongOnRevision": { "type": "boolean", "description": "true: relaunch the builder on its strong model for every revision round (rung_up reason revision); false: no climb, also not after a reviewer FAIL. Unset: ladder.strongOnRevision decides. Wins over ladder.strongOnRevision. A project or session can only set false." },
           "cache": {
             "type": "object",
             "additionalProperties": false,
@@ -198,11 +222,10 @@
     "ladder": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Role ladder (model -> strong) and the rank policy for child models. User or overlay config only, except strongOnRevision (a project or session can only set false).",
+      "description": "Child handoff limits, idle downshift and review panel settings.",
       "properties": {
         "strongAbove": { "type": "integer", "minimum": 1, "description": "Default context growth limit (above the first call's context) of a bottom-rung child (L1: 100000)." },
         "childMaxTurns": { "type": "integer", "minimum": 1, "description": "Default assistant-turn cap of a child (L1: 60)." },
-        "strongOnRevision": { "type": "boolean", "description": "A builder revision launched after a reviewer FAIL goes to the builder's strong rung (rung_up reason review_fail; L1: true). No-op without a strong rung. Overridden by providers.<p>.strongOnRevision and roles.<id>.strongOnRevision. A project or session can only set false." },
         "idleDownshift": {
           "type": "object",
           "additionalProperties": false,
@@ -212,20 +235,8 @@
             "causes": { "type": "array", "items": { "type": "string", "enum": ["child", "wake", "intercom", "other"] }, "description": "Turn causes that may downshift (L1: child, wake, intercom, other). A project or session can only remove entries." }
           }
         },
-        "sizing": { "type": "object", "additionalProperties": false, "description": "Launch sizing: a builder launch's size and risk fields pick its rung (a risk kind also raises the tier to its floor) (docs/ladder.md; L1: enabled). Sizing only raises the rung; an explicit lower model needs a reason. User or overlay config only.", "properties": { "enabled": { "type": "boolean", "description": "Read size/risk on builder launches and apply the rules (L1: true). false: the fields are stripped and ignored." }, "strongRisks": { "type": "array", "items": { "type": "string", "enum": ["guard", "permission", "parser", "concurrency", "security", "design"] }, "description": "Risk tags that send the builder to strong and ask the next item or pre-pr reviewer for bypass probes (L1: guard, permission, parser, concurrency, security)." }, "topRisks": { "type": "array", "items": { "type": "string", "enum": ["guard", "permission", "parser", "concurrency", "security", "design"] }, "description": "Risk tags that send the builder to the top rung (L1: design)." }, "topRung": { "type": ["string", "null"], "minLength": 1, "description": "Model of the top rung, <provider>/<model>[:<level>]. Unset: the next rank above the builder's strong rung (providers.<p>.ranks), else strong. Subject to ladder.childPolicy; a refused top falls back to strong." } } },
         "maxTurns": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 1 }, "description": "Assistant-turn cap per role (L1: builder 100); wins over childMaxTurns, which stays the fallback for roles without an entry. A child that reaches it traces child_turn_limit. User or overlay config only." },
         "contextCap": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 }, "description": "Absolute context cap per role, in tokens of one call (L1: builder 250000; 0 = off). A single-launch child at or above it is steered once to stop and hand off (RUNG_UP: context); the foreman then relaunches a fresh run with its report. Only helps on models with a larger context window. User or overlay config only." },
-        "rolePolicy": { "type": "object", "additionalProperties": { "type": "string", "enum": ["below", "at-or-below", "any"] }, "description": "Per-role override of childPolicy, e.g. {\"reviewer\": \"at-or-below\", \"builder\": \"below\"}. Unset role = childPolicy. User or overlay config only." },
-        "childPolicy": { "type": "string", "enum": ["below", "at-or-below", "any"], "description": "Which child models a foreman may launch by providers.<p>.ranks: below = strictly lower tier than the foreman's model (default), at-or-below = the same tier too, any = no check. Inert while no provider has ranks." },
-        "equalOnStrongRisk": { "type": "boolean", "description": "true: a builder launch whose risk tag (ladder.sizing.strongRisks) sends it to the strong rung may run on the foreman's own model when that model is exactly the builder's strong model, although the child policy below would refuse the tie (default: false; docs/roles.md). Every other launch keeps the policy. A project or session can only set false." },
-        "research": {
-          "type": "object",
-          "additionalProperties": false,
-          "description": "Research launches (docs/ladder.md; L1: factCriticalRung null). User or overlay config only.",
-          "properties": {
-            "factCriticalRung": { "type": ["string", "null"], "minLength": 1, "description": "Model of an explorer launch tagged [fact-critical], <provider>/<model>[:<level>]. Unset: the role's strong rung. Not subject to ladder.childPolicy." }
-          }
-        },
         "reviewPanel": {
           "type": "object",
           "additionalProperties": false,

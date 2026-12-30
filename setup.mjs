@@ -1803,7 +1803,7 @@ async function main(argv) {
     if (opts.project) say("  note: project packages load only after the project is trusted; headless runs need `pi --approve` (or `-a`).");
 
     /**
-     * Pi `compaction.modelOverrides["<provider>/<id>"].reserveTokens` for the covered models (role map incl. strong and idle,
+     * Pi `compaction.modelOverrides["<provider>/<id>"].reserveTokens` for the covered models (role map lists and idle,
      * review and security rungs, Pi's default model, `ranks` matches in Pi's registry or live model list, overlay
      * `providers.<p>.models`), derived with compactionPoint(). Ownership is recorded in managed.json (`compactionDerived`): a
      * value equal to the record is ours, any other is the user's and stays. Model data: declared, else the registry file, else
@@ -1911,11 +1911,9 @@ async function main(argv) {
           declared.set(`${p}/${id}`, m);
           covered.add(`${p}/${id}`);
         }
-        for (const [name, role] of Object.entries(isObj(block.roles) ? block.roles : {})) {
+        for (const role of Object.values(isObj(block.roles) ? block.roles : {})) {
           if (!isObj(role)) continue;
-          const models = name === "reviewer" && Array.isArray(role.model) ? role.model : [role.model];
-          for (const ref of models) addRef(ref, name === "reviewer" ? p : undefined);
-          addRef(role.strong?.model);
+          for (const ref of Array.isArray(role.model) ? role.model : [role.model]) addRef(ref, p);
           addRef(role.idle?.model);
         }
         addRef(block.review?.model, p);

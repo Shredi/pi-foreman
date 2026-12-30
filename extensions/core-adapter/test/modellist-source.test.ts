@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import ts from "typescript";
 
-const exempt = new Set(["modellist.ts", "configload.ts", "configcore.ts", "configignored.ts", "review.ts"]);
+const exempt = new Set(["modellist.ts"]);
 const field = (node: ts.Node): string | undefined => ts.isIdentifier(node) || ts.isStringLiteralLike(node) ? node.text : undefined;
 const property = (node: ts.Node): string | undefined => ts.isPropertyAccessExpression(node) ? node.name.text
   : ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression) ? node.argumentExpression.text : undefined;
@@ -19,7 +19,10 @@ function strongReads(name: string, text: string): string[] {
     if (!node || seen.has(node)) return false;
     seen.add(node);
     if (property(node) === "strong") return true;
-    if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node)) return strongObject(node.expression, seen);
+    if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node) || ts.isSatisfiesExpression(node)) {
+      return strongObject(node.expression, seen);
+    }
+    if (ts.isBinaryExpression(node)) return strongObject(node.left, seen) || strongObject(node.right, seen);
     if (ts.isConditionalExpression(node)) return strongObject(node.whenTrue, seen) || strongObject(node.whenFalse, seen);
     if (ts.isIdentifier(node)) {
       const decl = program.getTypeChecker().getSymbolAtLocation(node)?.valueDeclaration;
@@ -29,7 +32,6 @@ function strongReads(name: string, text: string): string[] {
     return false;
   }
   function visit(node: ts.Node): void {
-    if (name === "modelcheck.ts" && node.parent === source && ts.isFunctionDeclaration(node) && node.name?.text === "mappedModels") return;
     const direct = (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) && property(node) === "model" && strongObject(node.expression);
     const parent = ts.isBindingElement(node) ? node.parent.parent : undefined;
     const destructured = ts.isBindingElement(node) && binding(node) === "model" && parent !== undefined
@@ -45,19 +47,23 @@ function strongReads(name: string, text: string): string[] {
 const adapter = new URL("../", import.meta.url);
 const check = (offenders: string[]): void => assert.deepEqual(offenders, [], "read resolved role models through modellist.ts");
 
-test("only modellist and the raw settings readers read strong model fields", () => {
+test("only modellist can read legacy resolved strong model fields", () => {
   check(readdirSync(adapter).filter((name) => name.endsWith(".ts")).flatMap((name) =>
     strongReads(name, readFileSync(new URL(name, adapter), "utf8"))));
 });
 
 test("planted strong model property and path reads both fail the source check", () => {
   const file = "modelcheck.ts";
-  const text = "export function mappedModels(e) { return e.strong.model; }\nfunction familyWarnings(roles) {}\n";
+  const text = "export function mappedModels(e) { return e.model; }\nfunction familyWarnings(roles) {}\n";
   check(strongReads(file, text));
+  assert.deepEqual(strongReads(file, text.replace("return e.model", "return e.strong.model")), [`${file}:1`]);
   for (const read of [
     "return roles.explorer?.strong?.model;",
     'return roles.explorer["strong"]["model"];',
     "const rung = roles.explorer.strong; return rung.model;",
+    "const rung = roles.explorer.strong ?? other; return rung.model;",
+    "const rung = roles.explorer && roles.explorer.strong; return rung.model;",
+    "return (roles.explorer.strong satisfies Rung).model;",
     "const { strong: { model } } = roles.explorer; return model;",
     'return get(roles, "explorer.strong.model");',
     'return get(roles, `${role}.strong.model`);',

@@ -37,6 +37,24 @@ def rec(models, by_role=None, **extra):
 
 
 class PiCostFallback(unittest.TestCase):
+    def test_trace_counts_model_picks_and_keeps_old_cells_unknown(self):
+        with tempfile.TemporaryDirectory() as t:
+            state = Path(t) / "state"
+            state.mkdir()
+            trace = state / "trace-session.jsonl"
+            old = {"event": "launch_sizing", "role": "builder", "rung": "default"}
+            rows = [old, {**old, "picked": "harness", "floor": "risk"}, {**old, "picked": "foreman"},
+                    {**old, "role": "explorer", "picked": "foreman"}]
+            trace.write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+            new = ha.summarize_logs(t)["triage"]
+            self.assertEqual(new["builder_model_picks"], {"foreman": 1, "harness": 1})
+            trace.write_text(json.dumps(old), encoding="utf-8")
+            legacy = ha.summarize_logs(t)["triage"]
+            self.assertNotIn("builder_model_picks", legacy)
+        stats = fb._triage_stats([{"triage": new}, {"triage": legacy}])
+        self.assertEqual(stats["builder_model_picks"], {"foreman": 1, "harness": 1})
+        self.assertNotIn("builder_model_picks", fb._triage_stats([{"triage": legacy}]))
+
     def test_usage_by_role_model_keeps_pi_cost_per_role_and_model(self):
         with tempfile.TemporaryDirectory() as t:
             d = Path(t) / "state" / "usage"

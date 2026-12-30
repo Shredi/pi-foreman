@@ -121,7 +121,7 @@ Off by default. Without a steward nobody groups reports that use different words
 - After the retro counters the steward runs the [reviewing-permissions skill](../skills/reviewing-permissions/SKILL.md) and adds its gate log table and group verdicts to the report. It proposes changes; it writes no permissions.
 - Limits: a stale lock taken over by two sessions at the same moment can let both hold it until the next check, which corrects it. A lesson set from the shell carries no `repo`.
 - The steward session gets no start note.
-- `model: "top"` is the launch keyword of the steward's analysis helper (see [ladder](ladder.md#the-keyword-top)); the harness allows it only while this session is the steward.
+- Start the steward helper’s explorer task with `[research]` and leave `model` out. The research floor proposes a strong explorer entry.
 
 ## Lessons
 
@@ -156,8 +156,8 @@ Besides the approval and trace lines, the report carries these lines when there 
 
 - `git: pack 4 calls (status 2, log 1, move 1) vs bash git 2`: git tool pack calls from the trace against bash `git`
   commands from the session (see [tools](tools.md#trace-and-retro)). PR ops are not counted here.
-- `explorer: 4 launches, m-opus 1 (25 %, fact-critical 1); m-sonnet 2; m-haiku 1`: explorer launches by model, the share
-  on the top-rank models, and the `fact-critical` marker count. Sources: usage lines (single launches), `research_rung`
+- `explorer: 4 launches, m-opus 1 (25 %); m-sonnet 2; m-haiku 1`: explorer launches by model, the share
+  on the top-rank models. Sources: usage lines (single launches), `research_rung`
   events and `launch_entry` events (tasks and chain entries without a marker; see [ladder](ladder.md#trace-records)).
 - `critique: raised 4, applied 2; per round raised/diff lines: 3/120, 1/14`: the critique counter (below); shown when
   the trace has at least one counted review. The JSON report has `trace.critique_raised`, `trace.critique_applied` and
@@ -214,6 +214,8 @@ counted review traces `critique {kind: applied, role: builder, count}` with the 
 launch took. `later` lines are never applied here; the foreman records them in result.md.
 
 ## Child traces
+
+`rung_up` counts are not comparable with older traces. A current event records a floor taking a launch from a weaker entry to a strong one, not a change between fixed rungs.
 
 When the foreman's retro is on, a child traces too. A single-launch child (the `agent` launch of one role) writes its
 trace even in `json` and `print` mode when its `trace.enabled` is null; an explicit `false` wins. A bound child writes

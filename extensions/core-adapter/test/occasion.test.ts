@@ -148,7 +148,6 @@ test("shadow launch refusals: each with its reason and a panel trace", () => {
     [{ agent: "reviewer", task: t }, [pending("r1", { expected: ["p/m-b"] })], {}, "no_pending"],
     [{ agent: "reviewer", task: "[panel-shadow:p/m-a] items 1" }, [pending("r1")], {}, "occasion"],
     [{ agent: "reviewer", task: t }, [pending("r1", { launched: new Set(["p/m-a"]) })], {}, "duplicate"],
-    [{ agent: "reviewer", task: "[panel-shadow:p/m-b] [pre-pr]" }, [pending("r1")], {}, "rank_policy"],
   ];
   for (const [input, pendings, over, reason] of cases) {
     const d = shadowLaunch(input, pendings, { ...shadowOpts(), ...over });

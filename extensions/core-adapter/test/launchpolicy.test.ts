@@ -13,7 +13,7 @@ const ROLES = { explorer: { model: "p1/small", thinking: "low", tools: ["read", 
 const ALLOWED = ["explorer", "builder", "reviewer"];
 
 function ctx(runs: RunRegistry, over: Partial<ActionContext> = {}): ActionContext {
-  return { allowWorkflow: false, runs, allowed: ALLOWED, resolution: { provider: "p1", roles: ROLES, source: "cli" }, maxThinking: "high", ...over };
+  return { allowWorkflow: false, runs, allowed: ALLOWED, resolution: { provider: "p1", roles: ROLES, source: "cli" }, ranks: new Map(), foreman: null, ...over };
 }
 
 test("every upstream action is classified, and the table has nothing else", () => {
@@ -53,7 +53,7 @@ test("the role check skips only allowlisted actions", () => {
 
 test("resume: only runs this session launched, with the role still allowed and the same mapped model", () => {
   const runs: RunRegistry = new Map();
-  recordLaunch(runs, { agent: "explorer", task: "t", model: "p1/small:low" }, { mode: "single", runId: "r1", asyncId: "r1" }, false);
+  recordLaunch(runs, { agent: "explorer", task: "t", model: "p1/small:low" }, { mode: "single", runId: "r1", asyncId: "r1" }, false, { written: "p1/small:low", strong: true, offList: false, picked: "harness" });
   recordLaunch(runs, { agent: "builder", task: "t", model: "p1/big" }, { runId: "r2" }, true); // failed launch: not recorded
   recordLaunch(runs, { tasks: [{ agent: "builder", task: "t" }] }, { runId: "r3" }, false); // composite: not recorded
   recordLaunch(runs, { agent: "builder", task: "t" }, { runId: "r4" }, false); // model unknown
@@ -71,13 +71,13 @@ test("resume: only runs this session launched, with the role still allowed and t
   assert.match(reason({ action: "resume", id: "r4", message: "m" }), /model of run 'r4' is not known; launch a fresh builder/);
   assert.match(reason({ action: "resume", id: "r1", message: "m" }, ctx(runs, { allowed: ["builder"] })), /role 'explorer' of run 'r1' is no longer an allowed role/);
   const moved = { provider: "p1", roles: { ...ROLES, explorer: { model: "p1/other" } }, source: "cli" as const };
-  assert.match(reason({ action: "resume", id: "r1", message: "m" }, ctx(runs, { resolution: moved })), /ran on p1\/small, the role map now gives p1\/other; launch a fresh explorer/);
+  assert.match(reason({ action: "resume", id: "r1", message: "m" }, ctx(runs, { resolution: moved })), /ran on p1\/small:low, which is not an allowed current pick.*p1\/other.*launch a fresh explorer/);
   assert.match(reason({ action: "resume", id: "r1", message: "m" }, ctx(runs, { resolution: { provider: "p2", roles: {}, source: "cli" } })), /no model for provider 'p2'/);
   assert.match(reason({ action: "resume", id: "r1", message: "m" }, ctx(runs, { resolution: { provider: undefined, roles: {}, source: "defaults" } })), /not resolved/);
 
   // A resume result inherits its source run's record, so a resume of a resume is checked too.
   recordLaunch(runs, { action: "resume", id: "r1", message: "m" }, { runId: "r5" }, false);
-  assert.deepEqual(runs.get("r5"), { role: "explorer", model: "p1/small" });
+  assert.deepEqual(runs.get("r5"), { role: "explorer", model: "p1/small", pick: { written: "p1/small:low", strong: true, offList: false, picked: "harness" } });
 });
 
 test("shell payload validation: a non-empty command string is required", () => {

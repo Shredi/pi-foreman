@@ -11,12 +11,13 @@
 // over the top-level one, so each entry gets its role's model and the top-level one is dropped.
 // The default schema declares no `tasks`/`chain` (they are admitted at runtime, entries
 // unchecked); with `disabledFeatures: workflow-scripts` an entry allows only agent and task,
-// so a per-entry keyword from the foreman is rejected there and only the top-level one applies.
+// so a per-entry model from the foreman is rejected there and only the top-level one applies.
 
 import { isActionCall } from "./actions.ts";
 import { childBashTimeout } from "./bashtimeout.ts";
 import { splitLevel, THINKING } from "./model-ref.mjs";
-import { listOf, strongOf } from "./modellist.ts";
+import { checkPick, listOf, type ModelPick, type Rank } from "./modellist.ts";
+import { launchEntries } from "./ladder.ts";
 
 export { splitLevel, THINKING };
 export type Thinking = (typeof THINKING)[number];
@@ -38,130 +39,33 @@ export function cappedRung(rung: string, maxThinking: unknown, childMaxThinking:
   return level ? `${base}:${clampLevel(clampLevel(level, maxThinking), childMaxThinking)}` : base;
 }
 
-export interface ModelOverride {
-  role: string;
-  /** The mapped model that replaced the foreman's (base id, no level). */
-  model: string;
-  /** The base model the launch asked for, which was replaced. */
-  requested: string;
-}
-
 export type Tier = "trivial" | "standard" | "heavy";
 
-/** Strength keywords the foreman may pass as `model`, optionally with a `:<level>` suffix. */
-export const STRENGTHS = ["default", "strong"] as const;
-
-/** The steward's keyword: the highest-ranked entry of the whole role map (index.ts allows it for one explorer launch, in the steward session, with a reason). */
-export const TOP_KEYWORD = "top";
-
-export interface LaunchOptions {
-  /** The foreman session's ceremony tier: a heavy tier launches the builder on its strong model. */
-  tier?: Tier;
-  /** Launch the builder on its strong model when no keyword is passed (H3 revision relaunch). */
-  preferStrong?: boolean;
-  /** Active provider, named in notices. */
-  provider?: string;
-  /** childMaxThinking: caps every child launch's level, rungs included, on top of maxThinking. */
-  childMaxThinking?: unknown;
-  /**
-   * An explicit launch `model:` (a full `<provider>/<id>`, no keyword) that this accepts for the role is
-   * passed through instead of being replaced by the role map (the rank policy decides, ranks.ts explicitModelAllowed).
-   */
-  explicit?: (role: string, model: string) => boolean;
-  /** Entries whose automatic climb the rank policy capped (ladder.ts Climb.skipped) or whose explicit revision model was honoured with a reason (ladder.ts explicitOverrides): they never get the strong rung, so they keep the rung and level they would have without a climb. */
-  capped?: ReadonlySet<object>;
-  /** The role-map entry (`{model, thinking}`) with the highest rank tier, for the keyword `top`; null or unset: `top` resolves like `strong`. */
-  top?: Json | null;
-}
-
-export interface LaunchResult {
-  model: string;
-  override?: ModelOverride;
-  /** One line for the tool result: strong was asked for, but no strong model is mapped. */
-  notice?: string;
-}
-
-/**
- * Model id for one launch of `role`, from the map (`roles[role]`, resolved by foreman_config).
- * Strength: the keyword `default` or `strong` when the foreman passed one; with no keyword,
- * `strong` for a builder launch on a heavy tier or with `preferStrong`, else `default`.
- * `strong` uses the last of the role's two models; when none is mapped the default model
- * is used, and `notice` says so when strong was asked for (keyword or `preferStrong`; a heavy
- * tier without a strong model stays silent). A raw model id is no keyword: it is replaced by the
- * map at the strength above and reported as `override`. The level is the chosen rung's mapped
- * thinking (already capped by foreman_config) or its model's suffix when configured; only a rung
- * without one takes the foreman's level (capped at `maxThinking`); no suffix when neither is set.
- */
-export function launchModel(role: string, roles: Record<string, Json>, passed: unknown, maxThinking: unknown, opts: LaunchOptions = {}): LaunchResult | undefined {
-  const list = listOf(roles[role]);
-  const first = list[0];
+/** Write the mapped default for a child session or the already-selected reviewer model. */
+export function mappedLaunchModel(role: unknown, roles: Record<string, Json>, maxThinking: unknown, childMaxThinking: unknown, passed?: unknown): string | undefined {
+  const first = typeof role === "string" ? listOf(roles[role])[0] : undefined;
   if (!first) return undefined;
-  const foreman = typeof passed === "string" ? splitLevel(passed.trim()) : { base: "", level: null };
-  const isTop = foreman.base === TOP_KEYWORD;
-  const keyword = isTop ? TOP_KEYWORD : (STRENGTHS as readonly string[]).includes(foreman.base) ? foreman.base : null;
-  const asked = keyword === "strong" || isTop || (keyword === null && role === "builder" && opts.preferStrong === true);
-  const wantStrong = asked || (keyword === null && role === "builder" && opts.tier === "heavy");
-  const strong = strongOf(list);
-  const top = isTop && isObj(opts.top) && typeof opts.top.model === "string" && opts.top.model !== "" ? opts.top : null;
-  const pick = wantStrong ? strong ?? first : first;
-  const mapped = splitLevel(top ? top.model as string : pick.model);
-  // The rung's own level wins (a bottom rung never escalates thinking; the ladder climbs by model).
-  const own = top ? (isLevel(top.thinking) ? top.thinking : mapped.level) : pick.level;
-  const raw = own ?? (foreman.level ? clampLevel(foreman.level, maxThinking) : null);
-  const level = raw ? clampLevel(raw, opts.childMaxThinking) : null;
-  const honoured = keyword === null && foreman.base.includes("/") && foreman.base !== mapped.base && opts.explicit?.(role, foreman.base) === true;
-  const base = honoured ? foreman.base : mapped.base;
-  const model = level ? `${base}:${level}` : base;
-  const out: LaunchResult = { model };
-  if (keyword === null && foreman.base !== "" && foreman.base !== mapped.base && !honoured) out.override = { role, model: mapped.base, requested: foreman.base };
-  if (asked && !strong && !isTop) out.notice = `pi-foreman: no strong model mapped for ${role} on ${opts.provider ?? "the active provider"}; launched on ${model}`;
-  return out;
+  const { base, level } = splitLevel(first.model);
+  const own = level ?? (isLevel(first.thinking) ? first.thinking : null);
+  const thinking = own ?? (typeof passed === "string" ? splitLevel(passed.trim()).level : null);
+  return cappedRung(thinking === null ? base : `${base}:${thinking}`, maxThinking, childMaxThinking);
 }
 
-/** What applyLaunchModels changed: overrides to trace, notices for the tool result. */
-export interface LaunchModels {
-  overrides: ModelOverride[];
-  /** Strong asked for but unmapped: the role, the model actually used and the line to show. */
-  notices: { role: string; model: string; text: string }[];
-}
-
-/**
- * Write the mapped model into a `subagent` call in place: the top-level `model` for a single
- * `agent` launch, each entry's `model` in `tasks`, `chain` and `chain[].parallel`. A top-level
- * model (or keyword) passed with tasks/chain counts as the foreman's choice for entries without
- * their own. Calls with an action are left alone: management calls launch nothing, and `resume`
- * reuses the persisted model (actions.ts checks it against the map).
- */
-export function applyLaunchModels(input: Json, roles: Record<string, Json>, maxThinking: unknown, opts: LaunchOptions = {}): LaunchModels {
-  const out: LaunchModels = { overrides: [], notices: [] };
-  if (!isObj(input)) return out;
-  if (isActionCall(input)) return out;
-  const set = (o: Json, passed: unknown): void => {
-    if (typeof o.agent !== "string" || o.agent === "") return;
-    const res = launchModel(o.agent, roles, passed, maxThinking, opts.capped?.has(o) ? { ...opts, preferStrong: false, tier: undefined } : opts);
-    if (!res) return;
-    o.model = res.model;
-    if (res.override) out.overrides.push(res.override);
-    if (res.notice && !out.notices.some((n) => n.text === res.notice)) out.notices.push({ role: o.agent, model: res.model, text: res.notice });
-  };
-  const composite = Array.isArray(input.tasks) || Array.isArray(input.chain);
-  if (!composite) {
-    set(input, input.model);
-    return out;
-  }
+/** Child launches keep the mapped model; return the uncapped pick for single-run provenance. */
+export function applyLaunchModels(input: Json, roles: Record<string, Json>, maxThinking: unknown, childMaxThinking: unknown, ranks?: Map<string, Rank[]>): ModelPick | undefined {
+  if (isActionCall(input)) return;
   const top = input.model;
-  const visit = (list: unknown): void => {
-    if (!Array.isArray(list)) return;
-    for (const entry of list) {
-      if (!isObj(entry)) continue;
-      set(entry, entry.model ?? top);
-      visit(entry.parallel);
-    }
-  };
-  visit(input.tasks);
-  visit(input.chain);
-  delete input.model;
-  return out;
+  for (const e of launchEntries(input)) {
+    const model = mappedLaunchModel(e.agent, roles, maxThinking, childMaxThinking, e.model ?? top);
+    if (model) e.model = model;
+  }
+  if (Array.isArray(input.tasks) || Array.isArray(input.chain)) {
+    delete input.model;
+    return;
+  }
+  if (!ranks || typeof input.agent !== "string" || input.agent === "reviewer") return;
+  const pick = checkPick(listOf(roles[input.agent]), undefined, undefined, undefined, ranks, null);
+  return pick && !("code" in pick) ? pick : undefined;
 }
 
 /** The model each role of a (rewritten) `subagent` call launches on: the first entry per role, top level and tasks/chain/parallel. */

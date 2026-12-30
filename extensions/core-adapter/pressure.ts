@@ -2,7 +2,7 @@
 // launch-gate decisions. The Python sampler (scripts/foreman_pressure.py) writes the file; the launch path only reads it.
 //
 //   ok        nothing changes.
-//   high      fan-out width 1 (one launch of an assistant message runs, the rest wait for it) and no strong climb.
+//   high      fan-out width 1 (one launch of an assistant message runs, the rest wait for it); the model choice is unchanged.
 //   critical  a child launch is refused; a `pressure` wait wakes the foreman with the launch arguments when the level drops.
 //
 // Explorers are never gated: an explorer-only launch runs at any level and does not take the first-launch slot at high.

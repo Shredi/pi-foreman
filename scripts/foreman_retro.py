@@ -133,6 +133,7 @@ def trace_metrics(records):
     reported = collections.Counter()
     pack = collections.Counter()
     prpack = collections.Counter()
+    model_picks = collections.Counter()
     for r in records:
         ev, dec = r.get("event"), r.get("decision")
         if ev == "tool_pack" and r.get("pack") == "git":
@@ -158,6 +159,8 @@ def trace_metrics(records):
             m["budget_hits"] += 1
         elif ev == "rung_up":
             m["rung_up"] += 1
+        elif ev == "launch_sizing" and r.get("role") == "builder" and r.get("picked") in ("foreman", "harness"):
+            model_picks[r["picked"]] += 1
         elif ev == "child_read_budget" and r.get("action") in ("warn", "deny"):
             m["child_read_budget"] += 1
         elif ev == "review_defer_headless":
@@ -181,6 +184,8 @@ def trace_metrics(records):
     m["precondition_hit_rate"] = round(bad / (ran + bad), 3) if ran + bad else None
     m["git_pack"] = dict(pack)
     m["pr_pack"] = dict(prpack)
+    if model_picks:
+        m["builder_model_picks"] = dict(model_picks)
     return m
 
 
@@ -526,7 +531,7 @@ def explorer_metrics(trace, usage, sid, ranks=None):
     """Explorer launches by model. Single launches come from usage lines of role "explorer" (one per launchId);
     tasks/chain entries log role "child" there, so they come from research_rung trace events of kind "entry".
     A single marked launch is therefore counted once (its usage line), never again through its event.
-    Fact-critical = research_rung events with that marker. Top-rank share = launches on the models of the
+    Top-rank share = launches on the models of the
     best tier in providers.<p>.ranks (None without ranks). Unmarked tasks/chain explorer entries come from
     launch_entry events; marked ones emit only research_rung, so nothing is counted twice."""
     by_model = collections.Counter()
@@ -540,15 +545,12 @@ def explorer_metrics(trace, usage, sid, ranks=None):
                 continue
             seen.add(lid)
         by_model["%s/%s" % (r.get("provider"), r.get("model")) if r.get("provider") else str(r.get("model") or "?")] += 1
-    fact = 0
     for r in trace or []:
         if r.get("event") == "launch_entry" and r.get("role") == "explorer":
             by_model[str(r.get("model") or "?")] += 1
             continue
         if r.get("event") != "research_rung" or r.get("role") != "explorer":
             continue
-        if r.get("marker") == "fact-critical":
-            fact += 1
         if r.get("kind") == "entry":
             by_model[str(r.get("model") or "?")] += 1
     total = sum(by_model.values())
@@ -558,7 +560,7 @@ def explorer_metrics(trace, usage, sid, ranks=None):
     tiers = {m: _rank_tier(ranks, m) for m in by_model} if ranks else {}
     best = min(t["tier"] for lst in ranks.values() for t in lst) if ranks else None
     top = sum(n for m, n in by_model.items() if best is not None and tiers[m] == best)
-    return {"launches": total, "models": dict(by_model), "factCritical": fact,
+    return {"launches": total, "models": dict(by_model),
             "topShare": round(100.0 * top / total) if best is not None else None,
             "topModels": sorted(m for m in by_model if best is not None and tiers[m] == best),
             "tiers": {m: t for m, t in tiers.items()}}
@@ -569,20 +571,14 @@ def render_explorer(e):
         return m.rsplit("/", 1)[-1]
 
     order = sorted(e["models"], key=lambda m: (e["tiers"].get(m) is None, e["tiers"].get(m) or 0, m))
-    items, inline = [], False
+    items = []
     for m in order:
-        s = "%s %d" % (short(m), e["models"][m])
+        text = "%s %d" % (short(m), e["models"][m])
         if m in e["topModels"]:
-            extra = ["%d %%" % round(100.0 * e["models"][m] / e["launches"])]
-            if e["factCritical"] and not inline:
-                extra.append("fact-critical %d" % e["factCritical"])
-                inline = True
-            s += " (%s)" % ", ".join(extra)
-        items.append(s)
-    line = "explorer: %d launches, %s" % (e["launches"], "; ".join(items))
-    if e["factCritical"] and not inline:
-        line += "; fact-critical %d" % e["factCritical"]
-    return line
+            text += " (%d %%)" % round(100.0 * e["models"][m] / e["launches"])
+        items.append(text)
+    return "explorer: %d launches, %s" % (e["launches"], "; ".join(items))
+
 
 
 SIZING_CLIMBS = ("context", "turns", "stuck", "checks_failed", "review_fail")
@@ -600,6 +596,10 @@ def sizing_metrics(trace):
         m = out.setdefault(str(r.get("rule") or "?"), {"launches": 0, "rungs": collections.Counter(), "climbs": 0, "fails": 0})
         m["launches"] += 1
         m["rungs"][str(r.get("rung") or "?")] += 1
+        for key in ("floor", "picked"):
+            if r.get(key):
+                counts = m.setdefault(key, {})
+                counts[r[key]] = counts.get(r[key], 0) + 1
         nxt = next((j for j in idx[n + 1:] if recs[j].get("role") == r.get("role")), len(recs))
         window = recs[i + 1:nxt]
         if any(w.get("event") in ("rung_up", "rung_top") and w.get("role") == "builder" and w.get("reason") in SIZING_CLIMBS for w in window):
@@ -613,7 +613,8 @@ def render_sizing(s):
     L = ["sizing (heuristic join): per rule launches, final rung, later climbs, FAILs"]
     for rule in sorted(s):
         v = s[rule]
-        L.append("  %s: %d launches, rung %s, climbs %d, fails %d" % (rule, v["launches"], kv(dict(sorted(v["rungs"].items()))), v["climbs"], v["fails"]))
+        fields = "".join(", %s %s" % (key, kv(dict(sorted(v[key].items())))) for key in ("floor", "picked") if v.get(key))
+        L.append("  %s: %d launches, rung %s, climbs %d, fails %d%s" % (rule, v["launches"], kv(dict(sorted(v["rungs"].items()))), v["climbs"], v["fails"], fields))
     return L
 
 

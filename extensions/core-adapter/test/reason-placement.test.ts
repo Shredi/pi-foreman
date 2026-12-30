@@ -34,19 +34,19 @@ test("misplacedHint: a refusal naming reason says it is a top-level key", () => 
 });
 
 test("the tool description patch names reason with size and risk", () => {
-  const d = subagentDescription([{ name: "subagent", description: "Delegate." }], true) ?? "";
+  const d = subagentDescription([{ name: "subagent", description: "Delegate." }]) ?? "";
   assert.match(d, /`size: \{files[^`]*\}`, `risk: \[\.\.\.\]` and `reason`/);
 });
 
-test("adapter: options.reason with model strong reaches the ladder with the reason and is not refused", async (t) => {
-  const roles = Object.fromEntries(["explorer", "builder", "reviewer"].map((r) => [r, { model: `fake/${r}`, ...(r === "builder" ? { strong: { model: "fake/builder-s" } } : {}) }]));
-  const r = await r11Rig(t, {}, { config: { providers: { fake: { roles } } } });
-  const input: Record<string, unknown> = { agent: "builder", task: "build", model: "strong", options: { reason: "the default model cannot do it" } };
+test("adapter: options.reason with a ranked off-list pick reaches the gate and is not refused", async (t) => {
+  const roles = Object.fromEntries(["explorer", "builder", "reviewer"].map((r) => [r, { model: r === "builder" ? [`fake/${r}`, "fake/builder-s"] : `fake/${r}` }]));
+  const r = await r11Rig(t, {}, { config: { providers: { fake: { roles, ranks: [{ match: "foreman", tier: 0 }, { match: "*", tier: 1 }] } } } });
+  const input: Record<string, unknown> = { agent: "builder", task: "build", model: "fake/trial", options: { reason: "the default model cannot do it" } };
   const { res } = await r.launch(input);
   assert.equal(res, undefined);
   assert.equal("options" in input, false);
   assert.equal("reason" in input, false);
   assert.equal(r.events("launch_refused").length, 0);
   assert.deepEqual(r.events("sizing_lifted").map((e) => e.from), ["options"]);
-  assert.equal(String(input.model).split(":")[0], "fake/builder-s");
+  assert.equal(input.model, "fake/trial");
 });

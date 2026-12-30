@@ -34,7 +34,7 @@ const CASES = [
   ["config", "config", []],
   ["config-selected", "config", [DOWN, DOWN, PAGE_DOWN]],
   ["models", "models", []],
-  ["models-selected", "models", [DOWN, DOWN, DOWN, DOWN, DOWN, DOWN, RIGHT]],
+  ["models-selected", "models", [DOWN, DOWN, DOWN, RIGHT]],
   ["workfolders", "workfolders", []],
   ["apply", "apply", []],
 ];

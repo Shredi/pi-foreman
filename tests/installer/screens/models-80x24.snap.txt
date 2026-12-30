@@ -1,13 +1,13 @@
  pi-foreman setup  Models                                          5/7
                         anthropic                   openai
                         ──────────────────────────  ──────────────────────────
-> foreman main          claude-opus-5-5 (high)      gpt-5 (high)
-  foreman idle          claude-sonnet-5-5 (medium)  gpt-5-mini (medium)
+> foreman               claude-opus-5-5 (high)      gpt-5 (high)
+                        idle: claude-sonnet-5-5 (…  idle: gpt-5-mini (medium)
   session-foreman       claude-opus-5-5 (medium)    gpt-5 (medium)
-  explorer default      claude-haiku-5-5            gpt-5-mini
-  explorer strong       claude-sonnet-5-5           gpt-5
-  builder default       claude-sonnet-5-5 (medium)  gpt-5 (medium)
-  builder strong        claude-opus-5-5 (medium)    gpt-5 (high)
+  explorer              claude-haiku-5-5            gpt-5-mini
+                        risky work: claude-sonnet…  risky work: gpt-5
+  builder               claude-sonnet-5-5 (medium)  gpt-5 (medium)
+                        risky work: claude-opus-5…  risky work: gpt-5 (high)
   reviewer              claude-sonnet-5-5 (high)    gpt-5 (high)
 
 p load preset, Enter edit cell, d show foreman.json diff

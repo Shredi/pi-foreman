@@ -5,7 +5,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
-import { LadderState, onBottomRung } from "../ladder.ts";
+import { LadderState } from "../ladder.ts";
 import { BINDINGS_ENV, BINDING_NS } from "../usage.ts";
 import { checkParts, NO_TOOL_FILE, NO_TOOL_LINE, partsLine, writeNoToolMarker, writePartsFile, writeWork } from "../worktool.ts";
 import { r11Rig } from "./_r11rig.ts";
@@ -65,9 +65,8 @@ test("checkParts: the marker of this launch gives the setup result; another laun
 });
 
 test("ladder: the setup line is not a climb cause", () => {
-  const ROLES = { builder: { model: "p/small", thinking: "medium", strong: { model: "p/big", thinking: "medium" } } };
   const l = new LadderState();
-  l.onLaunch("c1", "builder", onBottomRung(ROLES, "builder", "p/small:medium"));
+  l.onLaunch("c1", "builder", true);
   l.onLaunched("c1", "r1");
   assert.equal(l.onRunEnd({ runId: "r1", status: "completed", role: "builder", summary: "finished", resultPath: "/r/r1" }, NO_TOOL_LINE), null);
 });

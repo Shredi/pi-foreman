@@ -9,6 +9,7 @@ import { LAUNCH_OCCASIONS } from "../occasion.ts";
 import { parseItemsField } from "../verdict.ts";
 import { RISKS, takeLaunchFlags, takeSizing } from "../sizing.ts";
 import { LadderState } from "../ladder.ts";
+import { choose, listed, plan } from "./_listlaunch.ts";
 import { planMcpLaunch } from "../mcplaunch.ts";
 
 type Json = Record<string, unknown>;
@@ -33,7 +34,7 @@ test("the extended schema declares every launch field with a type and a static d
   for (const o of LAUNCH_OCCASIONS) assert.ok(text("occasion").includes(o), `occasion names ${o}`);
   for (const r of RISKS) assert.ok(text("risk").includes(r), `risk names ${r}`);
   assert.match(text("items"), /"V"/);
-  assert.match(text("reason"), /strong/);
+  assert.match(text("reason"), /risk floor cannot be lowered/);
   assert.equal(props(ext).skill, undefined, "skill is not declared: no gate reads it");
   for (const f of FIELDS) {
     const s = JSON.stringify(props(ext)[f]);
@@ -161,16 +162,24 @@ test("the gates accept the forms of the first group and refuse the second with t
   assert.match(ok({ items: ["x"] })[0] ?? "", /items is a list of item numbers/);
   assert.match(ok({ risk: ["nope"] })[0] ?? "", /unknown risk tag/);
   assert.match(ok({ reads: -2 })[0] ?? "", /reads is not a positive integer/);
-  // reason: a blank one is no reason for a strong launch, a real one is
-  const roles = { builder: { model: "p/small", thinking: "medium", strong: { model: "p/big", thinking: "medium" } } };
-  assert.match(new LadderState().plan({ agent: "builder", task: "t", model: "strong", reason: "  " }, roles).block ?? "", /strong_no_reason/);
-  assert.equal(new LadderState().plan({ agent: "builder", task: "t", model: "strong", reason: "needs it" }, roles).block, undefined);
+});
+
+test("the picker uses Pi's validated reason to admit a weak heavy-tier launch, but not a blank reason", () => {
+  const ext = extendedParameters(source(), ON) as Json;
+  const roles = { builder: listed("p/small:medium", "p/big:medium") };
+  const weak = { agent: "builder", task: "t", model: "p/small:medium" };
+  const pick = (reason: string) => choose(validated(ext, { ...weak, reason }), roles, new LadderState(), { tier: "heavy" });
+  const accepted = pick("One line.");
+  assert.ok(!("code" in accepted));
+  assert.equal([...accepted.picks.values()][0]?.written, weak.model);
+  const denied = pick("  ");
+  assert.ok("code" in denied && denied.code === "model_below_floor");
 });
 
 test("a call with only declared keys passes Pi's check and the gates: reason, items, occasion, size and risk are honoured", () => {
   const ext = extendedParameters(source(), ON) as Json;
-  const roles = { builder: { model: "p/small", thinking: "medium", strong: { model: "p/big", thinking: "medium" } } };
-  const args = { agent: "builder", task: "t", model: "strong", reason: "needs a deeper refactor", items: [1, "V"], occasion: "pre-pr", size: { files: ["a.ts"], modules: 1 }, risk: ["guard"] };
+  const roles = { builder: listed("p/small:medium", "p/big:medium") };
+  const args = { agent: "builder", task: "t", model: "p/big:medium", reason: "needs a deeper refactor", items: [1, "V"], occasion: "pre-pr", size: { files: ["a.ts"], modules: 1 }, risk: ["guard"] };
   const input = validated(ext, structuredClone(args));
   assert.deepEqual(input, args);
   const sized = takeSizing(input);
@@ -180,6 +189,7 @@ test("a call with only declared keys passes Pi's check and the gates: reason, it
   assert.equal(flags.error ?? flags.occasionError, undefined);
   assert.equal([...flags.occasions.values()][0], "pre-pr");
   assert.deepEqual("items" in parseItemsField([...flags.items.values()][0]) ? (parseItemsField([...flags.items.values()][0]) as { items: unknown[] }).items : null, [1, "V"]);
-  const plan = new LadderState().plan(input, roles);
-  assert.equal(plan.block, undefined, "no strong_no_reason: the top-level reason is read");
+  const choices = plan(validated(ext, structuredClone(args)), roles, new LadderState());
+  assert.equal([...choices.picks.values()][0]?.floor, "risk");
+  assert.equal([...choices.picks.values()][0]?.written, "p/big:medium");
 });

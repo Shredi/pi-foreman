@@ -1,10 +1,10 @@
 """Replay: role ladder (rung_up) on the fake provider.
 
 The builder maps `foreman-fake/builder` -> strong `foreman-fake/senior-reviewer`, strongAbove 1000.
-A strong launch without a reason or trigger is refused. The bottom-rung builder's first call
+The old strong keyword is refused. The bottom-rung builder's first call
 reports 100 input tokens (the baseline), its second call 2000: growth above strongAbove, so its adapter steers it once, and it answers with a `RUNG_UP: context`
-handoff report. The held launch result carries the climb hint; the foreman's strong relaunch
-passes with no reason, gets the handoff prepended to its task, and the trace records `rung_up`.
+handoff report. The held launch result carries the climb hint; the foreman's model-free relaunch
+proposes the strong entry, gets the handoff prepended to its task, and the trace records `rung_up`.
 Same prerequisites and skips as test_replay.py.
 """
 from __future__ import annotations
@@ -19,7 +19,7 @@ from test_replay import REASON, ReplayCase
 
 CONFIG = {
     "ceremony": {"launchWait": "block"},
-    "providers": {"foreman-fake": {"strongAbove": 1000, "roles": {"builder": {"strong": {"model": "foreman-fake/senior-reviewer"}}}}},
+    "providers": {"foreman-fake": {"strongAbove": 1000, "roles": {"builder": {"model": ["foreman-fake/builder", "foreman-fake/senior-reviewer"]}}}},
 }
 HANDOFF = "[pi-foreman rung-up handoff] The previous builder run"
 
@@ -33,7 +33,7 @@ class TestLadder(ReplayCase):
         res = tool_results(pi.prompt("[[replay:lad]] fix item 1", timeout=240))
         pi.close()
         self.assertEqual([(n, e) for n, e, _ in res], [("subagent", True), ("subagent", False), ("subagent", False)])
-        self.assertIn("strong_no_reason", res[0][2])
+        self.assertIn("model_off_list", res[0][2])
         self.assertIn("RUNG_UP: context", res[1][2])
         self.assertIn("ended climb-eligible (context)", res[1][2])
         self.assertIn("child: finished on the strong rung", res[2][2])
@@ -42,7 +42,7 @@ class TestLadder(ReplayCase):
         traces = rig.traces()
         foreman = traces["trace-" + safe]
         refused = [r for r in foreman if r.get("event") == "launch_refused"]
-        self.assertEqual([r.get("reason") for r in refused], ["strong_no_reason"])
+        self.assertEqual([r.get("reason") for r in refused], ["model_off_list"])
         rung = [r for r in foreman if r.get("event") == "rung_up"]
         self.assertEqual([(r["role"], r["from"], r["to"], r["reason"]) for r in rung],
                          [("builder", "foreman-fake/builder", "foreman-fake/senior-reviewer", "context")])

@@ -16,7 +16,7 @@ const noticeType = "pi-foreman-parts-not-done";
 const fixture = async (t: Parameters<typeof setup>[0], list: string[], catalog = list, noRepo = false) => {
   const sent: { message: { customType: string; content: string }; options: unknown }[] = [];
   const f = await setup(t, {
-    cfg: { providers: { fake: { review: { model: "fake/review" }, roles: { foreman: { model: "fake/foreman" }, builder: { model: "fake/builder" }, explorer: { model: "fake/explorer", strong: { model: "fake/other-explorer" } }, reviewer: { model: list } } } } },
+    cfg: { providers: { fake: { review: { model: "fake/review" }, roles: { foreman: { model: "fake/foreman" }, builder: { model: "fake/builder" }, explorer: { model: ["fake/explorer", "fake/other-explorer"] }, reviewer: { model: list } } } } },
     ceremony: { highStakes: {}, reviewPerRevision: false }, world: { sent }, noRepo,
   });
   const getAvailable = () => catalog.map((ref) => ({ provider: ref.slice(0, ref.indexOf("/")), id: ref.slice(ref.indexOf("/") + 1) }));

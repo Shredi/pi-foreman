@@ -18,20 +18,24 @@ async function call(a: Rig, id: string, input: Record<string, unknown>) {
 
 test("launch_sizing names the final model and level of builders and non-builders", async (t) => {
   const a = await r11Rig(t, { default: "standard" }, { ...reviewAllowOpts(), config: { providers: { fake: { roles: {
-    builder: { model: "fake/builder", strong: { model: "fake/strong", thinking: "high" } },
-    explorer: { model: "fake/explorer", strong: { model: "fake/strong-explorer", thinking: "medium" } },
+    builder: { model: ["fake/builder", "fake/strong:high"] },
+    explorer: { model: ["fake/explorer", "fake/strong-explorer:medium"] },
     reviewer: { model: "fake/reviewer" },
   } } } } });
+  const undeclaredId = "fieldless-launch";
   const inputs = [
+    { agent: "builder", task: "ordinary change without sizing fields" },
     { agent: "builder", task: "make the change", risk: ["guard"] },
     { agent: "explorer", task: "[research] inspect the change", size: { files: ["example.ts"] } },
-    { agent: "builder", task: "ordinary change" },
+    { agent: "builder", task: "ordinary change", risk: [] },
   ];
-  for (const [i, input] of inputs.entries()) assert.equal(await call(a, callIds[i], input), undefined);
-  assert.deepEqual(a.events("launch_sizing").map(({ role, model, callId }) => [role, model, callId]), [
-    ["builder", "fake/strong:high", hash(callIds[0])],
-    ["explorer", "fake/strong-explorer:medium", hash(callIds[1])],
-    ["builder", "fake/builder", hash(callIds[2])],
+  const ids = [undeclaredId, ...callIds];
+  for (const [i, input] of inputs.entries()) assert.equal(await call(a, ids[i], input), undefined);
+  assert.deepEqual(a.events("launch_sizing").map(({ role, model, callId, rung, floor, picked, rule }) => [role, model, callId, rung, floor, picked, rule]), [
+    ["builder", "fake/builder", hash(undeclaredId), "default", undefined, "harness", "undeclared"],
+    ["builder", "fake/strong:high", hash(callIds[0]), "strong", "risk", "harness", "risk_strong"],
+    ["explorer", "fake/strong-explorer:medium", hash(callIds[1]), "strong", "research", "harness", "not_builder"],
+    ["builder", "fake/builder", hash(callIds[2]), "default", undefined, "harness", "small"],
   ]);
 });
 
@@ -76,7 +80,7 @@ test("builder completion saves model and run id together; old state restores wit
   const base = reviewAllowOpts();
   const entries: { type: string; customType: string; data: unknown }[] = [];
   const sessionManager = { getSessionId: () => process.env.PI_INTERCOM_SESSION_ID ?? "", getSessionFile: () => undefined, getEntries: () => entries, getBranch: () => entries };
-  const a = await r11Rig(t, { default: "standard" }, { ...base, ctx: { ...base.ctx, sessionManager }, piExtra: {
+  const a = await r11Rig(t, { default: "standard" }, { ...base, config: { providers: { fake: { roles: { builder: { model: ["fake/builder:medium", "fake/builder:high"] }, reviewer: { model: "fake/reviewer" } } } } }, ctx: { ...base.ctx, sessionManager }, piExtra: {
     appendEntry: (customType: string, data: unknown) => { entries.push({ type: "custom", customType, data: JSON.parse(JSON.stringify(data)) }); },
   } });
   const root = fs.realpathSync(a.project);

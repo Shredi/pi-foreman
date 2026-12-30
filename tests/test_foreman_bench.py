@@ -924,11 +924,13 @@ class AnyProviderTest(unittest.TestCase):
 
     def test_row_providers_cover_every_model_the_waiter_resolves(self):
         row = {"id": "r", "agent": "foreman", "provider": "p1", "model": "p2/m", "review_model": "p5/rev",
-               "roles": {"foreman": {"model": "p3/x"}, "builder": {"model": "p3/y", "strong": {"model": "p4/z"}}}}
+               "roles": {"foreman": {"model": "p3/x"}, "builder": {"model": ["p3/y", "p4/z"]}}}
         cfg = ws.foreman_config(dict(row, _fake=False))
         block = cfg["providers"]["p1"]
-        models = [row["model"], block["review"]["model"]] + [r["model"] for r in block["roles"].values()] + [
-            r["strong"]["model"] for r in block["roles"].values() if r.get("strong")]
+        models = [row["model"], block["review"]["model"]]
+        for role in block["roles"].values():
+            model = role["model"]
+            models.extend(model if isinstance(model, list) else [model])
         self.assertEqual(fb.row_providers(row), sorted({"p1"} | set(fb.providers_of(models))))
         self.assertEqual(fb.row_providers(row), ["p1", "p2", "p3", "p4", "p5"])
         self.assertTrue(fb.uses_bridge(dict(row, review_model="claude-bridge/x")))

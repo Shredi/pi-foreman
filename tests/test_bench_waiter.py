@@ -21,7 +21,7 @@ ROLES = ["foreman", "explorer", "builder", "reviewer"]
 
 def row(**kw):
     roles = {r: {"model": "p/%s" % r} for r in ROLES}
-    roles["builder"]["strong"] = {"model": "p/builder-strong"}
+    roles["builder"]["model"] = ["p/builder", "p/builder-strong"]
     return dict({"id": "r", "agent": "foreman", "provider": "p", "roles": roles}, **kw)
 
 
@@ -99,11 +99,11 @@ class BuildWorldTest(unittest.TestCase):
         cfg = ws.foreman_config(dict(r, roles={"foreman": {"model": "%s/foreman" % r["provider"]}}, _fake=True))
         self.assertEqual(cfg["providers"][r["provider"]]["review"]["model"], r["provider"] + "/review-allow")
 
-    def test_review_strong_trace_and_schema(self):
+    def test_review_role_list_trace_and_schema(self):
         cfg = ws.foreman_config(row(_required_child_extensions=["/x/fake.ts"]))
         p = cfg["providers"]["p"]
         self.assertNotIn("review", p)  # no review_model: the harness default (cheapest role-map model) applies
-        self.assertEqual(p["roles"]["builder"]["strong"], {"model": "p/builder-strong"})
+        self.assertEqual(p["roles"]["builder"]["model"], ["p/builder", "p/builder-strong"])
         self.assertTrue(cfg["trace"]["enabled"])
         self.assertNotIn("ceremony", cfg)
         self.assertEqual(ws.foreman_config(row(review_model="p/other"))["providers"]["p"]["review"]["model"], "p/other")

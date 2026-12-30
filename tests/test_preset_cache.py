@@ -18,13 +18,14 @@ NAMES = ("claude-bridge", "claude-bridge-sonnet-reviewer")
 class PresetCacheTest(unittest.TestCase):
     def test_values(self):
         for name in NAMES:
-            prov = json.loads((ROOT / "config" / "presets" / (name + ".json")).read_text(encoding="utf-8"))["providers"][P]
+            preset = json.loads((ROOT / "config" / "presets" / (name + ".json")).read_text(encoding="utf-8"))
+            prov = preset["providers"][P]
             self.assertNotIn("byModel", prov["cache"], name)  # the TTL is derived from bridge.promptCacheTtl
             self.assertNotIn("ttlSeconds", prov["cache"], name)  # an explicit value would shadow the derived one
             self.assertEqual(prov["cache"]["keepalive"], {"enabled": True}, name)
             idle = prov["roles"]["foreman"]["idle"]
             self.assertIn("sonnet", idle["model"], name)
-            self.assertEqual(idle["model"], prov["roles"]["explorer"]["model"], name)
+            self.assertEqual(idle["model"], fc.resolve_role(preset, "explorer", P)["model"], name)
 
     def test_policy(self):
         for name in NAMES:

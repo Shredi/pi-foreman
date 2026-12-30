@@ -1,0 +1,24 @@
+{
+  "id": "child-model-lists",
+  "kind": "config",
+  "text": "Replace each builder, explorer or custom child model and its separate strong mapping in your user or overlay config before running work with a model floor. Before: {\"model\":\"provider/everyday:medium\",\"strong\":{\"model\":\"provider/risky:high\"}}. After: {\"model\":[\"provider/everyday:medium\",\"provider/risky:high\"]}. Put the strongest entry last. A single model remains valid without a separate strong setting. While the old strong setting remains beside a model string, a launch or resume that needs a strong entry is refused [model_list_outdated]; ordinary launches still run. Strong-rung change counts (rung_up) in traces from before and after this release are not comparable. Start [research] tasks without a model field when you want the harness to propose the strong entry. Child models, thinking defaults and provider fallbacks used to pick them no longer come from project or session config. If you apply a preset it removes old keys; review the new lists. Run /foreman setup again. To revert the release, restore the old settings as well.",
+  "removed": [
+    "ladder.reviewerClimb.securityRung",
+    "ladder.reviewerClimb",
+    "ceremony.reviewModel",
+    "ceremony.highStakes.model",
+    "ceremony.reviewByOccasion.*.model",
+    "providers.*.roles.*.strong",
+    "ladder.childPolicy",
+    "ladder.rolePolicy",
+    "ladder.equalOnStrongRisk",
+    "ladder.strongOnRevision",
+    "providers.*.strongOnRevision",
+    "roles.*.strongOnRevision",
+    "ladder.sizing.enabled",
+    "ladder.sizing.strongRisks",
+    "ladder.sizing.topRisks",
+    "ladder.sizing.topRung",
+    "ladder.research.factCriticalRung"
+  ]
+}

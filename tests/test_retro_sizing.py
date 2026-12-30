@@ -33,6 +33,19 @@ class RetroSizing(unittest.TestCase):
         self.assertEqual(m["modules"], {"launches": 1, "rungs": {"strong": 1}, "climbs": 0, "fails": 0})
         self.assertEqual(m["risk_top"], {"launches": 1, "rungs": {"top": 1}, "climbs": 1, "fails": 1})
 
+    def test_model_choices_report_new_fields_without_inventing_them_for_old_events(self):
+        rows = [
+            {"event": "launch_sizing", "role": "builder", "rule": "small", "rung": "default"},
+            {"event": "launch_sizing", "role": "builder", "rule": "small", "rung": "strong", "floor": "heavy", "picked": "harness"},
+            {"event": "launch_sizing", "role": "builder", "rule": "small", "rung": "default", "picked": "foreman"},
+            {"event": "launch_sizing", "role": "explorer", "rule": "not_builder", "rung": "strong", "floor": "research", "picked": "harness"},
+        ]
+        sizing = retro.sizing_metrics(rows)
+        self.assertEqual(sizing["small"]["launches"], 3)
+        self.assertIn("floor heavy=1, picked foreman=1, harness=1", "\n".join(retro.render_sizing(sizing)))
+        self.assertEqual(retro.trace_metrics(rows)["builder_model_picks"], {"foreman": 1, "harness": 1})
+        self.assertNotIn("builder_model_picks", retro.trace_metrics(TRACE))
+
     def test_none_without_events(self):
         self.assertIsNone(retro.sizing_metrics([{"event": "rung_up"}]))
         self.assertIsNone(retro.sizing_metrics(None))

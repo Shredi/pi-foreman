@@ -735,7 +735,9 @@ nodes have `sid` (session id) and, when the live file has a `lastEventAt`, `idle
 Sources, all under `<agent dir>/pi-foreman/` and all optional (a missing or corrupt file is skipped):
 `state/live/<sessionId>.json` (presence files, below), `state/sessions.json` (the registry above), `handoffs/*/`
 (`parent`, `child`), `state/usage/<sessionId>.jsonl` (tokens and cost, read incrementally) and the mtime of
-`state/trace-<sessionId>.jsonl` as an extra last-event signal. Sessions are joined by intercom id: a presence file's
+`state/trace-<sessionId>.jsonl` as an extra last-event signal. `state/radar-usage-v1.json` is a derived, disposable
+cache of usage totals and offsets. Radar writes it after parsing at least 256 KiB since loading or saving the cache,
+with checkpoints between files after every 32 MiB parsed during a long scan. Sessions are joined by intercom id: a presence file's
 `intercomId` or the registry's `child`; the parent is the presence file's `parentIntercom`, else the registry or
 handoff `parent`. A session without a known parent is a root.
 
@@ -767,7 +769,7 @@ state change and on a 30 second heartbeat, and a final `state: "done"` at shutdo
 | `blockedOn`, `blockedKind`, `blockedNote`, `ownerBlockedSince` | optional, present only while a classified source is open: `blockedOn` is `owner` while any dialog or owner question is open, else `parent`; `blockedKind` is a fixed word (`approval`, `question`, `checkpoint`, `script`, `confirm`, `dialog`, `parent-ask`, `hold`), never dialog text; `blockedNote` is present only with kind `hold`: the hold's one-line note (what the owner has to do or decide, capped at 200 characters; nothing reads it yet); `ownerBlockedSince` is the ISO time the owner waits began (empty to non-empty; an older dialog closing while a younger one stays open keeps it). `state` and `blockedSince` keep their meaning |
 | `lastCheckpoint` | optional: the owner's last answer to this session's plan checkpoint, `{decision, at}` (`approve`, `revise` or `reject`, ISO time); no plan text; the parent reads it for its answer line |
 | `tokensIn`, `tokensOut`, `cost` | the session's own model usage as its footer shows it (`↑` in incl. cache reads and writes, `↓` out, list cost); runs are not included |
-| `runs` | subagent runs: `launchId`, `role`, `rung` (`model`, `strong` or `null`), `state` (`working`, `ask`, `done`), `tokensIn`, `tokensOut`, `cost` (used when the usage file has no line for that `launchId`), `model` (the launch's explicit model as given, else `null`) |
+| `runs` | subagent runs: `launchId`, `role`, `rung` (`model` for an ordinary entry, `strong` for an entry that qualifies as strong, or `null` when not known), `state` (`working`, `ask`, `done`), `tokensIn`, `tokensOut`, `cost` (used when the usage file has no line for that `launchId`), `model` (the launch's explicit model as given, else `null`) |
 
 Rows of finished or lost sessions disappear from radar after `--since` hours; those files are not deleted, except a closed session's lost or stale file (see below).
 

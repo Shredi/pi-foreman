@@ -25,7 +25,7 @@
     "reviewer": { "tools": ["read", "ls", "grep", "find", "bash", "write", "foreman_copy", "foreman_report"], "searchable": ["test_run"], "skills": ["security-review", "finding-logic-bugs"], "denyTools": ["mcp__*"], "codemode": true, "timeoutMinutes": 60, "childMaxTurns": 100 }
   },
   "providers": {},
-  "ladder": { "strongAbove": 100000, "childMaxTurns": 60, "maxTurns": { "builder": 100 }, "contextCap": { "builder": 250000 }, "strongOnRevision": true, "sizing": { "enabled": true, "strongRisks": ["guard", "permission", "parser", "concurrency", "security"], "topRisks": ["design"], "topRung": null }, "idleDownshift": { "enabled": true, "causes": ["child", "wake", "intercom", "other"] }, "research": { "factCriticalRung": null }, "reviewPanel": { "shadows": [], "gates": ["pre-pr"], "visible": true, "waitSeconds": 600 } },
+  "ladder": { "strongAbove": 100000, "childMaxTurns": 60, "maxTurns": { "builder": 100 }, "contextCap": { "builder": 250000 }, "idleDownshift": { "enabled": true, "causes": ["child", "wake", "intercom", "other"] }, "reviewPanel": { "shadows": [], "gates": ["pre-pr"], "visible": true, "waitSeconds": 600 } },
   "maxThinking": "high",
   "quiet": false,
   "ceremony": {
