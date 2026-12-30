@@ -3,11 +3,24 @@
 // 36,000 total cap in priority order, and stays idempotent. Synthetic text only.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { capSentSummary, checkCappedSummary } from "../summaryshrink.ts";
+import { capSentSummary, checkCappedSummary, sessionFileLine } from "../summaryshrink.ts";
 
 const LISTS = "<read-files>\na.ts\nb.ts\n</read-files>\n\n<modified-files>\nc.ts\n</modified-files>";
 const HIDE_OLD = /^- \(pi-foreman\) (\d+) older entries hidden here to keep the context small; the session file holds the full summary\.$/m;
 const HIDE_FURTHER = /^- \(pi-foreman\) (\d+) further entries hidden here to keep the context small; the session file holds the full summary\.$/m;
+
+test("sessionFileLine names the file only for a hidden-entries marker and a single-line path", () => {
+  const file = "/tmp/session.jsonl";
+  for (const kind of ["older", "further"]) {
+    const marker = `- (pi-foreman) 2 ${kind} entries hidden here to keep the context small; the session file holds the full summary.`;
+    assert.equal(sessionFileLine(`before\n${marker}\nafter`, file),
+      `- (pi-foreman) Session file: ${file}. It holds the full summary (its last entry of type "compaction") and the earlier messages word for word, with the task or brief this session read.`);
+    assert.equal(sessionFileLine(marker, undefined), null);
+    for (const badPath of ["", "a\nb", "a\rb", "a\u2028b", "a\u2029b"]) assert.equal(sessionFileLine(marker, badPath), null);
+    assert.equal(sessionFileLine(`not a marker: ${marker}`, file), null);
+  }
+  assert.equal(sessionFileLine("nothing hidden", file), null);
+});
 
 function section(text: string, heading: string, nth = 0): string {
   const re = new RegExp(`^${heading.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[ \\t]*$`, "gm");

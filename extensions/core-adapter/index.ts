@@ -1,5 +1,5 @@
 // pi-foreman core adapter: wires the Python core into Pi (design §§5-7, 9).
-import { capSentSummary, checkCappedSummary, shrinkPreviousSummary } from "./summaryshrink.ts";
+import { capSentSummary, checkCappedSummary, sessionFileLine, shrinkPreviousSummary } from "./summaryshrink.ts";
 import * as fs from "node:fs";
 import { randomUUID } from "node:crypto";
 import * as os from "node:os";
@@ -3824,8 +3824,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       return undefined;
     }
   };
-  const capCompactionSummaries = <M>(messages: readonly M[], trace: TraceWriter | null | undefined): M[] | null => {
-    let changed = false;
+  const capCompactionSummaries = <M>(messages: readonly M[], ctx: ExtensionContext, trace: TraceWriter | null | undefined): M[] | null => {
     let failed: ReturnType<typeof checkCappedSummary> = null;
     const out = messages.map((m) => {
       const rec = m as { role?: unknown; summary?: unknown } | null;
@@ -3836,12 +3835,13 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         failed ??= reason;
         return m;
       }
-      if (capped === rec.summary) return m;
-      changed = true;
-      return { ...m, summary: capped };
+      const file = (() => { try { return ctx.sessionManager.getSessionFile(); } catch { return undefined; } })();
+      const line = sessionFileLine(capped, file);
+      if (!line && capped === rec.summary) return m;
+      return { ...m, summary: line ? `${capped}\n${line}` : capped };
     });
     if (failed) trace?.emit({ event: "summary_cap_fallback", reason: failed });
-    return changed ? out : null;
+    return out.some((m, i) => m !== messages[i]) ? out : null;
   };
   pi.on("context_with_system", async (event, ctx) => {
     if (bridgeCallError(ctx, ctx.model?.provider, ctx.model?.api)) {
@@ -3849,7 +3849,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       return undefined;
     }
     const s = sessionFor(ctx);
-    const capped = capCompactionSummaries(event.messages, s?.trace);
+    const capped = capCompactionSummaries(event.messages, ctx, s?.trace);
     const base = capped ?? event.messages;
     if (s?.isChild) s.selfWarm.capture(forcedProjection(base, livePrompt(ctx))); // replay the capped request, projecting a forced prompt as Pi does
     if (!s || s.isChild) return capped ? { messages: capped } : undefined;

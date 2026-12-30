@@ -33,6 +33,12 @@ const FENCE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const HIDE_END_RE = /^- \(pi-foreman\) (\d+) older entries hidden here to keep the context small; the session file holds the full summary\.$/;
 const HIDE_START_RE = /^- \(pi-foreman\) (\d+) further entries hidden here to keep the context small; the session file holds the full summary\.$/;
 
+export function sessionFileLine(capped: string, file: string | undefined): string | null {
+  if (!file || /[\r\n\u2028\u2029]/.test(file)) return null;
+  if (!capped.split("\n").some((line) => HIDE_END_RE.test(line) || HIDE_START_RE.test(line))) return null;
+  return `- (pi-foreman) Session file: ${file}. It holds the full summary (its last entry of type "compaction") and the earlier messages word for word, with the task or brief this session read.`;
+}
+
 const SENT_TOTAL_CAP = 36_000;
 const SENT_TAIL_CAP = 6_000;
 const SENT_TAIL_SECTION_CAP = 1_800;
