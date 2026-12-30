@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Radar: a read-only tree of the running pi-foreman sessions and their subagent runs (stdlib, 3.13+).
+"""Radar: a tree of the running pi-foreman sessions and their subagent runs (stdlib, 3.13+).
 
     python scripts/foreman_radar.py [--once] [--agent-dir D] [--interval SECONDS] [--since HOURS] [--done-ttl MINUTES] [--no-color]
 
@@ -10,6 +10,8 @@ Sources (all under <agent dir>/pi-foreman/, all optional, missing or corrupt fil
   state/sessions.json           registry of sessions opened with `foreman session open`
   handoffs/*/{parent,child}     handoff dirs
   state/usage/<sessionId>.jsonl usage lines; state/trace-<sessionId>.jsonl mtime = extra last-event signal
+  state/radar-usage-v1.json     derived usage totals and offsets; safe to delete. Saved at the end of a pass
+                              if at least 256 KiB were parsed, or between files every 32 MiB during a long pass.
 
 No curses (absent on Windows): the screen is redrawn with ANSI codes every --interval seconds.
 `q` or Ctrl-C quits, r refreshes, c toggles cost, up/down select, enter shows the session path. Without a TTY on stdout, or with --once, one plain snapshot is printed.
@@ -27,6 +29,7 @@ import subprocess
 import sys
 import time
 import unicodedata
+from functools import lru_cache, partial
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -124,52 +127,115 @@ def newest_mtime(path):
     return newest
 
 
-class UsageCache:
-    """Per usage file: byte offset and running totals, so a refresh reads only appended lines.
-    Totals are [in, out, cost, uncached]: in counts fresh input + cache reads + cache writes, uncached only
-    fresh input + cache writes (the tokens that cost more than a cache read)."""
+# Bump the version in the file name when the meaning of a total changes.
+USAGE_STORE_NAME = "radar-usage-v1.json"
+USAGE_SAVE_BYTES = 256 * 1024
+USAGE_CHECKPOINT_BYTES = 32 * 1024 * 1024
+USAGE_TAIL_BYTES = 256
 
-    def __init__(self, files=None):
+
+class UsageCache:
+    """Skip unchanged files by inode, size and mtime; check the tail at the offset before resuming.
+    The optional state/radar-usage-v1.json store is derived and can be deleted. The final save requires 256 KiB
+    parsed since loading or saving; checkpoints run between files every 32 MiB. Totals are [in, out, cost, uncached]:
+    in counts fresh input + cache reads + cache writes, uncached only fresh input + cache writes."""
+
+    def __init__(self, files=None, store=None):
         self.files = files if isinstance(files, dict) else {}
+        self.store = Path(store) if store is not None else None
+        self.parsed_bytes = 0
+        if self.store is not None:
+            try:
+                checksum, payload = self.store.read_bytes().splitlines()
+                if checksum == hashlib.sha256(payload).hexdigest().encode("ascii"):
+                    entries = json.loads(payload.decode("utf-8"))
+                    if isinstance(entries, dict) and all(self._valid_entry(st) for st in entries.values()):
+                        self.files = entries
+            except Exception:  # noqa: BLE001 - a broken store is just a cold cache
+                pass
+
+    @staticmethod
+    def _valid_entry(st):
+        def totals(value):
+            return (isinstance(value, list) and len(value) == 4
+                    and all(type(n) in (int, float) for n in value))
+
+        return (isinstance(st, dict) and all(type(st.get(k)) is int for k in ("offset", "size", "ino", "mtime"))
+                and 0 <= st["offset"] <= st["size"] and st["ino"] >= 0
+                and isinstance(st.get("tail"), str) and re.fullmatch(r"[0-9a-f]{64}", st["tail"]) is not None
+                and totals(st.get("tot")) and isinstance(st.get("runs"), dict)
+                and all(totals(t) for t in st["runs"].values()))
+
+    def save(self, visited=None):
+        if self.store is None or self.parsed_bytes < USAGE_SAVE_BYTES:
+            return
+        try:
+            import foreman_config
+            entries = self.files if visited is None else {k: v for k, v in self.files.items() if k in visited}
+            payload = json.dumps(entries, separators=(",", ":"))
+            checksum = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+            foreman_config.write_text_atomic(self.store, checksum + "\n" + payload + "\n")
+            self.files = entries
+            self.parsed_bytes = 0
+        except Exception:  # noqa: BLE001 - a failed store write must not stop the radar
+            pass
 
     def read(self, path):
-        key = str(path)
-        st = self.files.get(key)
+        path = Path(path)
+        key = path.name if self.store is not None else str(path)
+        old = self.files.get(key)
         try:
-            info = Path(path).stat()
+            info = path.stat()
         except OSError:
             self.files.pop(key, None)
             return None
-        size, ino = info.st_size, info.st_ino
-        if not isinstance(st, dict) or size < st.get("offset", 0) or st.get("ino", ino) != ino:
-            st = {"offset": 0, "tot": [0, 0, 0.0, 0], "runs": {}, "ino": ino}
-            self.files[key] = st
-        if size > st["offset"]:
+        if old is not None and (info.st_ino, info.st_size, info.st_mtime_ns) == (old["ino"], old["size"], old["mtime"]):
+            return old
+        offset, prefix = 0, b""
+        try:
+            with open(path, "rb") as f:
+                info = os.fstat(f.fileno())
+                size, ino, mtime_ns = info.st_size, info.st_ino, info.st_mtime_ns
+                if old is not None and ino == old["ino"] and size >= old["offset"]:
+                    offset = old["offset"]
+                    length = min(offset, USAGE_TAIL_BYTES)
+                    f.seek(offset - length)
+                    prefix = f.read(length)
+                    if len(prefix) != length:
+                        return old
+                    if hashlib.sha256(prefix).hexdigest() != old["tail"]:
+                        offset, prefix = 0, b""
+                        f.seek(0)
+                chunk = f.read(size - offset)
+        except OSError:
+            return old
+        if len(chunk) != size - offset:
+            return old
+
+        total, runs = (old["tot"][:], {k: v[:] for k, v in old["runs"].items()}) if offset else ([0, 0, 0.0, 0], {})
+        end = chunk.rfind(b"\n") + 1
+        for raw in chunk[:end].splitlines():
             try:
-                with open(path, "rb") as f:
-                    f.seek(st["offset"])
-                    chunk = f.read(size - st["offset"])
-            except OSError:
-                return st
-            end = chunk.rfind(b"\n") + 1
-            for raw in chunk[:end].splitlines():
-                try:
-                    row = json.loads(raw.decode("utf-8", "replace"))
-                except ValueError:
-                    continue
-                if not isinstance(row, dict) or row.get("kind") == "tool-usage":
-                    continue  # a tool-usage line is no model call (source of truth: foreman_retro.is_cost_line)
-                cost = row.get("cost")
-                cost = num(cost.get("total")) if isinstance(cost, dict) else 0
-                tin = num(row.get("input")) + num(row.get("cacheRead")) + num(row.get("cacheWrite"))
-                tout = num(row.get("output"))
-                unc = num(row.get("input")) + num(row.get("cacheWrite"))
-                for tot in (st["tot"], st["runs"].setdefault(str(row.get("launchId")), [0, 0, 0.0, 0])):
-                    tot[0] += tin
-                    tot[1] += tout
-                    tot[2] += cost
-                    tot[3] += unc
-            st["offset"] += end
+                row = json.loads(raw.decode("utf-8", "replace"))
+            except ValueError:
+                continue
+            if not isinstance(row, dict) or row.get("kind") == "tool-usage":
+                continue  # a tool-usage line is no model call (source of truth: foreman_retro.is_cost_line)
+            cost = row.get("cost")
+            cost = num(cost.get("total")) if isinstance(cost, dict) else 0
+            tin = num(row.get("input")) + num(row.get("cacheRead")) + num(row.get("cacheWrite"))
+            tout = num(row.get("output"))
+            unc = num(row.get("input")) + num(row.get("cacheWrite"))
+            for tot in (total, runs.setdefault(str(row.get("launchId")), [0, 0, 0.0, 0])):
+                tot[0] += tin
+                tot[1] += tout
+                tot[2] += cost
+                tot[3] += unc
+        tail = (prefix + chunk[max(0, end - USAGE_TAIL_BYTES):end])[-USAGE_TAIL_BYTES:]
+        st = {"offset": offset + end, "tot": total, "runs": runs, "ino": ino, "size": size, "mtime": mtime_ns,
+              "tail": hashlib.sha256(tail).hexdigest()}
+        self.files[key] = st
+        self.parsed_bytes += end
         return st
 
 
@@ -752,16 +818,16 @@ def pid_dead(pid):
     return False
 
 
-def provably_closed(d):
+def provably_closed(d, panes):
     """A session's presence file may go only when its pid is dead AND its pane is gone from `herdr pane list`."""
     pid = d.get("pid")
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0 or not pid_dead(pid):
         return False
-    panes = herdr_panes()
-    if panes is None:
+    listed = panes()
+    if listed is None:
         return False
     pane = d.get("paneId")
-    return not (isinstance(pane, str) and pane in panes)
+    return not (isinstance(pane, str) and pane in listed)
 
 
 def noted_sessions(adir):
@@ -818,15 +884,15 @@ def _prune_aged(path, d, now, ttl_min, closed, noted=None):
 RADAR_LISTING_TIMEOUT = 3.0
 
 
-def mark_gone(reg, live, now):
+def mark_gone(reg, live, now, panes=None):
     """Flag `gone` on each local open/closing registry entry whose process and terminal are provably gone (a terminal
     listing that cannot be read, or that times out, leaves it present)."""
     cands = [e for e in reg if e.get("status") in ("open", "closing") and not e.get("machine")]
     if not cands:
         return reg
     hc = hc_terminal_addresses(RADAR_LISTING_TIMEOUT) if any(isinstance(e.get("hc"), dict) for e in cands) else None
-    panes = herdr_panes() if any(not isinstance(e.get("hc"), dict) and e.get("pane") for e in cands) else None
-    return [dict(e, gone=True) if e in cands and entry_gone(e, live, now, hc, panes) else e for e in reg]
+    listed = (panes or herdr_panes)() if any(not isinstance(e.get("hc"), dict) and e.get("pane") for e in cands) else None
+    return [dict(e, gone=True) if e in cands and entry_gone(e, live, now, hc, listed) else e for e in reg]
 
 
 def load(adir, cache=None, now=None, done_ttl=None, only=None, closed=None):
@@ -835,6 +901,12 @@ def load(adir, cache=None, now=None, done_ttl=None, only=None, closed=None):
     With `only` (a session id) usage and trace files are read only for that session's subtree."""
     base = Path(adir) / "pi-foreman"
     cache = cache if cache is not None else UsageCache()
+
+    @lru_cache(maxsize=1)
+    def panes():
+        return herdr_panes()
+
+    prune_closed = partial(closed, panes=panes) if closed is not None else None
     live, usage, trace = [], {}, {}
     try:
         names = sorted(os.listdir(base / "state" / "live"))
@@ -859,17 +931,17 @@ def load(adir, cache=None, now=None, done_ttl=None, only=None, closed=None):
             continue
         if now is not None and done_ttl is not None:
             path = base / "state" / "live" / name
-            if prune_done(path, d, now, done_ttl, closed, noted):
+            if prune_done(path, d, now, done_ttl, prune_closed, noted):
                 continue
             iid, ho = d.get("intercomId"), d.get("handoff")
             matched = (isinstance(iid, str) and iid in closed_ids) or (isinstance(ho, str) and ho and leaf(ho) in closed_ids)
-            if matched and prune_dead(path, d, now, done_ttl, closed, noted):
+            if matched and prune_dead(path, d, now, done_ttl, prune_closed, noted):
                 continue
         sid = d.get("sessionId") if isinstance(d.get("sessionId"), str) and d.get("sessionId") else name[:-5]
         d["sessionId"] = sid
         live.append(d)
     if closed is not None and now is not None:  # a real run, not a pure read: registry entries may be over
-        reg = mark_gone(reg, live, now)
+        reg = mark_gone(reg, live, now, panes)
     handoffs = {}
     try:
         dirs = sorted(os.listdir(base / "handoffs"))
@@ -894,14 +966,23 @@ def load(adir, cache=None, now=None, done_ttl=None, only=None, closed=None):
                 e["contactAt"] = at
     data = {"live": live, "registry": reg, "handoffs": handoffs, "usage": usage, "trace": trace}
     keep = None if only is None else subtree_sids(data, only)
+    visited = set() if cache.store is not None and only is None else None
+    checkpoint_at = 0
     for d in live:
         sid = d["sessionId"]
         if keep is not None and sid not in keep:
             continue
-        u = cache.read(base / "state" / "usage" / (sid + ".jsonl"))
+        if cache.store is not None and trace and cache.parsed_bytes - checkpoint_at >= USAGE_CHECKPOINT_BYTES:
+            cache.save()  # another file remains; keep unvisited entries in this checkpoint
+            checkpoint_at = cache.parsed_bytes  # even on a failed write, space out checkpoint attempts
+        path = base / "state" / "usage" / (sid + ".jsonl")
+        u = cache.read(path)
         if u:
             usage[sid] = u
+        if visited is not None:
+            visited.add(path.name)
         trace[sid] = mtime(base / "state" / ("trace-" + sid + ".jsonl"))
+    cache.save(visited)
     return data
 
 
@@ -1624,9 +1705,9 @@ def watch_part(adir, n, authors):
     return (read_watch(adir) if n > 0 else {}, n, authors)
 
 
-def follow(adir, interval, since_h, done_ttl, sym_name, symbols, max_ticks=None, recent=RECENT_RUN_SECONDS, closed=None, open_prs=False, strip=False, watch_cfg=(0, []), machines=None, update_names=()):
+def follow(adir, interval, since_h, done_ttl, sym_name, symbols, max_ticks=None, recent=RECENT_RUN_SECONDS, closed=None, open_prs=False, strip=False, watch_cfg=(0, []), machines=None, update_names=(), cache=None):
     """One JSON line per refresh, flushed; quiet exit 0 on a closed pipe or Ctrl-C. No TTY handling."""
-    cache = UsageCache()
+    cache = cache if cache is not None else UsageCache()
     tick = 0
     try:
         while max_ticks is None or tick < max_ticks:
@@ -1648,7 +1729,7 @@ def follow(adir, interval, since_h, done_ttl, sym_name, symbols, max_ticks=None,
     return 0
 
 
-def loop(adir, interval, since_h, color, done_ttl=None, symbols=None, closed=None):
+def loop(adir, interval, since_h, color, done_ttl=None, symbols=None, closed=None, cache=None):
     if sys.platform == "win32":
         os.system("")  # enable VT escape processing in the console
     state = {"tty": False}
@@ -1660,7 +1741,7 @@ def loop(adir, interval, since_h, color, done_ttl=None, symbols=None, closed=Non
         old = termios.tcgetattr(fd)
         tty.setcbreak(fd)
         state["tty"] = True
-    cache = UsageCache()
+    cache = cache if cache is not None else UsageCache()
     ui = {"sel": 0, "cost": True, "status": "", "roots": [], "now": time.time()}
 
     def draw():
@@ -1723,6 +1804,7 @@ def main(argv=None):
         except (AttributeError, ValueError):
             pass
     adir = agent_dir(a.agent_dir)
+    cache = UsageCache(store=Path(adir) / "pi-foreman" / "state" / USAGE_STORE_NAME)
     ttl = a.done_ttl if a.done_ttl is not None else config_done_ttl(adir)
     sym_name = a.symbols or config_symbols(adir)
     symbols = load_symbols(sym_name)
@@ -1733,20 +1815,20 @@ def main(argv=None):
         machines = config_machines(adir)
         update_names = config_updates(adir)
     if a.follow:
-        return follow(adir, a.interval, a.since, ttl, sym_name, symbols, a.max_ticks, recent, provably_closed, with_prs, with_strip, (n_watch, pr_authors), machines, update_names)
+        return follow(adir, a.interval, a.since, ttl, sym_name, symbols, a.max_ticks, recent, provably_closed, with_prs, with_strip, (n_watch, pr_authors), machines, update_names, cache)
     if a.json:
         now = time.time()
-        print(json_line(snapshot(adir, now, a.since, None, ttl, closed=provably_closed), now, sym_name, symbols, recent,
+        print(json_line(snapshot(adir, now, a.since, cache, ttl, closed=provably_closed), now, sym_name, symbols, recent,
                         read_pr_feed(adir, now) if with_prs else None, read_strip(adir, now) if with_strip else None,
                         watch_part(adir, n_watch, pr_authors), machines, read_updates(adir, update_names, now)))
         return 0
     if a.once or not sys.stdout.isatty():
         now = time.time()
         width = shutil.get_terminal_size((80, 24)).columns
-        print("\n".join(render(snapshot(adir, now, a.since, None, ttl, closed=provably_closed), now, width, symbols=symbols) + ["", render_footer()]))
+        print("\n".join(render(snapshot(adir, now, a.since, cache, ttl, closed=provably_closed), now, width, symbols=symbols) + ["", render_footer()]))
         return 0
     color = not a.no_color and not os.environ.get("NO_COLOR")
-    return loop(adir, max(0.5, a.interval), a.since, color, ttl, symbols, provably_closed)
+    return loop(adir, max(0.5, a.interval), a.since, color, ttl, symbols, provably_closed, cache)
 
 
 if __name__ == "__main__":

@@ -735,7 +735,9 @@ nodes have `sid` (session id) and, when the live file has a `lastEventAt`, `idle
 Sources, all under `<agent dir>/pi-foreman/` and all optional (a missing or corrupt file is skipped):
 `state/live/<sessionId>.json` (presence files, below), `state/sessions.json` (the registry above), `handoffs/*/`
 (`parent`, `child`), `state/usage/<sessionId>.jsonl` (tokens and cost, read incrementally) and the mtime of
-`state/trace-<sessionId>.jsonl` as an extra last-event signal. Sessions are joined by intercom id: a presence file's
+`state/trace-<sessionId>.jsonl` as an extra last-event signal. `state/radar-usage-v1.json` is a derived, disposable
+cache of usage totals and offsets. Radar writes it after parsing at least 256 KiB since loading or saving the cache,
+with checkpoints between files after every 32 MiB parsed during a long scan. Sessions are joined by intercom id: a presence file's
 `intercomId` or the registry's `child`; the parent is the presence file's `parentIntercom`, else the registry or
 handoff `parent`. A session without a known parent is a root.
 
