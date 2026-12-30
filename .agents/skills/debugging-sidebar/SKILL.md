@@ -20,7 +20,7 @@ A full-screen shot holds notifications, other apps and names that are private. A
    - Linux: `grim <file>` (Wayland), `gnome-screenshot -f <file>`, or `import -window root <file>` (ImageMagick, X11); which one exists depends on the desktop.
    - Windows: no built-in command line tool; a PowerShell snippet with `System.Drawing` (`CopyFromScreen` into a `Bitmap`, `Save`) does it, else ask the owner for a cropped shot.
 2. Downscale before you read it: macOS `sips --resampleWidth 1400 <file>`; elsewhere `magick <file> -resize 1400x <out>`.
-3. Crop to the sidebar: macOS `sips -c <height> <width> --cropOffset <y> <x> <file>`; elsewhere `magick <file> -crop WxH+X+Y +repage <out>`. Read only the crop.
+3. Crop to the sidebar: macOS `sips -c <height> <width> --cropOffset 0 1 <file>` (`0 0` centres the crop); elsewhere `magick <file> -crop WxH+X+Y +repage <out>`. Read only the crop.
 4. Only a cropped sidebar shot that you checked for private data (names, hosts, paths, notifications) may go into a PR, through `attach`. Anything else stays in `.workflow/`, which git ignores.
 
 ## Read the data and compare

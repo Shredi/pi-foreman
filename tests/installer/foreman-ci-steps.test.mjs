@@ -15,6 +15,8 @@ import * as ci from "../../scripts/foreman_ci.mjs";
 const { STEPS } = ci;
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const script = path.join(root, "scripts", "foreman_ci.mjs");
+// Linux PIDs end at 4194304, macOS at 99999, and Windows PIDs are multiples of 4.
+const DEAD_PID = 2147483647;
 
 test("the step table is in CI's order", () => {
   assert.deepEqual(STEPS.map((s) => s.name), ["unit", "ruff", "node", "installer", "typecheck", "lint-ts", "replay", "bench"]);
@@ -354,11 +356,8 @@ for (const dead of [false, true]) {
     const f = fixture(t);
     const id = "expired-holder";
     if (dead) {
-      const exited = spawnSync(process.execPath, ["-e", ""], { env: f.env });
-      assert.ifError(exited.error);
-      assert.equal(exited.status, 0);
       fs.mkdirSync(f.env.FOREMAN_TEST_LOCK_DIR);
-      fs.writeFileSync(path.join(f.env.FOREMAN_TEST_LOCK_DIR, "test-lock"), JSON.stringify({ id, pid: exited.pid, started: new Date().toISOString() }));
+      fs.writeFileSync(path.join(f.env.FOREMAN_TEST_LOCK_DIR, "test-lock"), JSON.stringify({ id, pid: DEAD_PID, started: new Date().toISOString() }));
     }
     const { status, out } = runFixture(f, { FOREMAN_TEST_OUTER_RUN: id });
     assert.equal(status, 1, out);

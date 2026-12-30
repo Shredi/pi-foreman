@@ -11,6 +11,8 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const SCRIPT = path.join(ROOT, "scripts", "foreman_test_run.mjs");
+// Linux PIDs end at 4194304, macOS at 99999, and Windows PIDs are multiples of 4.
+const DEAD_PID = 2147483647;
 
 const MADE = [];
 after(() => {
@@ -65,8 +67,7 @@ test("wait --max: a dead-pid record with a done file without an integer exit end
   const dir = tmp();
   fs.mkdirSync(runsDir(dir), { recursive: true });
   fs.mkdirSync(histDir(dir), { recursive: true });
-  const dead = spawnSync(process.execPath, ["-e", "0"]);
-  fs.writeFileSync(path.join(runsDir(dir), "dead-2.json"), JSON.stringify({ id: "dead-2", pid: dead.pid, cwd: dir, command: "x", started: new Date().toISOString(), mode: "suite", state: "running" }));
+  fs.writeFileSync(path.join(runsDir(dir), "dead-2.json"), JSON.stringify({ id: "dead-2", pid: DEAD_PID, cwd: dir, command: "x", started: new Date().toISOString(), mode: "suite", state: "running" }));
   fs.writeFileSync(path.join(histDir(dir), "dead-2.done.json"), JSON.stringify({ id: "dead-2", exit: "nope" }));
   const t0 = Date.now();
   const r = spawnSync(process.execPath, [SCRIPT, "--wait", "dead-2", "--max", "1"], { env: env(dir), encoding: "utf8", timeout: 20_000 });

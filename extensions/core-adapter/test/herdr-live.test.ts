@@ -103,15 +103,30 @@ test("cropRect clamps to the frame, fills the sidebar, and refuses a crop outsid
 
 test("imageCommands: sips on macOS, magick elsewhere; crop first, then width", () => {
   const rect = { x: 3, y: 4, w: 50, h: 60 };
-  assert.deepEqual(imageCommands("darwin", "in.png", "out.png", rect, 300), [
+  const size = { w: 100, h: 100 };
+  assert.deepEqual(imageCommands("darwin", "in.png", "out.png", rect, 300, size), [
     ["sips", ["-c", "60", "50", "--cropOffset", "4", "3", "in.png", "--out", "out.png"]],
     ["sips", ["--resampleWidth", "300", "out.png"]],
   ]);
-  assert.deepEqual(imageCommands("linux", "in.png", "out.png", rect, 300), [
+  assert.deepEqual(imageCommands("linux", "in.png", "out.png", rect, 300, size), [
     ["magick", ["in.png", "-crop", "50x60+3+4", "+repage", "out.png"]],
     ["magick", ["out.png", "-resize", "300x", "out.png"]],
   ]);
-  assert.deepEqual(imageCommands("linux", "in.png", "out.png", null, null), [["magick", ["in.png", "out.png"]]]);
+  assert.deepEqual(imageCommands("linux", "in.png", "out.png", null, null, size), [["magick", ["in.png", "out.png"]]]);
+});
+
+for (const [w, h, offsetY, offsetX] of [[50, 100, "0", "1"], [100, 60, "1", "0"], [100, 100, "0", "0"]] as const) {
+  test(`imageCommands: sips origin crop ${w}x${h} of 100x100 uses offset ${offsetY} ${offsetX}`, () => {
+    assert.deepEqual(imageCommands("darwin", "in.png", "out.png", { x: 0, y: 0, w, h }, null, { w: 100, h: 100 }), [
+      ["sips", ["-c", String(h), String(w), "--cropOffset", offsetY, offsetX, "in.png", "--out", "out.png"]],
+    ]);
+  });
+}
+
+test("imageCommands: magick still crops from the exact origin", () => {
+  assert.deepEqual(imageCommands("linux", "in.png", "out.png", { x: 0, y: 0, w: 50, h: 100 }, null, { w: 100, h: 100 }), [
+    ["magick", ["in.png", "-crop", "50x100+0+0", "+repage", "out.png"]],
+  ]);
 });
 
 // ---- click conversion and cover check ---------------------------------------------------------------------------------------------------------
@@ -243,7 +258,7 @@ test("shot: a plain shot goes to .workflow/shots/<name>.png and prints the path;
   const b = deps(() => undefined);
   assert.equal(main(["shot", "two", "--sidebar", "--width", "600"], b.d), 0);
   assert.deepEqual(b.calls.map((c) => c.cmd), ["herdr-app", "osascript", "sips", "sips"]);
-  assert.deepEqual(b.calls[2].args.slice(0, 6), ["-c", "2580", "960", "--cropOffset", "0", "0"]);
+  assert.deepEqual(b.calls[2].args.slice(0, 6), ["-c", "2580", "960", "--cropOffset", "0", "1"]);
   assert.ok(b.calls[2].args[6].endsWith("two-full.png"));
   assert.ok(b.out[0].endsWith("two.png"));
   const c = deps(() => undefined, { platform: "linux" });
