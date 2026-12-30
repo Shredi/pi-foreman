@@ -1,7 +1,8 @@
 import type { MergedConfig } from "./config.ts";
+import { listOf, writtenModel } from "./modellist.ts";
 import { configFingerprint, ReloadingConfig } from "./openprs.ts";
 import { reviewerModels } from "./reviewerpick.ts";
-import type { RoleResolution } from "./roles.ts";
+import { childRoleIds, type RoleResolution } from "./roles.ts";
 
 /** A successful provider switch already paid for this load; it can also serve the live list. */
 export type SnapshotRoles = RoleResolution & { loaded?: MergedConfig };
@@ -59,6 +60,14 @@ export class LiveReviewerRoles {
       this.listChanged();
     }
     return { ...mapped, roles: { ...mapped.roles, reviewer: { ...mapped.roles.reviewer, model, thinking } } };
+  }
+
+  childListsChanged(previous: RoleResolution["roles"], next: RoleResolution["roles"]): void {
+    const signature = (roles: RoleResolution["roles"]) => JSON.stringify(childRoleIds(roles).sort().flatMap((role) => {
+      const entries = role === "reviewer" ? [] : listOf(roles[role]).map(writtenModel);
+      return entries.length > 0 ? [[role, entries]] : [];
+    }));
+    if (signature(previous) !== signature(next)) this.listChanged();
   }
 
   takeNotice(notes: string[]): void {

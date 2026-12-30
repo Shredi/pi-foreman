@@ -2,8 +2,10 @@ import { splitLevel } from "./model-ref.mjs";
 
 const MAX_NOTES = 32;
 const TTL = 60 * 60 * 1000;
-type Cause = "login" | "limit" | "safety";
-type Scope = { cause: "login" | "limit"; provider: string } | { cause: "safety"; checkout: string; model: string };
+export type OutageCause = "login" | "limit";
+type Cause = OutageCause | "safety";
+type Scope = { cause: OutageCause; provider: string } | { cause: "safety"; checkout: string; model: string };
+type GetAvailable = () => readonly { provider: string; id: string }[];
 type Note = Scope & { runId: string; at: number; entry: string; cleared?: true };
 export type EntryState = { exact: boolean; skipped: Cause | null };
 
@@ -24,6 +26,19 @@ export class ReviewerSkips {
   forCheckout(checkout: string, now = Date.now()): readonly Note[] {
     this.expire(now);
     return this.notes.filter((n) => !n.cleared && (n.cause !== "safety" || n.checkout === checkout));
+  }
+
+  reviewerState(checkout: string, getAvailable: GetAvailable): ((entry: string) => EntryState) | undefined {
+    return stateFor(this.forCheckout(checkout), getAvailable);
+  }
+
+  outageState(getAvailable: GetAvailable): ((entry: string) => OutageCause | null) | undefined {
+    this.expire(Date.now());
+    const state = stateFor(this.notes.filter((n) => !n.cleared && n.cause !== "safety"), getAvailable);
+    return state && ((entry) => {
+      const { skipped } = state(entry);
+      return skipped === "safety" ? null : skipped;
+    });
   }
 
   note(runId: string, entry: string, scope: Scope, now = Date.now()): boolean {
@@ -54,4 +69,11 @@ export class ReviewerSkips {
   private expire(now: number): void {
     this.notes = this.notes.filter((n) => now - n.at < TTL);
   }
+}
+
+function stateFor(noted: readonly Note[], getAvailable: GetAvailable): ((entry: string) => EntryState) | undefined {
+  if (!noted.length) return undefined;
+  const available = new Set<string>();
+  try { for (const m of getAvailable()) available.add(`${m.provider}/${m.id}`); } catch { available.clear(); }
+  return (entry) => entryState(entry, available, noted);
 }

@@ -1,5 +1,6 @@
 // Ordered models of a resolved non-reviewer role. The resolvers and raw-settings readers keep their own shapes.
 import { splitLevel, THINKING, type Thinking } from "./model-ref.mjs";
+import type { OutageCause } from "./reviewerskip.ts";
 import { cleanLine } from "./strof.ts";
 
 type Json = Record<string, unknown>;
@@ -111,21 +112,33 @@ export interface ModelPick {
   offList: boolean;
   picked: "harness" | "foreman";
   floor?: ModelFloor;
+  outages?: readonly { entry: string; cause: OutageCause }[];
 }
 
-function propose(list: readonly ModelEntry[], floor?: ModelFloor): ModelEntry | undefined {
-  return floor === undefined ? list[0] : list.at(-1);
+export type OutageOf = (entry: string) => OutageCause | null;
+
+function propose(list: readonly ModelEntry[], floor: ModelFloor | undefined, ranks: RankTable, outageOf?: OutageOf): Pick<ModelPick, "written" | "outages"> {
+  const first = writtenModel(floor === undefined ? list[0] : list[list.length - 1]);
+  if (!outageOf) return { written: first };
+  const candidates = floor === undefined ? list : strongEntries(list, ranks).reverse();
+  const outages: NonNullable<ModelPick["outages"]>[number][] = [];
+  for (const candidate of candidates) {
+    const entry = writtenModel(candidate);
+    const cause = outageOf(entry);
+    if (!cause) return { written: entry, ...(outages.length ? { outages } : {}) };
+    outages.push({ entry, cause });
+  }
+  return { written: first, outages };
 }
 
 /** One admission rule for all managed child launch shapes. Check the written entry before capping thinking. */
-export function checkPick(list: readonly ModelEntry[], pick: unknown, floor: ModelFloor | undefined, reason: unknown, ranks: RankTable, foreman: string | null): ModelPick | { code: ModelRefusal; why: string } | undefined {
-  const proposed = propose(list, floor);
-  if (!proposed) return undefined;
+export function checkPick(list: readonly ModelEntry[], pick: unknown, floor: ModelFloor | undefined, reason: unknown, ranks: RankTable, foreman: string | null, outageOf?: OutageOf): ModelPick | { code: ModelRefusal; why: string } | undefined {
+  if (!list.length) return undefined;
   const named = typeof pick === "string" ? pick.trim() : "";
   const hasReason = typeof reason === "string" && reason.trim() !== "";
   if (!named) {
-    const written = writtenModel(proposed);
-    return { written, strong: isStrongModel(list, written, ranks), picked: "harness", offList: false, floor };
+    const proposed = propose(list, floor, ranks, outageOf);
+    return { ...proposed, strong: isStrongModel(list, proposed.written, ranks), picked: "harness", offList: false, floor };
   }
   const { base, level } = splitLevel(named);
   const unlisted = (why: string) => ({ code: "model_off_list" as const, why: `${JSON.stringify(cleanLine(named, 160))} ${why}` });
@@ -144,5 +157,6 @@ export function checkPick(list: readonly ModelEntry[], pick: unknown, floor: Mod
   if (!strong && floor !== undefined && (floor === "risk" || !match || !hasReason)) {
     return { code: "model_below_floor", why: `${JSON.stringify(cleanLine(written, 160))} is below the ${floor} floor. ${floor === "risk" || !match ? "Choose a strong entry or omit model." : "Choose a strong entry, omit model, or give a reason for the weaker listed entry."}` };
   }
-  return { written, strong, picked: "foreman", offList: !match, floor };
+  const cause = outageOf?.(written);
+  return { written, strong, picked: "foreman", offList: !match, floor, ...(cause ? { outages: [{ entry: written, cause }] } : {}) };
 }

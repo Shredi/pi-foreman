@@ -2,7 +2,8 @@
 import type { Json } from "./config.ts";
 import { launchEntries, type Climb, type Handoff, type LadderState } from "./ladder.ts";
 import { cappedRung, mappedLaunchModel, type Tier } from "./launchmodel.ts";
-import { checkPick, currentModelList, isStrongModel, listOf, outdatedModelList, writtenModel, type ModelFloor, type ModelPick, type ModelRefusal, type Rank } from "./modellist.ts";
+import { checkPick, currentModelList, isStrongModel, listOf, outdatedModelList, writtenModel, type ModelFloor, type ModelPick, type ModelRefusal, type OutageOf, type Rank } from "./modellist.ts";
+import { tracksChildProvider } from "./providersession.ts";
 import { researchMarkerOf } from "./research.ts";
 import { unmappedRole, type RoleResolution } from "./roles.ts";
 import { planSizing, type EntryPlan, type takeSizing } from "./sizing.ts";
@@ -21,6 +22,7 @@ interface LaunchFacts {
   maxThinking: unknown;
   childMaxThinking: unknown;
   cwd: string;
+  outageOf?: OutageOf;
 }
 
 interface LaunchChoices {
@@ -28,6 +30,16 @@ interface LaunchChoices {
   plans: EntryPlan[];
   climbs: Climb[];
   notices: string[];
+}
+
+function outageNotice(role: string, pick: ModelPick): string | undefined {
+  const outages = pick.outages;
+  if (!outages?.length) return;
+  const prefix = `pi-foreman: ${cleanLine(role, 64)}`;
+  const describe = ({ entry, cause }: typeof outages[number]) => `${cleanLine(entry, 160)} (${cause === "limit" ? "usage limit" : "login"})`;
+  if (pick.picked === "foreman") return `${prefix} picked ${cleanLine(pick.written, 160)} despite a provider note (${outages[0].cause === "limit" ? "usage limit" : "login"}).`;
+  if (outages[0].entry === pick.written) return `${prefix} retrying ${describe(outages[0])}; all eligible entries have provider notes.`;
+  return cleanLine(`${prefix} skipped ${outages.map(describe).join(", ")}.`, 1024);
 }
 
 export function chooseLaunchModels(input: Json, facts: LaunchFacts): LaunchChoices | { code: ModelRefusal | "sizing_invalid"; text: string } {
@@ -58,10 +70,12 @@ export function chooseLaunchModels(input: Json, facts: LaunchFacts): LaunchChoic
     if (floor && r?.modelListOutdated === true && list.length > 0) {
       return { code: "model_list_outdated", text: outdatedModelList(role, r, list, facts.resolution.provider ?? "<provider>", "launch") };
     }
-    const pick = checkPick(list, entry.model ?? topModel, floor, entry.reason ?? topReason, facts.ranks, facts.foreman);
+    const pick = checkPick(list, entry.model ?? topModel, floor, entry.reason ?? topReason, facts.ranks, facts.foreman, tracksChildProvider(role) ? facts.outageOf : undefined);
     if (!pick) return { code: "model_off_list", text: unmappedRole(role, facts.resolution.provider) };
     if ("code" in pick) return { code: pick.code, text: `pi-foreman: launch refused [${pick.code}]: ${pick.why} ${currentModelList(role, list)}` };
     picks.set(entry, pick);
+    const note = outageNotice(role, pick);
+    if (note) notices.push(note);
     const model = cappedRung(pick.written, facts.maxThinking, facts.childMaxThinking);
     models.push([entry, model]);
     const everyday = writtenModel(list[0]);

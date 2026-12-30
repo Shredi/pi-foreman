@@ -2927,6 +2927,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (s.config.source === "cli" && provider !== s.configProvider) {
       const fresh = await loadMergedConfig({ python: pyPath(s), pkgRoot: PKG_ROOT, provider, agentDir: s.agentDir, projectDir: s.cwd, trusted: safeTrusted(ctx), spawner });
       if (fresh.source !== "cli") return { provider, roles: {}, source: "defaults" };
+      if (!s.isChild) s.reviewerRoles.childListsChanged(s.config.roles, fresh.roles);
       s.config.roles = fresh.roles;
       s.roleConfig = fresh;
       s.configProvider = provider;
@@ -4274,9 +4275,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           const reviewLaunch = s.isChild ? undefined : s.reviewRuns.byRun.get(runId);
           const hsOwner = s.isChild ? null : s.hs.ownerOf(runId);
           const reviewResults = s.isChild ? [] : reviewResultsOfRun(s, runId, data);
-          const reviewer = !s.isChild && s.launchedRoles.get(runId)?.includes("reviewer");
-          const pick = reviewer ? s.launches.get(launchOfRun(s, runId) ?? "")?.reviewerEntry : undefined;
-          const note = reviewer && s.reviewerLaunches.finish(ended, pick, evidence, reviewResults.some((r) => r.verdict !== null), hsOwner ?? resumeCheckouts.get(runId));
+          const roles = s.launchedRoles.get(runId) ?? [];
+          const review = !s.isChild && roles.includes("reviewer") ? { launch: s.launches.get(launchOfRun(s, runId) ?? "")?.reviewerEntry, hasVerdict: reviewResults.some((r) => r.verdict !== null), checkout: hsOwner ?? resumeCheckouts.get(runId) } : undefined;
+          const note = !s.isChild && s.reviewerLaunches.finish(ended, evidence, roles, s.runs.get(runId)?.model ?? null, review);
           if (note) pi.sendMessage({ customType: "pi-foreman-parts-not-done", content: note, display: true }, { triggerTurn: false });
           // a record of a run that did not complete is ignored (T7)
           if (!s.isChild && reviewResults.length === 0 && (s.launchedRoles.get(runId) ?? []).some((r) => REVIEW_ROLES.includes(r))) {
@@ -4285,7 +4286,6 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           }
           if (reviewResults.length > 0) recordRunFindings(s, runId, reviewResults);
           if (!s.isChild) {
-            const roles = s.launchedRoles.get(runId) ?? [];
             // Lane 3f: review_done for every review run (re-reviews and panel shadows too, kind shadow); a review that ended without a result is a no-verdict.
             const done = reviewResults.length > 0 ? reviewResults.map((r) => ({ role: r.role, decision: r.verdict ?? (r.incomplete ? "incomplete" : "no-verdict"), shadow: r.shadow !== null })) : roles.filter((r) => REVIEW_ROLES.includes(r)).map((role) => ({ role, decision: "no-verdict", shadow: shadowRun(reviewLaunch) }));
             const builderRunId = s.reviewRuns.builderTrace.end(runId);
@@ -6008,7 +6008,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         } else if (actionOf(input) === null && sized) {
           const launch = chooseLaunchModels(input, { resolution, ranks: ranksOf(s.roleConfig.config), foreman: foremanAt, tier: s.ceremony.tier,
             reviewFailed, recordedRisks, sizing: sized, ladder: s.ladder, claimCheck: claimLaunch, maxThinking: get(s.roleConfig.config, "maxThinking"),
-            childMaxThinking: get(s.roleConfig.config, "childMaxThinking"), cwd: ctx.cwd });
+            childMaxThinking: get(s.roleConfig.config, "childMaxThinking"), cwd: ctx.cwd, outageOf: s.reviewerLaunches.skips.outageState(() => ctx.modelRegistry.getAvailable()) });
           if ("code" in launch) {
             s.trace?.emit({ event: "launch_refused", reason: launch.code, tier: s.ceremony.tier, ...launchDeny(input) });
             return { block: true, reason: launch.text };

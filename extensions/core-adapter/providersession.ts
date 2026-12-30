@@ -10,7 +10,11 @@ export interface ProviderSession {
   model: string;
   error: string | null;
   aborted: boolean;
+  requested?: string;
+  completed?: boolean;
 }
+
+export const tracksChildProvider = (role: string): boolean => role === "builder" || role === "explorer";
 
 /** Only the final assistant message is evidence. A partial boundary line may not be parsed as a record. */
 function assistantTail(file: string): Record<string, unknown> | null {
@@ -43,13 +47,14 @@ export function providerSessions(data: unknown): ProviderSession[] {
   return data.results.flatMap((step: unknown) => {
     if (!obj(step) || typeof step.sessionFile !== "string") return [];
     const role = str(step.agent) || str(data.agent);
-    if (data.success === true && role !== "reviewer") return [];
+    if (data.success === true && role !== "reviewer" && !tracksChildProvider(role)) return [];
     const last = assistantTail(step.sessionFile);
     if (!last) return [];
     const provider = str(last.provider);
     const model = str(last.model);
     if (!provider || !model) return [];
     return [{ role, provider, model, error: last.stopReason === "error" ? str(last.errorMessage) || null : null,
-      aborted: data.state === "aborted" || data.state === "paused" || data.aborted === true || data.interrupted === true || data.timedOut === true || !!data.processSignal || step.aborted === true || step.stopped === true || step.interrupted === true || step.timedOut === true || !!step.processSignal }];
+      aborted: data.state === "aborted" || data.state === "paused" || data.aborted === true || data.interrupted === true || data.timedOut === true || !!data.processSignal || step.aborted === true || step.stopped === true || step.interrupted === true || step.timedOut === true || !!step.processSignal,
+      ...(tracksChildProvider(role) ? { requested: str(step.requestedModel) || undefined, completed: (step.success ?? data.success) === true } : {}) }];
   });
 }
