@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { normalizePublicSubagentExecution } from "../../../node_modules/pi-subagents/src/extension/public-execution.js";
 import { flattenSubagentToolOptions } from "../../../node_modules/pi-subagents/src/extension/subagent-options.js";
 import { createSubagentExecutor } from "../../../node_modules/pi-subagents/src/runs/foreground/subagent-executor.js";
-import { LadderState, onBottomRung } from "../ladder.ts";
+import { LadderState } from "../ladder.ts";
 import { writeWork } from "../worktool.ts";
 import { tick, world } from "./_r46world.ts";
 import { bindingOf } from "./_verdict-rig.ts";
@@ -92,21 +92,20 @@ test("the route entry is written at the tool result and a reload between launch 
   assert.ok(a);
 });
 
-test("ladder: an open part check makes a bottom-rung run climb-eligible as stuck; a top-rung run climbs nowhere", () => {
-  const ROLES = { builder: { model: "p/small", thinking: "medium", strong: { model: "p/big", thinking: "medium" } } };
+test("ladder: an open part check makes a bottom-rung run climb-eligible as stuck; a strong run also hands off", () => {
   const run = (runId: string) => ({ runId, status: "completed", role: "builder", summary: "finished", resultPath: `/r/${runId}` });
   const l = new LadderState();
-  l.onLaunch("c1", "builder", onBottomRung(ROLES, "builder", "p/small:medium"));
+  l.onLaunch("c1", "builder", true);
   l.onLaunched("c1", "r1");
   assert.equal(l.onRunEnd(run("r1"), "2, 3")?.cause, "stuck");
   const m = new LadderState();
-  m.onLaunch("c2", "builder", onBottomRung(ROLES, "builder", "p/small:medium"));
+  m.onLaunch("c2", "builder", true);
   m.onLaunched("c2", "r2");
   assert.equal(m.onRunEnd(run("r2"), null), null);
   const top = new LadderState();
   top.onLaunch("c3", "builder", false);
   top.onLaunched("c3", "r3");
-  assert.equal(top.onRunEnd(run("r3"), "2"), null);
+  assert.equal(top.onRunEnd(run("r3"), "2")?.strong, true);
 });
 
 const partsMessages = (sent: { message: { customType: string; content: string } }[]) => sent.filter((m) => m.message.customType === "pi-foreman-parts-not-done").map((m) => m.message.content);

@@ -248,7 +248,7 @@ test("a group whose entries carry no mcp runs, also for a role with a ceiling; a
 });
 
 test("the subagent tool hint states the default", () => {
-  const d = subagentDescription([{ name: "subagent", description: "Delegate." }], true);
+  const d = subagentDescription([{ name: "subagent", description: "Delegate." }]);
   assert.ok(d?.includes(MCP_LAUNCH_NOTE));
   assert.match(MCP_LAUNCH_NOTE, /no MCP tools unless the launch names them/);
 });

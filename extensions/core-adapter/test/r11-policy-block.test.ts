@@ -39,7 +39,7 @@ async function rig(t: { after(fn: () => void | Promise<void>): void }) {
   delete process.env.PI_FOREMAN_PRESSURE_FIXTURE;
   const roles = ["explorer", "builder", "reviewer"];
   const l2 = {
-    providers: { fake: { review: { model: "m" }, roles: Object.fromEntries(roles.map((r) => [r, { model: `fake/${r}`, ...(r === "builder" ? { strong: { model: "fake/strong" } } : {}) }])) } },
+    providers: { fake: { review: { model: "m" }, roles: Object.fromEntries(roles.map((r) => [r, { model: r === "builder" ? [`fake/${r}`, "fake/strong"] : `fake/${r}` }])) } },
     trace: { enabled: true },
     ceremony: { launchWait: "detach" },
   };
@@ -104,12 +104,12 @@ test("policy_block_run_no_relaunch_stop_record", async (t) => {
   // no second launch: nothing relaunched by the harness, and the run did not make a strong relaunch eligible (STATUS: stuck is ignored)
   assert.equal(a.events("role_launch").length, 1);
   assert.deepEqual(a.events("rung_up"), []);
-  const strong = { agent: "builder", task: "fix item 1", model: "strong" };
-  await a.assistant("b2", strong);
-  const refused = await a.launch("b2", strong);
-  assert.equal(refused?.block, true);
-  assert.match(refused?.reason ?? "", /strong_no_reason/);
-  assert.equal(a.events("role_launch").length, 1);
+  const next: Record<string, unknown> = { agent: "builder", task: "fix item 1" };
+  await a.assistant("b2", next);
+  assert.equal(await a.launch("b2", next), undefined);
+  assert.equal(next.model, "fake/builder");
+  assert.doesNotMatch(String(next.task), /rung-up handoff/);
+  assert.deepEqual(a.events("rung_up"), []);
 });
 
 test("policy_block: classification, no climb, report text without a relaunch hint", () => {

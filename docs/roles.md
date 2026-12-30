@@ -1,8 +1,8 @@
-# Roles, ladder and presets
+# Roles, model lists and presets
 
-> Covers the neutral roles, display-name presets, the two-rung model ladder, the rank policy and the opt-in model presets.
-> Read it when you choose models per role or cap what children may run on.
-> Children climb to a stronger model only through the foreman, with a stated reason.
+> Covers roles, ordered model lists, ranks and opt-in presets.
+> Read this when assigning models or tools to a role.
+> See [model choice and handoffs](ladder.md) for what happens at launch.
 
 ## Roles
 
@@ -15,78 +15,30 @@ writes the heavy plan itself. `session-foreman` is not a launchable role: its ma
 provider in `foreman.json` (see [install](install.md)). Design record: `design/architecture.md`
 [section 4](../design/architecture.md#4-role-model).
 
-## Role ladder, rank policy and presets
+## Child model lists
 
-Each role has two rungs: `model` (bottom) and an optional `strong`. The foreman role has a third, `idle`: a cheaper
-model for notice-driven turns that start on a cold cache, restored on the owner's next input (see
-[ladder](ladder.md#idle-rung-foreman-downshift)). A child climbs only through the foreman,
-which relaunches it with `model: "strong"`:
+In user or overlay config, set `providers.<p>.roles.<role>.model` to a string or a non-empty list. For builder, explorer and custom child roles, put the everyday entry first and the strongest entry last:
 
-- **Context**: a bottom-rung child whose context (input + cacheRead + cacheWrite) has grown by more than
-  `strongAbove` (default 100000) over its first call's context is steered once to stop and return a handoff report starting `RUNG_UP: context`.
-- **Turns**: at 80 % of a turn limit of 10 or more the child gets one warning to finish and do its end step (trace `child_turn_warning`); past the role's turn limit (`ladder.maxTurns.<role>`: builder 100; otherwise `roles.<role>.childMaxTurns` (reviewer 100), then `childMaxTurns`, default 60)
-  a bottom-rung child hands off (`RUNG_UP: turns`); a top-rung child is told to stop and report. Trace events:
-  `child_turn_cap` and `child_turn_limit {role, turns, limit}`.
-- **Context cap**: a single-launch child on any rung whose call context reaches `ladder.contextCap.<role>` (builder 250000, 0 = off)
-  is steered once to hand off (`RUNG_UP: context`; trace `rung_up_steer` with `reason: "context_cap"`). See [ladder](ladder.md#context-cap).
-- **Stuck**: a report with `STATUS: stuck` or "own checks failed".
-- **Foreman**: `model: "strong"` plus a `reason` passed as a top-level field of the `subagent` call (the adapter
-  declares it in the schema the model sees, [ladder](ladder.md#launch-fields-in-the-tool-schema), reads it and removes it). A strong launch with no reason and no
-  trigger is refused (`strong_no_reason`); a heavy-tier builder and `strongOnRevision` count as triggers.
-  A builder launch may also carry `size` and `risk` (top-level keys of the `subagent` call, never inside `options` or `args`); the adapter reads and removes them and a large or risky
-  task goes strong without a `reason` (see [ladder](ladder.md#launch-sizing)).
-- **`model: "top"`**: only an `explorer` launched by the steward session, with a `reason`, may use it (the strongest ranked model; every other use is refused `top_not_allowed`), see [ladder](ladder.md#the-keyword-top).
-- **Review FAIL**: a builder revision launched while the latest reviewer verdict is FAIL goes to the builder's
-  strong rung without a keyword or reason (`rung_up` reason `review_fail`) when `strongOnRevision` resolves true:
-  `roles.<id>.strongOnRevision`, else `providers.<p>.strongOnRevision`, else `ladder.strongOnRevision` (default
-  true). A revision without a FAIL climbs only with `providers.<p>.strongOnRevision: true` (reason `revision`);
-  `false` there switches the FAIL climb off for that provider. No strong rung: no climb. A strong rung the rank policy refuses for the builder under this
-  foreman: no climb either; the launch keeps its model and the result says so (see [ladder](ladder.md#failure-climb)).
-  While the climb is open the finish gate refuses once more without counting the refusal (see [ceremony](ceremony.md)).
+```json
+{"providers":{"example":{"roles":{"builder":{"model":["example/code-small:medium","example/code-large:high"]}}}}}
+```
 
-After a context, turns or stuck report the launch result says the run is climb-eligible; the next strong launch
-of that role gets the prior report (at most 8000 characters), its result path and the ledger items prepended to
-its task, and the trace records `rung_up {role, from, to, reason}`. A builder whose strong rung the rank policy refuses under this foreman has no strong launch: the next builder launch on any rung gets the report instead and uses it up (the result says so; trace `rung_top`). Knobs: `ladder.strongAbove`,
-`ladder.childMaxTurns`, per provider `providers.<p>.strongAbove|childMaxTurns`, per role
-`roles.<id>.strongAbove|childMaxTurns` (the most specific wins; user or overlay config only), and
-`strongOnRevision` with the same lookup (a project or session can only set it false). A rung's own
-`thinking` wins over the foreman's level: the ladder climbs by model, never by thinking. `childMaxThinking`
-(unset by default) caps every child launch's level, rungs included, on top of `maxThinking`.
-The live rung, `rung_top`, the reviewer list and the trace records are in
-[ladder](ladder.md).
+A model reference needs a non-empty ID. Surrounding spaces are allowed; internal whitespace, control characters and Unicode format characters are not. A `provider/id:level` suffix sets the entry's thinking; without it the role's `thinking` applies. Two entries for the same model at different levels are distinct. `maxThinking` and `childMaxThinking` cap what runs but do not change which entries qualify as strong. A project or session cannot change a child role's model, its role thinking or the provider fallback used to find it. Reviewers use a separate [preference rule](review.md#different-model-rule). Foreman and session-foreman take a single model; only the owner confirms the model of an [opened session](sessions.md).
 
-**Rank policy.** `providers.<p>.ranks` lists `{match: <model-id glob>, tier: <0 = top>}` entries, highest first.
-`ladder.childPolicy` (one value for all providers) is `below` (default: children strictly below the foreman's
-tier), `at-or-below`, or `any`; `ladder.rolePolicy.<role>` overrides it for one role (unset = `childPolicy`). An
-explicit launch `model: "<provider>/<id>"` is passed through when the rank policy allows it for that role (ranks
-configured, model ranked). A builder launch naming any other model (not the role's mapped model, `strong`, `default` or the strong rung's own model) is refused `[model_not_allowed]` with the reason and, with ranks, the allowed models; with no ranks configured that means every model outside the builder's own. For an explorer, the role map replaces a model the rank policy does not allow and the launch result says so (`model switched: <requested> -> <used> (<reason>)`). For a primary reviewer, the live list picks the model unless a fresh single launch names a different `provider/id` with a reason (see the [different-model rule](review.md#different-model-rule)). Neither form is rank-checked. A replacement is named in the launch result. Panel shadows keep their named model and still follow the reviewer rank policy. Tiers are compared across providers, so a foreman on one provider may launch
-rank-compatible children on another. Once any ranks exist, a model in no list is allowed only under `any`. With
-no ranks anywhere the policy does nothing. A refused launch is traced `launch_refused {policy, foreman, requested}`. There is no automatic climb.
+The harness proposes the first entry for ordinary work and the last when a [floor](ladder.md#how-launches-pick-a-model) applies. Other entries also count as strong if their tier is at least as high (a smaller or equal number) and their written thinking at least as high as the last entry's. A missing rank or unknown thinking level cannot qualify an earlier entry. A one-entry list uses its only entry for both.
 
-`ladder.equalOnStrongRisk` (user or overlay config; default `false`; a project or session can only set `false`) lets a builder whose risk tag (`ladder.sizing.strongRisks`) sent it to the strong rung run on the foreman's own model, although `below` refuses the tie. It applies only when both models are ranked, the foreman's model is exactly the builder's strong model, and every entry of the launch on that model is such a builder. "Own model" means exactly the same model, not another model of the same tier, and the launch must be made without an explicit `model`. The launch result then says `pi-foreman: builder runs on the foreman's own model <model> (ladder.equalOnStrongRisk, risk: <tags>).` and the trace records `rank_equal_model`. While the key is off (or the tie does not apply), a climb the harness picked by itself (a sizing rule, the heavy-tier default) is skipped like a revision climb: the builder runs on its normal model and the launch result says so. A foreman-written `model: "strong"` is still refused, and its refusal also says to relaunch with `model: "default"` and a `reason`, on the default rung. A tie refused while the key is off (or does not apply) ends with the sentence naming the key: a builder launch whose risk tag sends it to the strong rung may run on the foreman's own model when `ladder.equalOnStrongRisk` is true (user or overlay config).
+Name any listed entry in `model` without a reason if it meets the floor. When an ID matches several entries, the harness takes the first strong match if a floor applies and there is one, otherwise the first match. A weaker listed entry needs a reason only when there is a floor and is never allowed for a risk floor. Your list can name models at any rank, including the foreman's own model. An off-list trial needs a qualified `provider/id`, a reason and a rank strictly below the base foreman (both models must be ranked), and it must meet any floor based on its written rank and thinking. Ranks come from `providers.<p>.ranks` (model glob and numeric tier, 0 highest) and compare across providers. They do not decide whether a listed entry may run.
 
-When the refused model is a role's own normal (mapped default) model and both it and the foreman's model are ranked, the refusal adds the cause and the way out: `<model> is the <role>'s normal model: run the foreman on a model ranked above it.` (`ranked at or above it` for a role under `at-or-below`). The sentence names the first role of the launch whose own policy refuses; it is left out for a strong rung and when either model is unranked. This is why the `claude-bridge` presets need an Opus or stronger foreman: under a Sonnet foreman the explorer's and the builder's Sonnet tie and are refused, under a Haiku foreman both roles are refused; the reviewer list is exempt. `/foreman doctor` says so before a launch does (`FAIL <role>'s normal model <m> is not launchable under the foreman model <f>`). Every other refusal keeps its text.
+At the start the foreman sees one short line per child role, with strength, rank and input/output prices when known. A config reload leaves the original lines in the system prompt. The next launch receipt for a role whose list changed shows the new line. `/foreman doctor` checks models against the registry and warns if the last entry ranks below another.
 
-**Session model.** A session opened from Pi needs the owner's confirmation, whatever model it runs on (see [sessions](sessions.md)); there is no rank rule for sessions. The `claude-bridge` and `github-copilot` presets map `session-foreman` to Opus 5.5; `openai-codex`, `openai` and `google` map it to their foreman model.
+### Refusals and resume
 
-**Presets** under `config/presets/` are opt-in overlay files, never merged by default. Apply one with
-`foreman config apply-preset <name> [--foreman <model id>] [--dry-run]` (`foreman config …` means `/foreman config …` in Pi or `bin/foreman config …` in a checkout; merges into `<agent dir>/foreman.json`,
-keeps your other keys, backs up the old file; see [install](install.md)), or copy the parts you want by hand. The rank-tier `inexpensive` preset is in [presets](presets.md):
+- A role without a usable resolved list cannot launch, even with an explicit `model`. Fix its mapping or provider fallback. For `model_off_list` on a mapped role, choose a listed entry, omit `model` or meet the off-list trial rule.
+- For `model_below_floor`, omit `model` or choose a strong entry. A reason permits a weaker listed entry only for a non-risk floor.
+- For `model_list_outdated`, replace the separate `strong` setting beside the old model string with a list in user or overlay config. The refusal gives the format. Ordinary launches still run, but launches and resumes with a floor are refused.
+- Resume by the ID of a tracked single run of an allowed role, not by directory or with a `tasks` or `chain` attached. The original, uncapped entry (including its written thinking level) must still be listed. An entry admitted off list can still run if it now appears in the list or still ranks below the base foreman. A builder that launched with a risk floor or now has recorded floor risks must still qualify as strong; other original floors only trigger the outdated-list check on resume. The check uses the current list. If the run record is gone after a reload or restart, launch fresh. See [review](review.md#different-model-rule) for reviewer resumes.
 
-- `claude-bridge.json`: ranks fable > opus > sonnet > haiku; foreman Opus 5.5 (high); explorer and builder Sonnet 5.5 (medium) with a strong Opus 5.5 rung; reviewer list Sonnet then Opus; the permission classifier (`review.model`) on Sonnet 5.5 (the judge bench: Haiku cleared owner rows at every thinking level, Sonnet at low did not; Haiku stays an explicit opt-in);
-  `childPolicy: below`, so an Opus builder or explorer strong rung needs a Fable foreman or
-  `rolePolicy.<role>: at-or-below` (under an Opus foreman the builder's FAIL climb is skipped unless its risk tag calls for the strong rung); `ladder.equalOnStrongRisk: true`, because for coding the two lower models are mostly enough and the foreman's model is for work where security or safety is crucial: only a builder launch whose risk tag calls for the strong rung runs on the foreman's own model, while a failed review, context and stuck stay on the lower rung; `childMaxThinking: high`; the foreman idle rung on Sonnet 5.5 (medium); and the
-  1-hour cache values ([presets](presets.md#claude-bridge-cache-values)).
-- `claude-bridge-sonnet-reviewer.json`: the same with only Sonnet 5.5 (medium) for the reviewer;
-  explorer, builder and auto-review unchanged. Opt-in, not the default: the bench rows decide whether it pays.
-- `github-copilot.json` and `openai-codex.json`: the subscription presets (GitHub Copilot and ChatGPT login); ranks, role maps and the Sol-only-reviews rule are in [presets](presets.md#subscription-presets).
-- `openai.json` (astra > sol > terra > luna: `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6-luna`; Sol only in the reviewer list) and `google.json`
-  (`gemini-*-pro*` > `gemini-*-flash*`; `at-or-below`, because the strong rung is the foreman's own pro model). Ids
-  are from Pi's model registry; tiers follow capability class so cross-provider comparisons hold.
-- Astra models (`gpt-6-astra`, `gpt-6.2-astra`, `gpt-6.3-astra`) reject thinking `off` (on the `openai` provider also `minimal`); Pi raises an unsupported level upward, to `low`, without a message. A judge or reviewer set to `:off` on such a model therefore runs on `low`. The harness passes the suffix as written; the presets are unchanged.
-
-To keep Opus for children (for example `strong` under a Fable foreman), name it in that
-role and either set `ladder.childPolicy: "any"` (every model available) or rank the foreman above it.
+Apply an [opt-in preset](presets.md) with `foreman config apply-preset <name> [--foreman <model id>] [--dry-run]` or write the list by hand. The preset merges into your user config and backs up the old file. The foreman's separate [idle model](ladder.md#idle-rung-foreman-downshift) is for notice turns on a cold cache.
 
 ## Auto review model
 
@@ -102,9 +54,6 @@ each question once per ledger item as a line `CRITIC: <item> Q<k>: <answer>`; an
 built. The harness does not parse or enforce the lines. A builder or explorer task gets no block. An overlay or preset
 replaces the list through the normal config layering; an empty list renders no block.
 
-Design record for the ladder: `design/architecture.md`
-[role ladder and rank policy](../design/architecture.md#role-ladder-and-rank-policy).
-
 ## Further role and provider keys
 
 | Key | Meaning and layer rule |
@@ -118,19 +67,15 @@ Design record for the ladder: `design/architecture.md`
 | `roles.<role>.skills` | Skills a child role gets as catalog entries, by name (one plain path segment; no `/`, `\`, `.`, `..`, glob characters or `:`). A `skills` list in your config replaces the default list of that role, it does not add to it: repeat the defaults you want to keep (for example `security-review` on the reviewer). A role gets only the skills it names: `inheritSkills` stays off and the system prompt is replaced, so an unnamed skill is not listed. Written to the generated `agentOverrides` only when non-empty. Default none. User or overlay config only; a project or session value is ignored with a warning. |
 | `roles.<role>.denyTools` | Tool-name globs (`*` wildcard) a child of the role never gets: the call is denied, never asked, before the permission gate. Defaults: `mcp__*` for `explorer` and `reviewer`, so MCP tools are denied for the read-only roles unless the launch names a server inside `roles.<role>.mcp` (that lifts the deny for that server's tools only; unnamed MCP tools stay denied, non-MCP entries are untouched). Layers only add entries; none removes one. A child whose launch binding cannot be read gets `mcp__*` denied. The check runs in the `tool_call` hook, and every inner call of a codemode script runs through the hooks on its own, so the deny applies to those calls too. |
 | `roles.<role>.timeoutMinutes` | Run-time default of one launch (defaults: explorer 20, builder 60, reviewer 60): written as the launch's `timeoutMs` when the launch passes none. A launch `timeoutMs` (or `maxRuntimeMs`) wins in either direction; every written deadline is capped at `ceremony.launchTimeoutCapMinutes` (default 120), the only hard ceiling on a limit. A launch whose own limit the cap cut gets one line in that launch's result (`pi-foreman: the time limit <asked> ms asked for the <role> was cut to <written> ms by ceremony.launchTimeoutCapMinutes.`), next to the model-switch lines; the trace keeps its `launch_timeout` event. For a single builder or reviewer launch the limit counts active time only: the time the child waits in the shared test queue and the time its test runs take are not counted (overlaps count once), and the written deadline (the hard end) is the limit plus the cap (at most twice the cap), so test time has room; the child's own tool calls are refused once its active time passes the limit (the notice names the limit, the active time and the test time). A `tasks` or `chain` launch with a builder or reviewer entry gets the same deadline (limit plus cap) but no clock of its own: pi-subagents passes no per-helper binding to group entries. The launch answer carries one line with the limit, the rule and the hard end. |
-| `roles.<role>.childMaxTurns` | Ladder: assistant turns after which a child of this role is steered once to stop and hand off (rung up when on its bottom rung). Default: reviewer 100. It wins over `providers.<p>.childMaxTurns` and `ladder.childMaxTurns`; `ladder.maxTurns.<role>` wins over it. |
-| `providers.<p>.roles.<role>.model`, `providers.<p>.roles.<role>.thinking`, `providers.<p>.roles.<role>.codemode` | The provider's model for the role as `<provider>/<model>`, its thinking level (capped by `maxThinking`) and a per-provider codemode override. |
-| `providers.<p>.roles.<role>.strong.model`, `providers.<p>.roles.<role>.strong.thinking` | Stronger model for the role, picked by the strength keyword `strong` (the builder also on a heavy tier). User or overlay config only. |
+| `roles.<role>.childMaxTurns` | Ladder: assistant turns after which a child of this role is steered once to stop and hand off. Default: reviewer 100. It wins over `providers.<p>.childMaxTurns` and `ladder.childMaxTurns`; `ladder.maxTurns.<role>` wins over it. |
+| `providers.<p>.roles.<role>.model`, `providers.<p>.roles.<role>.thinking`, `providers.<p>.roles.<role>.codemode` | The provider's model or [ordered child list](#child-model-lists), its default thinking level (capped by `maxThinking`) and a per-provider codemode override. |
+| `providers.<p>.roles.foreman.model`, `providers.<p>.roles.foreman.thinking`, `providers.<p>.roles.foreman.codemode`; `providers.<p>.roles.session-foreman.model`, `providers.<p>.roles.session-foreman.thinking`, `providers.<p>.roles.session-foreman.codemode` | Each main-session role takes a single model string, not a list, with its own thinking level and codemode override. `providers.<p>.roles.session-foreman.idle.thinking` sets the thinking level on its optional `idle` entry. |
 | `providers.<p>.roles.reviewer.codemode` | The same per-provider codemode override for the reviewer. |
-| `providers.<p>.roles.foreman.idle.model`, `providers.<p>.roles.foreman.idle.thinking` | The idle rung of the foreman: the model (and thinking level) a notice turn on a cold cache runs on. Unset: no downshift. The reviewer compares against the live model; rank checks keep using the base model. User or overlay config only. The reviewer does not downshift; `providers.<p>.roles.reviewer.idle.model` and `providers.<p>.roles.reviewer.idle.thinking` do not affect its pick. |
+| `providers.<p>.roles.foreman.idle.model`, `providers.<p>.roles.foreman.idle.thinking` | The idle rung of the foreman: the model (and thinking level) a notice turn on a cold cache runs on. Unset: no downshift. The reviewer compares against the live model; off-list child checks use the base model. User or overlay config only. The reviewer does not downshift; `providers.<p>.roles.reviewer.idle.model` and `providers.<p>.roles.reviewer.idle.thinking` do not affect its pick. |
 | `ladder.idleDownshift.enabled`, `ladder.idleDownshift.causes` | The idle downshift on or off (default true) and the turn causes that may use it (default `child`, `wake`, `intercom`, `other`); a project or session can only set false or remove causes. |
 | `providers.<p>.childMaxTurns` | `childMaxTurns` for every role of this provider. User or overlay config only. |
 | `ladder.maxTurns` | Per-role turn limit, `{role: turns}` (default `{builder: 100}`); wins over `childMaxTurns`, which stays the fallback. User or overlay config only. |
 | `ladder.contextCap` | Per-role absolute context cap in tokens of one call, `{role: tokens}` (default `{builder: 250000}`, 0 = off). User or overlay config only. |
-| `ladder.rolePolicy` | Per-role rank policy (primary reviewer list picks are exempt), `{role: below\|at-or-below\|any}`, overriding `ladder.childPolicy`. User or overlay config only. |
-| `ladder.strongOnRevision` | A builder revision after a reviewer FAIL launches on the strong rung (`rung_up` reason `review_fail`; default true); project/session can only set false. |
-| `roles.<role>.strongOnRevision` | Per-role override of `ladder.strongOnRevision`, wins over the provider key; project/session can only set false. |
-| `providers.<p>.strongOnRevision` | `true`: every revision round relaunches the builder on its strong model (reason `revision`); `false`: no climb, also not after a FAIL; unset: `ladder.strongOnRevision` decides. Project/session can only set false. |
 | `providers.<p>.review.timeoutMs` | No effect on the permission gate: `gate.reviewTimeoutMs` (default 60000 ms) sets the judge's time limit, and a timeout refuses the call with a reason. |
 | `providers.<p>.fallback.provider` | One explicit fallback provider for roles this provider does not map (auth failure or unavailability only). |
 

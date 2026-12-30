@@ -208,7 +208,7 @@ test("an incomplete high-stakes run keeps its model and requires membership in t
   await persisted(w, (hs) => hs?.incomplete?.model === "fake/reviewer");
   const call = { action: "resume", id: "run-x" };
   const check = (ranOn: string | null, model: string[]) => subagentActionCheck(call, {
-    allowWorkflow: false, runs: new Map(), allowed: ["reviewer"], maxThinking: undefined,
+    allowWorkflow: false, runs: new Map(), allowed: ["reviewer"], ranks: new Map(), foreman: null,
     resolution: { source: "cli", provider: "fake", roles: { reviewer: { model } } },
     hs: { run: () => true, ranOn: () => ranOn },
   });

@@ -122,7 +122,7 @@ test("reads and install text: same entries as the native values, strict otherwis
 
 // The real gate: text form decides the same rung and trace as the object form.
 const BIG = "x\n".repeat(1700);
-const providers = { fake: { review: { model: "m" }, roles: { builder: { model: "fake/builder", strong: { model: "fake/strong" } }, explorer: { model: "fake/explorer" }, reviewer: { model: "fake/reviewer" } } } };
+const providers = { fake: { review: { model: "m" }, roles: { builder: { model: ["fake/builder", "fake/strong"] }, explorer: { model: "fake/explorer" }, reviewer: { model: "fake/reviewer" } } } };
 const rig = (t: Parameters<typeof r11Rig>[0]) => r11Rig(t, { default: "standard" }, { ctx: reviewAllowOpts().ctx, config: { providers } });
 
 test("whitespace around the JSON text is refused for size, risk and mcp", () => {

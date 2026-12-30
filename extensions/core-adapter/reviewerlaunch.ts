@@ -101,7 +101,7 @@ export class ReviewerLaunches {
     if (!picked) return null;
     if (model) {
       const why = single && qualified && reason && reason !== "second-opinion" && same ? "It is on the same model line as the foreman or last completed builder."
-        : single && base !== "strong" && base !== "default" ? "To name a reviewer, give provider/id and a reason other than second-opinion." : "";
+        : single ? "To name a reviewer, give provider/id and a reason other than second-opinion." : "";
       picked.notes.unshift(`pi-foreman: reviewer model ${model} was replaced by the reviewer list pick ${picked.model}.`, ...(why ? [`pi-foreman: ${why}`] : []));
     }
     return { picked, checkout };

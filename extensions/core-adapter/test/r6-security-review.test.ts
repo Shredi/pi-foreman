@@ -109,11 +109,10 @@ test("sec 4: denied-command traces redact secret-shaped tokens", () => {
   assert.equal(redactCommand(`cat ${os.homedir()}/notes.md`), "cat ~/notes.md");
 });
 
-test("sec 5/7: the warning is set after the last launch refusal; review shadows use the reviewer policy", () => {
+test("sec 5/7: the warning is set after the last launch refusal", () => {
   const src = fs.readFileSync(new URL("../index.ts", import.meta.url), "utf8");
   const commit = src.indexOf("s.budgetWarned = true");
-  assert.ok(commit > src.indexOf("reason: \"rank_policy\""));
-  assert.ok(commit > src.indexOf("reason: \"strong_no_reason\""));
+  const choice = src.indexOf("const launch = chooseLaunchModels(");
+  assert.ok(choice >= 0 && commit > choice);
   assert.equal(src.match(/s\.budgetWarned = true/g)?.length, 1);
-  assert.match(src, /refused: \(m\) => rankRefusalFor\(s\.config\.config, foremanAt, m, \["reviewer"\]\)/);
 });

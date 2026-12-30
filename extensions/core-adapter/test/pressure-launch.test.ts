@@ -59,7 +59,7 @@ async function rig(t: { after(fn: () => unknown): void }, o: { strong?: boolean 
   delete process.env.PI_SUBAGENT_CHILD;
   delete process.env.PI_FOREMAN_PRESSURE_FIXTURE;
   const l2 = {
-    providers: { fake: { review: { model: "m" }, roles: Object.fromEntries(ROLES.map((r) => [r, { model: `fake/${r}`, ...(o.strong && r === "builder" ? { strong: { model: "fake/reviewer-strong" } } : {}) }])) } },
+    providers: { fake: { review: { model: "m" }, roles: Object.fromEntries(ROLES.map((r) => [r, { model: o.strong && r === "builder" ? [`fake/${r}`, "fake/reviewer-strong"] : `fake/${r}` }])) } },
     trace: { enabled: true },
     ceremony: { launchWait: "detach" },
     presence: { enabled: false }, // r79 item 11: see reviewAllowOpts in _r11rig.ts
@@ -238,7 +238,7 @@ test("high: a RUNG_UP strong relaunch keeps the strong rung like ok (pressure de
     assert.equal(await a.launch("b1", first), undefined, level);
     await a.started("b1", first, "run-b");
     a.ended("run-b", "RUNG_UP: context\nDone: half\nRemaining: tests");
-    const relaunch: Record<string, unknown> = { agent: "builder", task: "continue item 1", model: "strong" };
+    const relaunch: Record<string, unknown> = { agent: "builder", task: "continue item 1" };
     await a.assistant(["b2"], () => relaunch);
     assert.equal(await a.launch("b2", relaunch), undefined, level);
     assert.equal(relaunch.model, "fake/reviewer-strong", level);

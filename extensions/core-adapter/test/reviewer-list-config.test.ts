@@ -15,7 +15,7 @@ for (const model of ["p/a", ["p/a", "p/b"]]) {
   });
 }
 
-for (const [role, model] of [["reviewer", []], ["reviewer", ["a", ""]], ["reviewer", ["a", 1]], ["builder", ["a"]], ["explorer", ["a"]]] as const) {
+for (const [role, model] of [["reviewer", []], ["reviewer", ["a", ""]], ["reviewer", ["a", 1]], ["foreman", ["a"]], ["session-foreman", ["a"]]] as const) {
   test(`invalid ${role} model ${JSON.stringify(model)} is rejected in both owner layers`, () => {
     const f = fx();
     for (const session of [false, true]) {
@@ -28,12 +28,12 @@ for (const [role, model] of [["reviewer", []], ["reviewer", ["a", ""]], ["review
 
 test("reviewer ignores project model and fallback but accepts session overrides", () => {
   const f = fx();
-  f.l2({ providers: { p: { fallback: { provider: "q" } }, q: { roles: { reviewer: { model: ["q/a", "q/b"] } } }, r: { roles: { reviewer: { model: "r/c" }, builder: { model: "r/b" } } } } });
+  f.l2({ providers: { p: { fallback: { provider: "q" } }, q: { roles: { reviewer: { model: ["q/a", "q/b"] }, builder: { model: "q/build" } } }, r: { roles: { reviewer: { model: "r/c" }, builder: { model: "r/b" } } } } });
   f.proj({ providers: { p: { fallback: { provider: "r" }, roles: { reviewer: { model: "p/project" } } } } });
   const result = f.load({ trustedProject: true });
   assert.match(result.warnings.join("\n"), /project providers\.p\.roles\.reviewer\.model ignored/);
   assert.deepEqual(plain(resolveRole(result.config, "reviewer", "p").get("model")!), ["q/a", "q/b"]);
-  assert.equal(resolveRole(result.config, "builder", "p").get("model"), "r/b");
+  assert.equal(resolveRole(result.config, "builder", "p").get("model"), "q/build");
   assert.deepEqual(plain(resolveRole(f.load({ trustedProject: true, sessionJson: J(roles("reviewer", ["p/session"])) }).config, "reviewer", "p").get("model")!), ["p/session"]);
 });
 

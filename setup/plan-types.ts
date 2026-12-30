@@ -43,8 +43,8 @@ export interface ModelChoice {
 
 export interface ModelRow {
   role: string;
-  rung: string;
-  values: Record<string, ModelChoice>;
+  values: Record<string, ModelChoice[]>;
+  idle?: Record<string, ModelChoice>;
 }
 
 export interface ModelGrid {

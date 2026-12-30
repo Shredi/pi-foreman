@@ -60,7 +60,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from foreman_config import model_ref
+from foreman_config import model_ref, reject_removed_row_models
 
 REPO = Path(__file__).resolve().parent.parent
 AGENT_CLASSES = {"foreman": "bench.harbor_agent:ForemanPi", "plain": "bench.harbor_agent:PlainPi"}
@@ -183,21 +183,17 @@ def providers_of(models):
 
 def row_providers(row):
     """Providers a Harbor row names: what bench/wait_session.py foreman_config() resolves (the row's provider, its
-    roles' models incl. strong.model, review_model) plus the main model; defaults as bench/harbor_agent.py sets them."""
+    roles' ordered models, review_model) plus the main model; defaults as bench/harbor_agent.py sets them."""
     provider = row.get("provider", "foreman-fake")
     models = [row.get("model") or "%s/foreman" % provider, row.get("review_model")]
     providers = {provider}
-    for name, role in (row.get("roles") or {}).items():
+    roles = row.get("roles") or {}
+    reject_removed_row_models(roles)
+    for role in roles.values():
         if isinstance(role, dict):
             model = role.get("model")
-            if name == "reviewer":
-                refs = model if isinstance(model, list) else [model]
-                providers.update(model_ref(ref, provider)[0] for ref in refs if isinstance(ref, str) and ref.strip())
-            else:
-                models.append(model)
-            strong = role.get("strong")
-            if isinstance(strong, dict):
-                models.append(strong.get("model"))
+            refs = model if isinstance(model, list) else [model]
+            providers.update(model_ref(ref, provider)[0] for ref in refs if isinstance(ref, str) and ref.strip())
     return sorted(providers | set(providers_of(models)))
 
 
@@ -848,8 +844,13 @@ def _defer_share(t):
 def _triage_stats(done):
     ts = [r["triage"] for r in done if r.get("triage")]
     tiers = [t["tier"] for t in ts]
+    model_picks = {}
+    for t in ts:
+        for pick, count in (t.get("builder_model_picks") or {}).items():
+            model_picks[pick] = model_picks.get(pick, 0) + count
     return {"tier": max(sorted(set(tiers)), key=tiers.count) if tiers else None,
             "tier_dist": {t: tiers.count(t) for t in sorted(set(tiers))},
+            **({"builder_model_picks": model_picks} if model_picks else {}),
             "rung_up": _stat([t.get("rung_up") for t in ts]), "child_read_warn": _stat([t.get("child_read_warn") for t in ts]),
             "child_read_deny": _stat([t.get("child_read_deny") for t in ts]),
             "review_defer_headless": _stat([t.get("review_defer_headless") for t in ts]),
@@ -1152,7 +1153,7 @@ def main(argv=None):
     if args.cmd == "run":
         try:
             check_run_auth(args)
-        except AuthError as e:
+        except (AuthError, ValueError) as e:
             print(e, file=sys.stderr)
             return 2
         return run(args)

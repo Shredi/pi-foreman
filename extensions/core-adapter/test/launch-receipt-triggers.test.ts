@@ -1,5 +1,5 @@
 // D19: the launch receipt names the rung and every trigger that picked it, from the ladder's and sizing's own results;
-// a launch with no trigger keeps the receipt unchanged and a refused launch leaves no note.
+// a launch with no trigger names the default and how it was picked and a refused launch leaves no note.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -8,10 +8,9 @@ import { r11Rig, reviewAllowOpts } from "./_r11rig.ts";
 
 type Rig = Awaited<ReturnType<typeof r11Rig>>;
 
-async function rig(t: Parameters<typeof r11Rig>[0], o: { ceremony?: Record<string, unknown>; ranks?: unknown[]; top?: boolean; sizing?: Record<string, unknown> } = {}): Promise<Rig> {
-  const roles = { explorer: { model: "fake/explorer" }, reviewer: { model: "fake/reviewer" }, builder: { model: "fake/builder", strong: { model: "fake/strong" } } };
-  const ladder = { sizing: { ...(o.top ? { topRung: "fake/top" } : {}), ...o.sizing } };
-  return r11Rig(t, { default: "standard", ...o.ceremony }, { ctx: reviewAllowOpts().ctx, config: { providers: { fake: { review: { model: "m" }, roles, ...(o.ranks ? { ranks: o.ranks } : {}) } }, ladder } });
+async function rig(t: Parameters<typeof r11Rig>[0], o: { ceremony?: Record<string, unknown>; ranks?: unknown[] } = {}): Promise<Rig> {
+  const roles = { explorer: { model: "fake/explorer" }, reviewer: { model: "fake/reviewer" }, builder: { model: ["fake/builder", "fake/strong"] } };
+  return r11Rig(t, { default: "standard", ...o.ceremony }, { ctx: reviewAllowOpts().ctx, config: { providers: { fake: { review: { model: "m" }, roles, ...(o.ranks ? { ranks: o.ranks } : {}) } } } });
 }
 
 async function receipt(a: Rig, input: Record<string, unknown>): Promise<string> {
@@ -25,23 +24,23 @@ const builder = (extra: Record<string, unknown> = {}): Record<string, unknown> =
 
 test("a risk tag names the strong rung and the tag", async (t) => {
   const a = await rig(t);
-  assert.equal(await receipt(a, builder({ risk: ["parser", "guard"] })), "pi-foreman: launched builder on fake/strong (strong rung: risk parser, guard).");
+  assert.equal(await receipt(a, builder({ risk: ["parser", "guard"] })), "pi-foreman: launched builder on fake/strong (strong: risk parser, guard; picked by harness).");
 });
 
-test("a design risk names the top rung", async (t) => {
-  const a = await rig(t, { top: true });
-  assert.equal(await receipt(a, builder({ risk: ["design"] })), "pi-foreman: launched builder on fake/top (top rung: risk design).");
+test("a design risk names the strong entry", async (t) => {
+  const a = await rig(t);
+  assert.equal(await receipt(a, builder({ risk: ["design"] })), "pi-foreman: launched builder on fake/strong (strong: risk design; picked by harness).");
 });
 
 test("a large file or many modules alone name no trigger: the receipt keeps the default rung", async (t) => {
   const a = await rig(t);
   fs.writeFileSync(path.join(a.project, "big.py"), "x\n".repeat(1700));
-  assert.equal(await receipt(a, builder({ size: { files: ["big.py", "a/x/1.py", "b/y/2.py", "c/z/3.py"] } })), "pi-foreman: launched builder on fake/builder.");
+  assert.equal(await receipt(a, builder({ size: { files: ["big.py", "a/x/1.py", "b/y/2.py", "c/z/3.py"] } })), "pi-foreman: launched builder on fake/builder (default; picked by harness).");
 });
 
 test("the heavy tier default names the strong rung", async (t) => {
   const tools = new Map<string, { execute: (...a: unknown[]) => Promise<{ details: { decision: string } }> }>();
-  const roles = { explorer: { model: "fake/explorer" }, reviewer: { model: "fake/reviewer" }, builder: { model: "fake/builder", strong: { model: "fake/strong" } } };
+  const roles = { explorer: { model: "fake/explorer" }, reviewer: { model: "fake/reviewer" }, builder: { model: ["fake/builder", "fake/strong"] } };
   const a = await r11Rig(t, { default: "heavy", revisionRounds: { standard: 1 } }, { ctx: reviewAllowOpts().ctx, config: { providers: { fake: { review: { model: "m" }, roles } } }, piExtra: { registerTool: (d: { name: string }) => void tools.set(d.name, d as never) } });
   fs.mkdirSync(path.join(a.project, ".workflow", "scratch"), { recursive: true });
   fs.writeFileSync(path.join(a.project, ".workflow", "scratch", "plan-widget.md"), "# Widget\n\n## For the owner\n\nGoal: ship the widget.\n\n## Goal\nShip it.\n\n## Where this belongs\nThe harness.\n");
@@ -54,15 +53,15 @@ test("the heavy tier default names the strong rung", async (t) => {
   await new Promise((r) => setTimeout(r, 25));
   const ck = await tools.get("foreman_checkpoint")!.execute("ck", { path: ".workflow/scratch/plan-widget.md" }, undefined, undefined, a.ctx);
   assert.equal(ck.details.decision, "approve");
-  assert.equal(await receipt(a, builder()), "pi-foreman: launched builder on fake/strong (strong rung: heavy tier).");
+  assert.equal(await receipt(a, builder()), "pi-foreman: launched builder on fake/strong (strong: heavy; picked by harness).");
 });
 
-test("an explicit strong with a reason and a sizing rule name both triggers once", async (t) => {
+test("a named strong entry and its risk name the source and floor", async (t) => {
   const a = await rig(t);
-  assert.equal(await receipt(a, builder({ model: "strong", reason: "hard parser", risk: ["parser"] })), "pi-foreman: launched builder on fake/strong (strong rung: explicit strong, risk parser).");
+  assert.equal(await receipt(a, builder({ model: "fake/strong", risk: ["parser"] })), "pi-foreman: launched builder on fake/strong (strong: risk parser; picked by foreman).");
 });
 
-test("a revision after a FAIL names the trigger together with a sizing trigger", async (t) => {
+test("a risky revision after FAIL names the higher-priority risk floor", async (t) => {
   const a = await rig(t);
   const first = builder();
   const { id } = await a.launch(first);
@@ -72,17 +71,17 @@ test("a revision after a FAIL names the trigger together with a sizing trigger",
   const r = await a.launch(review);
   await a.started(r.id, review, "run-r");
   a.end({ runId: "run-r", agent: "reviewer", success: true, summary: "Verdict: FAIL\n- a finding" });
-  assert.equal(await receipt(a, builder({ risk: ["security"] })), "pi-foreman: launched builder on fake/strong (strong rung: revision after FAIL, risk security).");
+  assert.equal(await receipt(a, builder({ risk: ["security"] })), "pi-foreman: launched builder on fake/strong (strong: risk security; picked by harness).");
 });
 
-test("a sizing climb the rank policy refuses is named as skipped with its trigger", async (t) => {
+test("a sizing climb uses the owner's listed entry even at equal rank", async (t) => {
   const a = await rig(t, { ranks: [{ match: "foreman*", tier: 2 }, { match: "strong", tier: 2 }, { match: "*", tier: 5 }] });
-  assert.equal(await receipt(a, builder({ risk: ["guard"] })), "pi-foreman: launched builder on fake/builder (strong rung skipped by rank policy: risk guard).");
+  assert.equal(await receipt(a, builder({ risk: ["guard"] })), "pi-foreman: launched builder on fake/strong (strong: risk guard; picked by harness).");
 });
 
 test("a launch with no trigger keeps the receipt unchanged", async (t) => {
   const a = await rig(t);
-  assert.equal(await receipt(a, builder()), "pi-foreman: launched builder on fake/builder.");
+  assert.equal(await receipt(a, builder()), "pi-foreman: launched builder on fake/builder (default; picked by harness).");
 });
 
 test("a launch whose tool result is an error leaves no note for a later call", async (t) => {
@@ -90,8 +89,8 @@ test("a launch whose tool result is an error leaves no note for a later call", a
   const input = builder({ risk: ["parser"] });
   const { id } = await a.launch(input);
   await a.errored(id, input);
-  const again = builder();
+  const again = builder({ risk: [] });
   const { id: id2 } = await a.launch(again);
   const out = (await a.started(id2, again, "run-2")) as { content: { text: string }[] } | undefined;
-  assert.deepEqual((out?.content ?? []).map((c) => c.text).filter((x) => x.startsWith("pi-foreman: launched")), ["pi-foreman: launched builder on fake/builder."]);
+  assert.deepEqual((out?.content ?? []).map((c) => c.text).filter((x) => x.startsWith("pi-foreman: launched")), ["pi-foreman: launched builder on fake/builder (default; picked by harness)."]);
 });

@@ -148,9 +148,8 @@ The defaults suit most setups. Change one when the "when to change" column fits 
 | Cache lifetime and warming, `github-copilot` | warmed for `claude-*` (300 s) and `gpt-*`, `o1*`, `o3*`, `o4*` (1800 s) model ids | Any other Copilot model has no known lifetime and is not warmed; add a `providers.github-copilot.cache.byModel` row with a `ttlSeconds` to warm it. |
 | Cache lifetime and warming, every other provider (Anthropic direct included) | no lifetime, no warming | Set both keys below; see the next paragraph. |
 | `presence.awayAfterMinutes` | `11` | Minutes without keyboard or mouse input before you count as away; the warming budget is lower while you are. Allowed 1 to 1440. |
-| `providers.<p>.roles.<role>.strong.model` | unset | Give a role a stronger second model. A helper climbs to it when its context grows, it runs out of turns or it is stuck, and a builder revision after a failed review goes straight to it. |
-| `ladder.strongOnRevision` | `true` | Set `false` to keep a builder on its first model after a failed review. |
-| `ladder.strongAbove` | `100000` | Tokens of context growth above a helper's first call before it steps up to its strong model (the explorer's own default is `200000`). |
+| `providers.<p>.roles.<role>.model` | unset | Give a child role an ordered model list. Put the everyday entry first and strongest last for builders and explorers. See [model lists](docs/roles.md#child-model-lists). |
+| `ladder.strongAbove` | `100000` | Tokens of context growth above a helper's first call before it hands off for a relaunch with a strong entry (the explorer's own default is `200000`). |
 | `ceremony.default` | `"standard"` | The tier when no signal applies; the foreman then records the real tier with its triage tool and may raise or lower it as it learns more (risk kinds keep a minimum); `/ceremony trivial\|standard\|heavy` sets it yourself. |
 | `ceremony.foremanEdits` | `"scratchpad"` | The foreman never changes project files itself; `bounded` lets it make trivial edits itself. |
 
@@ -179,7 +178,7 @@ A tool call that no floor, built-in allow or judge-first entry names goes to the
 | Page | What is in it |
 |---|---|
 | [docs/install.md](docs/install.md) | Package install, `/foreman setup`, developing, update and remove, config layers, Claude bridge login |
-| [docs/roles.md](docs/roles.md) | Roles, model ladder, rank policy, presets |
+| [docs/roles.md](docs/roles.md) | Roles, model lists, ranks, presets |
 | [docs/presets.md](docs/presets.md) | Shipped model presets and how to apply them |
 | [docs/cache.md](docs/cache.md) | Prompt-cache lifetime, keep-alive, compaction |
 | [docs/ceremony.md](docs/ceremony.md) | Tiers, review and finish gates, planning, budgets |

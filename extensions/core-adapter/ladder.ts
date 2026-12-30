@@ -1,61 +1,9 @@
-// Role ladder (frugal roles, D2 / ruling 19): two rungs per role, `model` (bottom) and `strong`.
-//
-// Climb triggers:
-//   (a) context: a child on its bottom rung whose last call's context (input + cacheRead +
-//       cacheWrite) grew by more than strongAbove over its first call's context (the fixed prompt
-//       baseline) is steered once to stop and return a handoff report whose
-//       first line is `RUNG_UP: context` (child side, single launches: the binding carries the limit);
-//   (b) stuck: a child report with `STATUS: stuck` or "own checks failed";
-//   (c) foreman: `model: "strong"` plus a `reason` on the launch.
-// A run that ends on its bottom rung with (a) or (b) is climb-eligible: the foreman's launch result
-// gets a hint, and the next `strong` launch of that role gets the handoff (the prior report,
-// bounded, its result path and the ledger item lines) prepended to its task. A `strong` launch
-// with no reason and no trigger for that role (eligible run, heavy-tier builder, strongOnRevision
-// revision) is refused. The harness never relaunches by itself (design/architecture.md, ladder).
-//
-//   (d) turns: a child on its bottom rung past childMaxTurns assistant turns is steered once to
-//       hand off (`RUNG_UP: turns`); on the top rung it is steered to stop and report (a looping
-//       small model is the failure this catches).
-//   (f) context cap: a child (any rung, single launches) whose last call's context reaches ladder.contextCap.<role>
-//       (default builder 250000, 0 = off) is steered once to hand off (`RUNG_UP: context`). On the bottom rung this is
-//       climb-eligible as for (a). A top-rung run is no climb source, so its handoff goes into `topHandoffs`: the next
-//       single launch with a foreman-written `model: "strong"` takes it (a fresh run on the same rung, reason `context`).
-// The bottom rung never escalates thinking (launchmodel.ts: a configured rung level wins); the
-// climb is by model.
-//
-// strongAbove / childMaxTurns: roles.<role>.<key>, else providers.<p>.<key>, else ladder.<key>,
-// else 100000 / 60; ladder.maxTurns.<role> wins over the childMaxTurns lookup (builder 100 by default).
-//
-//   (e) review_fail: a builder revision launched while the latest review verdict is FAIL goes to
-//       the strong rung when strongOnRevision resolves true (same lookup; L1 ladder.strongOnRevision
-//       true). A revision without a FAIL climbs only with providers.<p>.strongOnRevision true
-//       (reason revision). The finish gate refuses once more, uncounted, while that climb is open.
-//       With providers.<p>.ranks the review_fail target is max(current, strong) by rank (current = the
-//       explicit launch model, else the live rung): a model above the strong rung stays (rung_top,
-//       reason `already above strong rung`), an explicit model below it rises to the strong rung unless
-//       it is allowed and carries a `reason` (in which case it is honoured without climbing).
-//
-// An automatic climb the rank policy refuses (strongAllowed false) is skipped, not refused: review_fail/revision (above) and the
-// climbs the harness picks by itself, a sizing rule (opts.sizing) and the heavy-tier default. The entry keeps the model it would
-// have had (live rung, else bottom), the Climb has RANK_CAPPED_REASON, `skipped` and, for a harness pick, `source` (`sizing:<rule>`
-// or `heavy`). A foreman-written `strong` is never skipped; the rank loop (index.ts) still checks every launched model.
-//
-// The live rung: `live` holds each role's model of its latest launch (single, tasks, chain,
-// parallel). A climb starts from that model; when it already is the strong rung there is no
-// rung_up, the trace records `rung_top {role, model, reason}` and the launch proceeds unchanged.
+// Child turn/context steering and the foreman's per-role handoffs after an early stop.
 import { HANDOFF_CLOSE, HANDOFF_OPEN, neutraliseMarkers } from "./blockmarkers.ts";
 import { get, type Json } from "./config.ts";
-import { splitLevel, type Tier } from "./launchmodel.ts";
 import type { RunEnd } from "./launchwait.ts";
-import { strongEntryOf } from "./modellist.ts";
+import { cleanLine } from "./strof.ts";
 import { NO_TOOL_LINE } from "./worktool.ts";
-import { tierOf, type Rank } from "./ranks.ts";
-
-/** Trace reason of a review_fail climb whose launch model already ranks above the strong rung (it stays). */
-export const ABOVE_STRONG_REASON = "already above strong rung";
-
-/** Trace reason of an automatic climb that is skipped because the rank policy refuses the strong rung (the launch keeps its model). */
-export const RANK_CAPPED_REASON = "strong rung refused by rank policy";
 
 export const DEFAULT_STRONG_ABOVE = 100_000;
 export const RUNG_UP_MARKER = "RUNG_UP:";
@@ -79,24 +27,6 @@ function knob(config: Json | undefined, provider: string | undefined, role: stri
     if (posInt(v)) return v;
   }
   return dflt;
-}
-
-/** strongOnRevision of `role` on `provider`: roles.<role>, else providers.<p>, else ladder; unset = false. */
-export function strongOnRevision(config: Json | undefined, provider: string | undefined, role: string): boolean {
-  for (const v of [get(config, `roles.${role}.strongOnRevision`), provider ? get(config, `providers.${provider}.strongOnRevision`) : undefined, get(config, `ladder.strongOnRevision`)]) {
-    if (typeof v === "boolean") return v;
-  }
-  return false;
-}
-
-/**
- * The climb of a builder revision launch: "review_fail" after a reviewer FAIL with strongOnRevision
- * on; "revision" without a FAIL only when providers.<p>.strongOnRevision is explicitly true; else null.
- */
-export function revisionClimb(config: Json | undefined, provider: string | undefined, failed: boolean): "review_fail" | "revision" | null {
-  if (!strongOnRevision(config, provider, "builder")) return null;
-  if (failed) return "review_fail";
-  return provider && get(config, `providers.${provider}.strongOnRevision`) === true ? "revision" : null;
 }
 
 /** The strongAbove limit of `role` on `provider`. */
@@ -222,16 +152,12 @@ export interface Handoff {
   cause: ClimbCause;
   summary: string;
   resultPath: string | null;
+  strong?: true;
 }
 
-/** One line for the foreman's launch result when a top-rung run stopped at the context cap. */
-export function topClimbHint(h: Handoff): string {
-  return `pi-foreman ladder: run ${h.runId} (${h.role}) stopped at the context cap. Relaunch ${h.role} with model "strong" for a fresh run; the harness prepends this run's report.`;
-}
-
-/** One line for the foreman's launch result when a run ended climb-eligible. */
+/** One line for the foreman's launch result when a run ended early. */
 export function climbHint(h: Handoff): string {
-  return `pi-foreman ladder: run ${h.runId} (${h.role}) ended climb-eligible (${h.cause}). Relaunch it with model "strong" (a reason is optional now); the harness prepends this run's report and the ledger items to the task.`;
+  return `pi-foreman ladder: run ${cleanLine(h.runId, 128)} (${cleanLine(h.role, 64)}) ended climb-eligible (${h.cause}). Relaunch it without a model field; the harness proposes a strong entry and prepends this run's report and the ledger items to the task.${h.strong ? " No stronger entry exists." : ""}`;
 }
 
 // Same line format as core/scripts/ledger.py ITEM_RE (ledgercall.ts ITEM_LINE).
@@ -341,7 +267,7 @@ export { HANDOFF_CLOSE, HANDOFF_OPEN };
 export function handoffBlock(h: Handoff, ledger: string[]): string {
   const s = neutraliseMarkers(h.summary.length > HANDOFF_MAX ? `${h.summary.slice(0, HANDOFF_MAX)}\n[... cut at ${HANDOFF_MAX} characters; the full report is under the result path]` : h.summary || "(no output)");
   return [
-    `${HANDOFF_OPEN} The previous ${h.role} run ${neutraliseMarkers(h.runId)} stopped (${neutraliseMarkers(h.cause)}). Continue from its report; do not redo finished work.`,
+    `${HANDOFF_OPEN} The previous ${neutraliseMarkers(cleanLine(h.role, 64))} run ${neutraliseMarkers(cleanLine(h.runId, 128))} stopped (${neutraliseMarkers(h.cause)}). Continue from its report; do not redo finished work.`,
     `Previous report:\n${s}`,
     ...(h.resultPath ? [`Full result: ${neutraliseMarkers(h.resultPath)}`] : []),
     ...(ledger.length ? [`Ledger items:\n${neutraliseMarkers(ledger.join("\n"))}`] : []),
@@ -355,80 +281,94 @@ export interface Climb {
   role: string;
   from: string;
   to: string;
-  /** context | stuck | checks_failed | foreman | sizing | heavy | revision | review_fail | already above strong rung */
-  reason: string;
+  reason?: ClimbCause | "sizing" | "heavy" | "review_fail";
   handoff?: Handoff;
-  /** Plan-scoped reports; not taken from or consumed in the role's handoff stores. */
+  /** Plan-scoped reports; not taken from or consumed in the role's handoff store. */
   claimHandoffs?: readonly Handoff[];
-  /** The live model already is the strong rung: traced as rung_top, not rung_up. */
-  top?: boolean;
-  /** RANK_CAPPED_REASON: the strong rung model the climb would have gone to. */
-  skipped?: string;
-  /** With RANK_CAPPED_REASON, a climb the harness picked itself: `sizing:<rule>` or `heavy` (traced as `source`). */
-  source?: string;
-  /** With RANK_CAPPED_REASON on an automatic revision climb: the revision reason (`review_fail` or `revision`). */
-  revisionReason?: string;
-  /** The strong rung model the rank policy refuses: the pending handoff went to this default-rung launch instead of a strong one. */
-  handoffFor?: string;
-  /** The handoff is a top-rung run's (LadderState.topHandoffs), not an eligible one. */
-  fromTop?: true;
+  top: boolean;
 }
 
-export interface LadderOptions {
-  tier?: Tier;
-  /** strongOnRevision applies to this launch (a revision relaunch). */
-  preferStrong?: boolean;
-  /** The rung_up reason of a preferStrong climb (default "revision"). */
-  revisionReason?: "revision" | "review_fail";
-  /** Provider ranks (ranks.ts ranksOf): a review_fail climb targets max(current, strong) by rank. */
-  ranks?: Map<string, Rank[]>;
-  /** Builder entries whose launch sizing (sizing.ts) asks for the strong rung: reason `sizing`, no `reason` field needed. */
-  sizing?: ReadonlySet<Json>;
-  /** Whether the rank loop lets this builder entry run on the strong rung model; false skips an automatic climb (RANK_CAPPED_REASON). */
-  strongAllowed?: (entry: Json, strongModel: string) => boolean;
-  /** The sizing rule that rated a `sizing` entry, for the trace of a skipped climb (default `sizing`). */
-  sizingSource?: (entry: Json) => string | undefined;
-  /** Whether applyLaunchModels passes this explicit builder model through (ranks.ts explicitModelAllowed); any other value of a capped entry (with no callback: a `/` model passes) runs on the live or bottom rung. */
-  explicitAllowed?: (model: string) => boolean;
-  /** A validated claim-check launch. Its reports alone authorize and brief the strong retry. */
-  claimCheck?: { entry: Json; handoffs: readonly Handoff[] };
+interface LiveWrite {
+  model: string;
+  previous?: LiveWrite;
+  failed?: true;
 }
 
-/** Whether model `a` ranks strictly above `b` (lower tier number); null when either is unranked. */
-export function ranksAbove(ranks: Map<string, Rank[]> | undefined, a: string, b: string): boolean | null {
-  if (!ranks || ranks.size === 0) return null;
-  const ta = tierOf(ranks, a);
-  const tb = tierOf(ranks, b);
-  return ta === null || tb === null ? null : ta < tb;
+interface LaunchChange {
+  handoffs: Map<string, Handoff>;
+  live: Map<string, LiveWrite>;
 }
 
 /** Foreman side: rung per launch, climb-eligible runs per role. */
 export class LadderState {
   private readonly byCall = new Map<string, { role: string; bottom: boolean }>();
   private readonly byRun = new Map<string, { role: string; bottom: boolean }>();
+  private readonly pending = new Map<string, LaunchChange>();
+  private readonly reserved = new Map<string, Handoff>();
+  private readonly liveHead = new Map<string, LiveWrite>();
   readonly eligible = new Map<string, Handoff>();
-  /** Per role: the handoff of a top-rung run that stopped at the context cap; only a single foreman-written `strong` launch takes it (plan). */
-  readonly topHandoffs = new Map<string, Handoff>();
-  /** Per role: the model of its latest launch (the live rung). */
+  /** The written model entry of the role's last launch. */
   readonly live = new Map<string, string>();
-  /** Risk tags of builder launches (sizing.ts) that the next item or pre-pr reviewer is asked to probe for bypasses. */
   readonly probeRisks = new Set<string>();
-
-  /** A launch passed every check (models written): record each entry's model as its role's live rung. */
-  noteLaunched(input: Json): void {
-    for (const e of launchEntries(input)) if (typeof e.agent === "string" && typeof e.model === "string" && e.model) this.live.set(e.agent, e.model);
-  }
 
   /** tool_call of a single launch: whether it runs on the role's bottom rung. */
   onLaunch(callId: string, role: string, bottom: boolean): void {
     capPut(this.byCall, callId, { role, bottom });
   }
 
-  /** tool_result: the run id the launch got. */
+  /** Settle the provisional changes on a result or a block. */
   onLaunched(callId: string, runId: string | null): void {
     const r = this.byCall.get(callId);
     this.byCall.delete(callId);
     if (r && runId) capPut(this.byRun, runId, r);
+    const change = this.pending.get(callId);
+    if (!change) return;
+    this.pending.delete(callId);
+    for (const [role, h] of change.handoffs) {
+      if (this.reserved.get(role) !== h) continue;
+      this.reserved.delete(role);
+      if (!runId && !this.eligible.has(role)) this.eligible.set(role, h);
+    }
+    for (const [role, write] of change.live) {
+      if (runId) {
+        delete write.previous; // A started launch supersedes every earlier model write.
+        continue;
+      }
+      write.failed = true;
+      if (this.liveHead.get(role) !== write) continue;
+      let previous = write.previous;
+      while (previous?.failed) previous = previous.previous;
+      if (previous) {
+        this.liveHead.set(role, previous);
+        this.live.set(role, previous.model);
+      } else {
+        this.liveHead.delete(role);
+        this.live.delete(role);
+      }
+    }
+  }
+
+  /** A turn has moved on without results for these calls. */
+  abortPending(): void {
+    for (const callId of this.pending.keys()) this.onLaunched(callId, null);
+  }
+
+  private changeFor(callId: string): LaunchChange {
+    let change = this.pending.get(callId);
+    if (!change) this.pending.set(callId, change = { handoffs: new Map(), live: new Map() });
+    return change;
+  }
+
+  noteLive(callId: string, role: string, model: string): void {
+    const writes = this.changeFor(callId).live;
+    const own = writes.get(role);
+    if (own) own.model = model; // A group can name the same role more than once.
+    else {
+      const write = { model, previous: this.liveHead.get(role) };
+      writes.set(role, write);
+      this.liveHead.set(role, write);
+    }
+    this.live.set(role, model);
   }
 
   /**
@@ -443,162 +383,30 @@ export class LadderState {
     if (!r) return null;
     const cause = runEndCause(end, partsOpen, claimCheck);
     if (!cause) return null;
-    const h: Handoff = { role: r.role, runId: end.runId, cause, summary: end.summary, resultPath: end.resultPath };
-    if (!r.bottom) {
-      if (cause !== "context") return null; // a top-rung run climbs nowhere; only the context cap hands off to a fresh run
-      this.topHandoffs.set(r.role, h);
-      return h;
-    }
+    const h: Handoff = { role: r.role, runId: end.runId, cause, summary: end.summary, resultPath: end.resultPath, ...(!r.bottom ? { strong: true } : {}) };
+    this.reserved.delete(r.role); // Even if the newer report is used, do not restore an older one.
     this.eligible.set(r.role, h);
     return h;
   }
 
-  /**
-   * Check the `strong` launches of a `subagent` call (before the models are written): a refusal,
-   * or the climbs to apply once every other check passed. Reasons are read and removed here.
-   */
-  plan(input: Json, roles: Record<string, Json>, opts: LadderOptions = {}): { block?: string; climbs: Climb[]; explicitOverrides?: Set<Json> } {
-    const climbs: Climb[] = [];
-    const explicitOverrides = new Set<Json>();
-    const topReason = input.reason;
-    delete input.reason;
-    const entries: { e: Json; passed: unknown; reason: unknown }[] = [];
-    const singleCall = !Array.isArray(input.tasks) && !Array.isArray(input.chain) && typeof input.agent === "string";
-    if (Array.isArray(input.tasks) || Array.isArray(input.chain)) {
-      const visit = (list: unknown): void => {
-        if (!Array.isArray(list)) return;
-        for (const e of list) {
-          if (!isObj(e)) continue;
-          const reason = e.reason ?? topReason;
-          delete e.reason;
-          if (typeof e.agent === "string") entries.push({ e, passed: e.model ?? input.model, reason });
-          visit(e.parallel);
-        }
-      };
-      visit(input.tasks);
-      visit(input.chain);
-    } else if (typeof input.agent === "string") entries.push({ e: input, passed: input.model, reason: topReason });
-    const refused: { e: Json; role: string; model: string; strong: string; h: Handoff }[] = [];
-    for (const { e, passed, reason } of entries) {
-      const role = e.agent as string;
-      const r = roles[role];
-      const strong = strongEntryOf(r)?.model;
-      const keyword = typeof passed === "string" ? splitLevel(passed.trim()).base : "";
-      const claimHandoffs = opts.claimCheck?.entry === e ? opts.claimCheck.handoffs : undefined;
-      if (claimHandoffs?.length && isObj(r) && typeof r.model === "string") {
-        const from = splitLevel(r.model).base, to = strong ? splitLevel(strong).base : from;
-        climbs.push({ entry: e, role, from, to, top: from === to || undefined, reason: "stuck", claimHandoffs });
-        continue;
-      }
-      // a top-rung run's handoff (context cap): a single launch with the foreman's own `strong` takes it; it needs no ladder trigger and stays on the strong rung (none mapped: the live rung)
-      const topH = singleCall && keyword === "strong" && !opts.sizing?.has(e) ? this.topHandoffs.get(role) : undefined;
-      if (topH) {
-        const lv = this.live.get(role);
-        const base = strong ? splitLevel(strong).base : lv ? splitLevel(lv).base : isObj(r) && typeof r.model === "string" ? splitLevel(r.model).base : role;
-        if (!strong) {
-          delete e.model;
-          if (lv) e.model = lv;
-        }
-        climbs.push({ entry: e, role, from: base, to: base, reason: "context", handoff: topH, top: true, fromTop: true });
-        continue;
-      }
-      if (!strong || !isObj(r) || typeof r.model !== "string") continue;
-      const bottom = splitLevel(r.model).base;
-      const lv = this.live.get(role);
-      const from = lv ? splitLevel(lv).base : bottom;
-      const to = splitLevel(strong).base;
-      const top = from === to || undefined;
-      // a climb the harness picks by itself (a sizing rule, design falling to strong, the heavy-tier default) whose strong rung the rank policy refuses is skipped like an automatic climb below; the foreman's own `strong` is not in the sizing set and stays refused
-      const skipPicked = (source: string): void => {
-        delete e.model;
-        if (lv && from !== to) e.model = lv; // the live rung stays (applyLaunchModels honours it as an explicit model)
-        const stays = from === to ? bottom : from;
-        const pending = this.eligible.get(role);
-        if (pending) refused.push({ e, role, model: stays, strong, h: pending });
-        climbs.push({ entry: e, role, from: stays, to: stays, reason: RANK_CAPPED_REASON, top: true, skipped: strong, source });
-      };
-      if (role === "builder" && opts.sizing?.has(e) && bottom !== to && opts.strongAllowed && !opts.strongAllowed(e, strong)) {
-        skipPicked(opts.sizingSource?.(e) ?? "sizing");
-        continue;
-      }
-      if (role === "builder" && keyword === "" && opts.tier === "heavy" && !opts.preferStrong && bottom !== to && opts.strongAllowed && !opts.strongAllowed(e, strong)) {
-        skipPicked("heavy");
-        continue;
-      }
-      if (keyword !== "strong") {
-        // the strong rung is refused by the rank policy: the pending handoff goes to this launch (a strong launch never happens)
-        const pending = this.eligible.get(role);
-        if (role === "builder" && pending && opts.strongAllowed && !opts.strongAllowed(e, strong)) refused.push({ e, role, model: keyword.includes("/") ? keyword : from, strong, h: pending });
-        // an automatic climb whose strong rung the rank policy refuses: no model value but `strong` (or the refused strong rung itself) gets it; an accepted explicit model stays, else the live rung (not the strong one), else the bottom rung
-        if (role === "builder" && opts.preferStrong && keyword !== "default" && keyword !== to && (from !== to || (lv && bottom !== to)) && opts.strongAllowed && !opts.strongAllowed(e, strong)) {
-          const kept = keyword.includes("/") && (opts.explicitAllowed?.(keyword) ?? true) ? keyword : null;
-          if (!kept && lv && from !== to) e.model = lv; // the live rung stays (applyLaunchModels honours it as an explicit model)
-          const stays = kept ?? (from === to ? bottom : from);
-          climbs.push({ entry: e, role, from: stays, to: stays, reason: RANK_CAPPED_REASON, top: true, skipped: strong, revisionReason: opts.revisionReason ?? "revision" });
-          continue;
-        }
-        // review_fail: the target is max(current, strong) by provider rank; current = the explicit launch model, else the live rung.
-        // An allowed explicit builder model with a `reason` (or the builder's own bottom model with no ranks) is honoured without climbing.
-        const explicitModel = keyword.includes("/") ? keyword : null;
-        const hasReason = typeof reason === "string" && reason.trim() !== "";
-        const explicitAccepted =
-          explicitModel !== null &&
-          (opts.explicitAllowed
-            ? opts.explicitAllowed(explicitModel) || (explicitModel === bottom && (!opts.ranks || opts.ranks.size === 0))
-            : true);
-        if (role === "builder" && opts.preferStrong && opts.revisionReason === "review_fail" && (keyword === "" || explicitModel)) {
-          const current = explicitModel ?? from;
-          const above = current === to ? false : ranksAbove(opts.ranks, current, to);
-          if (above) {
-            if (!explicitModel && lv) e.model = lv; // the live rung stays (applyLaunchModels honours it as an explicit model)
-            climbs.push({ entry: e, role, from: current, to: current, reason: ABOVE_STRONG_REASON, top: true });
-            continue;
-          }
-          if (explicitModel && current !== to && hasReason && explicitAccepted) {
-            explicitOverrides.add(e);
-            continue;
-          }
-          if (explicitModel && above === false) {
-            if (current !== to) e.model = "strong"; // below the strong rung: rises to it
-            climbs.push({ entry: e, role, from: current, to, reason: "review_fail", top: current === to || undefined });
-            continue;
-          }
-        }
-        if (role === "builder" && opts.preferStrong && opts.revisionReason !== "review_fail" && explicitModel && explicitModel !== to && hasReason && explicitAccepted && ranksAbove(opts.ranks, explicitModel, to) !== true) {
-          explicitOverrides.add(e);
-          continue;
-        }
-        if (keyword === "" && role === "builder" && opts.preferStrong) climbs.push({ entry: e, role, from, to, reason: opts.revisionReason ?? "revision", top });
-        continue;
-      }
-      const h = this.eligible.get(role);
-      const why = h ? h.cause : opts.sizing?.has(e) ? "sizing" : typeof reason === "string" && reason.trim() ? "foreman" : role === "builder" && opts.tier === "heavy" ? "heavy" : role === "builder" && opts.preferStrong ? (opts.revisionReason ?? "revision") : null;
-      if (!why) return { block: `pi-foreman: strong launch of ${role} refused [strong_no_reason]: pass \`reason\` as an extra top-level field of the subagent call (beside \`agent\` and \`task\`, never inside \`options\`) with model "strong", saying why the bottom rung ${bottom} cannot do it, or launch on the default model; a climb-eligible run of ${role} (context, STATUS: stuck, own checks failed) also allows it.`, climbs: [] };
-      climbs.push({ entry: e, role, from, to, reason: why, handoff: h, top });
-    }
-    for (const { e, role, model, strong, h } of refused) {
-      const c = climbs.find((x) => x.entry === e);
-      if (c) Object.assign(c, { handoff: h, handoffFor: strong });
-      else climbs.push({ entry: e, role, from: model, to: model, reason: RANK_CAPPED_REASON, top: true, handoff: h, handoffFor: strong });
-    }
-    return { climbs, ...(explicitOverrides.size > 0 ? { explicitOverrides } : {}) };
-  }
-
-  /** Apply the climbs: prepend handoffs to the task, consume them; the rung_up trace records. */
-  apply(climbs: Climb[], ledgerOf: (task: string, entry: Record<string, unknown>) => string[]): Record<string, unknown>[] {
+  /** Apply the climbs: prepend and reserve handoffs for this call; return the rung_up trace records. */
+  apply(callId: string, climbs: Climb[], ledgerOf: (task: string, entry: Record<string, unknown>) => string[]): Record<string, unknown>[] {
     const out: Record<string, unknown>[] = [];
     for (const c of climbs) {
       if (c.claimHandoffs) {
         const reports = [...new Map(c.claimHandoffs.map((h) => [h.runId, h])).values()];
         c.entry.task = reports.map((h) => handoffBlock(h, [])).join("\n") + (typeof c.entry.task === "string" ? c.entry.task : "");
       }
-      if (c.handoff) {
+      if (c.handoff && this.eligible.get(c.role) === c.handoff) {
+        this.changeFor(callId).handoffs.set(c.role, c.handoff);
+        this.reserved.set(c.role, c.handoff);
+        this.eligible.delete(c.role);
+      }
+      if (c.handoff && this.pending.get(callId)?.handoffs.get(c.role) === c.handoff) {
         const task = typeof c.entry.task === "string" ? c.entry.task : "";
         c.entry.task = handoffBlock(c.handoff, ledgerOf(task, c.entry)) + task;
-        if (c.fromTop) this.topHandoffs.delete(c.role);
-        else this.eligible.delete(c.role);
       }
-      out.push(c.top ? { event: "rung_top", role: c.role, model: c.to, reason: c.reason, ...(c.source ? { source: c.source } : {}) } : { event: "rung_up", role: c.role, from: c.from, to: c.to, reason: c.reason });
+      if (c.reason) out.push(c.top ? { event: "rung_top", role: c.role, model: c.to, reason: c.reason } : { event: "rung_up", role: c.role, from: c.from, to: c.to, reason: c.reason });
     }
     return out;
   }
@@ -619,20 +427,6 @@ export function launchEntries(input: Json): Json[] {
   visit(input.tasks);
   visit(input.chain);
   return out;
-}
-
-/** Whether `role` has a strong rung in the role map. */
-export function hasStrongRung(roles: Record<string, Json>, role: string): boolean {
-  return strongEntryOf(roles[role]) !== undefined;
-}
-
-/** Single launches only: whether the resolved model is the role's bottom rung (it has a strong rung above). */
-export function onBottomRung(roles: Record<string, Json>, role: string, model: unknown): boolean {
-  const r = roles[role];
-  if (!isObj(r) || typeof r.model !== "string" || typeof model !== "string") return false;
-  const strong = strongEntryOf(r);
-  const base = splitLevel(model).base;
-  return strong !== undefined && base !== splitLevel(strong.model).base && base === splitLevel(r.model).base;
 }
 
 function capPut<K, V>(m: Map<K, V>, k: K, v: V): void {

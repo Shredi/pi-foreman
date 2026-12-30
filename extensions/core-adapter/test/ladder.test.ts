@@ -1,11 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ChildLadder, childMaxTurns, climbCause, hasStrongRung, LadderState, ledgerLines, ledgerLinesOf, onBottomRung, revisionClimb, strongAbove, strongOnRevision } from "../ladder.ts";
-import { applyLaunchModels } from "../launchmodel.ts";
+import { ChildLadder, childMaxTurns, climbCause, LadderState, ledgerLines, ledgerLinesOf, strongAbove } from "../ladder.ts";
+import { isStrongModel, listOf } from "../modellist.ts";
+import { choose, listed, plan } from "./_listlaunch.ts";
+import { r11Rig, reviewAllowOpts } from "./_r11rig.ts";
 
 const ROLES = {
-  builder: { model: "p/small", thinking: "medium", strong: { model: "p/big", thinking: "medium" } },
-  explorer: { model: "p/small", thinking: "low" },
+  builder: listed("p/small:medium", "p/big:medium"),
+  explorer: listed("p/small:low"),
 };
 const end = (runId: string, summary: string) => ({ runId, status: "completed", role: "builder", summary, resultPath: `/r/${runId}` });
 
@@ -51,78 +53,64 @@ test("climbCause: RUNG_UP marker, STATUS: stuck, own checks failed", () => {
   assert.equal(climbCause("All done. Mentions RUNG_UP: later"), null);
 });
 
-test("a strong launch without reason or trigger is refused; reason, heavy tier and revision pass", () => {
+test("a strong pick is free, while heavy and review FAIL propose a strong launch", () => {
   const l = new LadderState();
-  const refused = l.plan({ agent: "builder", task: "t", model: "strong" }, ROLES);
-  assert.match(refused.block ?? "", /strong_no_reason/);
-  const input: Record<string, unknown> = { agent: "builder", task: "t", model: "strong", reason: "the bug spans three crates" };
-  const ok = l.plan(input, ROLES);
-  assert.deepEqual([ok.block, ok.climbs.map((c) => [c.reason, c.from, c.to])], [undefined, [["foreman", "p/small", "p/big"]]]);
+  const input = { agent: "builder", task: "t", model: "p/big:medium", reason: "the bug spans three crates" };
+  const free = plan(input, ROLES, l);
+  assert.deepEqual(free.climbs, []);
+  assert.equal(free.picks.get(input)?.picked, "foreman");
   assert.equal("reason" in input, false);
-  assert.equal(l.plan({ agent: "builder", task: "t", model: "strong" }, ROLES, { tier: "heavy" }).climbs[0].reason, "heavy");
-  assert.equal(l.plan({ agent: "builder", task: "t" }, ROLES, { preferStrong: true }).climbs[0].reason, "revision");
-  assert.deepEqual(l.plan({ agent: "explorer", task: "t", model: "strong" }, ROLES), { climbs: [] }); // no strong rung: notice path
-  assert.deepEqual(l.plan({ agent: "builder", task: "t" }, ROLES), { climbs: [] });
+  assert.equal(plan({ agent: "builder" }, ROLES, l, { tier: "heavy" }).climbs[0].reason, "heavy");
+  assert.deepEqual(plan({ agent: "builder" }, ROLES, l).climbs, []);
 });
 
-test("strongOnRevision: role, then provider, then ladder; unset = false", () => {
-  const cfg = { roles: { builder: { strongOnRevision: false } }, providers: { p: { strongOnRevision: true } }, ladder: { strongOnRevision: false } };
-  assert.deepEqual([strongOnRevision(cfg, "p", "builder"), strongOnRevision(cfg, "p", "explorer"), strongOnRevision(cfg, "q", "explorer"), strongOnRevision({}, "p", "builder")], [false, true, false, false]);
-});
-
-test("revisionClimb: review_fail after a FAIL with the ladder key on; revision only with the provider key true", () => {
-  const on = { ladder: { strongOnRevision: true } };
-  assert.equal(revisionClimb(on, "p", true), "review_fail");
-  assert.equal(revisionClimb(on, "p", false), null);
-  assert.equal(revisionClimb({ ladder: { strongOnRevision: true }, providers: { p: { strongOnRevision: true } } }, "p", false), "revision");
-  assert.equal(revisionClimb({ ladder: { strongOnRevision: true }, providers: { p: { strongOnRevision: false } } }, "p", true), null);
-  assert.equal(revisionClimb({ ladder: { strongOnRevision: false } }, "p", true), null);
-});
-
-test("a review_fail revision climbs with that reason; a strong keyword on it is not refused", () => {
+test("a review_fail revision proposes strong, and a weak pick needs a reason", () => {
   const l = new LadderState();
-  const opts = { preferStrong: true, revisionReason: "review_fail" as const };
-  assert.deepEqual(l.plan({ agent: "builder", task: "t" }, ROLES, opts).climbs.map((c) => [c.reason, c.from, c.to]), [["review_fail", "p/small", "p/big"]]);
-  const kw = l.plan({ agent: "builder", task: "t", model: "strong" }, ROLES, opts);
-  assert.deepEqual([kw.block, kw.climbs[0]?.reason], [undefined, "review_fail"]);
-  assert.deepEqual(l.plan({ agent: "builder", task: "t", model: "default" }, ROLES, opts), { climbs: [] });
-  assert.deepEqual(l.plan({ agent: "builder", task: "t" }, { builder: { model: "p/small" } }, opts), { climbs: [] }); // no strong rung: no-op
-  assert.deepEqual([hasStrongRung(ROLES, "builder"), hasStrongRung(ROLES, "explorer"), hasStrongRung(ROLES, "x")], [true, false, false]);
+  const opts = { reviewFailed: true };
+  for (const model of [undefined, "p/big:medium"]) {
+    assert.deepEqual(plan({ agent: "builder", model }, ROLES, l, opts).climbs.map((c) => [c.reason, c.from, c.to]), [["review_fail", "p/small:medium", "p/big:medium"]]);
+  }
+  assert.match(JSON.stringify(choose({ agent: "builder", model: "p/small:medium" }, ROLES, l, opts)), /model_below_floor/);
+  assert.deepEqual(plan({ agent: "builder", model: "p/small:medium", reason: "One line." }, ROLES, l, opts).climbs, []);
+  assert.deepEqual(plan({ agent: "builder" }, { builder: listed("p/small") }, l, opts).climbs, []);
 });
 
-test("a climb-eligible bottom-rung run allows strong and its handoff is prepended once; rung_up is traced", () => {
+test("a climb-eligible weak run proposes strong and its handoff is prepended once; rung_up is traced", () => {
   const l = new LadderState();
-  l.onLaunch("c1", "builder", onBottomRung(ROLES, "builder", "p/small:medium"));
+  l.onLaunch("c1", "builder", true);
   l.onLaunched("c1", "r1");
   assert.equal(l.onRunEnd(end("r1", "RUNG_UP: context\nDone: parser\nRemaining: tests\nFiles touched: a.rs"))?.cause, "context");
-  const input: Record<string, unknown> = { agent: "builder", task: "Finish item 2.", model: "strong" };
-  const plan = l.plan(input, ROLES);
-  applyLaunchModels(input, ROLES, "high");
+  const input: Record<string, unknown> = { agent: "builder", task: "Finish item 2." };
+  const choices = plan(input, ROLES, l);
   const ledger = "# L\n- [x] 1. one\n- [ ] 2. two\n- [ ] 3. three\n";
-  const recs = l.apply(plan.climbs, (task) => ledgerLines(ledger, task));
-  assert.deepEqual(recs, [{ event: "rung_up", role: "builder", from: "p/small", to: "p/big", reason: "context" }]);
+  const recs = l.apply("retry", choices.climbs, (task) => ledgerLines(ledger, task));
+  assert.deepEqual(recs, [{ event: "rung_up", role: "builder", from: "p/small:medium", to: "p/big:medium", reason: "context" }]);
   const task = input.task as string;
   assert.ok(task.startsWith("[pi-foreman rung-up handoff] The previous builder run r1 stopped (context)."));
   assert.ok(task.includes("Remaining: tests") && task.includes("Full result: /r/r1") && task.includes("- [ ] 2. two") && !task.includes("3. three"));
   assert.ok(task.endsWith("Finish item 2."));
   assert.equal(input.model, "p/big:medium");
-  assert.match(l.plan({ agent: "builder", task: "t", model: "strong" }, ROLES).block ?? "", /strong_no_reason/);
-  // a strong-rung run that gets stuck has no rung above: not eligible
-  l.onLaunch("c2", "builder", onBottomRung(ROLES, "builder", "p/big:medium"));
+  assert.deepEqual(plan({ agent: "builder", task: "t" }, ROLES, l).climbs, []);
+  // A strong run that gets stuck still has a handoff, but no stronger entry.
+  l.onLaunch("c2", "builder", false);
   l.onLaunched("c2", "r2");
-  assert.equal(l.onRunEnd(end("r2", "STATUS: stuck")), null);
+  assert.equal(l.onRunEnd(end("r2", "STATUS: stuck"))?.strong, true);
 });
 
-test("live rung: every launch path records the role's model; a climb starts from it", () => {
-  const l = new LadderState();
-  l.noteLaunched({ tasks: [{ agent: "builder", model: "p/small:medium" }, { agent: "reviewer", model: "p/r" }] });
-  assert.deepEqual([...l.live], [["builder", "p/small:medium"], ["reviewer", "p/r"]]);
-  l.noteLaunched({ chain: [{ parallel: [{ agent: "builder", model: "p/big:medium" }] }] });
-  assert.equal(l.live.get("builder"), "p/big:medium");
-  l.noteLaunched({ agent: "builder", model: "p/small" });
-  assert.equal(l.live.get("builder"), "p/small");
-  const opts = { preferStrong: true, revisionReason: "review_fail" as const };
-  assert.deepEqual(l.apply(l.plan({ agent: "builder", task: "t" }, ROLES, opts).climbs, () => []), [{ event: "rung_up", role: "builder", from: "p/small", to: "p/big", reason: "review_fail" }]);
+test("live rung: single, tasks and parallel launches set the starting model of the next climb", async (t) => {
+  const base = reviewAllowOpts();
+  const a = await r11Rig(t, { default: "standard" }, { ...base, config: { providers: { fake: { roles: {
+    builder: { model: ["fake/small:low", "fake/alternate:medium", "fake/big:high"] }, explorer: { model: "fake/look" },
+  } } } } });
+  for (const shape of ["single", "tasks", "parallel"]) {
+    const b = { agent: "builder", task: "t", model: "fake/alternate:medium", risk: [] };
+    const input = shape === "single" ? b : shape === "tasks" ? { tasks: [b] } : { chain: [{ parallel: [b] }] };
+    assert.equal((await a.launch(input)).res, undefined);
+    const risk = { agent: "builder", task: "t", risk: ["guard"] };
+    const before = a.events("rung_up").length;
+    assert.equal((await a.launch(risk)).res, undefined);
+    assert.deepEqual(a.events("rung_up").slice(before).map((row) => [row.from, row.to]), [["fake/alternate:medium", "fake/big:high"]], shape);
+  }
 });
 
 test("live rung: on the strong rung a climb is rung_top, not a stale rung_up from the bottom", () => {
@@ -130,17 +118,15 @@ test("live rung: on the strong rung a climb is rung_top, not a stale rung_up fro
   l.onLaunch("c1", "builder", true);
   l.onLaunched("c1", "r1");
   l.onRunEnd(end("r1", "RUNG_UP: context\nDone: x"));
-  const strong: Record<string, unknown> = { agent: "builder", task: "t", model: "strong" };
-  const p1 = l.plan(strong, ROLES);
-  applyLaunchModels(strong, ROLES, "high");
-  assert.deepEqual(l.apply(p1.climbs, () => []), [{ event: "rung_up", role: "builder", from: "p/small", to: "p/big", reason: "context" }]);
-  l.noteLaunched(strong);
+  const strong: Record<string, unknown> = { agent: "builder", task: "t" };
+  const p1 = plan(strong, ROLES, l);
+  assert.deepEqual(l.apply("retry", p1.climbs, () => []), [{ event: "rung_up", role: "builder", from: "p/small:medium", to: "p/big:medium", reason: "context" }]);
+  l.live.set("builder", String(strong.model));
   const revision: Record<string, unknown> = { agent: "builder", task: "fix" };
-  const p2 = l.plan(revision, ROLES, { preferStrong: true, revisionReason: "review_fail" });
-  assert.deepEqual(l.apply(p2.climbs, () => []), [{ event: "rung_top", role: "builder", model: "p/big", reason: "review_fail" }]);
-  applyLaunchModels(revision, ROLES, "high", { preferStrong: true });
+  const p2 = plan(revision, ROLES, l, { reviewFailed: true });
+  assert.deepEqual(l.apply("revision", p2.climbs, () => []), [{ event: "rung_top", role: "builder", model: "p/big:medium", reason: "review_fail" }]);
   assert.equal(revision.model, "p/big:medium"); // the launch proceeds unchanged
-  assert.equal(onBottomRung(ROLES, "builder", l.live.get("builder")), false); // finish gate: no climb_available, the valve applies
+  assert.equal(isStrongModel(listOf(ROLES.builder), l.live.get("builder")!, new Map()), true); // finish gate: no climb_available, the valve applies
 });
 
 test("ledgerLines: named items, else the open ones; bounded handoff summary", () => {
@@ -152,8 +138,8 @@ test("ledgerLines: named items, else the open ones; bounded handoff summary", ()
   l.onLaunch("c", "builder", true);
   l.onLaunched("c", "r");
   l.onRunEnd(end("r", `RUNG_UP: context\n${"x".repeat(9000)}`));
-  const input: Record<string, unknown> = { agent: "builder", task: "t", model: "strong" };
-  l.apply(l.plan(input, ROLES).climbs, () => []);
+  const input: Record<string, unknown> = { agent: "builder", task: "t" };
+  l.apply("retry", plan(input, ROLES, l).climbs, () => []);
   assert.ok((input.task as string).length < 8500 && (input.task as string).includes("cut at 8000 characters"));
 });
 

@@ -890,7 +890,7 @@ const listCalls = (env) => calls(env).filter((a) => a[0] === "--list-models");
 const linesFor = (out, key) => out.split("\n").filter((l) => l.includes(`${key}:`) && /compaction/.test(l));
 const CAP150 = { compaction: { maxTokens: 150000 } };
 
-test("compaction: a role map on a bridge provider (model, strong, idle, permission judge, reviewer list) gets keys from the live window and the base tiers", () => {
+test("compaction: a role map on a bridge provider (ordered lists, idle, permission judge) gets keys from the live window and the base tiers", () => {
   const env = fresh();
   seed(env);
   writeCfg(env, {
@@ -899,7 +899,7 @@ test("compaction: a role map on a bridge provider (model, strong, idle, permissi
       "claude-bridge": {
         roles: {
           reviewer: { model: ["claude-bridge/claude-sonnet-4-9:high", "claude-bridge/claude-opus-5-5"] },
-          builder: { model: "claude-bridge/claude-sonnet-5-5:medium", strong: { model: "claude-bridge/claude-opus-5-5" } },
+          builder: { model: ["claude-bridge/claude-sonnet-5-5:medium", "claude-bridge/claude-opus-5-5"] },
           foreman: { model: "claude-bridge/claude-opus-5-5", idle: { model: "claude-bridge/claude-haiku-5-5" } },
         },
         review: { model: "claude-bridge/claude-fable-5-1" },
@@ -1079,7 +1079,7 @@ test("compaction: --dry-run prints exactly one line per key for every branch and
     providers: {
       tp: {
         roles: {
-          builder: { model: "tp/a", strong: { model: "tp/gone" } },
+          builder: { model: ["tp/a", "tp/gone"] },
           reviewer: { model: ["tp/rm", "tp/bm"] },
           explorer: { model: "tp/kept" },
         },
@@ -1095,9 +1095,9 @@ test("compaction: --dry-run prints exactly one line per key for every branch and
     providers: {
       tp: {
         roles: {
-          builder: { model: "tp/a", strong: { model: "tp/new" } },
+          builder: { model: ["tp/a", "tp/new"] },
           reviewer: { model: ["tp/bm", "tp/kept"] },
-          explorer: { model: "tp/small", strong: { model: "tp/missing" } },
+          explorer: { model: ["tp/small", "tp/missing"] },
         },
       },
     },
@@ -1202,7 +1202,7 @@ test("compaction: a declared key on a provider without a registry file spawns no
 test("compaction: the listing's context cell is read like Pi's formatTokenCount", () => {
   const env = fresh();
   seed(env);
-  writeCfg(env, { ...CAP150, providers: { xb: { roles: { builder: { model: "xb/k-tenths", strong: { model: "xb/k-top" } }, reviewer: { model: "xb/m-int" }, explorer: { model: "xb/bare", strong: { model: "xb/k-small" } } } } } });
+  writeCfg(env, { ...CAP150, providers: { xb: { roles: { builder: { model: ["xb/k-tenths", "xb/k-top"] }, reviewer: { model: "xb/m-int" }, explorer: { model: ["xb/bare", "xb/k-small"] } } } } });
   const rows = [["xb", "k-tenths", "262.1K"], ["xb", "k-small", "1.4K"], ["xb", "k-top", "1000.0K"], ["xb", "bare", "512"], ["xb", "m-int", "1M"]];
   const r = run(env, [], listing(env, rows));
   assert.equal(r.code, 0, r.out);
@@ -1215,7 +1215,7 @@ test("compaction: the listing's context cell is read like Pi's formatTokenCount"
   // 1.0M matches a base window that formats identically (1048576), else it is skipped
   const env2 = fresh();
   seed(env2);
-  writeCfg(env2, { compaction: { maxTokens: null }, providers: { "claude-bridge": { roles: { builder: { model: "claude-bridge/claude-opus-5-5", strong: { model: "claude-bridge/claude-sonnet-5-5" } } } } } });
+  writeCfg(env2, { compaction: { maxTokens: null }, providers: { "claude-bridge": { roles: { builder: { model: ["claude-bridge/claude-opus-5-5", "claude-bridge/claude-sonnet-5-5"] } } } } });
   const exact = { api: { "chat:claude-opus-5-5": { contextWindow: 1048576, cost: { tiers: [{ inputTokensAbove: 272000 }] } }, "chat:claude-sonnet-5-5": { contextWindow: 1000000, cost: { tiers: [] } } } };
   const m = run(env2, [], { ...dataDir(env2, { anthropic: exact }), ...listing(env2, [["claude-bridge", "claude-opus-5-5", "1.0M"], ["claude-bridge", "claude-sonnet-5-5", "1.0M"]]) });
   assert.equal(m.code, 0, m.out);

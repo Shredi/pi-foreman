@@ -1,7 +1,6 @@
-"""Replay: the builder climbs on the first reviewer FAIL (ladder.strongOnRevision, go-d shape).
+"""Replay: the builder climbs on the first reviewer FAIL (go-d shape).
 
-The builder maps `foreman-fake/builder` (bottom) -> strong `foreman-fake/finalizer`; L1 sets
-ladder.strongOnRevision true. Builder on the bottom rung -> reviewer FAIL -> two finish attempts are
+The builder maps `foreman-fake/builder` (bottom) -> strong `foreman-fake/finalizer`. Builder on the bottom rung -> reviewer FAIL -> two finish attempts are
 refused with the climb hint; they count as the state's two refusals (`finish_refused {climb_available}`, no
 `ceremony_incomplete` yet, the revision starts a new state) -> the revision builder, launched without a model, runs on the strong rung
 (`rung_up` reason `review_fail`, usage kind `strong-relaunch`) -> re-review FAIL on the top rung ->
@@ -20,7 +19,7 @@ from test_replay import REASON, ReplayCase
 from test_replay_ceremony_gate import gate_messages
 from test_replay_review_flow import usage
 
-CONFIG = {"providers": {PROVIDER_A: {"roles": {"builder": {"strong": {"model": "%s/finalizer" % PROVIDER_A}}}}}}
+CONFIG = {"providers": {PROVIDER_A: {"roles": {"builder": {"model": ["%s/builder" % PROVIDER_A, "%s/finalizer" % PROVIDER_A]}}}}}
 HINT = "Relaunch the builder for the revision; it climbs to its strong rung."
 
 

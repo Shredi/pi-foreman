@@ -123,7 +123,7 @@ test("5: check and review in one batch: the review is refused; a plan edit after
 });
 
 test("6: claim-check launch refusals, the prepended instructions, and no research climb", async (t) => {
-  const roles = { explorer: { model: "fake/explorer", strong: { model: "fake/explorer-strong" } }, builder: { model: "fake/builder" }, reviewer: { model: "fake/reviewer" } };
+  const roles = { explorer: { model: ["fake/explorer", "fake/explorer-strong"] }, builder: { model: "fake/builder" }, reviewer: { model: "fake/reviewer" } };
   const w = world(t, { config: { providers: { fake: { review: { model: "fake/review" }, roles } } } });
   const a = await w.adapter("startup");
   for (const agent of ["reviewer", "builder"]) assert.match((await a.agentLaunch(agent, CHECK, { occasion: "claim-check" })).blocked ?? "", /\[claim_check_role\]/, agent);

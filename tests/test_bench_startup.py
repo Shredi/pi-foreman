@@ -74,7 +74,7 @@ class BridgeGateTest(unittest.TestCase):
         self.assertIn(ha.R_NPM + "/node_modules/pi-claude-bridge", ha._BenchPi.packages(a))
 
     def test_a_bridge_model_in_a_role_counts(self):
-        row = {"provider": "github-copilot", "model": "github-copilot/x", "roles": {"builder": {"model": "github-copilot/y", "strong": {"model": "claude-bridge/z"}}}}
+        row = {"provider": "github-copilot", "model": "github-copilot/x", "roles": {"builder": {"model": ["github-copilot/y", "claude-bridge/z"]}}}
         self.assertEqual(ha._BenchPi.npm_packages(self.agent(row))[-2:], [ha.BRIDGE, ha.AGENT_SDK])
         self.assertTrue(ha.bridge_row(dict(row, roles={}, review_model="claude-bridge/r")))
 

@@ -93,7 +93,7 @@ export async function doctorLines(d: DoctorDeps): Promise<string[]> {
     now: d.now,
     run: d.pressureRun ?? (async (a) => (py ? spawnScript({ spawner: d.spawner, python: py, script: path.join(d.pkgRoot, "scripts", "foreman_pressure.py"), args: a, agentDir: d.agentDir, options: { timeoutMs: 20_000, cwd: d.cwd } }) : undefined)),
   })));
-  out.push(`INFO models, login, rank policy, classifier model and idle cache: ${NEEDS_PI}`);
+  out.push(`INFO model lists, ranks, login, classifier model and idle cache: ${NEEDS_PI}`);
   // No Pi session to determine project trust; keep checking the declared package order.
   out.push(...bridgeLines({ agentDir: d.agentDir, cwd: d.cwd, pkgRoot: d.pkgRoot, settings: sub.settings, env: d.env, trusted: undefined }));
   out.push(...(await intercomHcDoctor(d.agentDir, d.env, d.spawner)));
