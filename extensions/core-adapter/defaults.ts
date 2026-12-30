@@ -1129,12 +1129,13 @@ export function shellWriteTargets(segments: ShellSegment[], platform: string, cw
   const out: ShellWriteTarget[] = [];
   const physical: ShellWriteTarget[] = [];
   for (const seg of segments) {
+    let redirected: Set<string | null> | undefined;
     for (const t of segWriteWords(seg)) {
       if (/[$`]/.test(t.w) || SINK.has(t.w) || nullDevice(platform, t.w)) continue;
       if (seg.cwd === null && !path.isAbsolute(t.w) && !path.win32.isAbsolute(t.w)) continue;
       const abs = resolveWord(platform, seg.cwd ?? "/", t.w);
       if (!abs) continue;
-      const redirect = seg.redirects.some((r) => r.op !== "<" && r.op !== "dup" && resolveWord(platform, seg.cwd ?? cwd, r.target) === abs);
+      const redirect = (redirected ??= new Set(seg.redirects.filter((r) => r.op !== "<" && r.op !== "dup").map((r) => resolveWord(platform, seg.cwd ?? cwd, r.target)))).has(abs);
       const target: ShellWriteTarget = { path: abs, named: !t.any, redirect, ...(t.list ? { list: true } : {}), ...(t.implicit ? { implicit: true } : {}), seg };
       out.push(target);
       const other = physicalTarget(platform, seg.cwd, t.w, real);

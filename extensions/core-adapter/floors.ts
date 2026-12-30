@@ -1243,11 +1243,11 @@ function iexCalls(sources: PsSource[], remote = false): { computed: boolean; bod
   return { computed, bodies, voucher };
 }
 
-/** The distinct nonempty fixed texts the PowerShell string-run reader found. */
-export function iexTexts(line: string): string[] {
+export function iexTexts(line: string): { legacy: Set<string>; added: Set<string> } {
   const sources: PsSource[] = [];
   psUnits(line, undefined, sources);
-  return [...new Set(iexCalls(sources).bodies.filter((body) => body.trim() !== ""))];
+  const legacy = new Set(iexCalls(sources.filter((s) => !s.added)).bodies.filter((body) => body.trim() !== ""));
+  return { legacy, added: new Set(iexCalls(sources.filter((s) => s.added)).bodies.filter((body) => body.trim() !== "")) };
 }
 
 /** The value attached to a single-dash `-Command` (or its abbreviation) with a colon. */

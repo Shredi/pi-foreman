@@ -57,12 +57,15 @@ const REFUSED = [
   `iex '${T}'`, `Invoke-Expression "${T}"`,
 ];
 
-// the one ruled exception, where the gate is stricter than the old layer: a backtick before CRLF continues the line, so the gate reads this as `gh auth token`
+// stricter than the old layer: a backtick before CRLF continues the line, so the gate reads this as `gh auth token`
 const CRLF_STRICTER = [`gh ${bt}\r\nauth token`, `gh auth ${bt}\r\n token`];
+
+// stricter than the old layer: dot is PowerShell's call operator, so the gate reads the command behind it
+const DOT_STRICTER = [`. ${T}`];
 
 // no decision from either (the old layer matches a unit from its start; a string that only mentions the words is no unit)
 const UNDECIDED = [
-  "Start-Process gh -ArgumentList 'auth token'", `. ${T}`, `$a = ${T}`, `$env:X = ${T}`, `${bt}gh${bt}tauth`, `$h = @{ k = ${T} }`,
+  "Start-Process gh -ArgumentList 'auth token'", `$a = ${T}`, `$env:X = ${T}`, `${bt}gh${bt}tauth`, `$h = @{ k = ${T} }`,
   `echo a${bt};gh auth token`, `& ('gh') auth token`, "& (Get-Command gh) auth token", "gh (auth) token",
 ];
 
@@ -81,6 +84,10 @@ test("the differential table has at least 80 lines", () => {
 for (const gateRole of ["foreman", "builder"]) {
   test(`powershell tool, ${gateRole}: a backtick before CRLF is refused by the gate (floor-builtin-deny)`, () => {
     for (const line of CRLF_STRICTER) assert.equal(gate(gateRole, line), "floor-builtin-deny", `${JSON.stringify(line)}: gate`);
+  });
+
+  test(`powershell tool, ${gateRole}: a dot call reaches the built-in deny floor`, () => {
+    for (const line of DOT_STRICTER) assert.equal(gate(gateRole, line), "floor-builtin-deny", `${JSON.stringify(line)}: gate`);
   });
 
   test(`powershell tool, ${gateRole}: the undecided and ordinary rows are no floor-builtin-deny refusal`, () => {

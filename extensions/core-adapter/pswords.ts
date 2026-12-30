@@ -4,6 +4,7 @@
 import * as path from "node:path";
 import { longForm, nativeResolver, type Resolver } from "./pathnorm.ts";
 import { physicalTarget } from "./pathrules.ts";
+import { psDoubleQuote, psSingleQuote, psTypographicDash, psWhiteSpace } from "./pschars.ts";
 
 /** Characters that end an unquoted word besides white space. */
 const ENDS = new Set([";", "|", "&", "<", ">", "(", ")", "{", "}", ",", "="]);
@@ -11,7 +12,17 @@ const HOME = /^(?:~|\$home|\$env:userprofile|\$\{env:userprofile\}|%userprofile%
 /** A parameter written `-Name:value`: the value is the word. */
 const PARAM = /^-[A-Za-z]+:(?=[^\s;|&<>])/;
 
-const blank = (c: string): boolean => c === " " || c === "\t" || c === "\n" || c === "\r" || c === "\f" || c === "\v";
+const lineEnd = (c?: string): boolean => c === "\n" || c === "\r";
+const gluedDot = (c?: string): boolean => c === "$" || c === '"' || c === "'";
+
+function pathDiffers(line: string): boolean {
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i], next = line[i + 1];
+    if ((c > "\x7f" && (psSingleQuote(c) || psDoubleQuote(c) || psWhiteSpace(c) || psTypographicDash(c))) ||
+        (c === "\r" && next !== "\n") || (c === "`" && (psWhiteSpace(next) || next === "\r")) || (c === "." && gluedDot(next))) return true;
+  }
+  return false;
+}
 
 export interface PhysicalPsWord { text: string; path: string }
 
@@ -23,48 +34,7 @@ export interface PhysicalPsWord { text: string; path: string }
 export function psWords(line: string, cwd: string, home: string, platform: string, real: Resolver = nativeResolver, physical?: PhysicalPsWord[]): string[] {
   const out = new Set<string>();
   const seen = new Set<string>();
-  const n = line.length;
-  let i = 0;
-  while (i < n) {
-    if (blank(line[i]) || ENDS.has(line[i])) {
-      i++;
-      continue;
-    }
-    const param = PARAM.exec(line.slice(i, i + 64));
-    if (param) i += param[0].length;
-    let buf = "";
-    let quote: string | null = null;
-    // a home spelling at the start of the word, after an opening quote if there is one (a single-quoted word is not expanded by PowerShell, but its `~` still is, by the provider)
-    const q = line[i] === '"' || line[i] === "'" ? 1 : 0;
-    const m = HOME.exec(line.slice(i + q, i + q + 24));
-    if (m && (q === 0 || line[i] === '"' || m[0] === "~")) {
-      const next = line[i + q + m[0].length];
-      if (next === undefined || next === "/" || next === "\\" || blank(next) || ENDS.has(next) || next === '"' || next === "'") {
-        buf = home;
-        quote = q ? line[i] : null;
-        i += q + m[0].length;
-      }
-    }
-    let k = i;
-    for (; k < n; k++) {
-      const ch = line[k];
-      if (quote) {
-        if (ch === quote) {
-          if (line[k + 1] === quote) {
-            buf += quote;
-            k++;
-          } else quote = null;
-        } else if (quote === '"' && ch === "`" && k + 1 < n) buf += line[++k];
-        else buf += ch;
-      } else if (ch === '"' || ch === "'") quote = ch;
-      else if (ch === "`") {
-        if (line[k + 1] === "\r" && line[k + 2] === "\n") k += 2;
-        else if (k + 1 < n && line[k + 1] === "\n") k++;
-        else if (k + 1 < n) buf += line[++k];
-      } else if (blank(ch) || ENDS.has(ch)) break;
-      else buf += ch;
-    }
-    i = k;
+  const emit = (buf: string): void => {
     // a repeated spelling is resolved once; PowerShell takes `\` as a separator on every platform
     if (buf && !buf.includes("\0") && !seen.has(buf)) {
       seen.add(buf);
@@ -79,6 +49,66 @@ export function psWords(line: string, cwd: string, home: string, platform: strin
         if (other !== null && other !== text) physical.push({ text, path: other });
       }
     }
-  }
+  };
+  const read = (exact: boolean): void => {
+    const single = exact ? psSingleQuote : (c?: string) => c === "'";
+    const double = exact ? psDoubleQuote : (c?: string) => c === '"';
+    const blank = (c?: string): boolean => lineEnd(c) || ((exact || (c !== undefined && c <= "\x7f")) && psWhiteSpace(c));
+    const n = line.length;
+    let i = 0;
+    while (i < n) {
+      if (blank(line[i]) || ENDS.has(line[i])) {
+        i++;
+        continue;
+      }
+      if (exact && line[i] === "`" && blank(line[i + 1])) {
+        i += line[i + 1] === "\r" && line[i + 2] === "\n" ? 3 : 2;
+        continue;
+      }
+      const prefix = exact && psTypographicDash(line[i]) ? `-${line.slice(i + 1, i + 64)}` : line.slice(i, i + 64);
+      const param = PARAM.exec(prefix);
+      if (param && (!exact || !blank(line[i + param[0].length]))) i += param[0].length;
+      if (exact && line[i] === "." && gluedDot(line[i + 1])) {
+        emit(".");
+        i++;
+      }
+      let buf = "";
+      let quote: ((c?: string) => boolean) | null = null;
+      // A single-quoted word is not expanded, but the provider still expands its leading `~`.
+      const opening = double(line[i]) ? double : single(line[i]) ? single : null;
+      const q = opening ? 1 : 0;
+      const m = HOME.exec(line.slice(i + q, i + q + 24));
+      if (m && (opening !== single || m[0] === "~")) {
+        const next = line[i + q + m[0].length];
+        if (next === undefined || next === "/" || next === "\\" || blank(next) || ENDS.has(next) || double(next) || single(next)) {
+          buf = home;
+          quote = opening;
+          i += q + m[0].length;
+        }
+      }
+      let k = i;
+      for (; k < n; k++) {
+        const ch = line[k];
+        if (quote) {
+          if (quote(ch)) {
+            if (quote(line[k + 1])) buf += line[++k];
+            else quote = null;
+          } else if (quote === double && ch === "`" && k + 1 < n) buf += line[++k];
+          else buf += ch;
+        } else if (double(ch)) quote = double;
+        else if (single(ch)) quote = single;
+        else if (ch === "`") {
+          if (line[k + 1] === "\r" && line[k + 2] === "\n") k += 2;
+          else if (k + 1 < n && line[k + 1] === "\n") k++;
+          else if (k + 1 < n) buf += line[++k];
+        } else if (blank(ch) || ENDS.has(ch)) break;
+        else buf += ch;
+      }
+      i = k;
+      emit(buf);
+    }
+  };
+  read(false);
+  if (pathDiffers(line)) read(true);
   return [...out];
 }

@@ -7,7 +7,8 @@ import * as path from "node:path";
 import { forEachChild, parse } from "unbash";
 import type { Command, Redirected, SyntaxNode } from "unbash";
 import { inlineCode, segWriteWords, shellWriteTargets, unresolvedShellWriteWords, unresolvedWriteWords } from "./defaults.ts";
-import { MAX_DEPTH, parseShell as parsePs, psDashes, psProfile } from "./psunits.ts";
+import { psDoubleQuote, psSingleQuote, psWhiteSpace } from "./pschars.ts";
+import { MAX_DEPTH, psSource, type Parsed } from "./psunits.ts";
 import { psWords as psPathWords, type PhysicalPsWord } from "./pswords.ts";
 import { READ_PROGS, braceVariants } from "./floors.ts";
 import { realDefault, realSpelling } from "./pathrules.ts";
@@ -195,10 +196,26 @@ const namesFileIn = (text: string, forms: string[]): boolean => {
   });
 };
 
-/** The words of a PowerShell line as the old layer split them (psunits.ts): every unit of every pipeline, the `$( )` substitutions included. */
-const psWords = (src: string, depth = 0): string[] => {
-  const parsed = parsePs(psProfile(psDashes(src)).replace(/`\r\n/g, "`\n"), "powershell");
-  return [...parsed.pipelines.flat(2), ...(depth < MAX_DEPTH ? parsed.subs.flatMap((s) => psWords(s, depth + 1)) : [])];
+/** The legacy and additional exact PowerShell words, including `$( )` substitutions. */
+const psWords = (src: string): string[] => {
+  const words: string[] = [];
+  const pending: Array<{ src: string; depth: number }> = [];
+  const seen = Array.from({ length: MAX_DEPTH + 1 }, () => new Set<string>());
+  const read = (parsed: Parsed, depth: number, added: boolean): void => {
+    for (const pipe of parsed.pipelines) for (const unit of pipe) for (const word of unit) words.push(word);
+    if (depth < MAX_DEPTH) for (const s of parsed.subs) collect(s, depth + 1, added);
+  };
+  const collect = (s: string, depth: number, added: boolean): void => {
+    const repeated = seen[depth].has(s);
+    if (repeated && added) return;
+    seen[depth].add(s);
+    const source = psSource(s);
+    if (source.parsed.differs && !repeated) pending.push({ src: source.src, depth });
+    read(source.parsed, depth, added);
+  };
+  collect(src, 0, false);
+  for (const source of pending) read(psSource(source.src, true).parsed, source.depth, true);
+  return words;
 };
 
 /** The programs whose path operands (and `--opt=value` values) the own-ruling check reads though the gate treats them as no write: the mode and owner writers. */
@@ -308,7 +325,12 @@ function stdinTexts(cmd: string): StdinText[] | null {
 function shellNamesRuling(toolName: string, cmd: string, cwd: string, dirs: Set<string>, childDirs: string[], inChild: (p: string) => boolean, platform: string): string | null {
   const forms = childDirs.flatMap((d) => [path.resolve(d), realDir(d)]);
   if (shellOf(toolName) === "powershell") {
-    const words = psWords(cmd).flatMap((w) => [w, w.replace(/^-{0,2}[A-Za-z][\w-]*[:=]/, ""), ...(codeWords(w) ?? w.match(/[A-Za-z0-9._-]+/g) ?? [])]);
+    const readings = (w: string): string[] => [w, w.replace(/^-{0,2}[A-Za-z][\w-]*[:=]/, ""), ...(codeWords(w) ?? w.match(/[A-Za-z0-9._-]+/g) ?? [])];
+    const words = psWords(cmd).flatMap((w) => {
+      let plain = "";
+      for (const c of w) plain += c <= "\x7f" ? c : psSingleQuote(c) ? "'" : psDoubleQuote(c) ? '"' : psWhiteSpace(c) ? " " : c;
+      return plain === w ? readings(w) : [...readings(w), ...readings(plain)];
+    });
     if (words.some((w) => inChild(w) || inChild(fold(w)))) return SELF_RULING_REASON;
     const isDir = (w: string): boolean => dirs.has(realKey(path.resolve(cwd, fold(w))));
     if (words.some((w) => isTrackedRulingName(w)) && words.some(isDir)) return SELF_RULING_REASON;
