@@ -55,6 +55,7 @@ export function providerSessions(data: unknown): ProviderSession[] {
     if (!provider || !model) return [];
     return [{ role, provider, model, error: last.stopReason === "error" ? str(last.errorMessage) || null : null,
       aborted: data.state === "aborted" || data.state === "paused" || data.aborted === true || data.interrupted === true || data.timedOut === true || !!data.processSignal || step.aborted === true || step.stopped === true || step.interrupted === true || step.timedOut === true || !!step.processSignal,
-      ...(tracksChildProvider(role) ? { requested: str(step.requestedModel) || undefined, completed: (step.success ?? data.success) === true } : {}) }];
+      ...(tracksChildProvider(role) ? { requested: str(step.requestedModel) || undefined, completed: (step.success ?? data.success) === true }
+        : role === "reviewer" && (data.mode === "parallel" || data.mode === "chain") ? { completed: step.success === true } : {}) }];
   });
 }

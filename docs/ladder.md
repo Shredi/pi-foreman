@@ -10,7 +10,7 @@ Without a provider note, the harness proposes the first entry for ordinary work 
 
 For builders and explorers, a usage-limit or login note makes the harness scan forward for ordinary work, or backward through strong entries when a floor applies. If every eligible entry has a note, it retries the usual first or last entry with a notice. A note never changes an explicit model pick or lets it bypass a floor. The launch receipt names the skipped or retried entry and why, or reports the note on an explicit pick. This also applies to claim-check retries, handoffs, revisions, research and each entry in `tasks` or `chain`.
 
-Builder, explorer and reviewer runs share the [limit and login notes](review.md#different-model-rule); safety notes are reviewer-only. Notes stay in memory for up to an hour, and a success clears notes for the provider that ran and the entry it used. Notes clear when the harness observes a changed live reviewer list or switches to a role map with different written child lists, and are lost on session reload; a provider switch with identical lists does not clear them.
+Builder, explorer and reviewer runs share the [limit and login notes](review.md#different-model-rule); safety notes are reviewer-only. Notes stay in memory for up to an hour, and a success clears notes for the provider that ran and the entry it used. In `tasks` and `chain` runs, failures are recorded together and a success cannot clear notes for a provider or entry with a limit or login failure in that run. Notes clear when the harness observes a changed live reviewer list or switches to a role map with different written child lists, and are lost on session reload; a provider switch with identical lists does not clear them.
 
 | Floor | Applies when |
 |---|---|
