@@ -3,33 +3,36 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
+import type { LaunchedRoles } from "../actions.ts";
 import { runEndOf } from "../launchwait.ts";
 import { providerSessions, type ProviderSession } from "../providersession.ts";
 import { ReviewerLaunches } from "../reviewerlaunch.ts";
-import { A, B, LOGIN, LIMIT, SAFETY, call, fixture, start } from "./_skiprig.ts";
+import { A, B, LOGIN, LIMIT, SAFETY, call, fixture, start, workflowEnd } from "./_skiprig.ts";
 
-const entry = (role: string, provider: string, requested: string, error: string | null): ProviderSession => ({
-  role, provider, requested, model: "actual", error, completed: error === null, aborted: false,
+const entry = (role: string, provider: string, written: string, error: string | null) => ({
+  role, provider, written, model: "actual", error, completed: error === null, aborted: false,
 });
 const review = { launch: { entry: "route/review", checkout: "here" }, hasVerdict: false };
-function groupEnd(sessions: ProviderSession[], runId: string, mode: string, file?: string) {
-  return { runId, mode, success: sessions.every((s) => s.completed), results: sessions.map((s, i) => {
-    const sessionFile = file && `${file}.${i}`;
-    if (sessionFile) fs.writeFileSync(sessionFile, `${JSON.stringify({ type: "message", message: { role: "assistant", provider: s.provider, model: s.model, stopReason: s.error ? "error" : "stop", errorMessage: s.error } })}\n`);
-    return { agent: s.role, requestedModel: s.requested, success: s.completed, sessionFile };
-  }) };
-}
-const finish = (launches: ReviewerLaunches, sessions: ProviderSession[], id = "group", mode = "parallel", file?: string) => {
-  const data = groupEnd(sessions, id, mode, file);
-  const end = runEndOf(data);
+// Unit cases for note ordering start at the parsed-evidence boundary. The adapter cases below exercise real envelope shapes.
+const finish = (launches: ReviewerLaunches, rows: ReturnType<typeof entry>[], id = "group", kind = "task") => {
+  const roles: LaunchedRoles = rows.map((s) => s.role);
+  roles.workflowEntries = new Map();
+  const sessions: ProviderSession[] = rows.map(({ written, ...row }, i) => {
+    const workflowKey = `${kind}-${i + 1}`;
+    roles.workflowEntries!.set(workflowKey, { role: row.role, entry: written });
+    return { ...row, workflowKey };
+  });
+  const end = runEndOf({ runId: id, mode: "workflow", success: sessions.every((s) => s.completed) });
   assert.ok(end);
-  return launches.finish(end, file ? providerSessions(data) : sessions, sessions.map((s) => s.role), null, sessions.some((s) => s.role === "reviewer") ? review : undefined);
+  return launches.finish(end, sessions, roles, undefined, sessions.some((s) => s.role === "reviewer") ? review : undefined);
 };
 
 test("tasks records both failing providers through the adapter run-end hook", async (t) => {
   const { a, file } = await fixture(t);
   const group = await call(a, { tasks: [{ agent: "builder", task: "Inspect.", model: A }, { agent: "explorer", task: "Inspect.", model: B }] }, [A, B]);
-  a.endEvent(groupEnd([entry("builder", "example", A, LIMIT), entry("explorer", "alternate", B, LOGIN)], `run-${group.id}`, "parallel", file));
+  a.endEvent(workflowEnd(`run-${group.id}`, file, [
+    { key: "task-1", agent: "builder", actual: A, error: LIMIT }, { key: "task-2", agent: "explorer", actual: B, error: LOGIN },
+  ]));
   assert.match((await start(a, "builder", A)).receipt, /retrying example\/quick:low.*all eligible entries/);
   assert.match((await start(a, "explorer", B, { model: B })).receipt, /despite a provider note \(login\)/);
 });
@@ -64,7 +67,7 @@ test("two loose entries of the same role get independent notes; re-delivery afte
   assert.deepEqual(notes(), []);
 });
 
-for (const mode of ["parallel", "chain"]) for (const reversed of [false, true]) test(`${mode}: same-run failure wins regardless of result order (${reversed ? "success first" : "failure first"})`, () => {
+for (const [label, key] of [["tasks", "task"], ["chain", "step-1"]]) for (const reversed of [false, true]) test(`${label}: same-run failure wins regardless of result order (${reversed ? "success first" : "failure first"})`, () => {
   const launches = new ReviewerLaunches();
   const old = (run: string, provider: string, model: string) => launches.skips.note(run, model, { cause: "limit", provider });
   old("old-provider", "p", "route/old");
@@ -75,10 +78,10 @@ for (const mode of ["parallel", "chain"]) for (const reversed of [false, true]) 
     entry("builder", "p", "route/build", LOGIN), entry("explorer", "p", "route/other", null),
     entry("explorer", "q", "route/build", null),
   ];
-  finish(launches, reversed ? results.toReversed() : results, "group", mode);
+  finish(launches, reversed ? results.toReversed() : results, "group", key);
   assert.deepEqual(launches.skips.forCheckout("here").map((n) => n.runId), ["old-provider", "old-entry", "group"]);
   old("later", "q", "route/keep");
-  finish(launches, results, "group", mode);
+  finish(launches, results, "group", key);
   assert.ok(launches.skips.forCheckout("here").some((n) => n.runId === "later"), "duplicate must not apply success clearing again");
 });
 
@@ -90,17 +93,66 @@ for (const reviewerFails of [false, true]) for (const reversed of [false, true])
   launches.skips.note("old", "route/review", { cause: "limit", provider: "q" });
   const results = [entry("reviewer", "p", "route/review", reviewerFails ? LIMIT : null),
     entry("builder", "p", "route/build", reviewerFails ? null : LOGIN)];
-  const note = finish(launches, reversed ? results.toReversed() : results, "group", "chain", file);
+  const data = workflowEnd("group", file, (reversed ? results.toReversed() : results).map((s, i) => ({
+    key: `step-1-${i + 1}`, agent: s.role, actual: `${s.provider}/${s.model}`, error: s.error,
+  })));
+  const end = runEndOf(data);
+  assert.ok(end);
+  const sessions = providerSessions(data);
+  assert.equal(sessions.find((s) => s.role === "reviewer")?.completed, !reviewerFails);
+  const roles: LaunchedRoles = results.map((s) => s.role);
+  roles.workflowEntries = new Map(data.results.map((s) => [s.workflowKey, { role: s.agent, entry: results.find((r) => r.role === s.agent)!.written }]));
+  const note = launches.finish(end, sessions, roles, undefined, review);
+  assert.equal(roles.workflowEntries, undefined, "release in-flight entries but retain roles for other run consumers");
   if (reviewerFails) assert.match(note ?? "", /reviewer provider p failed/);
   else assert.equal(note, undefined);
   assert.deepEqual(launches.skips.forCheckout("here").map((n) => [n.runId, n.entry]), reviewerFails
     ? [["old", "route/review"], ["group", "route/review"]] : [["group", "route/build"]]);
 });
 
+test("an early chain failure maps a nested same-role step by key, not the compacted result index", async (t) => {
+  const first = "route/first", second = "route/second", later = "route/later";
+  const { a, file } = await fixture(t, { list: [first, second, later, B] });
+  const group = await call(a, { chain: [
+    { parallel: [{ agent: "explorer", task: "First.", model: first }, { agent: "explorer", task: "Second.", model: second }] },
+    { agent: "explorer", task: "Later.", model: later },
+  ] }, [first, second, later]);
+  a.endEvent(workflowEnd(`run-${group.id}`, file, [
+    { key: "step-1-2", agent: "explorer", actual: A, error: LOGIN },
+  ]));
+  assert.match((await start(a, "explorer", second, { model: second })).receipt, /despite a provider note \(login\)/);
+  for (const model of [first, later]) assert.doesNotMatch((await start(a, "explorer", model, { model })).receipt, /despite a provider note/);
+});
+
+test("an unbound workflow result uses the observed model, not another step's written entry", async (t) => {
+  const first = "route/first", second = "route/second";
+  const { a, file } = await fixture(t, { list: [first, second, A, B], catalog: [A, B] });
+  const group = await call(a, { tasks: [{ agent: "builder", task: "First.", model: first }, { agent: "explorer", task: "Second.", model: second }] }, [first, second]);
+  a.endEvent(workflowEnd(`run-${group.id}`, file, [
+    { key: "task-1", agent: "explorer", actual: A, error: LOGIN }, // the key is known, but not for this role
+    { key: "task-3", agent: "builder", actual: B, error: LIMIT }, // no launch fact for this key
+  ]));
+  for (const [role, model, why] of [["explorer", A, "login"], ["builder", B, "usage limit"]]) {
+    assert.match((await start(a, role, model, { model })).receipt, new RegExp(`despite a provider note \\(${why}\\)`));
+  }
+  for (const model of [first, second]) assert.doesNotMatch((await start(a, "explorer", model, { model })).receipt, /despite a provider note/);
+});
+
+test("workflow children stopped, interrupted, detached, running or timed out do not contribute stale transcript errors", async (t) => {
+  const { a, file } = await fixture(t);
+  const tasks = Array.from({ length: 5 }, () => ({ agent: "explorer", task: "Inspect." }));
+  const group = await call(a, { tasks });
+  a.endEvent(workflowEnd(`run-${group.id}`, file, ([{ stopped: true }, { interrupted: true }, { detached: true }, { running: true }, { timeout: true }] as const).map((flags, i) => ({
+    key: `task-${i + 1}`, agent: "explorer", actual: A, error: i === 3 ? null : LIMIT, ...flags,
+  }))));
+  const pick = await start(a, "explorer", A);
+  assert.doesNotMatch(pick.receipt, /skipped|despite/);
+});
+
 test("a large group keeps all distinct provider-entry pairs and evicts whole runs, not steps", () => {
   const launches = new ReviewerLaunches();
   const rows = Array.from({ length: 40 }, (_, i) => entry("builder", `p${i}`, `route/${i}`, LIMIT));
-  finish(launches, [rows[0], ...rows, { ...rows[0], requested: `${rows[0].requested}:high` }]);
+  finish(launches, [rows[0], ...rows, { ...rows[0], written: `${rows[0].written}:high` }]);
   const group = () => launches.skips.forCheckout("here").filter((n) => n.runId === "group");
   assert.equal(group().length, 40);
   assert.equal(launches.skips.outageState(() => [{ provider: "p0", id: "exact" }])?.("p0/exact"), "limit");

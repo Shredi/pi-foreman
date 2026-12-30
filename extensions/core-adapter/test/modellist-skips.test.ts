@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { resolveEffectiveSubagentModel, resolveModelSelection } from "../../../node_modules/pi-subagents/src/runs/shared/model-resolution.js";
 import { traces } from "./_hsrig.ts";
-import { A, B, FIRST, HIGH, LOGIN, LIMIT, MID, call, finish, fixture, ranked, start } from "./_skiprig.ts";
+import { A, B, FIRST, HIGH, LOGIN, LIMIT, MID, call, finish, fixture, ranked, start, workflowEnd } from "./_skiprig.ts";
 
 for (const [role, error] of [["builder", LIMIT], ["explorer", LOGIN]] as const) test(`${role} outage skips an ordinary entry and feeds reviewer picks`, async (t) => {
   const { a, file, w } = await fixture(t);
@@ -55,7 +56,7 @@ test("shared notes clear on a routed child success and on a changed child role m
   finish(a, failed.id, "reviewer", file, LOGIN, "example/review");
   await start(a, "builder", B);
   const succeeded = await start(a, "explorer", B);
-  finish(a, succeeded.id, "explorer", file, null, A);
+  finish(a, succeeded.id, "explorer", file, null, A, {}, "alternate/quick");
   finish(a, failed.id, "reviewer", file, LOGIN, "example/review");
   await start(a, "reviewer", "example/review");
   const builder = await start(a, "builder", A);
@@ -72,18 +73,43 @@ test("shared notes clear on a routed child success and on a changed child role m
 test("loose child entries only match their own note; exact siblings use the provider note", async (t) => {
   const list = ["route/auto", "example/loose", A, B];
   const { a, file } = await fixture(t, { list, catalog: [A, B] });
-  finish(a, (await start(a, "explorer", "route/auto")).id, "explorer", file, LOGIN, A);
+  finish(a, (await start(a, "explorer", "route/auto")).id, "explorer", file, LOGIN, A, {}, "route/auto");
   const loose = await start(a, "builder", "example/loose");
   assert.match(loose.receipt, /skipped route\/auto \(login\)/);
-  finish(a, loose.id, "builder", file, LOGIN, A);
+  finish(a, loose.id, "builder", file, LOGIN, A, {}, "example/loose");
   const other = await start(a, "explorer", B);
   assert.match(other.receipt, /skipped route\/auto \(login\), example\/loose \(login\), example\/quick:low \(login\)/);
 });
 
-test("a group failure uses the requested entry, not the routed model", async (t) => {
+test("a group failure uses the written entry, not the routed model", async (t) => {
   const list = ["route/auto", B];
   const { a, file } = await fixture(t, { list });
   const group = await call(a, { tasks: [{ agent: "explorer", task: "Inspect." }] }, ["route/auto"]);
-  finish(a, group.id, "explorer", file, LIMIT, A, {}, "route/auto");
+  // subagent-executor.js: emitWorkflowAwaitedChildComplete publishes a different run id and no results.
+  const parentWorkflowRunId = `run-${group.id}`;
+  a.endEvent({ id: "inner", runId: "inner", parentWorkflowRunId, agent: "explorer", mode: "single", success: false,
+    state: "failed", triggerTurn: false, awaitedByWorkflow: true });
+  await start(a, "explorer", "route/auto");
+  const end = workflowEnd(parentWorkflowRunId, file, [{ key: "task-1", agent: "explorer", actual: A, error: LIMIT }]);
+  a.endEvent(end);
+  await start(a, "explorer", B);
+  a.endEvent(end);
+  await start(a, "explorer", B);
+});
+
+for (const resumed of [false, true]) test(`${resumed ? "revived" : "fresh"} single uses the loose entry, not pi-subagents' canonical requested model`, async (t) => {
+  const loose = "example/QUICK";
+  const { a, file } = await fixture(t, { list: [loose, B], catalog: [A, B] });
+  const models = [{ provider: "example", id: "quick", fullId: "example/quick" }];
+  const resolved = resolveEffectiveSubagentModel(loose, undefined, undefined, models, "example");
+  const { requestedModel } = resolveModelSelection(resolved, models, "example", { origin: "explicit" });
+  assert.equal(requestedModel, "example/quick");
+  let run = await start(a, "explorer", loose);
+  if (resumed) {
+    finish(a, run.id, "explorer", file, null, A, {}, requestedModel);
+    run = await call(a, { action: "resume", id: `run-${run.id}`, message: "Check again." });
+    assert.equal(run.blocked, undefined);
+  }
+  finish(a, run.id, "explorer", file, LIMIT, A, {}, requestedModel);
   await start(a, "explorer", B);
 });

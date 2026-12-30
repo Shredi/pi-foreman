@@ -59,7 +59,7 @@ import { combined, gateOf, gatesClearFail, gatesRejected, gatesMarkStood, gatesR
 import { dupRefusalText, repeatSignals, type PassMark, emptySteps, finishLine, finishRefusal, initialReviewGate, openSteps, noChange, dupReview, reopened, rejectedNote, requiredSteps, reviewGateMode, reviewVerdictsOfRunEnd, stepsOfRunEnd } from "./bound.ts";
 import { isCapsResetName, parentApproval, rulingNeeded, rulingOverrideNote, selfRulingRefusal, SelfRulings, snapshotRulings, toolWriteRuling } from "./ruling.ts";
 import type { Step, StepCounts } from "./bound.ts";
-import type { RunRegistry } from "./actions.ts";
+import type { LaunchedRoles, RunRegistry } from "./actions.ts";
 import { guardPayloadBlock } from "./guardgaps.ts";
 import { firstRunNotice, presetNames, presetProviders, providerGapNotice } from "./firstrun.ts";
 import { dormantDoctorLine, withBuiltinKeepalive } from "./features.ts";
@@ -477,7 +477,7 @@ interface Session {
   /** Foreman only: session_start restored the reload file (roundstate.ts); from then on round state changes rewrite it. */
   roundStateOn: boolean;
   /** Every launch this session made (run id -> roles), single, chain and tasks. */
-  launchedRoles: Map<string, string[]>;
+  launchedRoles: Map<string, LaunchedRoles>;
   /** Required steps completed in this session (ceremony.required). */
   steps: StepCounts;
   /** The reviewer step under ceremony.reviewGate "pass" per checkout (reviewgates.ts; key "" = session-wide): latest verdict and a revision since (bound.ts). */
@@ -974,7 +974,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   const compactionGate = new CompactionGate();
   const fileCalls = new FileToolTargets();
   const fileReadStamps = new Map<string, FileStamp>();
-  const modelPicks = new Map<string, ModelPick>();
+  const modelPicks = new Map<string, ReadonlyMap<Json, ModelPick>>();
   const modelReceipts = new Map<string, string[]>();
   /** Resumed review run id -> the one checkout its target ran in: a resumed run's end carries no cwd of its own, so its verdict is recorded for this checkout, not the session's. */
   const resumeCheckouts = new Map<string, string>();
@@ -4277,7 +4277,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           const reviewResults = s.isChild ? [] : reviewResultsOfRun(s, runId, data);
           const roles = s.launchedRoles.get(runId) ?? [];
           const review = !s.isChild && roles.includes("reviewer") ? { launch: s.launches.get(launchOfRun(s, runId) ?? "")?.reviewerEntry, hasVerdict: reviewResults.some((r) => r.verdict !== null), checkout: hsOwner ?? resumeCheckouts.get(runId) } : undefined;
-          const note = !s.isChild && s.reviewerLaunches.finish(ended, evidence, roles, s.runs.get(runId)?.model ?? null, review);
+          const note = !s.isChild && s.reviewerLaunches.finish(ended, evidence, roles, s.runs.get(runId), review);
           if (note) pi.sendMessage({ customType: "pi-foreman-parts-not-done", content: note, display: true }, { triggerTurn: false });
           // a record of a run that did not complete is ignored (T7)
           if (!s.isChild && reviewResults.length === 0 && (s.launchedRoles.get(runId) ?? []).some((r) => REVIEW_ROLES.includes(r))) {
@@ -6004,7 +6004,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (shadow.kind === "launch") input.model = shadow.model;
         else if (s.isChild) {
           const childPick = applyLaunchModels(input, resolution.roles, maxThinking, childMaxThinking, ranksOf(s.roleConfig.config));
-          if (childPick) capSet(modelPicks, event.toolCallId, childPick);
+          if (childPick) capSet(modelPicks, event.toolCallId, new Map([[input, childPick]]));
         } else if (actionOf(input) === null && sized) {
           const launch = chooseLaunchModels(input, { resolution, ranks: ranksOf(s.roleConfig.config), foreman: foremanAt, tier: s.ceremony.tier,
             reviewFailed, recordedRisks, sizing: sized, ladder: s.ladder, claimCheck: claimLaunch, maxThinking: get(s.roleConfig.config, "maxThinking"),
@@ -6457,9 +6457,9 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       let limits: LadderLimits | undefined;
       const single = event.toolName === "subagent" && !s.isChild ? singleLaunchRole(input) : null;
       const singlePick = picks.get(input);
+      if (picks.size) capSet(modelPicks, event.toolCallId, picks);
       if (single && sizedPlans.some((p) => p.entry === input)) {
         const bottom = singlePick?.strong === false;
-        if (singlePick) capSet(modelPicks, event.toolCallId, singlePick);
         const p = s.configProvider ?? ctx.model?.provider;
         s.ladder.onLaunch(event.toolCallId, single, bottom);
         const cap = contextCap(s.config.config, single);
@@ -6515,7 +6515,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     // A blocked call gets no tool_result, including a refusal from the final input lock.
     if (res || unlocked !== null) {
       fileCalls.discard(event.toolCallId);
-      hsResumes.delete(event.toolCallId);
+      hsResumes.delete(event.toolCallId); modelPicks.delete(event.toolCallId);
       const s = event.toolName === "subagent" ? sessionFor(ctx) : undefined;
       s?.ladder.onLaunched(event.toolCallId, null);
       s?.promptModelLists?.settle(event.toolCallId, null);
@@ -7644,15 +7644,15 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     }
     if (event.toolName === "subagent") {
       const hsResume = hsResumes.get(event.toolCallId);
+      const launchPicks = modelPicks.get(event.toolCallId); modelPicks.delete(event.toolCallId);
       hsResumes.delete(event.toolCallId);
       const s = sessionFor(ctx);
       let askLine: string | null = null;
       if (s) {
         s.pendingLaunches.delete(event.toolCallId);
         parkFor(s).dropCall(event.toolCallId);
-        recordLaunch(s.runs, event.input, event.details, event.isError, modelPicks.get(event.toolCallId));
-        modelPicks.delete(event.toolCallId);
-        recordLaunchRoles(s.launchedRoles, event.input, event.details, event.isError);
+        recordLaunch(s.runs, event.input, event.details, event.isError, launchPicks?.get(event.input));
+        recordLaunchRoles(s.launchedRoles, event.input, event.details, event.isError, launchPicks);
         const runId = launchId(event.input, event.details, event.isError);
         const listNote = s.promptModelLists?.settle(event.toolCallId, runId);
         if (listNote) s.launchNotices.set(event.toolCallId, [...(s.launchNotices.get(event.toolCallId) ?? []), listNote]);

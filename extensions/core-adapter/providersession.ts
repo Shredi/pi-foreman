@@ -10,7 +10,7 @@ export interface ProviderSession {
   model: string;
   error: string | null;
   aborted: boolean;
-  requested?: string;
+  workflowKey?: string;
   completed?: boolean;
 }
 
@@ -44,8 +44,13 @@ function assistantTail(file: string): Record<string, unknown> | null {
 /** The detached (or foreground) step result supplies the session path, not the provider error. */
 export function providerSessions(data: unknown): ProviderSession[] {
   if (!obj(data) || !Array.isArray(data.results)) return [];
+  const workflow = data.mode === "workflow";
+  const group = workflow || data.mode === "parallel" || data.mode === "chain";
   return data.results.flatMap((step: unknown) => {
     if (!obj(step) || typeof step.sessionFile !== "string") return [];
+    // workflowResultChildren emits success only for settled children, and timeout in terminalOutcome.
+    if (workflow && (typeof step.success !== "boolean" || step.detached === true || step.interrupted === true || step.stopped === true ||
+      (obj(step.terminalOutcome) && step.terminalOutcome.reason === "timeout"))) return [];
     const role = str(step.agent) || str(data.agent);
     if (data.success === true && role !== "reviewer" && !tracksChildProvider(role)) return [];
     const last = assistantTail(step.sessionFile);
@@ -55,7 +60,8 @@ export function providerSessions(data: unknown): ProviderSession[] {
     if (!provider || !model) return [];
     return [{ role, provider, model, error: last.stopReason === "error" ? str(last.errorMessage) || null : null,
       aborted: data.state === "aborted" || data.state === "paused" || data.aborted === true || data.interrupted === true || data.timedOut === true || !!data.processSignal || step.aborted === true || step.stopped === true || step.interrupted === true || step.timedOut === true || !!step.processSignal,
-      ...(tracksChildProvider(role) ? { requested: str(step.requestedModel) || undefined, completed: (step.success ?? data.success) === true }
-        : role === "reviewer" && (data.mode === "parallel" || data.mode === "chain") ? { completed: step.success === true } : {}) }];
+      ...(workflow && str(step.workflowKey) ? { workflowKey: str(step.workflowKey) } : {}),
+      ...(tracksChildProvider(role) ? { completed: (step.success ?? data.success) === true }
+        : role === "reviewer" && group ? { completed: step.success === true } : {}) }];
   });
 }

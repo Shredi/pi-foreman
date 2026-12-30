@@ -1,3 +1,4 @@
+import type { LaunchedRoles, LaunchedRun } from "./actions.ts";
 import { inputHash } from "./childask.ts";
 import { outageCategory } from "./judgeoutage.ts";
 import { cappedRung } from "./launchmodel.ts";
@@ -143,7 +144,9 @@ export class ReviewerLaunches {
     if (entry) capSet(this.resumes, runId, entry);
   }
 
-  finish(end: RunEnd, sessions: readonly ProviderSession[], roles: readonly string[], childEntry: string | null, review?: ReviewEnd): string | undefined {
+  finish(end: RunEnd, sessions: readonly ProviderSession[], roles: LaunchedRoles, child: LaunchedRun | undefined, review?: ReviewEnd): string | undefined {
+    const workflowEntries = roles.workflowEntries;
+    delete roles.workflowEntries;
     const failures: SkipFailure[] = [];
     const successes: [provider: string | null, entry: string | null][] = [];
     let notice: string | undefined;
@@ -157,7 +160,7 @@ export class ReviewerLaunches {
       if (end.status === "completed" || (end.status === "failed" && record?.completed && !record.error && !record.aborted)) {
         successes.push([record?.provider ?? null, launch?.entry ?? null]);
       }
-      if (launch && end.status === "failed" && record?.error && !record.aborted && !review.hasVerdict) {
+      if (launch && end.status === "failed" && record?.error && !record.completed && !record.aborted && !review.hasVerdict) {
         const cause = failureCause(record.error);
         if (cause === "safety") {
           const name = `${record.provider}/${record.model}`;
@@ -173,7 +176,9 @@ export class ReviewerLaunches {
     }
     if (end.status === "failed" || end.status === "completed") for (const record of sessions) {
       if (!tracksChildProvider(record.role) || !roles.includes(record.role) || record.aborted) continue;
-      const entry = record.requested ?? childEntry ?? `${record.provider}/${record.model}`;
+      const step = record.workflowKey ? workflowEntries?.get(record.workflowKey) : undefined;
+      const written = step?.role === record.role ? step.entry : child?.role === record.role ? child.pick?.written ?? child.model : undefined;
+      const entry = written ?? `${record.provider}/${record.model}`;
       if (record.completed) successes.push([record.provider, entry]);
       else if (end.status === "failed" && record.error) {
         const cause = failureCause(record.error);
