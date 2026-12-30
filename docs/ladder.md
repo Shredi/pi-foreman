@@ -6,7 +6,11 @@
 
 ## How launches pick a model
 
-For a builder, explorer or custom child role, the harness proposes the first entry for ordinary work and the last for work that needs a **strong** entry. You can name any listed entry that meets the floor without giving a reason. The last entry is strong. Another entry is strong only if both its rank and its written thinking level meet or exceed the last entry's. A thinking cap does not change that test. With one entry there is no weaker entry.
+Without a provider note, the harness proposes the first entry for ordinary work and the last for work that needs a **strong** entry. You can name any listed entry that meets the floor without giving a reason. The last entry is strong. Another entry is strong only if both its rank and its written thinking level meet or exceed the last entry's. A thinking cap does not change that test. With one entry there is no weaker entry.
+
+For builders and explorers, a usage-limit or login note makes the harness scan forward for ordinary work, or backward through strong entries when a floor applies. If every eligible entry has a note, it retries the usual first or last entry with a notice. A note never changes an explicit model pick or lets it bypass a floor. The launch receipt names the skipped or retried entry and why, or reports the note on an explicit pick. This also applies to claim-check retries, handoffs, revisions, research and each entry in `tasks` or `chain`.
+
+Builder, explorer and reviewer runs share the [limit and login notes](review.md#different-model-rule); safety notes are reviewer-only. Notes stay in memory for up to an hour, and a success clears notes for the provider that ran and the entry it used. Notes clear when the harness observes a changed live reviewer list or switches to a role map with different written child lists, and are lost on session reload; a provider switch with identical lists does not clear them.
 
 | Floor | Applies when |
 |---|---|

@@ -123,7 +123,7 @@
       "id": "ladder",
       "area": "models",
       "title": "Child model lists and handoffs",
-      "purpose": "The first entry is proposed for ordinary work and a strong entry when a floor applies. Relaunch after a context, turns or stuck handoff; a builder revision after FAIL also defaults to a strong entry.",
+      "purpose": "The first entry is proposed for ordinary work and a strong entry when a floor applies. Builder and explorer proposals skip recent login or usage-limit failures when another eligible entry is available. Relaunch after a context, turns or stuck handoff; a builder revision after FAIL also defaults to a strong entry.",
       "doc": "docs/ladder.md#how-launches-pick-a-model",
       "keys": ["ladder.strongAbove", "ladder.childMaxTurns", "ladder.maxTurns", "ladder.contextCap", "providers.<x>.strongAbove", "providers.<x>.childMaxTurns", "roles.<x>.strongAbove", "roles.<x>.childMaxTurns"],
       "commands": [],
