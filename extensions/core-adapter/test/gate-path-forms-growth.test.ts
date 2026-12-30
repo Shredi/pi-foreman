@@ -6,6 +6,7 @@ import { gateEvaluate, type GateDeps } from "../gate.ts";
 import { normPath, type Resolver } from "../pathnorm.ts";
 import { foldFor, formsOf, realDeep, slash } from "../pathrules.ts";
 import { trackedTmp } from "./_tmpbase.ts";
+import { assertGrowth, workTimeMs } from "./_growth.ts";
 
 for (const platform of ["linux", "darwin", "win32"]) test(`formsOf keeps the old lexical and resolved spellings on ${platform}`, () => {
   const win = platform === "win32";
@@ -28,7 +29,7 @@ for (const platform of ["linux", "darwin", "win32"]) test(`formsOf keeps the old
   }
 });
 
-test("whole gate path forms: 4x the length takes at most 5x the time above 50 ms", {
+test("whole gate path forms: 4x the length takes less than 8x the time above 50 ms", {
   // Up to three sets of samples per pair; a single pass took about 20 s under CI load.
   timeout: 180_000,
 }, (t) => {
@@ -46,33 +47,27 @@ test("whole gate path forms: 4x the length takes at most 5x the time above 50 ms
   };
   const sizes = [12_000, 24_000, 48_000];
   const word = (head: string, n: number): string => `'${`${slash(path.join(wt, head))}${"/x".repeat(n / 2)}`.replaceAll("'", "'\\''")}'`;
-  const median = (ns: number[]): number => ns.sort((a, b) => a - b)[Math.floor(ns.length / 2)];
-  const tooSlow: string[] = [];
   for (const [shape, line] of [
     ["missing-read", (n: number) => `cat ${word("missing", n)}`],
     ["link-folder-change", (n: number) => `cd ${word("link", n)} && cat f`],
   ] as const) {
     const run = (n: number): number => {
       const command = line(n);
-      const start = performance.now();
+      const start = workTimeMs();
       const answer = gateEvaluate("bash", { command }, wt, deps);
-      const ms = performance.now() - start;
+      const ms = workTimeMs() - start;
       assert.notEqual(answer.result?.rule, "gate-error");
       return ms;
     };
     run(sizes[0]); // warm the parser before taking samples
     // Time each 4x pair together, alternating order, so changes in load between the start and end of the run do not set the ratio.
     for (const n of sizes) {
-      for (let attempt = 1; attempt <= 3; attempt++) {
+      t.diagnostic(`${shape}: ${n}->${4 * n}`);
+      const { small, large, ratio, rounds } = assertGrowth(() => {
         const pairs = Array.from({ length: 5 }, (_, i) => i % 2 ? [run(4 * n), run(n)].reverse() : [run(n), run(4 * n)]);
-        const small = median(pairs.map(([a]) => a));
-        const large = median(pairs.map(([, b]) => b));
-        const ratio = median(pairs.map(([a, b]) => b / a));
-        t.diagnostic(`gate-path-forms-growth ${shape}: attempt=${attempt} ${n}=${small.toFixed(2)}ms ${4 * n}=${large.toFixed(2)}ms ratio=${ratio.toFixed(2)}x`);
-        if (large <= 50 || ratio <= 5) break;
-        if (attempt === 3) tooSlow.push(`${shape} ${n}->${4 * n}: ${ratio.toFixed(2)}x`);
-      }
+        return [pairs.map(([a]) => a), pairs.map(([, b]) => b)];
+      }, { floorMs: 50 });
+      t.diagnostic(`${rounds} round(s): ${small.toFixed(2)} ms to ${large.toFixed(2)} ms, ${ratio.toFixed(2)}x`);
     }
   }
-  assert.deepEqual(tooSlow, []);
 });

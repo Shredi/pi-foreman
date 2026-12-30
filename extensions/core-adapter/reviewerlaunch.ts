@@ -19,18 +19,45 @@ const MAX_CONFIRMATIONS = 16;
 export interface ReviewerEntry { checkout?: string; entry: string }
 export interface ReviewRoute {
   launch: string; items: ItemId[]; occasion: Occasion; shadow: boolean; failed?: boolean; attach?: AttachRef[]; risk?: string[];
+  /** Reviewed checkout for a future resume's trace snapshot. The snapshot itself is not persisted. */
+  traceCheckout?: string;
 }
 
 /** The `review` part of a route entry read back from a session file. */
 export function reviewRouteOf(raw: unknown): ReviewRoute | undefined {
   if (!raw || typeof raw !== "object") return undefined;
-  const r = raw as { launch?: unknown; items?: unknown; occasion?: unknown; shadow?: unknown; failed?: unknown; attach?: unknown; risk?: unknown };
+  const r = raw as { launch?: unknown; items?: unknown; occasion?: unknown; shadow?: unknown; failed?: unknown; attach?: unknown; risk?: unknown; traceCheckout?: unknown };
   if (typeof r.launch !== "string" || !r.launch || !Array.isArray(r.items) || !(OCCASIONS as readonly unknown[]).includes(r.occasion) && r.occasion !== "high-stakes") return undefined;
   const items = r.items.map(itemIdOf);
   if (items.some((i) => i === null)) return undefined;
   const attach = attachRefsOf(r.attach);
   const risk = Array.isArray(r.risk) && r.risk.length > 0 && r.risk.every((t) => typeof t === "string") ? (r.risk as string[]) : undefined;
-  return { launch: r.launch, items: items as ItemId[], occasion: r.occasion as Occasion, shadow: r.shadow === true, ...(r.failed === true ? { failed: true } : {}), ...(attach ? { attach } : {}), ...(risk ? { risk } : {}) };
+  const traceCheckout = r.occasion !== "plan-review" && typeof r.traceCheckout === "string" && r.traceCheckout ? r.traceCheckout : undefined;
+  return { launch: r.launch, items: items as ItemId[], occasion: r.occasion as Occasion, shadow: r.shadow === true, ...(r.failed === true ? { failed: true } : {}), ...(attach ? { attach } : {}), ...(risk ? { risk } : {}), ...(traceCheckout ? { traceCheckout } : {}) };
+}
+
+/** A trace-only snapshot, bound to the returned run id like the other launch facts. */
+export class ReviewBuilderSnapshots {
+  private readonly byCall = new Map<string, string>();
+  private readonly byRun = new Map<string, string>();
+
+  start(callId: string, builderRunId: string | undefined): void {
+    if (builderRunId !== undefined) capSet(this.byCall, callId, builderRunId);
+  }
+
+  bind(callId: string, runId: string | null): void {
+    const builderRunId = this.byCall.get(callId);
+    this.byCall.delete(callId);
+    if (runId === null) return;
+    if (builderRunId === undefined) this.byRun.delete(runId);
+    else capSet(this.byRun, runId, builderRunId);
+  }
+
+  end(runId: string): string | undefined {
+    const builderRunId = this.byRun.get(runId);
+    this.byRun.delete(runId);
+    return builderRunId;
+  }
 }
 
 /** Capture the model's call for confirmation before the adapter resolves and fills in launch fields. */
@@ -74,7 +101,7 @@ export class ReviewerLaunches {
     if (!picked) return null;
     if (model) {
       const why = single && qualified && reason && reason !== "second-opinion" && same ? "It is on the same model line as the foreman or last completed builder."
-        : single && base !== "strong" && base !== "default" ? "To name a reviewer, give provider/id and a reason other than second-opinion." : "";
+        : single ? "To name a reviewer, give provider/id and a reason other than second-opinion." : "";
       picked.notes.unshift(`pi-foreman: reviewer model ${model} was replaced by the reviewer list pick ${picked.model}.`, ...(why ? [`pi-foreman: ${why}`] : []));
     }
     return { picked, checkout };

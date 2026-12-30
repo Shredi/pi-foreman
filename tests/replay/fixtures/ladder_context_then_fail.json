@@ -7,7 +7,7 @@
    {"text": "Builder launched."}
   ],
   "c1b": [
-   {"tools": [{"name": "subagent", "arguments": {"agent": "builder", "task": "continue item 1", "model": "strong"}}]},
+   {"tools": [{"name": "subagent", "arguments": {"agent": "builder", "task": "continue item 1"}}]},
    {"text": "Strong builder launched."}
   ],
   "c2": [{"tools": [{"name": "subagent", "arguments": {"agent": "reviewer", "task": "[[replay:r-c3]] review item 1"}}]}, {"text": "Reviewer launched."}],

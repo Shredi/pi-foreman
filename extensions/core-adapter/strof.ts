@@ -8,3 +8,9 @@ export const strOf = (v: unknown): string =>
 export const strRaw = (v: unknown): string =>
   // oxlint-disable-next-line typescript/no-base-to-string -- deliberate, as strOf
   String(v);
+
+/** Render untrusted labels on one bounded line; do not use the result for matching. */
+export function cleanLine(text: string, max = 512): string {
+  const clean = text.replace(/[\s\p{Cc}\p{Cf}]+/gu, " ").trim();
+  return clean.length <= max ? clean : `${clean.slice(0, max - 1)}…`;
+}

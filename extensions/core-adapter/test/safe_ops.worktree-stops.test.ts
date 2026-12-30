@@ -16,20 +16,20 @@ import { removeWorktree } from "../safeops-worktree.ts";
 import { defaultSpawner, type SpawnResult, type Spawner } from "../spawn.ts";
 import { NotProven, usePython, volumeOf, WIN, withMountAsync } from "./_oskinds.ts";
 import { needPython } from "./_parity.ts";
-import { git, initRepo, treeOf, write } from "./_safeops.ts";
+import { git, initWorktree, treeOf, write } from "./_safeops.ts";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 
 type Around = (n: number, real: () => Promise<SpawnResult>, stop: AbortController) => Promise<SpawnResult>;
 interface Rig { top: string; cwd: string; wt: string; adir: string; io: PortIo; calls: string[]; stop: AbortController }
 
-/** A repository in `<top>/cwd`, its merged worktree `<top>/wt` with litter and notes, and a trust entry pi-foreman added for it. */
+/** A repository in `<top>/repo`, its merged worktree `<top>/wt` with litter and notes, and a trust entry pi-foreman added for it. */
 function rig(t: TestContext, around: Around = (_n, real) => real()): Rig {
   const top = fs.realpathSync.native(mkTestTmp("pf-safeops-stops-"));
   t.after(() => rmTestTmp(top));
-  const [cwd, wt, tmp, adir] = ["cwd", "wt", "tmp", "agent"].map((n) => path.join(top, n)) as [string, string, string, string];
-  for (const dir of [cwd, tmp, adir]) fs.mkdirSync(dir);
-  initRepo(cwd);
-  git(cwd, "worktree", "add", "-q", "-b", "feat", wt);
+  const { repo: cwd, wt } = initWorktree(top);
+  const tmp = path.join(top, "tmp");
+  const adir = path.join(top, "agent");
+  for (const dir of [tmp, adir]) fs.mkdirSync(dir);
   for (const rel of ["build/a", "build/b", "dist/a", ".workflow/a.md", ".workflow/b.md"]) write(wt, rel, "x");
   write(adir, "trust.json", JSON.stringify({ [wt]: true }));
   write(adir, "pi-foreman/state/sessions.json", JSON.stringify({ version: 1, sessions: [{ id: "a", trusted: wt }] }));
@@ -93,17 +93,46 @@ test("a cancel while litter is deleted: the next entry stays, and git is not ask
   const r = rig(t);
   const { rmtree } = r.io.fs;
   const seen: string[] = [];
-  await assert.rejects(run(r, {}, { rmtree: async (p, step) => {
+  await assert.rejects(run(r, {}, { rmtree: async (p, step, ids) => {
     seen.push(path.basename(p));
     await rmtree!(p, async () => {
       await step!();
       r.stop.abort();
-    });
+    }, ids);
   } }), aborted);
   assert.equal(seen.length, 1);
   assert.equal(fs.readdirSync(path.join(r.wt, seen[0]!)).length, 1, "one entry went before the stop");
   assert.ok(!r.calls.includes("worktree remove"));
   assert.equal(trusted(r), true);
+});
+
+for (const point of ["before the member", "during the walk"] as const) test(`untracked delete refuses a replacement ${point}`, async (t) => {
+  const r = rig(t);
+  const hold = path.join(r.top, "hold"), other = path.join(r.top, "other");
+  const replace = (p: string): void => {
+    fs.renameSync(p, hold);
+    if (point === "before the member") write(p, "foreign", "replacement");
+    else fs.symlinkSync(other, p, WIN ? "junction" : "dir");
+  };
+  write(other, "a", "outside");
+  const { rmtree } = r.io.fs;
+  let replaced = false;
+  const a = await answer(run(r, { workflowArchive: null, config: { worktreeDisposable: ["build/", "dist/", ".workflow/"] } }, { async rmtree(p, step, ids) {
+    if (p !== path.join(r.wt, "build")) return rmtree!(p, step, ids);
+    if (point === "before the member") { replace(p); replaced = true; }
+    await rmtree!(p, async () => {
+      await step!();
+      if (!replaced) { replace(p); replaced = true; }
+    }, ids);
+  } }));
+  assert.ok(replaced);
+  assert.deepEqual([a.ok, a.error, a.message], [false, "untracked_outside", "untracked_outside: build/ changed during the removal"]);
+  assert.ok(!r.calls.includes("worktree remove"));
+  assert.ok(fs.existsSync(path.join(r.wt, ".git")));
+  assert.equal(fs.readFileSync(path.join(other, "a"), "utf8"), "outside");
+  assert.equal(fs.readFileSync(path.join(hold, "a"), "utf8"), "x");
+  if (point === "before the member") assert.equal(fs.readFileSync(path.join(r.wt, "build/foreign"), "utf8"), "replacement");
+  else assert.ok(fs.lstatSync(path.join(r.wt, "build")).isSymbolicLink());
 });
 
 test("a cancel while git removes the worktree: the trust entry goes with it, and the branch stays", async (t) => {

@@ -44,6 +44,26 @@ function rig(t: TestContext, answer?: (n: number) => Partial<SpawnResult> | unde
 const ask = async (r: Rig, request: object): Promise<Record<string, any>> => JSON.parse((await main([], { ...r.io, stdin: JSON.stringify(request) })).stdout);
 const run = <T>(r: Rig, fn: (ctx: GitContext) => Promise<T>, preview = false): Promise<T> => withGitContext(r.io, { preview }, fn);
 
+test("initRepo matches the repository made directly by git", (t) => {
+  const top = mkTestTmp("pf-safeops-init-");
+  t.after(() => rmTestTmp(top));
+  const copy = path.join(top, "copy");
+  const direct = path.join(top, "direct");
+  for (const dir of [copy, direct]) fs.mkdirSync(dir);
+  initRepo(copy);
+  git(direct, "init", "-q", "-b", "main");
+  fs.writeFileSync(path.join(direct, "tracked.txt"), "one\n");
+  fs.writeFileSync(path.join(direct, ".gitignore"), "*.log\nnode_modules/\n");
+  git(direct, "add", "tracked.txt", ".gitignore");
+  git(direct, "commit", "-q", "-m", "init");
+  for (const args of [["rev-parse", "HEAD"], ["show-ref"], ["config", "--local", "--list"], ["ls-files", "--stage"]]) {
+    assert.equal(git(copy, ...args), git(direct, ...args), args.join(" "));
+  }
+  for (const file of git(direct, "ls-files", "-z").split("\0").filter(Boolean)) {
+    assert.deepEqual(fs.readFileSync(path.join(copy, file)), fs.readFileSync(path.join(direct, file)), file);
+  }
+});
+
 test("one empty hooks folder serves all calls of a context and is gone after it, also after an error", async (t) => {
   const r = rig(t);
   await run(r, async (ctx) => {

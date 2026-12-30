@@ -65,6 +65,7 @@
     "{who} gate.readClear ignored: the {who} may only tighten gate.tmpAccess, gate.judgeReads, gate.reviewTimeoutMs, gate.childAsk, gate.protected (user or overlay config sets the rest)",
     "{who} gate.readonlyClear ignored: the {who} may only tighten gate.tmpAccess, gate.judgeReads, gate.reviewTimeoutMs, gate.childAsk, gate.protected (user or overlay config sets the rest)",
     "{who} providers.p.cache.byModel ignored: the {who} may not set this key (the cache policy comes from the user or overlay config)",
+    "{who} providers.p.fallback ignored: child-role model fallback comes from the owner config",
     "{who} safety.children.mayPush ignored: the {who} may not set this key",
     "{who} safety.review.required ignored: the {who} may not set this key",
     "{who} safety.preconditionOps.move ignored: the {who} may not set this key",

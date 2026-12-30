@@ -5,13 +5,14 @@
 //
 // Exports (step 10 imports them): sanitizeKey, deriveKey, workspaceKey, validateSchema, semanticIssues, deepMerge, projectApply (the layer-merge entry),
 // restrictLayer, dropLoosening, dropInvalidSafety, workspaceRoot, scratchDirParts, scratchDirEscape, fixMalformedCeremony, warnRemovedCompaction,
-// fixBridgeTtl, dropRemovedReviewerKeys, withReviewTools, withWorkTools, withGitPack, withPrPack, roleAllowlist, withToolSearch, capThinking; the constants
+// fixBridgeTtl, withReviewTools, withWorkTools, withGitPack, withPrPack, roleAllowlist, withToolSearch, capThinking; the constants
 // CHILD_ROLES, SESSION_FOREMAN, CHILD_DENIED_TOOLS, THINKING, TIGHTEN, LOOSEN_ONLY, IGNORED_KEYS, LAYER_TIGHTEN, LAYER_MINIMUM, LAYER_CAP,
 // LAYER_FLOOR, FOREMAN_EDITS, TIERS, REQUIRED_STEPS, GATE_LAYER_KEYS, ROLE_RULES, REVIEW_TOOL, WORK_TOOL, GIT_PACK_TOOLS, PR_READ_TOOLS, PR_ROLE_TOOLS,
 // BRIDGE_TTL_VALUES, BRIDGE_TTL_DEFAULTS, PR_HOST_KEYS, PR_PLACEHOLDERS; types ConfigCtx, Issue; class ConfigError.
 // Not ported here (reached only by other subcommands or by the adapter): generate_subagents, apply_preset and their helpers, cache_policy, warm_policy,
 // derived_bridge_ttl, the lock and atomic-write helpers, role_file_prompt, the skill helpers (see the report of the step).
 import { IGNORED_KEYS } from "./configignored.ts";
+import { validModelRef } from "./model-ref.mjs";
 import type { FileRoot } from "./paritykit.ts";
 import { PY_SPACE_CLASS, PyUncaught, pyIntOfDigits, pyLen, pyRepr, pyStrip } from "./pytext.ts";
 import { ValueError, pyEq, pyFormatG, pyIn, pyStr, pyTruthy, pyValueRepr } from "./pyjson.ts";
@@ -57,18 +58,14 @@ type Rule = string | ["ordered", string[]];
 const t = (keys: string, rule: Rule): [string[], Rule] => [keys.split("."), rule];
 
 export const LAYER_TIGHTEN: [string[], Rule][] = [
-  t("providers.*.strongOnRevision", "false_only"),
   t("providers.*.cache.keepalive.enabled", "false_only"),
   t("providers.*.cache.keepalive.budgetShare", "lower_only_number"),
   t("providers.*.cache.keepalive.compactMinTokens", "higher_only"),
   t("providers.*.cache.keepalive.children", "false_only"),
   t("presence.enabled", "true_only"),
   t("presence.awayAfterMinutes", "lower_only"),
-  t("ladder.strongOnRevision", "false_only"),
-  t("ladder.equalOnStrongRisk", "false_only"),
   t("ladder.idleDownshift.enabled", "false_only"),
   t("ladder.idleDownshift.causes", "intersect"),
-  t("roles.*.strongOnRevision", "false_only"),
   t("ceremony.requireTriage", "true_only"),
   t("ceremony.reviewBeforePr", "true_only"),
   t("ceremony.foremanEdits", ["ordered", FOREMAN_EDITS]),
@@ -176,23 +173,8 @@ export function fixBridgeTtl(name: string, data: V, warnings: string[]): void {
   }
 }
 
-export function dropRemovedReviewerKeys(name: string, data: D, warnings: string[]): void {
-  const remove = (node: V, key: string, path: string): void => {
-    if (isDict(node) && node.delete(key)) warnings.push(`${name} ${path} removed`);
-  };
-  const ladder = get(data, "ladder");
-  remove(mapGet(ladder, "reviewerClimb"), "securityRung", "ladder.reviewerClimb.securityRung");
-  remove(ladder, "reviewerClimb", "ladder.reviewerClimb");
-  const ceremony = get(data, "ceremony");
-  remove(ceremony, "reviewModel", "ceremony.reviewModel");
-  remove(mapGet(ceremony, "highStakes"), "model", "ceremony.highStakes.model");
-  const occasions = mapGet(ceremony, "reviewByOccasion");
-  if (isDict(occasions)) for (const [k, v] of occasions) remove(v, "model", `ceremony.reviewByOccasion.${k}.model`);
-  const providers = get(data, "providers");
-  if (isDict(providers)) for (const [p, entry] of providers) {
-    remove(mapGet(mapGet(entry, "roles"), "reviewer"), "strong", `providers.${p}.roles.reviewer.strong`);
-  }
-}
+/** Builder, explorer and custom children use owner-only model lists. Reviewer precedence is separate. */
+export const usesChildModelList = (role: string): boolean => !["foreman", SESSION_FOREMAN, "reviewer"].includes(role);
 
 function dropPattern(node: V, keys: string[], done: string[], who: string, why: string, warnings: string[]): void {
   if (!isDict(node)) return;
@@ -481,14 +463,21 @@ export function restrictLayer(ctx: ConfigCtx, base: D, proj: D, who: string, war
   const providers = proj.get("providers");
   if (isDict(providers)) {
     for (const [pname_, pentry] of items(providers)) {
-      const proles = isDict(pentry) ? (pentry.get("roles") ?? null) : null;
+      if (!isDict(pentry)) continue;
+      if (pentry.has("fallback")) warnings.push(`${who} providers.${pname_}.fallback ignored: child-role model fallback comes from the owner config`);
+      const proles = pentry.get("roles");
       if (!isDict(proles)) continue;
-      for (const rid of [...proles.keys()]) {
+      for (const [rid, entry] of proles) {
         const label = `providers.${pname_}.roles.${rid}`;
         if (!(baseRoles as D).has(rid)) {
           proles.delete(rid);
           warnings.push(`${who} ${label} ignored: no such role after the user and overlay config`);
-        } else codemodeOffOnly(proles.get(rid)!, label);
+        } else {
+          if (usesChildModelList(rid) && isDict(entry)) for (const key of ["model", "thinking"]) {
+            if (entry.delete(key)) warnings.push(`${who} ${label}.${key} ignored: the child-role model and thinking come from the owner config`);
+          }
+          codemodeOffOnly(entry, label);
+        }
       }
     }
   }
@@ -695,10 +684,17 @@ export function semanticIssues(cfg: D): Issue[] {
   const issues: Issue[] = [];
   const providers = get(cfg, "providers");
   if (isDict(providers)) for (const [p, entry] of providers) {
-    const model = mapGet(mapGet(mapGet(entry, "roles"), "reviewer"), "model");
-    const key = `providers.${p}.roles.reviewer.model`;
-    if (isList(model) && (model.length === 0 || model.some((x) => typeof x === "string" && pyStrip(x) === ""))) {
-      issues.push(["error", key, `${key}: expected a non-empty list of non-empty model strings`]);
+    const roles = mapGet(entry, "roles");
+    if (!isDict(roles)) continue;
+    for (const [role, spec] of roles) {
+      const model = mapGet(spec, "model");
+      const key = `providers.${p}.roles.${role}.model`;
+      if (isList(model) && (role === "foreman" || role === SESSION_FOREMAN)) {
+        issues.push(["error", key, `${key}: expected string`]);
+      } else if (isList(model) ? model.length === 0 || model.some((x) => typeof x === "string" && !validModelRef(x))
+        : typeof model === "string" && !validModelRef(model)) {
+        issues.push(["error", key, `${key}: expected ${isList(model) ? "a non-empty list of valid model refs" : "a valid model ref"} (id required; no internal whitespace or control characters)`]);
+      }
     }
   }
   const dn = get(cfg, "displayNames");

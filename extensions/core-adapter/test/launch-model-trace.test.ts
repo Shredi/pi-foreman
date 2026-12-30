@@ -74,7 +74,7 @@ test("a launch traces role_launch and role_launched with the mapped model and th
   await handlers.get("message_end")!({ message: { role: "assistant", content: [{ type: "toolCall", id: "c1", name: "subagent", arguments: input }] } }, ctx);
   assert.equal(await handlers.get("tool_call")!({ toolName: "subagent", toolCallId: "c1", input }, ctx), undefined);
   const res = (await handlers.get("tool_result")!({ toolName: "subagent", toolCallId: "c1", input, details: { runId: "run-1" }, content: [{ type: "text", text: "started" }], isError: false }, ctx)) as { content: { text: string }[] };
-  assert.ok(res.content.some((c) => c.text === "pi-foreman: launched explorer on fake/explorer."), JSON.stringify(res));
+  assert.ok(res.content.some((c) => c.text === "pi-foreman: launched explorer on fake/explorer (strong; picked by harness)."), JSON.stringify(res));
   const dir = path.join(agentDir, "pi-foreman", "state");
   const f = fs.readdirSync(dir).find((n) => n.startsWith("trace-") && n.endsWith(".jsonl"))!;
   const recs = fs.readFileSync(path.join(dir, f), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>);

@@ -1,4 +1,6 @@
-// The keys the project and session layers may not set, with the reason the warning names (twin of IGNORED_KEYS in scripts/foreman_config.py).
+// Config keys ignored in project and session layers or removed from all layers (twin of scripts/foreman_config.py).
+import { get, isDict, type D, type V } from "./configvalue.ts";
+
 export type Row = [string[], string];
 export const r = (keys: string, why: string): Row => [keys.split("."), why];
 
@@ -22,7 +24,6 @@ export const IGNORED_KEYS: Row[] = [
   r("mcp.directProviders", "the providers that get MCP tools declared up front come from the user or overlay config"),
   r("mcp.directMaxTools", "the cap of MCP tools declared up front comes from the user or overlay config"),
   r("roles.*.skills", "the skills a role gets come from the user or overlay config"),
-  r("providers.*.roles.*.strong", "the strong model is picked in the user or overlay config"),
   r("tools.prHost", "the PR host program comes from the user or overlay config"),
   r("tools.prGithubHosts", "the GitHub hosts of the PR tracker come from the user or overlay config"),
   r("tools.prReadyLabel", "the label the harness writes to the PR host comes from the user or overlay config"),
@@ -52,16 +53,12 @@ export const IGNORED_KEYS: Row[] = [
   r("ceremony.checkpoint", "the checkpoint mode (human only; parent is refused) comes from the user or overlay config"),
   r("ceremony.reviewByOccasion", "the per-occasion reviewer thinking comes from the user or overlay config"),
   r("resources.sampleSeconds", "the sampling interval comes from the user or overlay config"),
-  r("ladder.strongAbove", "the ladder and the child rank policy come from the user or overlay config"),
-  r("ladder.childMaxTurns", "the ladder and the child rank policy come from the user or overlay config"),
-  r("ladder.childPolicy", "the ladder and the child rank policy come from the user or overlay config"),
-  r("ladder.rolePolicy", "the ladder and the child rank policy come from the user or overlay config"),
-  r("ladder.maxTurns", "the ladder and the child rank policy come from the user or overlay config"),
-  r("ladder.contextCap", "the ladder and the child rank policy come from the user or overlay config"),
-  r("ladder.research", "the fact-critical research rung comes from the user or overlay config"),
+  r("ladder.strongAbove", "the ladder comes from the user or overlay config"),
+  r("ladder.childMaxTurns", "the ladder comes from the user or overlay config"),
+  r("ladder.maxTurns", "the ladder comes from the user or overlay config"),
+  r("ladder.contextCap", "the ladder comes from the user or overlay config"),
   r("ladder.reviewPanel", "the review panel's models come from the user or overlay config"),
-  r("ladder.sizing", "the launch sizing rules come from the user or overlay config"),
-  r("providers.*.ranks", "model ranks decide which children may launch: user or overlay config only"),
+  r("providers.*.ranks", "model ranks come from the user or overlay config"),
   r("providers.*.modelDataFrom", "it decides the reserve setup writes: user or overlay config only"),
   r("providers.*.strongAbove", "the ladder comes from the user or overlay config"),
   r("providers.*.childMaxTurns", "the ladder comes from the user or overlay config"),
@@ -69,3 +66,46 @@ export const IGNORED_KEYS: Row[] = [
   r("roles.*.childMaxTurns", "the ladder comes from the user or overlay config"),
   r("updates.packages", "it starts network calls: user or overlay config only"),
 ];
+
+const RANK_POLICY_REPLACEMENT = "; a model that is not on the list needs a `reason` and must rank below the foreman";
+const REMOVED_MODEL_KEYS: [string, string][] = [
+  ["ladder.reviewerClimb.securityRung", ""],
+  ["ladder.reviewerClimb", ""],
+  ["ceremony.reviewModel", ""],
+  ["ceremony.highStakes.model", ""],
+  ["ceremony.reviewByOccasion.*.model", ""],
+  ["providers.*.roles.*.strong", '; write "model": ["<everyday>:<level>", "<strongest>:<level>"]'],
+  ["ladder.childPolicy", RANK_POLICY_REPLACEMENT],
+  ["ladder.rolePolicy", RANK_POLICY_REPLACEMENT],
+  ["ladder.equalOnStrongRisk", RANK_POLICY_REPLACEMENT],
+  ["ladder.strongOnRevision", ""],
+  ["providers.*.strongOnRevision", ""],
+  ["roles.*.strongOnRevision", ""],
+  ["ladder.sizing.enabled", "; put the model for risky work last"],
+  ["ladder.sizing.strongRisks", "; put the model for risky work last"],
+  ["ladder.sizing.topRisks", "; put the model for risky work last"],
+  ["ladder.sizing.topRung", "; put the model for risky work last"],
+  ["ladder.research.factCriticalRung", "; tag [research]"],
+];
+
+export function dropRemovedModelKeys(name: string, data: D, warnings: string[]): string[][] {
+  const removed: string[][] = [];
+  const visit = (node: V, keys: string[], prefix: string[], replacement: string): void => {
+    if (!isDict(node)) return;
+    for (const key of keys[0] === "*" ? [...node.keys()] : [keys[0]!]) {
+      const path = [...prefix, key];
+      if (keys.length > 1) visit(get(node, key), keys.slice(1), path, replacement);
+      else if (node.delete(key)) {
+        warnings.push(`${name} ${path.join(".")} removed${replacement}`);
+        removed.push(path);
+      }
+    }
+  };
+  for (const [path, replacement] of REMOVED_MODEL_KEYS) visit(data, path.split("."), [], replacement);
+  const ladder = get(data, "ladder");
+  if (isDict(ladder)) for (const key of ["sizing", "research"]) {
+    const group = get(ladder, key);
+    if (isDict(group) && group.size === 0) ladder.delete(key);
+  }
+  return removed;
+}

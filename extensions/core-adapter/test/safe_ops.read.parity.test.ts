@@ -68,6 +68,7 @@ const withRepo = (more: (cwd: string) => void) => (cwd: string): void => {
   initRepo(cwd);
   more(cwd);
 };
+const refreshIndex = (cwd: string): void => void git(cwd, "update-index", "--refresh");
 const history = withRepo((cwd) => {
   commit(cwd, "f.txt", "a\nb\n", "second");
   commit(cwd, "sub/ü ñ.txt", "x\n", "drittes: Grüße 😀");
@@ -244,10 +245,13 @@ cases("diff_stat", {
   "a range": { request: op("diff_stat", { range: "HEAD~2..HEAD" }), setup: history, check: ({ answer }) => assert.equal(answer.totals.files, 2) },
   "a range and a path": { request: op("diff_stat", { range: "HEAD~2", path: "sub" }), setup: history, check: ({ answer }) => assert.equal(answer.totals.files, 1) },
   "names with a newline and a tab": {
-    posix: true, request: op("diff_stat"), setup: withRepo((cwd) => { for (const n of ["a\nb", "tab\there"]) { write(cwd, n, "x\n"); git(cwd, "add", "--", n); } }),
+    posix: true, request: op("diff_stat"), setup: withRepo((cwd) => {
+      refreshIndex(cwd);
+      for (const n of ["a\nb", "tab\there"]) { write(cwd, n, "x\n"); git(cwd, "add", "--", n); }
+    }),
     check: ({ answer }) => assert.deepEqual(answer.files.map((f: { path: string }) => f.path), ["a\nb", "tab\there"]),
   },
-  "no changes": { request: op("diff_stat"), check: ({ answer }) => assert.deepEqual(answer.files, []) },
+  "no changes": { request: op("diff_stat"), setup: withRepo(refreshIndex), check: ({ answer }) => assert.deepEqual(answer.files, []) },
   "no commits": { request: op("diff_stat"), setup: empty, check: refused("no_commits") },
   "an option as range": { request: op("diff_stat", { range: "HEAD..-x" }), check: refused("bad_request", /option-like/) },
   "an unknown id": { request: op("diff_stat", { range: "0123456789abcdef0123456789abcdef01234567" }), check: refused("unknown_revision") },

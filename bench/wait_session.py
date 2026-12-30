@@ -45,7 +45,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 sys.path.insert(0, str(REPO / "tests" / "replay"))
+sys.path.insert(0, str(REPO / "scripts"))
 from driver import PiRpc  # noqa: E402
+from foreman_config import reject_removed_row_models  # noqa: E402
 
 ACTIVE_STATES = ("queued", "running")
 DIALOGS = ("select", "confirm", "input", "editor")
@@ -174,13 +176,14 @@ def run_bench_retro(args, row, agent, status, runner=subprocess.run):
 
 
 def foreman_config(row):
-    """The user-layer foreman.json for a foreman row: the row's roles (incl. builder.strong),
+    """The user-layer foreman.json for a foreman row: the row's roles and ordered model lists,
     the review model (the row's review_model; the fake provider's allowing review model for
     fake rows; else none, so the harness picks the cheapest role-map model, review.ts), trace on, and the row's `project_commands` as
     safety.permissions.projectCommands. The row's `foreman_edits` becomes ceremony.foremanEdits; ceremony.requireTriage
     stays at its default. The row's `user_config` object is deep-merged in last, so a preset can set any knob."""
     provider = row["provider"]
     roles = row["roles"]
+    reject_removed_row_models(roles)
     review = row.get("review_model")
     if not review and row.get("_fake"):
         review = "%s/%s" % (provider, FAKE_REVIEW_MODEL)

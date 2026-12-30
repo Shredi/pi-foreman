@@ -100,7 +100,7 @@ test("D23: with the feature off a task naming both tags is still refused as ambi
 });
 
 test("a builder climbs for a FAIL only in its own checkout: FAIL in A, a builder in B does not climb, a builder in A does", async (t) => {
-  const roles = { explorer: { model: "fake/explorer" }, builder: { model: "fake/builder", strong: { model: "fake/strong" } }, reviewer: { model: "fake/reviewer" } };
+  const roles = { explorer: { model: "fake/explorer" }, builder: { model: ["fake/builder", "fake/strong"] }, reviewer: { model: "fake/reviewer" } };
   const { w, a } = await setup(t, { cfg: { providers: { fake: { review: { model: "fake/review" }, roles } } } });
   w.state.answer = "allow once";
   const b = worktree(w, "wtb");

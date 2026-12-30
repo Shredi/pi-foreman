@@ -4,9 +4,7 @@ Triage gate: untriaged (edit refused, .workflow write ok), trivial (foreman_tria
 standard (edit refused, builder launch ok), heavy (edit refused, plan checkpoint approved, builder on
 the strong model).
 Revision rounds: a builder -> reviewer (FAIL) -> builder chain driven by the children's
-completion notices (a child's output carries the foreman's next replay tag). strongOnRevision on
-puts the revision builder on the strong model with launch kind `strong-relaunch` in the usage log,
-off keeps the default model and kind `revision`.
+completion notices (a child's output carries the foreman's next replay tag). A revision after FAIL uses the strongest entry when there are two; with one entry it stays on that entry.
 Same prerequisites and skips as test_replay.py.
 """
 from __future__ import annotations
@@ -20,14 +18,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from driver import PROVIDER_A, load_fixture, tool_results, wait_until
 from test_replay import REASON, ReplayCase
 
-STRONG = {"providers": {PROVIDER_A: {"roles": {"builder": {"strong": {"model": "%s/finalizer" % PROVIDER_A}}}}}}
+STRONG = {"providers": {PROVIDER_A: {"roles": {"builder": {"model": ["%s/builder" % PROVIDER_A, "%s/finalizer" % PROVIDER_A]}}}}}
 # The heavy rigs here test triage and revision rounds, not the plan review before the checkpoint.
 NO_PLAN_REVIEW = {"planReview": {"heavy": False}}
 
 
 def strong_config(on):
     cfg = json.loads(json.dumps(STRONG))
-    cfg["providers"][PROVIDER_A]["strongOnRevision"] = on
+    if not on:
+        cfg["providers"][PROVIDER_A]["roles"]["builder"]["model"].pop()
     return cfg
 
 
@@ -87,7 +86,7 @@ class TestTriageGate(ReplayCase):
 
 @unittest.skipIf(REASON is not None, "replay prerequisites missing: %s" % REASON)
 class TestRevisionRounds(ReplayCase):
-    def test_strong_on_revision(self):
+    def test_revision_uses_strongest_entry(self):
         for on in (True, False):
             rig = self.rig("rounds-strong-%s" % on, load_fixture("review_flow"), config=strong_config(on))
             (rig.project / "a.txt").write_text("alpha\n", "utf-8")

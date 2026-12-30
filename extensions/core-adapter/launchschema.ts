@@ -11,7 +11,7 @@ import { RISKS } from "./sizing.ts";
 type Schema = Record<string, unknown>;
 
 export interface LaunchSchemaFlags {
-  /** `size` and `risk` are read (ladder.sizing on). */
+  /** Include the builder's `size` and `risk` fields. */
   sizing: boolean;
   /** `mcp` is read (a role has an MCP ceiling). */
   mcp: boolean;
@@ -28,20 +28,22 @@ const count: Schema = { anyOf: [NUMBER, ANY] };
 const OCCASIONS = LAUNCH_OCCASIONS.join(", ");
 const RISK_TAGS = RISKS.join(", ");
 
+const MODEL_DESCRIPTION = "Omit to use the harness's proposal, or name an entry of the role's model list (provider/id[:level]). A bare id with several matches takes the first that meets the floor, or the first match if none does. For a claim check, omit this field. For a fresh single review, use provider/id and give a reason to override the proposal.";
+
 const ALWAYS: Record<string, Schema> = {
-  reason: loose("Why a launch needs `model: \"strong\"` or `model: \"top\"`, a model below the rung `size` and `risk` measure, or a named `provider/id` for a single fresh reviewer: one line. A strong claim-check retry needs no separate reason. For a reviewer, `second-opinion` alone does not count as a reason to name a model.", STRING),
+  reason: loose("One line for a weaker listed entry where allowed, a ranked off-list trial below the foreman that meets any floor, or an explicit pick for a fresh single reviewer. The risk floor cannot be lowered. For a reviewer, `second-opinion` alone does not count as a reason to name a model.", STRING),
   items: loose("Reviewer launches: the ledger items this reviewer checks, a list of item numbers and \"V\" such as [2, 5, \"V\"], each open on the ledger, except on a `[pre-pr]` launch, which may also name closed items and records their results without changing the ledger; without it a `[pre-pr]` takes the items reviews of its own checkout judged, and any other reviewer takes the open items except V that no other checkout judged, and after a FAIL in the same checkout the failed items still open; after a FAIL, items beyond the failed ones are reviewed against the whole change.", { type: "array", items: { anyOf: [NUMBER, STRING, ANY] } }, NUMBER, STRING),
   attach: loose("`[pre-pr]` reviewer launches: the images to attach to the pull request, a list of paths inside the checkout, for example [\".workflow/screenshots/result.png\"]; still images only (png, jpg, jpeg, webp). The reviewer is told to open each image and to FAIL on private data; only the files that PASS (and are unchanged) can go into pr_create or pr_attach.", { type: "array", items: { anyOf: [STRING, ANY] } }),
   diffBase: loose("Reviewer launches: the commit the review diff is taken against (a sha, branch or tag that is an ancestor of HEAD), for a change that sits on top of earlier commits; without it the base is the recorded builder base or the merge-base.", STRING),
-  occasion: loose(`Reviewer launches: the kind of review, one of ${OCCASIONS}; without it the launch is the review of the items. Explorer launches: \`claim-check\`, the code-claims check of a plan before its plan review. Start without a model field; use model: "strong" only after a stuck check of every named plan.`, STRING),
+  occasion: loose(`Reviewer launches: the kind of review, one of ${OCCASIONS}; without it the launch is the review of the items. Explorer launches: \`claim-check\`, the code-claims check of a plan before its plan review. Omit the model field, also on a retry after a stuck check.`, STRING),
   reads: loose("Builder and reviewer launches: positive read allowance, bounded by the total cap (repeats included). Single item, second-opinion, pre-pr and high-stakes reviews otherwise scale by changed paths.", NUMBER, STRING),
   parts: loose("Single builder launches: the number of numbered parts of the task, an integer from 1 to 20; the builder reports each part as done or not-done with `work_report`, and a part left out or not done marks the run as stuck. Not for tasks or chain launches.", NUMBER, STRING),
   install: loose("Builder launches: true lets the child run `npm ci` or `npm install` in its own folders.", BOOLEAN, STRING),
 };
 
 const SIZING: Record<string, Schema> = {
-  size: loose("Builder launches: the files the task changes, as {files: [\"path\", ...], largestFileLines?: n, modules?: n}; the adapter measures them for the launch trace; the size no longer picks the model rung.", { type: "object", properties: { files: stringList, largestFileLines: count, modules: count } }, STRING),
-  risk: loose(`Builder launches: the risk tags the task touches, a subset of ${RISK_TAGS}; guard, permission, parser, concurrency and security raise the rung, design raises it to the top; format, migration and delete set no rung. A tag with a tier floor raises the task to that floor (guard, permission, security, parser and concurrency: standard; format, migration and delete: heavy).`, { type: "array", items: { anyOf: [STRING, ANY] } }, STRING),
+  size: loose("Builder launches: the files the task changes, as {files: [\"path\", ...], largestFileLines?: n, modules?: n}; the adapter measures them for the launch trace. Size does not pick the model.", { type: "object", properties: { files: stringList, largestFileLines: count, modules: count } }, STRING),
+  risk: loose(`Builder launches: the risk tags the task touches, a subset of ${RISK_TAGS}. Guard, permission, parser, concurrency, security and design need a strong entry. Omit this field to use recorded risks; an explicit list (even []) replaces them for this launch. Tier floors: guard, permission, security, parser and concurrency keep the task at standard or higher; format, migration and delete at heavy.`, { type: "array", items: { anyOf: [STRING, ANY] } }, STRING),
 };
 
 const MCP: Record<string, Schema> = {
@@ -70,8 +72,11 @@ export function extendedParameters<T extends object>(source: T, flags: LaunchSch
   if (!byFlags) copies.set(origin, (byFlags = new Map()));
   const hit = byFlags.get(key);
   if (hit) return hit as T;
-  const added = Object.entries(launchFieldSchemas(flags)).filter(([name]) => !Object.hasOwn(props, name));
-  const out: Schema = added.length === 0 ? origin : { ...origin, properties: { ...(props as Schema), ...Object.fromEntries(added) } };
+  const properties = props as Schema;
+  const added = Object.entries(launchFieldSchemas(flags)).filter(([name]) => !Object.hasOwn(properties, name));
+  const model = properties.model as Schema | undefined;
+  if (model && model.description !== MODEL_DESCRIPTION) added.push(["model", { ...model, description: MODEL_DESCRIPTION }]);
+  const out: Schema = added.length === 0 ? origin : { ...origin, properties: { ...properties, ...Object.fromEntries(added) } };
   if (out !== origin) originOf.set(out, origin);
   byFlags.set(key, out);
   return out as T;

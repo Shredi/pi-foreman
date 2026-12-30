@@ -1,6 +1,5 @@
 {
   "version": 1,
-  "ladder": { "childPolicy": "at-or-below" },
   "providers": {
     "google": {
       "ranks": [
@@ -10,8 +9,8 @@
       "roles": {
         "foreman": { "model": "google/gemini-3.1-pro-preview", "thinking": "high" },
         "session-foreman": { "model": "google/gemini-3.1-pro-preview", "thinking": "high" },
-        "explorer": { "model": "google/gemini-3.8-flash", "thinking": "medium", "strong": { "model": "google/gemini-3.1-pro-preview", "thinking": "medium" } },
-        "builder": { "model": "google/gemini-3.8-flash", "thinking": "medium", "strong": { "model": "google/gemini-3.1-pro-preview", "thinking": "medium" } },
+        "explorer": { "model": ["google/gemini-3.8-flash:medium", "google/gemini-3.1-pro-preview:medium"] },
+        "builder": { "model": ["google/gemini-3.8-flash:medium", "google/gemini-3.1-pro-preview:medium"] },
         "reviewer": { "model": ["google/gemini-3.8-flash", "google/gemini-3.1-pro-preview"], "thinking": "medium" }
       }
     }

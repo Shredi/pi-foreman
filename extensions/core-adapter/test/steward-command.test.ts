@@ -1,4 +1,4 @@
-// `/foreman steward on|off|status` and `model: "top"` through the real adapter hooks: the feature is off by default, the steward fact comes from session state.
+// `/foreman steward on|off|status` and the retired model keyword through the real adapter hooks: the feature is off by default, the steward fact comes from session state.
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import { test } from "node:test";
@@ -57,19 +57,16 @@ test("on sends the instruction once as a message, persists, takes the lock; off 
   assert.match(a.notes.at(-1) ?? "", /Usage: \/foreman steward/);
 });
 
-test("model top is refused outside the steward session and allowed inside it", async (t) => {
+test("the removed keyword is refused both outside and inside the steward session", async (t) => {
   const a = await rig(t, { steward: { enabled: true } });
-  const no = (await a.r.launch({ ...TOP })).res;
-  assert.equal(no?.block, true);
-  assert.match(no?.reason ?? "", /\[top_not_allowed\]/);
-  assert.equal(a.r.events("launch_refused").some((e) => e.reason === "top_not_allowed"), true);
-  await a.command("steward on");
-  const yes = (await a.r.launch({ ...TOP })).res;
-  assert.ok(!(yes?.reason ?? "").includes("top_not_allowed"), yes?.reason);
-  const builder = (await a.r.launch({ ...TOP, agent: "builder" })).res;
-  assert.match(builder?.reason ?? "", /top_not_allowed/);
-  const bare = (await a.r.launch({ agent: "explorer", task: "look", model: "top" })).res;
-  assert.match(bare?.reason ?? "", /needs a reason/);
+  for (const active of [false, true]) {
+    if (active) await a.command("steward on");
+    for (const agent of ["explorer", "builder"]) {
+      const refusal = (await a.r.launch({ ...TOP, agent })).res;
+      assert.equal(refusal?.block, true);
+      assert.match(refusal?.reason ?? "", /\[model_off_list\]/);
+    }
+  }
 });
 
 test("the start note is not sent in the steward session", async (t) => {

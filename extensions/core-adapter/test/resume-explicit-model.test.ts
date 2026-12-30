@@ -1,33 +1,37 @@
-// D150: a resume of a run that was launched with an explicit, rank-allowed `model` is kept while the model stays allowed; a run on the role map's model keeps
-// today's check against the map (launchpolicy.test.ts), and an explicit model the policy no longer allows is refused.
+// D15: resumes re-check written identity, list membership and off-list rank without losing the original admission record.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { recordLaunch, subagentActionCheck } from "../actions.ts";
 import type { ActionContext, RunRegistry } from "../actions.ts";
+import type { ModelPick } from "../modellist.ts";
 import { r11Rig, reviewAllowOpts } from "./_r11rig.ts";
 
 const ROLES = { builder: { model: "p1/big", tools: ["read", "bash", "edit", "write"] } };
-const ctx = (runs: RunRegistry, over: Partial<ActionContext> = {}): ActionContext => ({ allowWorkflow: false, runs, allowed: ["builder"], resolution: { provider: "p1", roles: ROLES, source: "cli" }, maxThinking: "high", ...over });
+const ctx = (runs: RunRegistry, over: Partial<ActionContext> = {}): ActionContext => ({ allowWorkflow: false, runs, allowed: ["builder"], resolution: { provider: "p1", roles: ROLES, source: "cli" }, ranks: new Map(), foreman: "p1/foreman", ...over });
 
-test("recordLaunch keeps the explicit flag only when the launch says so; a resume inherits it", () => {
+const trial: ModelPick = { written: "p1/lower:high", strong: true, offList: true, picked: "foreman", floor: "heavy" };
+const listed: ModelPick = { written: "p1/big", strong: true, offList: false, picked: "harness" };
+const rankTable = (tier: number) => new Map([["p1", [{ match: "foreman", tier: 1 }, { match: "lower", tier }]]]);
+
+test("recordLaunch keeps the written entry and floor before any cap; a resume inherits them", () => {
   const runs: RunRegistry = new Map();
-  recordLaunch(runs, { agent: "builder", task: "t", model: "p1/lower:low" }, { runId: "r1" }, false, true);
-  recordLaunch(runs, { agent: "builder", task: "t", model: "p1/big" }, { runId: "r2" }, false);
-  assert.deepEqual(runs.get("r1"), { role: "builder", model: "p1/lower", explicitModel: true });
-  assert.deepEqual(runs.get("r2"), { role: "builder", model: "p1/big" });
+  recordLaunch(runs, { agent: "builder", task: "t", model: "p1/lower:low" }, { runId: "r1" }, false, trial);
+  recordLaunch(runs, { agent: "builder", task: "t", model: "p1/big" }, { runId: "r2" }, false, listed);
+  assert.deepEqual(runs.get("r1"), { role: "builder", model: "p1/lower", pick: trial });
+  assert.deepEqual(runs.get("r2"), { role: "builder", model: "p1/big", pick: listed });
   recordLaunch(runs, { action: "resume", id: "r1", message: "m" }, { runId: "r3" }, false);
-  assert.deepEqual(runs.get("r3"), { role: "builder", model: "p1/lower", explicitModel: true });
+  assert.deepEqual(runs.get("r3"), { role: "builder", model: "p1/lower", pick: trial });
 });
 
-test("resume of an explicit-model run: allowed while the rank policy allows it, refused once it does not; the map-derived run is still checked against the map", () => {
+test("off-list runs need a still-allowed rank, and listed runs need current membership", () => {
   const runs: RunRegistry = new Map();
-  recordLaunch(runs, { agent: "builder", task: "t", model: "p1/lower" }, { runId: "r1" }, false, true);
-  recordLaunch(runs, { agent: "builder", task: "t", model: "p1/lower" }, { runId: "r2" }, false);
+  recordLaunch(runs, { agent: "builder", task: "t", model: "p1/lower" }, { runId: "r1" }, false, trial);
+  recordLaunch(runs, { agent: "builder", task: "t", model: "p1/lower" }, { runId: "r2" }, false, { ...listed, written: trial.written });
   const resume = (id: string, c: ActionContext) => subagentActionCheck({ action: "resume", id, message: "go on" }, c).block ?? "";
-  assert.equal(resume("r1", ctx(runs, { explicitAllowed: (role, m) => role === "builder" && m === "p1/lower" })), "");
-  assert.match(resume("r1", ctx(runs, { explicitAllowed: () => false })), /ran on p1\/lower, an explicit model that the rank policy no longer allows for builder; launch a fresh builder instead/);
-  assert.match(resume("r1", ctx(runs)), /no longer allows/, "no policy callback: refused");
-  assert.match(resume("r2", ctx(runs, { explicitAllowed: () => true })), /ran on p1\/lower, the role map now gives p1\/big/);
+  assert.equal(resume("r1", ctx(runs, { ranks: rankTable(2) })), "");
+  assert.match(resume("r1", ctx(runs, { ranks: rankTable(1) })), /which is not an allowed current pick.*launch a fresh builder/);
+  assert.match(resume("r1", ctx(runs)), /not an allowed current pick/, "unranked: refused");
+  assert.match(resume("r2", ctx(runs, { ranks: rankTable(2) })), /not an allowed current pick.*p1\/big/);
 });
 
 const RANKS = [{ match: "foreman", tier: 1 }, { match: "builder", tier: 3 }, { match: "lower", tier: 3 }];

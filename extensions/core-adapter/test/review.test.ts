@@ -15,7 +15,7 @@ test("reviewTarget reads providers.<active>.review; none means review off", () =
 test("no review.model: the cheapest role-map model with auth is auto-picked; none gives null", () => {
   const models: Record<string, { cost: { input: number }; auth: boolean }> = { "p/big": { cost: { input: 5 }, auth: true }, "p/mid": { cost: { input: 2 }, auth: true }, "p/tiny": { cost: { input: 0.1 }, auth: false } };
   const registry: RegistryLike = { find: (p, id) => models[`${p}/${id}`], hasConfiguredAuth: (m) => (m as unknown as { auth: boolean }).auth, complete: async () => ({ content: [{ type: "text", text: '{"verdict":"allow"}' }], stopReason: "stop" }) };
-  const cfg = { providers: { p: { roles: { foreman: { model: "p/big:high" }, builder: { model: "p/tiny", strong: { model: "p/mid" } }, explorer: { model: "gone" } } } } };
+  const cfg = { providers: { p: { roles: { foreman: { model: "p/big:high" }, builder: { model: ["p/tiny", "p/mid"] }, explorer: { model: "gone" } } } } };
   assert.deepEqual(autoReviewTarget(cfg, "p", registry), { provider: "p", modelId: "mid", timeoutMs: 60000, auto: true });
   assert.equal(autoReviewTarget({ providers: { p: { roles: { builder: { model: "p/tiny" } } } } }, "p", registry), null);
 });

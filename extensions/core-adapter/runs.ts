@@ -22,14 +22,6 @@ export interface RunView {
   endedAt: number | null;
 }
 
-/** Rung of a single launch: bottom = the role's own model with a strong rung above it. */
-export function rungOf(roles: Record<string, unknown> | undefined, role: string, bottom: boolean): Rung {
-  if (bottom) return "model";
-  const r = roles?.[role];
-  const strong = r && typeof r === "object" ? (r as { strong?: { model?: unknown } }).strong : undefined;
-  return strong && typeof strong.model === "string" && strong.model ? "strong" : null;
-}
-
 export function ageText(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));
   if (s < 60) return `${s}s`;

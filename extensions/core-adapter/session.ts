@@ -457,7 +457,7 @@ export interface SessionDeps {
   wake?: (label: string, text: string) => void;
   /** This session's own model, `<provider>/<id>`; with `config` it enables the session-foreman model. */
   model?: string;
-  /** Merged config (providers.<p>.roles.session-foreman.model, ranks, ladder.childPolicy). */
+  /** Merged config (including providers.<p>.roles.session-foreman.model). */
   config?: Json;
   /** Names of this session's slash commands (pi.getCommands()); planMode needs `plan` among them. */
   commands?: string[];

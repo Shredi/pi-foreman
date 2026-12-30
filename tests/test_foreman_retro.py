@@ -100,10 +100,11 @@ class RetroTest(unittest.TestCase):
         ranks = {"p": [{"match": "m-opus*", "tier": 0}, {"match": "m-sonnet*", "tier": 1}, {"match": "m-haiku*", "tier": 2}]}
         e = fr.explorer_metrics(trace, usage, "s1", ranks)
         # singles by usage (one per launchId), tasks/chain entries by event; a single's event adds nothing
-        self.assertEqual((e["launches"], e["models"], e["factCritical"], e["topShare"]), (4, {"p/m-opus": 1, "p/m-sonnet": 2, "p/m-haiku": 1}, 1, 25))
-        self.assertEqual(fr.render_explorer(e), "explorer: 4 launches, m-opus 1 (25 %, fact-critical 1); m-sonnet 2; m-haiku 1")
+        self.assertEqual((e["launches"], e["models"], e["topShare"]), (4, {"p/m-opus": 1, "p/m-sonnet": 2, "p/m-haiku": 1}, 25))
+        self.assertNotIn("factCritical", e)  # D16: older markers stay readable but no longer get a count.
+        self.assertEqual(fr.render_explorer(e), "explorer: 4 launches, m-opus 1 (25 %); m-sonnet 2; m-haiku 1")
         self.assertIsNone(fr.explorer_metrics(trace, usage, "s1")["topShare"])
-        self.assertIn("; fact-critical 1", fr.render_explorer(fr.explorer_metrics(trace, usage, "s1")))
+        self.assertNotIn("fact-critical", fr.render_explorer(fr.explorer_metrics(trace, usage, "s1")))
 
     def test_git_pack_line_compares_pack_and_bash_git(self):
         trace = [{"event": "tool_pack", "pack": "git", "op": o} for o in ("status", "status", "log", "move")]

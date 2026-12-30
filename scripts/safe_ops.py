@@ -38,10 +38,23 @@ Documented limits:
   (`.pi/tasks/`) matches only at the worktree's top level. A wholly ignored folder that git reports as one
   record is walked (symlinks are leaf files, never followed; 20 000 entries at most, else the folder
   counts) and judged file by file. The refusal names the first offending files.
+- Worktree removal checks the holding folder and entry immediately before deleting an untracked path.
+  A swap between the check and the call can still affect one entry, or a whole folder before
+  `shutil.rmtree`. On Windows there are also such gaps inside `rmtree`. Paths already deleted stay gone.
+  After Git deregisters the worktree, cleanup does not enter folders on a different device from the
+  original worktree (if known). A second mount of the same device is not detected.
+- The notes archive checks a source folder around its listing and checks the open file against its
+  path and folder before copying. The archive destination is still checked for links only before
+  copying, so a subsequent swap there can overwrite a file outside the archive. The removal does not
+  pin the identity of the entire notes folder or single notes across the archive and deletion. It can
+  miss a replacement present only during the archive, or notes moved away before the archive and
+  back before removal. Multiple swaps can also evade the per-entry checks. With inode zero the
+  identity check compares only the device and entry kind (including whether it is a link).
 """
 from __future__ import annotations
 
 import atexit
+import errno
 import filecmp
 import fnmatch
 import json
@@ -199,6 +212,23 @@ def is_link(p):
     except OSError:
         return False
     return bool(getattr(st, "st_file_attributes", 0) & _REPARSE)
+
+
+def _link_stat(st):
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & _REPARSE)
+
+
+def _ident(st):
+    """An inode of zero is unknown; two unknown inodes still compare by device."""
+    return st.st_dev, st.st_ino
+
+
+def _same_dir(path, ident):
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISDIR(st.st_mode) and not _link_stat(st) and _ident(st) == ident
 
 
 def has_git_component(p):
@@ -975,38 +1005,66 @@ SNAPSHOT_NAMES = 5  # file names a left-out line lists
 
 
 def _snapshot_files(src, skip_abs, left):
-    """Sorted [(rel, size, mtime)] of regular files below `src` (rel uses `/`). Record counts and paths of links,
-    unreadable entries and devices in `left`; sockets and FIFOs only count in `left["special"]`."""
-    left.update(skip=[], links=0, other=0, special=0, linkPaths=[], otherPaths=[])
-    out, stack = [], [""]
+    """Sorted [(rel, size, mtime)] of regular files below `src` (rel uses `/`). Record folder ids and omissions in
+    `left`; a folder that changes around its listing counts as unreadable. Sockets and FIFOs only count as special."""
+    left.update(skip=[], links=0, other=0, special=0, linkPaths=[], otherPaths=[], dirs={})
+    out, stack = [], []
+    try:
+        root = os.lstat(src)
+    except OSError:
+        root = None
+    if root is not None and stat.S_ISDIR(root.st_mode) and not _link_stat(root):
+        stack.append(("", _ident(root)))
+    else:
+        left["otherPaths"].append(".")
     while stack:
-        rel = stack.pop()
+        rel, ident = stack.pop()
+        path = os.path.join(src, *rel.split("/")) if rel else src
+        if not _same_dir(path, ident):
+            left["otherPaths"].append(rel or ".")
+            continue
         try:
-            entries = list(os.scandir(os.path.join(src, *rel.split("/")) if rel else src))
+            entries = list(os.scandir(path))
         except OSError:
             left["otherPaths"].append(rel or ".")
             continue
+        files, dirs, skip, links, other, special = [], [], [], [], [], 0
         for e in entries:
             r = rel + "/" + e.name if rel else e.name
             if not rel and e.name.lower() in SNAPSHOT_SKIP:
-                left["skip"].append(SNAPSHOT_SKIP[e.name.lower()])
+                skip.append(SNAPSHOT_SKIP[e.name.lower()])
             elif is_link(e.path):
-                left["linkPaths"].append(r)
+                links.append(r)
             elif norm(os.path.realpath(e.path)) != skip_abs:
                 try:
                     st = e.stat(follow_symlinks=False)
+                    mode = st.st_mode
+                    # DirEntry.stat gives no device or inode on Windows.
+                    folder = os.lstat(e.path) if stat.S_ISDIR(mode) else None
                 except OSError:
-                    left["otherPaths"].append(r)
+                    other.append(r)
                     continue
-                mode = st.st_mode
-                if stat.S_ISDIR(mode):
-                    stack.append(r)
+                if folder is not None:
+                    if stat.S_ISDIR(folder.st_mode) and not _link_stat(folder):
+                        dirs.append((r, _ident(folder)))
+                    else:
+                        other.append(r)
                 elif stat.S_ISREG(mode):
-                    out.append((r, st.st_size, st.st_mtime))
+                    files.append((r, st.st_size, st.st_mtime))
                 elif stat.S_ISSOCK(mode) or stat.S_ISFIFO(mode):
-                    left["special"] += 1  # holds no data: counted, never a reason to keep the folder
+                    special += 1  # holds no data: counted, never a reason to keep the folder
                 else:
-                    left["otherPaths"].append(r)
+                    other.append(r)
+        if not _same_dir(path, ident):
+            left["otherPaths"].append(rel or ".")
+            continue
+        out.extend(files)
+        stack.extend(dirs)
+        left["dirs"][rel] = ident
+        left["skip"].extend(skip)
+        left["linkPaths"].extend(links)
+        left["otherPaths"].extend(other)
+        left["special"] += special
     left["linkPaths"].sort()
     left["otherPaths"].sort()
     left["links"], left["other"] = len(left["linkPaths"]), len(left["otherPaths"])
@@ -1052,6 +1110,51 @@ def workflow_entry_exists(target):
     return any(fold(n) == ".workflow" for n in names)
 
 
+def _copy_note(src, dst, folder_ident):
+    """Copy a regular note only when its open handle still matches its path and snapshotted folder."""
+    try:
+        st = os.lstat(src)
+    except OSError:
+        return False
+    if _link_stat(st):
+        return False
+    try:
+        dest_st = os.stat(dst)
+    except OSError:
+        dest_st = None
+    if dest_st is not None and os.path.samestat(st, dest_st):
+        raise shutil.SameFileError(f"{src!r} and {dst!r} are the same file")
+    if stat.S_ISFIFO(st.st_mode):
+        raise shutil.SpecialFileError(f"`{src}` is a named pipe")
+    if dest_st is not None and stat.S_ISFIFO(dest_st.st_mode):
+        raise shutil.SpecialFileError(f"`{dst}` is a named pipe")
+    if not stat.S_ISREG(st.st_mode):
+        return False
+
+    def matches(ident):
+        if not _same_dir(os.path.dirname(src), folder_ident):
+            return False
+        try:
+            current = os.lstat(src)
+        except OSError:
+            return False
+        return stat.S_ISREG(current.st_mode) and not _link_stat(current) and _ident(current) == ident
+
+    try:
+        fin = _open_src(src)
+    except OSError as exc:
+        if exc.errno in (errno.ENOENT, errno.ELOOP) or not matches(_ident(st)):
+            return False
+        raise
+    with fin:
+        opened = os.fstat(fin.fileno())
+        if not stat.S_ISREG(opened.st_mode) or not matches(_ident(opened)):
+            return False
+        with open(dst, "wb") as fout:
+            shutil.copyfileobj(fin, fout)
+    return True
+
+
 def archive_workflow(ws, dest, since=None, ledger=None, budget=None, *, patterns=DEFAULT_DISPOSABLE):
     """Copy the worktree's `.workflow/` to `dest`; {files, bytes, leftOut, leftOutDisposable, special, copied}.
 
@@ -1062,7 +1165,8 @@ def archive_workflow(ws, dest, since=None, ledger=None, budget=None, *, patterns
     with the bytes still allowed (shared across the snapshots of one close; default SNAPSHOT_CAP); a file that would cross
     it is skipped, smaller later ones still go in. Order is the bound ledger group, other files, then disposable files;
     disposable files can use only the first SNAPSHOT_DISPOSABLE_CAP bytes. `patterns` match worktree-relative paths.
-    `leftOut` lists blocking omissions and why. `leftOutDisposable` lists omitted disposable files and links by path.
+    `leftOut` lists blocking omissions, including files moved or replaced during the copy.
+    `leftOutDisposable` lists omitted disposable files and links by path.
     """
     res = {"files": 0, "bytes": 0, "leftOut": [], "leftOutDisposable": [], "special": 0, "copied": {}}
     src = os.path.join(ws, ".workflow")
@@ -1085,7 +1189,8 @@ def archive_workflow(ws, dest, since=None, ledger=None, budget=None, *, patterns
     disposable_files = {rel for rel, _, _ in files if rel not in keep and disposable(".workflow/" + rel, patterns)}
     files.sort(key=lambda f: (f[0] not in keep, f[0] in disposable_files, f[0]))
     old, over = 0, []
-    dest_links = 0
+    dest_links = changed = 0
+    dirs = left.get("dirs", {})
     omitted = res["leftOutDisposable"]
     for rel, size, mtime in files:
         workspace_rel = ".workflow/" + rel
@@ -1105,7 +1210,9 @@ def archive_workflow(ws, dest, since=None, ledger=None, budget=None, *, patterns
         else:
             target = os.path.join(dest, *rel.split("/"))
             os.makedirs(os.path.dirname(target), exist_ok=True)
-            shutil.copyfile(os.path.join(src, *rel.split("/")), target, follow_symlinks=False)
+            if not _copy_note(os.path.join(src, *rel.split("/")), target, dirs.get(rel.rpartition("/")[0])):
+                changed += 1
+                continue
             budget[0] -= size
             res["files"] += 1
             res["bytes"] += size
@@ -1127,6 +1234,8 @@ def archive_workflow(ws, dest, since=None, ledger=None, budget=None, *, patterns
         lo.append("%d files whose archive path holds a link" % dest_links)
     if left["other"]:
         lo.append("%d unreadable or special entries" % left["other"])
+    if changed:
+        lo.append("%d files moved or replaced during the copy" % changed)
     if old:
         lo.append("%d files older than the session" % old)
     if over:
@@ -1136,28 +1245,60 @@ def archive_workflow(ws, dest, since=None, ledger=None, budget=None, *, patterns
 
 
 def delete_untracked(target, rels):
-    """Delete the disposable untracked paths `rels` (git-relative, `/`-separated, a trailing `/` = folder) of the
-    worktree `target`. A path whose parent resolves outside `target` is refused; a symlink or junction (the path itself,
-    or one inside a folder) is unlinked, never followed; a folder with a top-level `.git` is refused."""
+    """Delete disposable git-relative paths, checking the holding folder and entry again before each delete.
+    A path whose parent resolves outside `target` is refused. Links are unlinked, not followed, and a folder
+    with a top-level `.git` is refused."""
     real_target = os.path.realpath(target)
     for rel in rels:
         path = os.path.join(real_target, *[x for x in rel.split("/") if x])
-        if not is_inside(real_target, os.path.realpath(os.path.dirname(path)), True):
+        parent = os.path.dirname(path)
+        changed = ActionError("untracked_outside", "%s changed during the removal" % clean_path(rel))
+        # Follow a holding link here; a link to a folder inside the worktree is allowed.
+        try:
+            parent_st = os.stat(parent)
+        except OSError as exc:
+            parent_st = exc
+        if not is_inside(real_target, os.path.realpath(parent), True):
             raise ActionError("untracked_outside", "%s resolves outside the worktree" % clean_path(rel))
-        if os.path.islink(path):
-            os.unlink(path)
-        elif is_link(path):  # a junction: remove the link, not the target
-            os.rmdir(path)
-        elif os.path.isdir(path):
+        if isinstance(parent_st, FileNotFoundError):
+            continue
+        if isinstance(parent_st, OSError):
+            raise changed from parent_st
+        try:
+            entry = os.lstat(path)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise changed from exc
+        mode = entry.st_mode
+        if stat.S_ISLNK(mode):
+            remove = os.unlink
+        elif _link_stat(entry):  # a junction: remove the link, not the target
+            remove = os.rmdir
+        elif stat.S_ISDIR(mode):
             if os.path.lexists(os.path.join(path, ".git")):
                 raise ActionError("untracked_nested_repo", "%s holds a nested repository" % clean_path(rel))
-            shutil.rmtree(path)
-        elif os.path.lexists(path):
-            os.unlink(path)
+            remove = shutil.rmtree
+        else:
+            remove = os.unlink
+        try:
+            if not is_inside(real_target, os.path.realpath(parent), True):
+                raise changed
+            current_parent = os.stat(parent)
+            if not stat.S_ISDIR(current_parent.st_mode) or _ident(current_parent) != _ident(parent_st):
+                raise changed
+            current = os.lstat(path)
+            if (stat.S_IFMT(current.st_mode) != stat.S_IFMT(mode) or _link_stat(current) != _link_stat(entry)
+                    or _ident(current) != _ident(entry)):
+                raise changed
+        except OSError as exc:
+            raise changed from exc
+        remove(path)
 
 
-def _clear_worktree_leftovers(target):
-    """After Git succeeds, remove only leftover junctions and empty directories. Return up to three kept names, or None if gone."""
+def _clear_worktree_leftovers(target, dev):
+    """After Git succeeds, remove only leftover junctions and empty folders on the target device (if known).
+    Return up to three kept names, or None if gone."""
     left, kept = [], 0
 
     def keep(path):
@@ -1175,28 +1316,35 @@ def _clear_worktree_leftovers(target):
             return False
 
     # An expanded directory can be removed only if none of its descendants were kept.
-    pending = [(target, None)]
+    pending = [(target, None, None)]
     while pending:
-        path, before = pending.pop()
-        if before is not None and before != kept:
+        path, parent_ident, expanded = pending.pop()
+        if expanded is not None and expanded[0] != kept:
             continue
-        if not parent_matches(path):
+        if (not parent_matches(path)
+                or (parent_ident is not None and not _same_dir(os.path.dirname(path), parent_ident))):
             keep(path)
             continue
         try:
-            mode = os.lstat(path).st_mode
-            link = is_link(path)
-            junction_to_unlink = link and before is None and path != target and os.path.isjunction(path)
-            if junction_to_unlink or (before is not None and not link and stat.S_ISDIR(mode)):
-                # A swap can still occur after the check; rmdir only removes an empty folder or the junction itself.
+            st = os.lstat(path)
+            link = _link_stat(st)
+            junction_to_unlink = link and expanded is None and path != target and os.path.isjunction(path)
+            if junction_to_unlink:
                 os.rmdir(path)
-            elif not link and stat.S_ISDIR(mode):
+            elif link or not stat.S_ISDIR(st.st_mode) or (dev is not None and st.st_dev != dev):
+                keep(path)
+            elif expanded is not None:
+                if _ident(st) == expanded[1]:
+                    # A swap after this check can still affect one empty folder.
+                    os.rmdir(path)
+                else:
+                    keep(path)
+            else:
+                ident = _ident(st)
                 with os.scandir(path) as entries:
                     children = sorted((entry.path for entry in entries), reverse=True)
-                pending.append((path, kept))
-                pending.extend((child, None) for child in children)
-            else:
-                keep(path)
+                pending.append((path, parent_ident, (kept, ident)))
+                pending.extend((child, ident, None) for child in children)
         except FileNotFoundError:
             pass  # the entry already went
         except OSError:
@@ -1217,9 +1365,13 @@ def remove_worktree(chk, force_branch=False, verified_sha=None):
     (atomic: a branch whose tip moved is kept). Raise WorktreeRemains if the deregistered folder could not be cleared."""
     target, main_dir, branch = chk["target"], chk["main_dir"], chk["branch"]
     delete_untracked(target, chk.get("disposable", chk).get("untracked", []))
+    try:
+        dev = os.lstat(target).st_dev
+    except OSError:
+        dev = None
     # Git still removes the `with_git` paths; pre-deleting them would change the existing removal checks.
     git(["worktree", "remove", target], main_dir, check=True)  # never --force
-    left = _clear_worktree_leftovers(target)  # Git for Windows can leave junctions and their parents behind.
+    left = _clear_worktree_leftovers(target, dev)  # Git for Windows can leave junctions and their parents behind.
     try:
         import foreman_trust
         foreman_trust.release(target)  # drop the Pi trust entry pi-foreman added for this worktree
@@ -1262,9 +1414,10 @@ def disposable_archive_report(omitted):
 
 def archive_before_remove(chk, dest, *, patterns=DEFAULT_DISPOSABLE):
     """Copy the worktree's top-level `.workflow/` to `dest` after every check passed; the folder then goes with the
-    worktree (`chk["untracked"]`). Returns {dir, files, ...disposable_archive_report} or None if there is no `.workflow` entry.
-    A folder no longer archivable (made tracked, or a case variant appeared), a copy that raised or left out non-disposable
-    contents, or a source that changed while it was copied refuses (`worktree_dirty`): nothing is removed."""
+    worktree (`chk["untracked"]`). `dest` must be outside the worktree. Returns {dir, files, ...disposable_archive_report}
+    or None if there is no `.workflow` entry. A folder no longer archivable (made tracked, or a case variant appeared),
+    a copy that raised or left out non-disposable contents, or a source that changed while it was copied refuses
+    (`worktree_dirty`): nothing is removed."""
     target = chk["target"]
     src = os.path.join(target, ".workflow")
     if not workflow_archivable(target):
@@ -1273,7 +1426,7 @@ def archive_before_remove(chk, dest, *, patterns=DEFAULT_DISPOSABLE):
         return None
     if is_link(src) or not os.path.isdir(src):
         raise Precondition("worktree_dirty", "the .workflow/ archive needs a plain folder")
-    if not os.path.isabs(dest) or is_inside(os.path.realpath(target), os.path.realpath(dest)):
+    if not os.path.isabs(dest) or is_inside(os.path.realpath(target), os.path.realpath(dest), allow_equal=True):
         raise Precondition("bad_request", "workflowArchive must be an absolute path outside the worktree")
     if norm(os.path.realpath(dest)) != norm(os.path.normpath(dest)):
         raise Precondition("bad_request", "workflowArchive or one of its parents is a link")
@@ -1287,8 +1440,11 @@ def archive_before_remove(chk, dest, *, patterns=DEFAULT_DISPOSABLE):
         raise Precondition("worktree_dirty", "the .workflow/ archive failed: %s" % (e.strerror or type(e).__name__)) from e
     if res["leftOut"]:
         raise Precondition("worktree_dirty", "the .workflow/ archive left out: %s; nothing was removed" % ", ".join(res["leftOut"]))
+    archived = res["copied"].keys() | set(res["leftOutDisposable"])
     if (before != after or before_left["linkPaths"] != after_left["linkPaths"]
-            or before_left["otherPaths"] != after_left["otherPaths"] or not workflow_archivable(target)):
+            or before_left["otherPaths"] or after_left["otherPaths"]
+            or any(".workflow/" + rel not in archived for rel, _, _ in before)
+            or not workflow_archivable(target)):
         raise Precondition("worktree_dirty", "the .workflow/ folder changed while it was archived; nothing was removed")
     try:
         # dest is not a link here; follow_symlinks is unavailable for utime on some platforms (Windows)

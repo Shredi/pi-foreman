@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { ChildRuns, UsageTail, ageText, rungOf } from "../runs.ts";
+import { ChildRuns, UsageTail, ageText } from "../runs.ts";
 import { trackedTmp } from "./_tmpbase.ts";
 
 const line = (launchId: string, input: number, output: number, total: number) => JSON.stringify({ role: "builder", launchId, input, cacheRead: 0, cacheWrite: 0, output, cost: { total } });
@@ -65,11 +65,13 @@ test("a foreground run that ends before its launch result is done at once", () =
   assert.deepEqual(c.views().map((v) => [v.role, v.state]), [["explorer", "done"]]);
 });
 
-test("rungOf: bottom is model, a role with a strong model is strong, else null", () => {
-  assert.equal(rungOf({}, "builder", true), "model");
-  assert.equal(rungOf({ builder: { strong: { model: "m" } } }, "builder", false), "strong");
-  assert.equal(rungOf({ builder: {} }, "builder", false), null);
-  assert.equal(rungOf(undefined, "builder", false), null);
+test("run rows keep the launch's classified rung, including an unknown one", () => {
+  const runs = new ChildRuns();
+  for (const [i, rung] of (["model", "strong", null] as const).entries()) {
+    runs.onLaunchCall(`c${i}`, { launchId: null, role: "builder", rung });
+    runs.onLaunched(`c${i}`, `r${i}`, ["builder"], i);
+  }
+  assert.deepEqual(runs.views().map((row) => row.rung), ["model", "strong", null]);
 });
 
 test("ageText: seconds, minutes, hours, days", () => {

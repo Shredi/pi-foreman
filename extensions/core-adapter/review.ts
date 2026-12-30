@@ -50,7 +50,7 @@ export function reviewTarget(config: Json | undefined, provider: string | undefi
 
 /**
  * D3: with no `providers.<provider>.review.model`, the cheapest model by registry `cost.input`
- * among the provider's role-map models (`model` and `strong` of every role, foreman included)
+ * among the provider's role-map models (every entry of every role, foreman included)
  * that the registry finds and has auth for; null when none (every ask goes to the human).
  */
 export function autoReviewTarget(config: Json | undefined, provider: string | undefined, registry: RegistryLike | undefined): ReviewTarget | null {
@@ -60,8 +60,8 @@ export function autoReviewTarget(config: Json | undefined, provider: string | un
   const ids = new Map<string, { provider: string; id: string }>();
   for (const r of Object.values(roles as Record<string, unknown>)) {
     if (!r || typeof r !== "object") continue;
-    const e = r as { model?: unknown; strong?: { model?: unknown } };
-    for (const m of [...(Array.isArray(e.model) ? e.model : [e.model]), e.strong?.model]) if (typeof m === "string" && m.trim()) {
+    const e = r as { model?: unknown };
+    for (const m of Array.isArray(e.model) ? e.model : [e.model]) if (typeof m === "string" && m.trim()) {
       const spec = modelRef(m, provider);
       ids.set(spec.base, spec);
     }

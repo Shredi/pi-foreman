@@ -1,6 +1,6 @@
 # PR tools (PR op family in the git tool pack)
 
-Design record of the 2026-10 PR-ops waves; docs/tools.md is the current reference.
+Historical design record of the 2026-10 PR-ops waves. For current behavior see [tools](../docs/tools.md), [model lists](../docs/roles.md#child-model-lists) and [retro](../docs/retro.md).
 
 ## 0. Status and scope
 

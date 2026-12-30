@@ -10,6 +10,7 @@ import { noteFolders, operandChecks, recordFolder, type Folders } from "../secre
 import { withLookupCache } from "../pathnorm.ts";
 import { mulberry32 } from "./_prng.ts";
 import { trackedTmp } from "./_tmpbase.ts";
+import { assertGrowth, workTimeMs } from "./_growth.ts";
 
 const HELPER = path.join(path.dirname(fileURLToPath(import.meta.url)), "_gate-lines.ts");
 type Run = [role: "builder" | "reviewer" | "foreman", mode: "judge" | "allow"];
@@ -80,36 +81,33 @@ test("braces nested thousands deep in a list are read once, not once per level",
   assert.deepEqual(out.v, ["judge danger-unclassified"]);
 });
 
-/** Work that grows with the text takes 4 times as long for 4 times the text, work that grows with its square 16 times. */
-const GROWTH = 8;
-/** The best times of `small` and of a text 4 times as long, in turns: the ratio does not depend on how fast or how busy the machine is. */
-function growth(t: { diagnostic(m: string): void }, small: number[], large: number[]): void {
-  const [a, b] = [Math.min(...small), Math.min(...large)];
-  t.diagnostic(`${a.toFixed(1)} ms, 4 times the text ${b.toFixed(1)} ms, ratio ${(b / a).toFixed(1)}`);
-  assert.ok(b / a < GROWTH, `4 times the text takes ${(b / a).toFixed(1)} times as long (${a.toFixed(1)} and ${b.toFixed(1)} ms)`);
-}
 const SLOW: [name: string, n: number, line: (n: number) => string][] = [
   ["braces nested around a range", 8000, (n) => `cat {a,${"{x".repeat(n)}..1${"}".repeat(n)}}`],
   ["a long name that stands in a longer one at every character", 12_000, (n) => `cat "${"a".repeat(2 * n)}@${"a".repeat(n)}; $X b"`],
 ];
 for (const [name, n, line] of SLOW) test(`the time grows with the text, not with its square: ${name}`, (t) => {
-  const out = verdicts(Array.from({ length: 10 }, (_, i) => line(i % 2 ? 4 * n : n)), [["builder", "judge"]], 120_000);
-  assert.deepEqual([...new Set(out.map((x) => x.v[0]))], ["judge danger-unclassified"]);
-  // whole milliseconds: a time of 0 counts as 1
-  const ms = (odd: number): number[] => out.filter((x) => x.i % 2 === odd).map((x) => Math.max(1, x.ms));
-  growth(t, ms(0), ms(1));
+  const { ratio } = assertGrowth(() => {
+    const out = verdicts(Array.from({ length: 10 }, (_, i) => line(i % 2 ? 4 * n : n)), [["builder", "judge"]], 120_000);
+    assert.deepEqual([...new Set(out.map((x) => x.v[0]))], ["judge danger-unclassified"]);
+    const ms = (odd: number): number[] => out.filter((x) => x.i % 2 === odd).map((x) => x.ms);
+    return [ms(0), ms(1)];
+  });
+  t.diagnostic(`${name}: ${ratio.toFixed(2)}x`);
 });
 
 test("the time grows with the text, not with its square: a long list as a redirect target in an outside folder", (t) => {
   // the look at the disk is a table here: only the work of the check itself counts
   const run = (n: number): number => {
     const word = `f=@${Array.from({ length: n }, (_, i) => `a${i}`).join(",")}`;
-    const at = performance.now();
+    const at = workTimeMs();
     operandChecks({ argv: [], cwd: "/wt" }, { cwd: "/wt", home: "/home/u", platform: "linux", resolver: () => null })(word, 0, { cwd: "/out", read: false, dup: false });
-    return performance.now() - at;
+    return workTimeMs() - at;
   };
-  const times = Array.from({ length: 10 }, (_, i) => run(i % 2 ? 20_000 : 5000));
-  growth(t, times.filter((_, i) => i % 2 === 0), times.filter((_, i) => i % 2 === 1));
+  const { ratio } = assertGrowth(() => {
+    const times = Array.from({ length: 10 }, (_, i) => run(i % 2 ? 20_000 : 5000));
+    return [times.filter((_, i) => i % 2 === 0), times.filter((_, i) => i % 2 === 1)];
+  });
+  t.diagnostic(`redirect list: ${ratio.toFixed(2)}x`);
 });
 
 const LIST = (n: number, last = ""): string => `f=@${Array.from({ length: last ? n - 1 : n }, (_, i) => `a${i}`).join(",")}${last && `,${last}`}`;
@@ -215,13 +213,14 @@ test("folder folding resumes at the previous prefix without mutating its list", 
 
 test("absolute POSIX words are not repeated from each candidate folder", { skip: process.platform === "win32" }, (t) => {
   const line = (n: number): string => `${FOLDERS}cat ${words(n, (i) => `'$B/a${i}'`)}`;
-  const out = verdicts([line(1000), line(4000), line(1000), line(4000)], MAIN_BUILDER, 40_000);
-  assert.ok(out.every((a) => a.v.every((v) => !v.startsWith("block"))));
-  // Compare to the same words without other candidate folders, not to an absolute deadline.
-  const own = verdicts([line(4000).slice(FOLDERS.length), line(4000).slice(FOLDERS.length)], MAIN_BUILDER, 40_000);
-  const [repeated, single] = [Math.min(out[1].ms, out[3].ms), Math.min(...own.map((a) => a.ms))];
-  t.diagnostic(`${repeated} ms with candidate folders; ${single} ms without`);
-  assert.ok(repeated < 5 * Math.max(1, single));
+  const { ratio } = assertGrowth(() => {
+    const out = verdicts([line(1000), line(4000), line(1000), line(4000)], MAIN_BUILDER, 40_000);
+    assert.ok(out.every((a) => a.v.every((v) => !v.startsWith("block"))));
+    // Compare to the same words without other candidate folders, not to an absolute deadline.
+    const own = verdicts([line(4000).slice(FOLDERS.length), line(4000).slice(FOLDERS.length)], MAIN_BUILDER, 40_000);
+    return [own.map((a) => a.ms), [out[1].ms, out[3].ms]];
+  }, { limit: 5 });
+  t.diagnostic(`candidate folders: ${ratio.toFixed(2)}x`);
 });
 
 test("long missing paths in the whole gate grow with the text, not its square", (t) => {
@@ -229,11 +228,23 @@ test("long missing paths in the whole gate grow with the text, not its square", 
     const miss = `${"a/".repeat(n)}f`;
     return [`cd '$B/${miss}'; cat f`, `cp notes.md ${miss}`, `cat ${miss}/../f`];
   });
-  const out = verdicts([...lines, ...lines], MAIN_BUILDER, 18_000);
-  for (let off = 0; off < 3; off++) {
-    assert.deepEqual(out.filter((a) => a.i % 3 === off).map((a) => a.v), Array.from({ length: 8 }, () => out[off].v));
-    const times = (i: number): number[] => [out[i], out[i + lines.length]].map((a) => Math.max(1, a.ms));
-    growth(t, times(off), times(off + 6));
-    growth(t, times(off + 3), times(off + 9));
+  // Each child measures all six pairs; reuse its samples for the corresponding round of each pair.
+  const rounds: Answer[][] = [];
+  const measure = (): Answer[] => {
+    const out = verdicts([...lines, ...lines], MAIN_BUILDER, 18_000);
+    for (let off = 0; off < 3; off++) {
+      assert.deepEqual(out.filter((a) => a.i % 3 === off).map((a) => a.v), Array.from({ length: 8 }, () => out[off].v));
+    }
+    return out;
+  };
+  for (let i = 0; i < 6; i++) {
+    let round = 0;
+    const { ratio } = assertGrowth(() => {
+      const out = rounds[round] ??= measure();
+      round++;
+      const times = (j: number): number[] => [out[j].ms, out[j + lines.length].ms];
+      return [times(i), times(i + 6)];
+    });
+    t.diagnostic(`missing path pair ${i + 1}: ${ratio.toFixed(2)}x`);
   }
 });

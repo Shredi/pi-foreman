@@ -19,7 +19,7 @@ from driver import PROVIDER_A, load_fixture
 from test_replay import REASON, ReplayCase
 from test_replay_review_flow import usage
 
-CONFIG = {"providers": {PROVIDER_A: {"strongAbove": 1000, "roles": {"builder": {"strong": {"model": "%s/finalizer" % PROVIDER_A}}}}}}
+CONFIG = {"providers": {PROVIDER_A: {"strongAbove": 1000, "roles": {"builder": {"model": ["%s/builder" % PROVIDER_A, "%s/finalizer" % PROVIDER_A]}}}}}
 
 
 @unittest.skipIf(REASON is not None, "replay prerequisites missing: %s" % REASON)

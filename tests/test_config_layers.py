@@ -99,11 +99,11 @@ class LayerRulesTest(unittest.TestCase):
         self.assertEqual(set(proles), {"builder"})
         self.assertIn("project providers.p1.roles.intruder ignored", "\n".join(res["warnings"]))
 
-    def test_project_still_picks_models_and_fallback(self):
+    def test_project_cannot_pick_child_model_but_main_fallback_is_kept(self):
         res = self.load(proj={"providers": {"p1": {"roles": {"builder": {"model": "p1/b"}},
                                                    "fallback": {"provider": "p2"}}}})
         p1 = res["config"]["providers"]["p1"]
-        self.assertEqual(p1["roles"]["builder"]["model"], "p1/b")
+        self.assertNotIn("model", p1["roles"]["builder"])
         self.assertEqual(p1["fallback"], {"provider": "p2"})
         self.assertEqual(res["errors"], [])
 
@@ -139,14 +139,14 @@ class LayerRulesTest(unittest.TestCase):
             self.assertIsNone(res["config"]["trace"]["dir"], value)
             self.assertIn("must not be inside a .git or .pi directory", "\n".join(res["warnings"]))
 
-    def test_strong_model_only_from_l1_l3_l2(self):
-        l2 = {"providers": {"p1": {"roles": {"builder": {"model": "p1/b", "strong": {"model": "p1/big"}}}}}}
-        res = self.load(l2=l2, proj={"providers": {"p1": {"roles": {"builder": {"strong": {"model": "p1/x"}}}}}},
-                        session={"providers": {"p1": {"roles": {"builder": {"strong": {"model": "p1/y"}}}}}})
-        self.assertEqual(res["config"]["providers"]["p1"]["roles"]["builder"]["strong"], {"model": "p1/big"})
+    def test_child_model_list_only_from_l1_l3_l2(self):
+        l2 = {"providers": {"p1": {"roles": {"builder": {"model": ["p1/b", "p1/big"]}}}}}
+        res = self.load(l2=l2, proj={"providers": {"p1": {"roles": {"builder": {"model": ["p1/x"]}}}}},
+                        session={"providers": {"p1": {"roles": {"builder": {"model": ["p1/y"]}}}}})
+        self.assertEqual(res["config"]["providers"]["p1"]["roles"]["builder"]["model"], ["p1/b", "p1/big"])
         joined = "\n".join(res["warnings"])
-        self.assertIn("project providers.p1.roles.builder.strong ignored", joined)
-        self.assertIn("session providers.p1.roles.builder.strong ignored", joined)
+        self.assertIn("project providers.p1.roles.builder.model ignored", joined)
+        self.assertIn("session providers.p1.roles.builder.model ignored", joined)
 
     def test_tools_git_project_true_dropped_false_kept(self):
         res = self.load(l2={"tools": {"git": True}}, proj={"tools": {"git": False}})
@@ -165,25 +165,6 @@ class LayerRulesTest(unittest.TestCase):
             self.assertEqual(res["config"]["tools"]["prHost"], "glab")
             self.assertIn("project tools.prHost ignored: the project may not set this key "
                           "(the PR host program comes from the user or overlay config)", "\n".join(res["warnings"]))
-
-    def test_strong_on_revision_false_only(self):
-        res = self.load(proj={"providers": {"p1": {"strongOnRevision": True}}})
-        self.assertNotIn("strongOnRevision", res["config"]["providers"]["p1"])
-        self.assertIn("project providers.p1.strongOnRevision ignored: it would loosen", "\n".join(res["warnings"]))
-        res = self.load(l2={"providers": {"p1": {"strongOnRevision": True}}},
-                        proj={"providers": {"p1": {"strongOnRevision": False}}})
-        self.assertIs(res["config"]["providers"]["p1"]["strongOnRevision"], False)
-        res = self.load(l2={}, proj={}, session={"providers": {"p1": {"strongOnRevision": True}}})
-        self.assertNotIn("strongOnRevision", res["config"]["providers"]["p1"])
-        self.assertIn("session providers.p1.strongOnRevision ignored", "\n".join(res["warnings"]))
-
-    def test_ladder_strong_on_revision_false_only(self):
-        res = self.load(proj={"ladder": {"strongOnRevision": False}, "roles": {"builder": {"strongOnRevision": True}}})
-        self.assertIs(res["config"]["ladder"]["strongOnRevision"], False)
-        self.assertIn("project roles.builder.strongOnRevision ignored: it would loosen", "\n".join(res["warnings"]))
-        res = self.load(l2={"ladder": {"strongOnRevision": False}}, proj={}, session={"ladder": {"strongOnRevision": True}})
-        self.assertIs(res["config"]["ladder"]["strongOnRevision"], False)
-        self.assertIn("session ladder.strongOnRevision ignored", "\n".join(res["warnings"]))
 
     def test_removed_review_caps_in_a_layer_load_without_error(self):
         # reviews run until clean (loop guard): the three old caps have no rule and no default; a layer that still sets them loads
@@ -363,9 +344,9 @@ class LayerRulesTest(unittest.TestCase):
     def test_removed_count_keys_are_unknown(self):
         # the tier follows the foreman's judgement: these keys are gone, a config that still names one gets the unknown-key warning and no effect
         res = self.load(proj={"ceremony": {"trivialBound": {"files": 5}, "heavyFileCount": 3, "heavyThreshold": "strict"}},
-                        l2={"ladder": {"sizing": {"largeFileLines": 10, "maxModules": 1}}}, session={})
+                        session={})
         joined = "\n".join(res["warnings"])
-        for key in ("ceremony.trivialBound", "ceremony.heavyFileCount", "ceremony.heavyThreshold", "ladder.sizing.largeFileLines", "ladder.sizing.maxModules"):
+        for key in ("ceremony.trivialBound", "ceremony.heavyFileCount", "ceremony.heavyThreshold"):
             self.assertIn(key, joined)
 
     def test_frugality_keys_tighten_only(self):
@@ -417,13 +398,6 @@ class LayerRulesTest(unittest.TestCase):
             self.assertIn("project %s ignored" % key, warnings)
         res = self.load(l2={"ceremony": {"planReview": {"heavy": False}}}, proj={}, session={})
         self.assertEqual(res["config"]["ceremony"]["planReview"]["heavy"], False)
-
-    def test_fact_critical_rung_user_only(self):
-        res = self.load(proj={"ladder": {"research": {"factCriticalRung": "p/x"}}}, session={})
-        self.assertIsNone(res["config"]["ladder"]["research"]["factCriticalRung"])
-        self.assertIn("project ladder.research ignored", "\n".join(res["warnings"]))
-        res = self.load(l2={"ladder": {"research": {"factCriticalRung": "p/x"}}}, proj={}, session={})
-        self.assertEqual(res["config"]["ladder"]["research"]["factCriticalRung"], "p/x")
 
     def test_user_layer_reaches_the_eee843d_row(self):
         row = {"ledgerHelper": "off", "reviewPerRevision": False}
@@ -527,11 +501,11 @@ class LayerRulesTest(unittest.TestCase):
         self.assertEqual(res["config"]["ceremony"]["required"]["standard"], [])
         self.assertIn("project ceremony.required ignored: not an object", "\n".join(res["warnings"]))
 
-    def test_pin_role_model_settable_review_ignored(self):
+    def test_session_child_model_and_review_ignored(self):
         res = self.load(session={"providers": {"p1": {"roles": {"builder": {"model": "p1/s"}},
                                                       "review": {"model": "p1/r"}}}})
         p1 = res["config"]["providers"]["p1"]
-        self.assertEqual(p1["roles"]["builder"]["model"], "p1/s")
+        self.assertNotIn("model", p1["roles"]["builder"])
         self.assertNotIn("review", p1)
         self.assertIn("session providers.p1.review ignored", "\n".join(res["warnings"]))
 

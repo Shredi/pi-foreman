@@ -188,8 +188,9 @@ A child foreman session (`PI_FOREMAN_HANDOFF_DIR` set) never closes itself, and 
   The line `workflow archive: <dir> (<n> files[, <k> sockets or pipes not copied])` goes into the report; a session cwd that is another worktree and has files
   in its snapshot adds `workflow archive (session cwd): <dir> (<n> files)` (the `workflow-cwd/` dir) for the second snapshot. When something was left out,
   `workflow archive left out: <what (why)>; ...` follows (`closed/ (other rounds)`, `archive/ (earlier snapshots)`, `N links`,
-  `N files whose archive path holds a link`, `N unreadable or special entries` (unreadable folders, files that fail `stat`, devices),
-  `N files older than the session` (main worktree only), `N files over the 64 MiB cap: a, b, ...`). Self-clean refuses
+  `N files whose archive path holds a link`, `N unreadable or special entries` (unreadable or changed folders, files that fail `stat`, devices),
+  `N files moved or replaced during the copy`, `N files older than the session` (main worktree only),
+  `N files over the 64 MiB cap: a, b, ...`). Self-clean refuses
   if the target's archive leaves out anything required. Omissions from the separate session cwd archive are reported
   but do not keep the target worktree.
   The report separately counts disposable files and links left out and names up to three. In both removal paths, a
@@ -271,7 +272,8 @@ Cleanup runs when `close.autoClean` is on and not `--dry-run`. Per manifest entr
   worktree whose commits are in the pushed round branch is removed. The sweep and `foreman close` cleanup use no such refs. Removal is `git worktree remove` without `--force`, then `git branch -d`
   (`-D` only with the verified-merged fact of a [self-finish](#self-finish-on-merge)). Cleanup of a manifest entry never uses `-D`.
   After Git deregisters the worktree, cleanup unlinks any Windows junctions left inside it without following them and removes empty directories.
-  If the folder remains, `worktree_remains` names what needs manual cleanup and says if the local branch was not deleted.
+  Folders on a different device from the original worktree are left untouched. If the folder remains, `worktree_remains`
+  names what needs manual cleanup and says if the local branch was not deleted.
 - Ignored settings: a top-level `.pi/settings.json` is allowed only if it is a regular file, not a link, no larger than
   64 KiB, and parses to the fresh `setup --develop` shape: only a `packages` key, with `".."` first and at most one override
   after it. The override must have exactly `source` (a string) and `extensions`, `skills`, `prompts`, `themes` (all empty

@@ -1,25 +1,17 @@
-// Launch sizing (R39): a builder launch declares `size: {files, largestFileLines?, modules?}` and `risk: [...]`;
-// the adapter strips both fields from every launch, measures the named files itself and picks the rung
-// from the rule table (docs/ladder.md; the risk rows only: the measured size no longer picks the rung and fills the launch trace). Sizing only raises the rung: an explicit lower `model` needs a `reason`.
-// Rungs only, never model names. Without `ladder.sizing` in the config the L1 values below apply.
+// Launch sizing measures the named files and identifies the builder's fixed risk floor.
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { get, type Json } from "./config.ts";
+import type { Json } from "./config.ts";
 import { filler, fromJsonText } from "./jsontext.ts";
 import { locateRepo } from "./gitdrift.ts";
-import { cappedRung, splitLevel } from "./launchmodel.ts";
-import { hasStrongRung, ranksAbove, launchEntries } from "./ladder.ts";
+import { launchEntries } from "./ladder.ts";
+import type { ModelPick } from "./modellist.ts";
 import { isLaunchOccasion, LAUNCH_OCCASIONS, type LaunchOccasion } from "./occasion.ts";
 import { workspaceOf } from "./python.ts";
 import { partCountOf } from "./worktool.ts";
-import { nextRankAboveStrong, type Rank } from "./ranks.ts";
 import { RISKS, type Risk } from "./tierfloor.ts";
 
 export { RISKS, type Risk };
-export type Rung = "default" | "strong" | "top";
-const ORDER: readonly Rung[] = ["default", "strong", "top"];
-export const rungIndex = (r: Rung): number => ORDER.indexOf(r);
-
 /** At most this many files are read; each file beyond it counts as large. */
 export const MAX_FILES = 20;
 /** A file over this many bytes is not read and counts as large. */
@@ -28,25 +20,6 @@ export const MAX_BYTES = 1 << 20;
 export const MAX_WALK_ENTRIES = 2000;
 
 const isObj = (v: unknown): v is Json => !!v && typeof v === "object" && !Array.isArray(v);
-
-export interface SizingConfig {
-  enabled: boolean;
-  strongRisks: string[];
-  topRisks: string[];
-  topRung: string | null;
-}
-
-/** `ladder.sizing` of the merged config with the L1 values as fallbacks. */
-export function sizingConfig(config: Json | undefined): SizingConfig {
-  const tags = (v: unknown, d: string[]): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : d);
-  const top = get(config, "ladder.sizing.topRung");
-  return {
-    enabled: get(config, "ladder.sizing.enabled") !== false,
-    strongRisks: tags(get(config, "ladder.sizing.strongRisks"), ["guard", "permission", "parser", "concurrency", "security"]),
-    topRisks: tags(get(config, "ladder.sizing.topRisks"), ["design"]),
-    topRung: typeof top === "string" && top.trim() ? top.trim() : null,
-  };
-}
 
 export interface Declared {
   size: { files: string[]; largestFileLines?: number; modules?: number } | null;
@@ -87,24 +60,16 @@ export function riskOf(raw: unknown): Risk[] {
 }
 
 /** The sentence the model sees (tool description, error hint): where `size`, `risk` and `reason` go. */
-export const TOP_LEVEL_NOTE = "`size: {files: [\"path\", ...], largestFileLines?, modules?}`, `risk: [...]` and `reason` (the text `model: \"strong\"` without a fired trigger and a `model` below the measured rung need) are top-level keys of this call, beside `agent` and `task`, never inside `options` or `args`.";
+export const TOP_LEVEL_NOTE = "`size: {files: [\"path\", ...], largestFileLines?, modules?}`, `risk: [...]` and `reason` (needed for a weaker or an unlisted model) are top-level keys, beside `agent` and `task`, not inside `options` or `args`.";
 
 /** The sentence the model sees (tool description): a child gets MCP tools only when its launch names them. */
 export const MCP_LAUNCH_NOTE = "A child gets no MCP tools unless the launch names them: `mcp: [\"server\", \"server/tool\"]`. `mcp` is a top-level key of this call, beside `agent` and `task`, never inside `options` or `args`, and stays inside the role's ceiling (`roles.<role>.mcp`); no `mcp` or `[]` means none. Name the tools the task probably needs as `server/tool` (up front from the first request); the bare `server` lets the child search the rest.";
 
-/** The foreman's `subagent` tool description with the placement sentence and the MCP sentence added; null when sizing is off, the tool is not declared or the sentence is already there. */
-export function subagentDescription(declared: readonly { name: string; description?: string }[], enabled: boolean): string | null {
-  if (!enabled) return null;
+/** Add the placement and MCP sentences to the foreman's `subagent` description, once. */
+export function subagentDescription(declared: readonly { name: string; description?: string }[]): string | null {
   const sub = declared.find((t) => t.name === "subagent");
   if (!sub || typeof sub.description !== "string" || sub.description.includes(TOP_LEVEL_NOTE)) return null;
   return `${sub.description}\n\nBuilder launches (pi-foreman): ${TOP_LEVEL_NOTE} ${MCP_LAUNCH_NOTE}`;
-}
-
-/** The foreman's `subagent` tool description with the MCP sentence alone (sizing off); null when the tool is not declared or the sentence is already there. */
-export function mcpDescription(declared: readonly { name: string; description?: string }[]): string | null {
-  const sub = declared.find((t) => t.name === "subagent");
-  if (!sub || typeof sub.description !== "string" || sub.description.includes(MCP_LAUNCH_NOTE)) return null;
-  return `${sub.description}\n\n${MCP_LAUNCH_NOTE}`;
 }
 
 /** The text appended to a pi-subagents refusal caused by a misplaced `size`/`risk`/`reason`; null for any other error text. */
@@ -451,170 +416,56 @@ export function measure(d: Declared["size"], entryCwd: string, sessionCwd: strin
   return out;
 }
 
-export interface Decision {
-  rule: string;
-  rung: Rung;
-}
+const MODEL_RISKS = ["guard", "permission", "security", "parser", "concurrency", "design"];
 
-/** The sizing rung from the first matching row of the rule table. */
-export function decide(_m: Measured, risk: readonly string[], cfg: SizingConfig): Decision {
-  if (risk.some((r) => cfg.topRisks.includes(r))) return { rule: "risk_top", rung: "top" };
-  if (risk.some((r) => cfg.strongRisks.includes(r))) return { rule: "risk_strong", rung: "strong" };
-  return { rule: "small", rung: "default" };
-}
-
-export interface RungContext {
-  roles: Record<string, Json>;
-  ranks: Map<string, Rank[]>;
-  /** The resolved top model, if any. */
-  top: string | null;
-}
-
-/** The rung a model of the builder stands for; null when it cannot be told (an unranked id counts as not below). */
-export function rungOfModel(model: string, c: RungContext): Rung | null {
-  const base = splitLevel(model.trim()).base;
-  if (base === "default") return "default";
-  if (base === "strong") return "strong";
-  const r = c.roles.builder;
-  const own = isObj(r) && typeof r.model === "string" ? splitLevel(r.model).base : null;
-  const strong = isObj(r) && isObj(r.strong) && typeof r.strong.model === "string" && r.strong.model ? splitLevel(r.strong.model).base : null;
-  if (c.top && base === splitLevel(c.top).base) return "top";
-  if (strong && base === strong) return "strong";
-  if (own && base === own) return "default";
-  if (!strong) return null;
-  const up = ranksAbove(c.ranks, base, strong);
-  if (up === true) return "top";
-  if (up === false) return ranksAbove(c.ranks, strong, base) === true ? "default" : "strong";
-  return null;
-}
-
-/** The top model: `topRung`, else the next rank above the builder's strong rung, level-capped; null when neither exists. */
-export function topModel(config: Json | undefined, roles: Record<string, Json>, maxThinking: unknown, childMaxThinking: unknown): string | null {
-  const own = sizingConfig(config).topRung ?? nextRankAboveStrong(config, roles, "builder");
-  if (!own) return null;
-  const capped = cappedRung(own, maxThinking, childMaxThinking);
-  const r = roles.builder;
-  const strong = isObj(r) && isObj(r.strong) && typeof r.strong.model === "string" ? splitLevel(r.strong.model).base : null;
-  return strong && splitLevel(capped).base === strong ? null : capped;
-}
-
-export interface Combination {
-  /** The entry launches refused: its explicit model is below the sizing rung and no reason was given. */
-  refuse?: boolean;
-  /** The entry climbs to the sizing rung (no keyword, base below it). */
-  climb?: boolean;
-  note: string[];
-}
-
-/**
- * How an entry's sizing rung meets its model choice. `target` is the effective rung (top already fell back to strong when no top
- * model exists; `capped` says so). Explicit model: at or above the target it stays; below it needs a reason. No model: raise to the
- * target when the existing logic (`base`) is below it. No strong rung mapped: nothing changes, `capped`.
- */
-export function combine(o: { target: Rung; capped: boolean; passed: Rung | null | "none"; base: Rung; reason: boolean; hasStrong: boolean }): Combination {
-  const note: string[] = [];
-  if (!o.hasStrong) return { note: o.target === "default" && !o.capped ? note : ["capped"] };
-  if (o.capped) note.push("capped");
-  if (o.passed !== "none") {
-    note.unshift("explicit");
-    if (o.passed === null || rungIndex(o.passed) >= rungIndex(o.target)) return { note };
-    if (!o.reason) return { refuse: true, note };
-    note.push("override");
-    return { note };
-  }
-  if (rungIndex(o.base) >= rungIndex(o.target)) return { note };
-  return { climb: true, note };
-}
-
-/** The refusal for a below-rung explicit model without a reason. */
-export function belowMessage(rule: string, rung: Rung, m: Measured): string {
-  return `pi-foreman: launch refused [sizing_below]: the builder's model is below the ${rung} rung that launch sizing asks for (rule ${rule}: ${m.files} file(s), ${m.lines} lines, ${m.modules} module(s)). Pass \`reason\` as an extra top-level field of the subagent call saying why the lower model is enough, or launch without \`model\`.`;
-}
+export const modelRisks = (tags: readonly string[]): string[] => [...new Set(tags.filter((tag) => MODEL_RISKS.includes(tag)))];
 
 export interface EntryPlan {
   entry: Json;
   role: string;
-  rule: string;
-  base: Rung;
-  /** The effective sizing rung (top falls back to strong without a top model). */
-  target: Rung;
+  rule: "not_builder" | "small" | "undeclared" | "risk_strong";
+  base: "default" | "strong";
   measured: Measured | null;
-  risk: string[];
-  /** Strong risk tags the next item or pre-pr reviewer is asked to probe. */
+  risk: readonly string[];
   probe: string[];
-  combo: Combination;
+  omitted: string[];
+  carried: boolean;
 }
 
-export interface SizingOptions {
-  config: Json | undefined;
-  roles: Record<string, Json>;
-  ranks: Map<string, Rank[]>;
-  cwd: string;
-  tier: string | undefined;
-  /** A revision climb (ladder.ts revisionClimb) applies to this call: the existing logic already gives strong. */
-  revisionClimb: boolean;
-  /** The vetted top model (rank policy passed), or null. */
-  top: string | null;
-}
-
-/**
- * Size every launch entry of a call (after takeSizing): a refusal text, or one plan per entry that carries a trace.
- * An entry that climbs gets `model: "strong"` here (per entry, so LadderState.plan climbs it with reason `sizing`);
- * the top model is written later by the caller, after applyLaunchModels.
- */
-export function planSizing(input: Json, taken: Map<Json, Declared>, carried: ReadonlySet<Json>, o: SizingOptions): { block?: string; plans: EntryPlan[]; climbs: Set<Json> } {
-  const cfg = sizingConfig(o.config);
+export function planSizing(input: Json, taken: ReturnType<typeof takeSizing>, recorded: readonly string[], cwd: string): { block: string } | { plans: EntryPlan[] } {
   const plans: EntryPlan[] = [];
-  const climbs = new Set<Json>();
-  const ctx: RungContext = { roles: o.roles, ranks: o.ranks, top: o.top };
-  const strongMapped = hasStrongRung(o.roles, "builder");
-  // Only the entries that launch now: `narrowLaunch` cut the others away and queued them; they are sized when they relaunch.
-  for (const e of launchEntries(input)) {
-    const d = taken.get(e);
-    if (!d) continue;
-    const role = e.agent as string;
-    const none: Combination = { note: [] };
-    if (role !== "builder") {
-      if (carried.has(e)) plans.push({ entry: e, role, rule: "not_builder", base: "default", target: "default", measured: null, risk: [], probe: [], combo: none });
-      continue;
-    }
-    const passedRaw = e.model ?? input.model;
-    const passedStr = typeof passedRaw === "string" && passedRaw.trim() ? passedRaw.trim() : null;
-    const passed: Rung | null | "none" = passedStr === null ? "none" : rungOfModel(passedStr, ctx);
-    const base: Rung = passedStr !== null ? (passed === "none" || passed === null ? "default" : passed) : o.tier === "heavy" || o.revisionClimb ? "strong" : "default";
-    if (!d.size && !d.risk) {
-      plans.push({ entry: e, role, rule: "undeclared", base, target: "default", measured: null, risk: [], probe: [], combo: none });
-      continue;
-    }
-    const risk = d.risk ?? [];
-    const m = measure(d.size, typeof e.cwd === "string" && e.cwd ? e.cwd : o.cwd, o.cwd);
-    if (m.invalid) return { block: m.invalid, plans: [], climbs };
-    const dec = decide(m, risk, cfg);
-    const target: Rung = dec.rung === "top" && !o.top ? "strong" : dec.rung;
-    const reasonRaw = e.reason ?? input.reason;
-    const combo = combine({ target, capped: target !== dec.rung, passed, base, reason: typeof reasonRaw === "string" && reasonRaw.trim() !== "", hasStrong: strongMapped });
-    if (combo.refuse) return { block: belowMessage(dec.rule, target, m), plans: [], climbs };
-    if (combo.climb) {
-      e.model = "strong";
-      climbs.add(e);
-    }
-    plans.push({ entry: e, role, rule: dec.rule, base, target, measured: m, risk, probe: risk.filter((r) => cfg.strongRisks.includes(r)), combo });
+  const recordedFloor = modelRisks(recorded);
+  for (const entry of launchEntries(input)) {
+    if (typeof entry.agent !== "string") continue;
+    const role = entry.agent;
+    const d = taken.entries.get(entry);
+    const builder = role === "builder";
+    const risk = builder ? d?.risk ?? recorded : [];
+    const probe = modelRisks(risk);
+    const omitted = builder && d?.risk ? recordedFloor.filter((t) => !probe.includes(t)) : [];
+    const carried = taken.carried.has(entry);
+    const measured = builder && carried ? measure(d?.size ?? null, typeof entry.cwd === "string" && entry.cwd ? entry.cwd : cwd, cwd) : null;
+    if (measured?.invalid) return { block: measured.invalid };
+    plans.push({ entry, role, rule: !builder ? "not_builder" : probe.length ? "risk_strong" : carried ? "small" : "undeclared", base: "default", measured, risk, probe, omitted, carried });
   }
-  return { plans, climbs };
+  return { plans };
 }
 
-/** The `launch_sizing` record of a planned entry; `final` is the rung of the model the entry launches on. */
-export function sizingTrace(p: EntryPlan, final: Rung): Record<string, unknown> {
+/** A launch frame keeps the capped model for cost measurement, with the written entry's rung. */
+export function sizingTrace(p: EntryPlan, pick: ModelPick | undefined, callId: string): Record<string, unknown> {
   const m = p.measured;
   return {
     event: "launch_sizing",
     role: p.role,
     rule: p.rule,
-    rung: final,
+    rung: pick?.strong ? "strong" : "default",
     base: p.base,
     ...(m ? { files: m.files, lines: m.lines, declaredLines: m.declaredLines, modules: m.modules, declaredModules: m.declaredModules, outside: m.outside } : {}),
     ...(p.risk.length ? { risk: p.risk.join(",") } : {}),
-    ...(p.combo.note.length ? { note: p.combo.note.join(",") } : {}),
+    floor: pick?.floor,
+    picked: pick?.picked ?? "harness",
+    callId,
+    model: typeof p.entry.model === "string" ? p.entry.model : undefined,
   };
 }
 

@@ -313,6 +313,10 @@ cases("worktree_remove with an archive", {
   "a file nobody may read": { request: arch(), setup: wt(file(".workflow/a")), needs: "rights", patch: locked(".workflow/a", 0o200), check: (run) => assert.match(run.answer.message, /the \.workflow\/ archive failed: Permission denied/) },
   "a relative archive": { request: arch({}, "arch"), setup: wt(file(".workflow/a")), check: refused("bad_request", /absolute path outside/) },
   "an archive in the worktree": { request: arch({}, "{cwd}/../wt/arch"), setup: wt(file(".workflow/a")), check: refused("bad_request", /absolute path outside/) },
+  ...Object.fromEntries(["", "/", "/.workflow/.."].map((suffix) => [`the worktree itself as archive (${suffix || "plain"})`, {
+    request: arch({}, `{cwd}/../wt${suffix}`), setup: wt(file(".workflow/notes.log")),
+    check: all(refused("bad_request", /workflowArchive must be an absolute path outside the worktree/), gone("wt/notes.log")),
+  } satisfies Named])),
   "a note that is the same file as its copy": { request: arch(), setup: wt(file(".workflow/a"), (cwd) => { write(cwd, "../arch/w/b", ""); fs.linkSync(path.join(wtOf(cwd), ".workflow/a"), path.join(cwd, "../arch/w/a")); }), check: all(refused("worktree_dirty", /archive failed: SameFileError/), there("arch/w/a")) },
   "an archive in the notes": { request: arch({}, "{cwd}/../wt/.workflow/arch"), setup: wt(file(".workflow/a")), check: refused("bad_request") },
   "an archive that is a link": { request: arch({}, "{cwd}/../l"), setup: wt(file(".workflow/a"), beside("real/x"), (cwd) => fs.symlinkSync("real", path.join(path.dirname(cwd), "l"))), needs: "posix", check: refused("bad_request", /is a link/) },
@@ -458,7 +462,7 @@ os.lstat, os.rmdir, os.scandir = fail_at(real_lstat, "no-look"), fail_at(real_rm
           return {
             lstat: (p) => { deny(p, "no-look"); return root.lstat!(p); },
             scanNames: (p) => { deny(p, "no-list"); return root.scanNames!(p); },
-            rmdirEntry: (p, plain) => { deny(p, "denied"); root.rmdirEntry!(p, plain); },
+            rmdirEntry: (p, plain, ids) => { deny(p, "denied"); root.rmdirEntry!(p, plain, ids); },
           };
         },
       }), check: all(remains(/remaining: denied, no-list, no-look\)/), there("wt/denied", "wt/no-look", "wt/no-list"), gone("wt/clear")),
@@ -471,9 +475,9 @@ def vanished(p, *a, **kw):
     if p == os.path.join(top, "wt", "child"): real_rmdir(p)
     return real_rmdir(p, *a, **kw)
 os.rmdir = vanished`,
-      port: (root, cwd) => ({ rmdirEntry(p, plain) {
+      port: (root, cwd) => ({ rmdirEntry(p, plain, ids) {
         if (p === path.join(wtOf(cwd), "child")) fs.rmdirSync(p);
-        root.rmdirEntry!(p, plain);
+        root.rmdirEntry!(p, plain, ids);
       } }),
     }), check: removed(),
   },
@@ -487,9 +491,9 @@ def swapped(p, *a, **kw):
         open(p, "wb").write(b"keep")
     return real_rmdir(p, *a, **kw)
 os.rmdir = swapped`,
-      port: (root, cwd) => ({ rmdirEntry(p, plain) {
+      port: (root, cwd) => ({ rmdirEntry(p, plain, ids) {
         if (p === path.join(wtOf(cwd), "child")) { fs.rmdirSync(p); fs.writeFileSync(p, "keep"); }
-        root.rmdirEntry!(p, plain);
+        root.rmdirEntry!(p, plain, ids);
       } }),
     }), check: all(remains(/remaining: child\)/), there("wt/child")),
   },
@@ -553,7 +557,7 @@ os.rmdir, os.lstat = rmdir, lstat`,
       port: (root, cwd) => {
         let removed = false;
         return {
-          rmdirEntry(p, plain) { root.rmdirEntry!(p, plain); if (p === wtOf(cwd)) removed = true; },
+          rmdirEntry(p, plain, ids) { root.rmdirEntry!(p, plain, ids); if (p === wtOf(cwd)) removed = true; },
           lstat(p) {
             if (removed && p === wtOf(cwd)) throw Object.assign(new Error("denied"), { code: "EACCES" });
             return root.lstat!(p);
@@ -631,6 +635,55 @@ cases("worktree_remove, races and failures", {
     ...atGit("stash", 1, `os.rename(os.path.join(top, "wt", "dist"), os.path.join(top, "moved")); os.symlink("../deps", os.path.join(top, "wt", "dist"))`, (top) => { fs.renameSync(path.join(top, "wt/dist"), path.join(top, "moved")); fs.symlinkSync("../deps", path.join(top, "wt/dist")); }),
     check: all(removed(), there("deps/keep", "moved/a")),
   },
+  ...Object.fromEntries(["sub", "sub/dist"].map((swapped) => [`a checked ${swapped} swapped to an outside link before the delete`, {
+    request: ask(), setup: wtSub(file("sub/dist/a"), beside("deps/dist/keep"), beside("deps/keep")),
+    patch: {
+      python: `
+source = os.path.join(top, "wt", *${JSON.stringify(swapped.split("/"))})
+other = os.path.join(top, "deps"${swapped === "sub/dist" ? ', "dist"' : ""})
+real_lexists = os.path.lexists
+def lexists(p):
+    result = real_lexists(p)
+    if p == os.path.join(top, "wt", "sub", "dist", ".git") and sys._getframe(1).f_code.co_name == "delete_untracked":
+        os.rename(source, os.path.join(top, "hold"))
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(other, source)
+        else: os.symlink(other, source, target_is_directory=True)
+    return result
+os.path.lexists = lexists`,
+      port: (root, cwd) => ({ lexists(p) {
+        const result = root.lexists!(p);
+        if (p === path.join(wtOf(cwd), "sub/dist/.git") && new Error().stack?.includes("deleteUntracked")) {
+          const source = path.join(wtOf(cwd), swapped);
+          const other = path.join(cwd, "../deps", swapped === "sub/dist" ? "dist" : "");
+          fs.renameSync(source, path.join(cwd, "../hold"));
+          directoryLink(other, source);
+        }
+        return result;
+      } }),
+    },
+    check: all(failed("untracked_outside", /sub\/dist\/ changed during the removal/), there("wt/.git", "deps/dist/keep", "deps/keep", swapped === "sub" ? "hold/dist/a" : "hold/a"), calls(...CHECKED)),
+  } satisfies Named])),
+  "litter under a parent link inside the worktree can still go": {
+    request: ask(), setup: wtSub(file("sub/dist/a")),
+    ...atGit("stash", 1, `exec(${JSON.stringify(`
+source = os.path.join(top, "wt", "sub")
+inside = os.path.join(top, "wt", "junk")
+os.rename(source, inside)
+if os.name == "nt":
+    import _winapi
+    _winapi.CreateJunction(inside, source)
+else: os.symlink(inside, source, target_is_directory=True)`)})`, (top) => {
+      const wt = path.join(top, "wt"), sub = path.join(wt, "sub"), inside = path.join(wt, "junk");
+      fs.renameSync(sub, inside);
+      directoryLink(inside, sub);
+    }),
+    // Git follows the Windows junction and sees unchanged sub/t; on POSIX it sees a symlink replacing sub.
+    check: win
+      ? all(removed(), calls(...CHECKED, "worktree remove", "branch"), goneFirst("wt/junk/dist"))
+      : all(failed("git_failed"), there("wt/sub", "wt/junk/t"), gone("wt/junk/dist"), calls(...CHECKED, "worktree remove")),
+  },
   "litter is gone after the check": { request: ask(), setup: wt(file("dist/a"), file(".DS_Store")), ...atGit("stash", 1, `os.unlink(os.path.join(top, "wt", "dist", "a")); os.rmdir(os.path.join(top, "wt", "dist"))`, (top) => fs.rmSync(path.join(top, "wt/dist"), { recursive: true })), check: removed() },
   "the branch gets a commit after the check: it stays": {
     request: withSha(verified()), setup: wt(commit()), ...atGit("update-ref", 1, `open(os.path.join(here, ".git", "refs", "heads", "feat"), "wb").write(open(os.path.join(here, ".git", "refs", "heads", "main"), "rb").read())`, (top) => fs.copyFileSync(path.join(top, "cwd/.git/refs/heads/main"), path.join(top, "cwd/.git/refs/heads/feat"))),
@@ -640,13 +693,14 @@ cases("worktree_remove, races and failures", {
   "a litter file that cannot be deleted": { request: ask(), setup: wt(file(".DS_Store")), patch: fails("unlink", ["unlink"], "wt/.DS_Store"), check: all(failed("os_error"), there("wt/.DS_Store")) },
   "the notes change while they are copied": { request: arch(), setup: wt(file(".workflow/a"), file(".workflow/b")), patch: {
     python: `
-import shutil
-real_copy = shutil.copyfile
-def copyfile(a, b, **kw):
-    out = real_copy(a, b, **kw)
+import safe_ops
+real_copy = safe_ops._copy_note
+def copy_note(a, b, ident):
+    out = real_copy(a, b, ident)
     open(a, "a").write("more")
     return out
-shutil.copyfile = copyfile`,
+safe_ops._copy_note = copy_note
+runpy.run_path = lambda *a, **kw: sys.exit(safe_ops.main())`,
     port: (root, cwd) => ({ writeFile: (p: string, data: Parameters<typeof root.writeFile>[1]) => { root.writeFile(p, data); const note = path.join(wtOf(cwd), ".workflow", path.basename(p)); if (fs.existsSync(note)) fs.appendFileSync(note, "more"); } }),
   }, check: refused2("worktree_dirty", /changed while it was archived; nothing was removed/) },
   "a note appears after the copy": { request: arch(), setup: wt(file(".workflow/a")), ...atGit("ls-files", 3, ...put("wt/.workflow/new")), check: removed() },

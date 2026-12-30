@@ -70,10 +70,10 @@ describe("test_config_layers.LayerRulesTest", () => {
     assert.deepEqual(Object.keys(cfg.providers.p1.roles), ["builder"]);
     assert.ok(joined(res.warnings).includes("project providers.p1.roles.intruder ignored"));
   });
-  test("test_project_still_picks_models_and_fallback", () => {
+  test("test_project_cannot_pick_child_model_but_main_fallback_is_kept", () => {
     const { load } = lr();
     const { res, cfg } = load({ proj: { providers: { p1: { roles: { builder: { model: "p1/b" } }, fallback: { provider: "p2" } } } } });
-    assert.equal(cfg.providers.p1.roles.builder.model, "p1/b");
+    assert.ok(!("model" in cfg.providers.p1.roles.builder));
     assert.deepEqual(cfg.providers.p1.fallback, { provider: "p2" });
     assert.deepEqual(res.errors, []);
   });
@@ -111,13 +111,13 @@ describe("test_config_layers.LayerRulesTest", () => {
       assert.ok(joined(res.warnings).includes("must not be inside a .git or .pi directory"));
     }
   });
-  test("test_strong_model_only_from_l1_l3_l2", () => {
+  test("test_child_model_list_only_from_l1_l3_l2", () => {
     const { load } = lr();
-    const l2 = { providers: { p1: { roles: { builder: { model: "p1/b", strong: { model: "p1/big" } } } } } };
-    const { res, cfg } = load({ l2, proj: { providers: { p1: { roles: { builder: { strong: { model: "p1/x" } } } } } }, session: { providers: { p1: { roles: { builder: { strong: { model: "p1/y" } } } } } } });
-    assert.deepEqual(cfg.providers.p1.roles.builder.strong, { model: "p1/big" });
-    assert.ok(joined(res.warnings).includes("project providers.p1.roles.builder.strong ignored"));
-    assert.ok(joined(res.warnings).includes("session providers.p1.roles.builder.strong ignored"));
+    const l2 = { providers: { p1: { roles: { builder: { model: ["p1/b", "p1/big"] } } } } };
+    const { res, cfg } = load({ l2, proj: { providers: { p1: { roles: { builder: { model: ["p1/x"] } } } } }, session: { providers: { p1: { roles: { builder: { model: ["p1/y"] } } } } } });
+    assert.deepEqual(cfg.providers.p1.roles.builder.model, ["p1/b", "p1/big"]);
+    assert.ok(joined(res.warnings).includes("project providers.p1.roles.builder.model ignored"));
+    assert.ok(joined(res.warnings).includes("session providers.p1.roles.builder.model ignored"));
   });
   test("test_tools_git_project_true_dropped_false_kept", () => {
     const { load } = lr();
@@ -138,26 +138,6 @@ describe("test_config_layers.LayerRulesTest", () => {
       assert.equal(cfg.tools.prHost, "glab");
       assert.ok(joined(res.warnings).includes("project tools.prHost ignored: the project may not set this key (the PR host program comes from the user or overlay config)"));
     }
-  });
-  test("test_strong_on_revision_false_only", () => {
-    const { load } = lr();
-    let { res, cfg } = load({ proj: { providers: { p1: { strongOnRevision: true } } } });
-    assert.ok(!("strongOnRevision" in cfg.providers.p1));
-    assert.ok(joined(res.warnings).includes("project providers.p1.strongOnRevision ignored: it would loosen"));
-    ({ res, cfg } = load({ l2: { providers: { p1: { strongOnRevision: true } } }, proj: { providers: { p1: { strongOnRevision: false } } } }));
-    assert.equal(cfg.providers.p1.strongOnRevision, false);
-    ({ res, cfg } = load({ l2: {}, proj: {}, session: { providers: { p1: { strongOnRevision: true } } } }));
-    assert.ok(!("strongOnRevision" in cfg.providers.p1));
-    assert.ok(joined(res.warnings).includes("session providers.p1.strongOnRevision ignored"));
-  });
-  test("test_ladder_strong_on_revision_false_only", () => {
-    const { load } = lr();
-    let { res, cfg } = load({ proj: { ladder: { strongOnRevision: false }, roles: { builder: { strongOnRevision: true } } } });
-    assert.equal(cfg.ladder.strongOnRevision, false);
-    assert.ok(joined(res.warnings).includes("project roles.builder.strongOnRevision ignored: it would loosen"));
-    ({ res, cfg } = load({ l2: { ladder: { strongOnRevision: false } }, proj: {}, session: { ladder: { strongOnRevision: true } } }));
-    assert.equal(cfg.ladder.strongOnRevision, false);
-    assert.ok(joined(res.warnings).includes("session ladder.strongOnRevision ignored"));
   });
   test("test_removed_review_caps_in_a_layer_load_without_error", () => {
     const { load } = lr();
@@ -325,8 +305,8 @@ describe("test_config_layers.LayerRulesTest", () => {
     assert.ok(joined(res.warnings).includes("project ceremony ignored: not an object"));
   });
   test("test_removed_count_keys_are_unknown", () => {
-    const { res } = lr().load({ proj: { ceremony: { trivialBound: { files: 5 }, heavyFileCount: 3, heavyThreshold: "strict" } }, l2: { ladder: { sizing: { largeFileLines: 10, maxModules: 1 } } }, session: {} });
-    for (const key of ["ceremony.trivialBound", "ceremony.heavyFileCount", "ceremony.heavyThreshold", "ladder.sizing.largeFileLines", "ladder.sizing.maxModules"]) assert.ok(joined(res.warnings).includes(key), key);
+    const { res } = lr().load({ proj: { ceremony: { trivialBound: { files: 5 }, heavyFileCount: 3, heavyThreshold: "strict" } }, session: {} });
+    for (const key of ["ceremony.trivialBound", "ceremony.heavyFileCount", "ceremony.heavyThreshold"]) assert.ok(joined(res.warnings).includes(key), key);
   });
   test("test_frugality_keys_tighten_only", () => {
     const { load } = lr();
@@ -377,14 +357,6 @@ describe("test_config_layers.LayerRulesTest", () => {
     for (const key of ["ladder.reviewPanel", "ceremony.reviewByOccasion", "ceremony.planReview.heavy"]) assert.ok(warnings.includes(`project ${key} ignored`), key);
     const r2 = load({ l2: { ceremony: { planReview: { heavy: false } } }, proj: {}, session: {} });
     assert.deepEqual(r2.cfg.ceremony.planReview.heavy, false);
-  });
-  test("test_fact_critical_rung_user_only", () => {
-    const { load } = lr();
-    let { res, cfg } = load({ proj: { ladder: { research: { factCriticalRung: "p/x" } } }, session: {} });
-    assert.equal(cfg.ladder.research.factCriticalRung, null);
-    assert.ok(joined(res.warnings).includes("project ladder.research ignored"));
-    ({ cfg } = load({ l2: { ladder: { research: { factCriticalRung: "p/x" } } }, proj: {}, session: {} }));
-    assert.equal(cfg.ladder.research.factCriticalRung, "p/x");
   });
   test("test_user_layer_reaches_the_eee843d_row", () => {
     const { load } = lr();
@@ -495,9 +467,9 @@ describe("test_config_layers.LayerRulesTest", () => {
     assert.deepEqual(cfg.ceremony.required.standard, []);
     assert.ok(joined(res.warnings).includes("project ceremony.required ignored: not an object"));
   });
-  test("test_pin_role_model_settable_review_ignored", () => {
+  test("test_session_child_model_and_review_ignored", () => {
     const { res, cfg } = lr().load({ session: { providers: { p1: { roles: { builder: { model: "p1/s" } }, review: { model: "p1/r" } } } } });
-    assert.equal(cfg.providers.p1.roles.builder.model, "p1/s");
+    assert.ok(!("model" in cfg.providers.p1.roles.builder));
     assert.ok(!("review" in cfg.providers.p1));
     assert.ok(joined(res.warnings).includes("session providers.p1.review ignored"));
   });

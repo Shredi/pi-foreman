@@ -121,7 +121,7 @@ Off by default. Without a steward nobody groups reports that use different words
 - After the retro counters the steward runs the [reviewing-permissions skill](../skills/reviewing-permissions/SKILL.md) and adds its gate log table and group verdicts to the report. It proposes changes; it writes no permissions.
 - Limits: a stale lock taken over by two sessions at the same moment can let both hold it until the next check, which corrects it. A lesson set from the shell carries no `repo`.
 - The steward session gets no start note.
-- `model: "top"` is the launch keyword of the steward's analysis helper (see [ladder](ladder.md#the-keyword-top)); the harness allows it only while this session is the steward.
+- Start the steward helper’s explorer task with `[research]` and leave `model` out. The research floor proposes a strong explorer entry.
 
 ## Lessons
 
@@ -156,8 +156,8 @@ Besides the approval and trace lines, the report carries these lines when there 
 
 - `git: pack 4 calls (status 2, log 1, move 1) vs bash git 2`: git tool pack calls from the trace against bash `git`
   commands from the session (see [tools](tools.md#trace-and-retro)). PR ops are not counted here.
-- `explorer: 4 launches, m-opus 1 (25 %, fact-critical 1); m-sonnet 2; m-haiku 1`: explorer launches by model, the share
-  on the top-rank models, and the `fact-critical` marker count. Sources: usage lines (single launches), `research_rung`
+- `explorer: 4 launches, m-opus 1 (25 %); m-sonnet 2; m-haiku 1`: explorer launches by model, the share
+  on the top-rank models. Sources: usage lines (single launches), `research_rung`
   events and `launch_entry` events (tasks and chain entries without a marker; see [ladder](ladder.md#trace-records)).
 - `critique: raised 4, applied 2; per round raised/diff lines: 3/120, 1/14`: the critique counter (below); shown when
   the trace has at least one counted review. The JSON report has `trace.critique_raised`, `trace.critique_applied` and
@@ -215,6 +215,8 @@ launch took. `later` lines are never applied here; the foreman records them in r
 
 ## Child traces
 
+`rung_up` counts are not comparable with older traces. A current event records a floor taking a launch from a weaker entry to a strong one, not a change between fixed rungs.
+
 When the foreman's retro is on, a child traces too. A single-launch child (the `agent` launch of one role) writes its
 trace even in `json` and `print` mode when its `trace.enabled` is null; an explicit `false` wins. A bound child writes
 `trace-<launchId>.jsonl`, and every record it writes carries `role` and `runId` (the launch id) unless the event sets
@@ -223,12 +225,34 @@ its own. `/retro` and `/sync` read the foreman trace plus each child trace of th
 since the foreman process started. Launches through `tasks` or `chain`
 have no binding, so their children are not covered.
 
-## Reviewer models
+## Reviewer and builder models
 
 `foreman retro models [--since 30d] [--source live|panel|bench] [--json]` reads the reviewer findings store
 (`<agent dir>/pi-foreman/state/findings/`) and prints per model and rung: reviews, findings, accepted, rejected, unique,
 late misses, USD, USD per accepted finding, median and p90 seconds, plus the time to clean per ledger item. It only prints;
 it writes no report entry. Columns, outcomes and the store are in [review](review.md).
+
+The second table counts builder launches per model and thinking level, split by whether the launch had any of
+`guard`, `permission`, `security`, `parser` or `concurrency`. It reads `trace-*.jsonl` under `<agent dir>/pi-foreman/state/`.
+`--since` limits both the files opened (by modification time) and the builder launch timestamps. Without it, the builder
+window is the last 30 days; the reviewer table keeps its existing all-history default. `--source` filters reviewer findings
+only. The JSON adds a `builders` key with `window`, `rows` and `notJoined`; the reviewer keys are unchanged.
+
+Each trace is read once. Within that file, `launch_sizing.callId` links to `launch_bound.runId`, which links to
+`review_done.builderRunId`. It names the last completed builder run known in the reviewed checkout when the review
+started (or restarted on resume). Plan reviews and reviews without a known start snapshot omit the field.
+First-review FAIL is shown over launches with a first PASS or FAIL; shadow reviews and reviews without a decision do not
+count. Stuck counts launches whose builder `role_result` has a cause (`context`, `turns`, `stuck`, or `checks_failed`),
+joined by run id in the same trace. It is shown over launches with a builder result (`stuck` over `ended` in JSON);
+launches without a result are unknown. Older results without a cause field count in the base but cannot add to the
+stuck count. Cost sums reported `role_result.cost` values from the same join, with coverage shown as priced runs out of
+launches. No reported cost means unknown, not zero.
+
+`not joined` counts builder sizing records without a usable model and unambiguous single-launch binding, including
+sized group launches, failed launches and older records without ids. Calls with no sizing trace are not counted.
+The call hash is 48 bits; ambiguous matches are not joined, but a collision that leaves only one visible match cannot
+be detected. The model field retains the trace's 120-character limit, so longer names can share a displayed value. The
+risk groups can have different workloads; the counts are not a model ranking.
 
 ## Retro section of a compaction
 
@@ -275,5 +299,5 @@ waiter runs retro after the session ends; it calls no model and spends no tokens
 - Retro reads local files and writes local files. Nothing is sent anywhere.
 - Report text passes secret masking and a basename cut before it is stored; the store is never committed (it ignores itself).
 - The trace carries allowlisted fields only; a `report` event holds kind, subject, effect and id, never the text.
-- `retro models` reads local findings records only; the trace carries a finding's file as a basename.
+- `retro models` reads local findings records and allowlisted trace events; the trace carries a finding's file as a basename.
 - The one place a complete command is kept is the trace event of a flagged ask (secret-looking values masked); the report holds it masked and cut to 300 characters.

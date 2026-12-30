@@ -56,7 +56,7 @@ class ReviewerConfigTest(unittest.TestCase):
     def test_invalid_models_in_both_owner_layers(self):
         import json
 
-        for role, model in (("reviewer", []), ("reviewer", ["a", ""]), ("reviewer", ["a", 1]), ("builder", ["a"]), ("explorer", ["a"])):
+        for role, model in (("reviewer", []), ("reviewer", ["a", ""]), ("reviewer", ["a", 1]), ("foreman", ["a"]), ("session-foreman", ["a"])):
             for session in (False, True):
                 with self.subTest(role=role, model=model, session=session):
                     self.l2(roles("reviewer", "p/initial") if session else roles(role, model))
@@ -64,12 +64,12 @@ class ReviewerConfigTest(unittest.TestCase):
                     self.assertIn(f"providers.p.roles.{role}.model", "\n".join(result["errors"]))
 
     def test_owner_reviewer_fallback_ignores_project_override(self):
-        self.l2({"providers": {"p": {"fallback": {"provider": "q"}}, "q": {"roles": {"reviewer": {"model": ["q/a", "q/b"]}}}, "r": {"roles": {"reviewer": {"model": "r/c"}, "builder": {"model": "r/b"}}}}})
+        self.l2({"providers": {"p": {"fallback": {"provider": "q"}}, "q": {"roles": {"reviewer": {"model": ["q/a", "q/b"]}, "builder": {"model": "q/build"}}}, "r": {"roles": {"reviewer": {"model": "r/c"}, "builder": {"model": "r/b"}}}}})
         self.proj({"providers": {"p": {"fallback": {"provider": "r"}, "roles": {"reviewer": {"model": "p/project"}}}}})
         result = self.load(trusted_project=True)
         self.assertIn("project providers.p.roles.reviewer.model ignored", "\n".join(result["warnings"]))
         self.assertEqual(fc.resolve_role(result["config"], "reviewer", "p")["model"], ["q/a", "q/b"])
-        self.assertEqual(fc.resolve_role(result["config"], "builder", "p")["model"], "r/b")
+        self.assertEqual(fc.resolve_role(result["config"], "builder", "p")["model"], "q/build")
 
     def test_wildcard_rank_preset_candidates_include_every_reviewer_reference(self):
         entry = {"roles": {"reviewer": {"model": ["p/a", "alternate/vendor/b:high"]}}}

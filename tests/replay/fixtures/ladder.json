@@ -3,7 +3,7 @@
   "lad": [
    {"tools": [{"name": "subagent", "arguments": {"agent": "builder", "task": "[[replay:small]] fix item 1", "model": "strong"}}]},
    {"tools": [{"name": "subagent", "arguments": {"agent": "builder", "task": "[[replay:small]] fix item 1"}}]},
-   {"tools": [{"name": "subagent", "arguments": {"agent": "builder", "task": "[[replay:big]] continue item 1", "model": "strong"}}]},
+   {"tools": [{"name": "subagent", "arguments": {"agent": "builder", "task": "[[replay:big]] continue item 1"}}]},
    {"text": "Done."}
   ]
  },

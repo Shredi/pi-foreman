@@ -93,17 +93,16 @@ class ConfigTest(unittest.TestCase):
 
     def test_ladder_keys_user_only_and_presets_valid(self):
         p1 = dict(PROV["p1"], strongAbove=6000, childMaxTurns=5, ranks=[{"match": "m-*", "tier": 2}])
-        self.l2({"ladder": {"childPolicy": "at-or-below", "strongAbove": 5000, "childMaxTurns": 9},
+        self.l2({"ladder": {"strongAbove": 5000, "childMaxTurns": 9},
                  "roles": {"builder": {"strongAbove": 7000, "childMaxTurns": 4}}, "providers": {"p1": p1}})
-        self.proj({"ladder": {"childPolicy": "any"}, "providers": {"p1": {"ranks": [], "strongAbove": 1}},
+        self.proj({"providers": {"p1": {"ranks": [], "strongAbove": 1}},
                    "roles": {"builder": {"childMaxTurns": 999}}})
         res = self.load(trusted_project=True)
         self.assertEqual(res["errors"], [])
         cfg = res["config"]
-        self.assertEqual(cfg["ladder"], {"childPolicy": "at-or-below", "strongAbove": 5000, "childMaxTurns": 9, "maxTurns": {"builder": 100}, "contextCap": {"builder": 250000}, "strongOnRevision": True, "sizing": {"enabled": True, "strongRisks": ["guard", "permission", "parser", "concurrency", "security"], "topRisks": ["design"], "topRung": None}, "idleDownshift": {"enabled": True, "causes": ["child", "wake", "intercom", "other"]}, "research": {"factCriticalRung": None}, "reviewPanel": {"shadows": [], "gates": ["pre-pr"], "visible": True, "waitSeconds": 600}})
+        self.assertEqual(cfg["ladder"], {"strongAbove": 5000, "childMaxTurns": 9, "maxTurns": {"builder": 100}, "contextCap": {"builder": 250000}, "idleDownshift": {"enabled": True, "causes": ["child", "wake", "intercom", "other"]}, "reviewPanel": {"shadows": [], "gates": ["pre-pr"], "visible": True, "waitSeconds": 600}})
         self.assertEqual((cfg["providers"]["p1"]["ranks"], cfg["providers"]["p1"]["strongAbove"]), (p1["ranks"], 6000))
         self.assertEqual(cfg["roles"]["builder"]["childMaxTurns"], 4)
-        self.assertIn("project ladder.childPolicy ignored", "\n".join(res["warnings"]))
         self.l2({"childMaxThinking": "medium"})
         self.proj({"childMaxThinking": "max"})
         res = self.load(trusted_project=True)
@@ -112,8 +111,8 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(self.load(trusted_project=True)["config"]["childMaxThinking"], "low")
         self.l2({})
         self.assertNotIn("childMaxThinking", self.load()["config"])
-        self.assertEqual(self.load()["config"]["ladder"], {"strongAbove": 100000, "childMaxTurns": 60, "maxTurns": {"builder": 100}, "contextCap": {"builder": 250000}, "strongOnRevision": True, "sizing": {"enabled": True, "strongRisks": ["guard", "permission", "parser", "concurrency", "security"], "topRisks": ["design"], "topRung": None}, "idleDownshift": {"enabled": True, "causes": ["child", "wake", "intercom", "other"]}, "research": {"factCriticalRung": None}, "reviewPanel": {"shadows": [], "gates": ["pre-pr"], "visible": True, "waitSeconds": 600}})
-        self.l2({"ladder": {"childPolicy": "sometimes"}})
+        self.assertEqual(self.load()["config"]["ladder"], {"strongAbove": 100000, "childMaxTurns": 60, "maxTurns": {"builder": 100}, "contextCap": {"builder": 250000}, "idleDownshift": {"enabled": True, "causes": ["child", "wake", "intercom", "other"]}, "reviewPanel": {"shadows": [], "gates": ["pre-pr"], "visible": True, "waitSeconds": 600}})
+        self.l2({"ladder": {"childMaxTurns": "sometimes"}})
         self.assertTrue(self.load()["errors"])
         presets = sorted((ROOT / "config" / "presets").glob("*.json"))
         self.assertTrue(presets)
@@ -273,24 +272,26 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(fc.resolve_role(cfg, "explorer", "p1")["model"], "p2/e")
         self.assertEqual(fc.resolve_role(cfg, "builder", "p1")["model"], "p1/b")
 
-    def test_strong_resolves_capped_and_via_fallback(self):
+    def test_list_resolves_capped_and_via_fallback(self):
         self.l2({"maxThinking": "high", "providers": {
-            "p1": {"roles": {"builder": {"model": "p1/b", "strong": {"model": "p1/big", "thinking": "max"}}},
+            "p1": {"roles": {"builder": {"model": ["p1/b", "p1/big:max"]}},
                    "fallback": {"provider": "p2"}},
-            "p2": {"roles": {"explorer": {"model": "p2/e", "strong": {"model": "p2/E"}},
+            "p2": {"roles": {"explorer": {"model": ["p2/e", "p2/E"]},
                              "reviewer": {"model": "p2/r"}}}}})
         cfg = self.load()["config"]
-        self.assertEqual(fc.resolve_role(cfg, "builder", "p1")["strong"], {"model": "p1/big", "thinking": "high"})
-        self.assertEqual(fc.resolve_role(cfg, "explorer", "p1")["strong"], {"model": "p2/E", "thinking": None})
-        self.assertNotIn("strong", fc.resolve_role(cfg, "reviewer", "p1"))
+        self.assertEqual(fc.resolve_role(cfg, "builder", "p1")["entries"][1], {"model": "p1/big", "level": "max", "thinking": "high"})
+        self.assertEqual(fc.resolve_role(cfg, "explorer", "p1")["entries"][1], {"model": "p2/E", "level": None, "thinking": None})
+        reviewer = fc.resolve_role(cfg, "reviewer", "p1")
+        self.assertNotIn("strong", reviewer)
+        self.assertNotIn("entries", reviewer)
 
-    def test_strong_only_from_the_provider_model_came_from(self):
-        # MINOR-8: p maps builder.model itself, so q's strong never applies, even with q as fallback.
+    def test_list_only_from_the_provider_model_came_from(self):
+        # The whole list comes from the source provider, never partly from its fallback.
         self.l2({"providers": {"p": {"roles": {"builder": {"model": "p/b"}}, "fallback": {"provider": "q"}},
-                               "q": {"roles": {"builder": {"model": "q/b", "strong": {"model": "q/STRONG"}}}}}})
+                               "q": {"roles": {"builder": {"model": ["q/b", "q/STRONG"]}}}}})
         cfg = self.load()["config"]
         self.assertEqual(fc.resolve_role(cfg, "builder", "p")["model"], "p/b")
-        self.assertNotIn("strong", fc.resolve_role(cfg, "builder", "p"))
+        self.assertEqual(len(fc.resolve_role(cfg, "builder", "p")["entries"]), 1)
 
     def test_resolve_all_includes_overlay_roles(self):
         self.l2({"roles": {"auditor": {"tools": ["read"]}},
@@ -457,7 +458,7 @@ class ConfigTest(unittest.TestCase):
         self.assertTrue(text.endswith("}\n"))
         got = json.loads(text)
         self.assertEqual((got["quiet"], got["steward"]["minNew"]), (True, 2))
-        self.assertEqual(got["ladder"]["childPolicy"], "at-or-below")  # preset wins
+        self.assertNotIn("childPolicy", got.get("ladder", {}))
         self.assertIn("google", got["providers"])
         baks = sorted(p.name for p in self.agent.glob("foreman.json.bak-*"))
         self.assertEqual(len(baks), 1)
@@ -468,6 +469,15 @@ class ConfigTest(unittest.TestCase):
         baks = sorted(p.name for p in self.agent.glob("foreman.json.bak-*"))
         self.assertEqual(len(baks), 2)
         self.assertTrue(any(re.fullmatch(r"foreman\.json\.bak-\d{8}-\d{6}", b) for b in baks))
+
+    def test_apply_preset_wins_over_existing_foreman_model(self):
+        self.l2({"providers": {"google": {"roles": {"foreman": {"model": "google/gemini-3.8-flash"}}}}})
+        rc, _out, err = self.apply("google")
+        self.assertEqual(rc, 0, err)
+        got = json.loads((self.agent / "foreman.json").read_text(encoding="utf-8"))
+        preset = fc.read_json(fc.PRESETS_DIR / "google.json")
+        self.assertEqual(got["providers"]["google"]["roles"]["foreman"]["model"],
+                         preset["providers"]["google"]["roles"]["foreman"]["model"])
 
     def test_apply_preset_dry_run_and_foreman_override(self):
         rc, out, _e = self.apply("google", "--foreman", "google/other-model", "--dry-run")

@@ -1,6 +1,9 @@
 // Twins of test_safe_ops_worktree_leftovers.py that call the safe_ops port, not a close/session/sweep caller.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
+import nodeFs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import { test } from "node:test";
 import { ActionError, withGitContext } from "../safeops-core.ts";
@@ -45,6 +48,67 @@ test("test_only_empty_folders_are_cleared", async (t) => {
   const out = await r.opRemoved();
   assert.equal(out.branchDeleted, true);
   deregistered(r);
+});
+
+for (const unknownInode of [false, true]) test(`cleanup does not list a different device (inode ${unknownInode ? "unknown" : "known"})`, async (t) => {
+  const r = worktreeRig(t);
+  const empty = at(r, "empty"), mount = at(r, "mount"), child = path.join(mount, "nested");
+  afterRemove(r, () => { mkdir(empty); mkdir(child); mkdir(at(r, "on-device")); });
+  r.put(".workflow/sub/note", "original\n");
+  const listed: string[] = [];
+  const root = r.io.fs;
+  r.io = withFs(r.io, { scanNames(p) {
+    if (p === empty || p === mount) listed.push(p);
+    return root.scanNames!(p);
+  } });
+  const { lstatSync, fstatSync } = nodeFs;
+  Object.assign(nodeFs, {
+    lstatSync: (p: fs.PathLike, opts?: fs.StatSyncOptions) => {
+      if (!opts?.bigint) return lstatSync(p, opts);
+      const st = lstatSync(p, { bigint: true });
+      const name = String(p);
+      if (name === empty || name === mount) st.dev += 1n;
+      if (unknownInode) st.ino = 0n;
+      return st;
+    },
+    fstatSync: (fd: number, opts?: fs.StatOptions) => {
+      if (!opts?.bigint || !unknownInode) return fstatSync(fd, opts);
+      return Object.assign(fstatSync(fd, { bigint: true }), { ino: 0n });
+    },
+  });
+  syncBuiltinESMExports();
+  try {
+    const dest = path.join(r.tmp, "arch");
+    const result = await r.op({ workflowArchive: dest });
+    assert.deepEqual(listed, [], "no listing of an empty or nonempty folder on a different device");
+    assert.deepEqual([result.ok, result.error], [false, "worktree_remains"]);
+    assert.match(result.message, /remaining: empty, mount\)/);
+    assert.equal(fs.readFileSync(path.join(dest, "sub/note"), "utf8"), "original\n");
+    assert.ok(!fs.existsSync(at(r, "on-device")), "same-device cleanup still works");
+    assert.ok(fs.statSync(empty).isDirectory() && fs.statSync(child).isDirectory());
+    deregistered(r);
+  } finally {
+    Object.assign(nodeFs, { lstatSync, fstatSync });
+    syncBuiltinESMExports();
+  }
+});
+
+test("Linux CI: cleanup leaves a real tmpfs and its empty child in place", { skip: process.platform !== "linux" || !("CI" in process.env) }, async (t) => {
+  const r = worktreeRig(t);
+  const mount = at(r, "mounted"), empty = path.join(mount, "empty");
+  let mounted = false;
+  afterRemove(r, () => {
+    mkdir(mount);
+    execFileSync("sudo", ["-n", "mount", "-t", "tmpfs", "-o", "size=1m", "tmpfs", mount], { timeout: 30_000 });
+    mounted = true;
+    mkdir(empty);
+  });
+  try {
+    await remains(r, /remaining: mounted\)/);
+    assert.ok(mounted && fs.statSync(empty).isDirectory());
+  } finally {
+    if (mounted) execFileSync("sudo", ["-n", "umount", mount], { timeout: 30_000 });
+  }
 });
 
 test("test_files_are_kept_and_at_most_three_named_but_branch_and_trust_go", async (t) => {
@@ -106,7 +170,7 @@ test("test_failed_rmdir_and_unreadable_directory_do_not_stop_other_cleanup", asy
   const root = r.io.fs;
   const { scanNames } = root;
   r.io = withFs(r.io, {
-    rmdirEntry(p, plain) { if (p === locked) throw denied(); root.rmdirEntry!(p, plain); },
+    rmdirEntry(p, plain, ids) { if (p === locked) throw denied(); root.rmdirEntry!(p, plain, ids); },
     scanNames(p) { if (p === unreadable) throw denied(); return scanNames!(p); },
   });
   await remains(r, /remaining: locked\/nested, unreadable\/nested\)/);
@@ -156,9 +220,9 @@ async function listingSwap(r: WorktreeRig, rel: string, withChild: boolean): Pro
       if (!swapped && p === folder && !fs.existsSync(at(r, ".git"))) { replaceWithLink(folder, outside); swapped = true; }
       return entries;
     },
-    rmdirEntry(p, plain) {
+    rmdirEntry(p, plain, ids) {
       assert.ok(!swapped || (p !== folder && p !== path.join(folder, "empty")), "no attempt to remove the replaced folder or its outside child");
-      root.rmdirEntry!(p, plain);
+      root.rmdirEntry!(p, plain, ids);
     },
   });
   const message = await remains(r, withChild ? /remaining: (?:sub\/)?empty\)/ : /remaining: sub\)/);
@@ -176,8 +240,8 @@ test("the final look catches a path recreated after the last rmdir", async (t) =
   const r = worktreeRig(t);
   afterRemove(r, () => mkdir(at(r, "empty")));
   const root = r.io.fs;
-  r.io = withFs(r.io, { rmdirEntry(p, plain) {
-    root.rmdirEntry!(p, plain);
+  r.io = withFs(r.io, { rmdirEntry(p, plain, ids) {
+    root.rmdirEntry!(p, plain, ids);
     if (p === r.wt) r.put("late.txt", "kept\n");
   } });
   await remains(r, /folder remains: .*wt;/);
@@ -241,12 +305,12 @@ for (const kind of ["link", "empty folder"] as const) {
         const target = root.readlink!(p);
         return p === entry && target !== null ? drivePath(target) : target;
       },
-      rmdirEntry(p, plain) {
+      rmdirEntry(p, plain, ids) {
         if (p === entry) {
           replaceWithLink(parent, outside);
           swaps++;
         }
-        root.rmdirEntry!(p, plain);
+        root.rmdirEntry!(p, plain, ids);
       },
     });
     const removal = remove ? withGitContext(r.io, {}, (ctx) => remove(ctx, chk)) : r.remove(chk);
@@ -346,17 +410,17 @@ for (const [name, c] of Object.entries(linkCases)) {
         if (p === insideParent && c.shape === "redirected parent") replaceWithLink(p, movedParent);
         return entries;
       },
-      rmdirEntry(p, plain) {
-        if (p !== link) return root.rmdirEntry!(p, plain);
+      rmdirEntry(p, plain, ids) {
+        if (p !== link) return root.rmdirEntry!(p, plain, ids);
         attempts++;
         assert.equal(plain, true, "must recheck the parent at rmdir");
         if (c.rmdirError === "ENOENT") removeLink(p);
         if (c.rmdirError) throw errno(c.rmdirError);
-        if (win) root.rmdirEntry!(p, plain);
+        if (win) root.rmdirEntry!(p, plain, ids);
         else removeLink(p); // POSIX rmdir cannot take a directory symlink; emulate Windows on this leaf only.
       },
-      unlink(p) { assert.notEqual(p, link, "must use rmdir, not unlink"); root.unlink!(p); },
-      rmtree(p, step) { assert.ok(p !== link && p !== r.wt, "must not remove the tree recursively"); return root.rmtree!(p, step); },
+      unlink(p, ids) { assert.notEqual(p, link, "must use rmdir, not unlink"); root.unlink!(p, ids); },
+      rmtree(p, step, ids) { assert.ok(p !== link && p !== r.wt, "must not remove the tree recursively"); return root.rmtree!(p, step, ids); },
     });
     const removal = withGitContext(r.io, {}, (ctx) => removeWorktree(ctx, chk));
     if (c.gone) {

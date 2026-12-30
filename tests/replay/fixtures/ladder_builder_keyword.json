@@ -10,7 +10,8 @@
   "c3": [
    {"text": "Done."},
    {"text": "Still done."},
-   {"tools": [{"name": "subagent", "arguments": {"agent": "builder", "model": "default", "task": "[[replay:b-c4]] fix the findings"}}]},
+   {"tools": [{"name": "subagent", "arguments": {"agent": "builder", "model": "foreman-fake/builder", "task": "[[replay:b-c4]] fix the findings"}}]},
+   {"tools": [{"name": "subagent", "arguments": {"agent": "builder", "model": "foreman-fake/builder", "reason": "small follow-up", "task": "[[replay:b-c4]] fix the findings"}}]},
    {"text": "Revision launched."}
   ],
   "c4": [{"tools": [{"name": "subagent", "arguments": {"agent": "reviewer", "task": "[[replay:r-c5]] review the revision"}}]}, {"text": "Reviewer launched."}],

@@ -927,7 +927,7 @@ test("a name that is not UTF-8 is listed, moved and deleted by its bytes", { ski
 test("compat: with the members they are used; without them the older member with the same meaning, else a refusal that names the operation", async () => {
   await inTempAsync(async (dir) => {
     const full = rootAt(dir);
-    const names = ["lstat", "scandir", "scanNames", "entryExists", "link", "renameEntry", "unlink", "rmdirEntry", "mkdirExclusive", "copyExclusive", "copyStat", "writeTempExclusive", "rmtree"] as const satisfies readonly (keyof EntryOps)[];
+    const names = ["lstat", "readChecked", "scandir", "scanNames", "entryExists", "link", "renameEntry", "unlink", "rmdirEntry", "mkdirExclusive", "copyExclusive", "copyStat", "writeTempExclusive", "rmtree"] as const satisfies readonly (keyof EntryOps)[];
     const bare: Record<string, unknown> = { ...full };
     for (const n of names) {
       assert.equal(typeof full[n], "function", n);

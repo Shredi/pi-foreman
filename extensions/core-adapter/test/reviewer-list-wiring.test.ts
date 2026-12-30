@@ -6,7 +6,7 @@ import { PrWatches } from "../prwatch.ts";
 import { build, commitIn, end, git, launch, persisted, pr, settle, setup, traces, worktree } from "./_hsrig.ts";
 import { tick } from "./_r46world.ts";
 
-const cfg = (model: string | string[]) => ({ providers: { fake: { review: { model: "fake/review" }, ranks: [{ match: "foreman", tier: 0 }, { match: "*", tier: 2 }], roles: { foreman: { model: "fake/foreman" }, builder: { model: "fake/builder" }, explorer: { model: "fake/explorer", strong: { model: "fake/explorer-strong" } }, reviewer: { model } } } } });
+const cfg = (model: string | string[]) => ({ providers: { fake: { review: { model: "fake/review" }, ranks: [{ match: "foreman", tier: 0 }, { match: "*", tier: 2 }], roles: { foreman: { model: "fake/foreman" }, builder: { model: ["fake/builder", "fake/builder-b", "fake/other", "fake/vendor/nested"] as string | string[] }, explorer: { model: ["fake/explorer", "fake/explorer-strong"] }, reviewer: { model } } } } });
 const base = (input: Record<string, unknown>) => String(input.model).split(":")[0];
 
 test("reviewer pick follows completed builders by checkout, across prompt, reload and fork", async (t) => {
@@ -24,7 +24,7 @@ test("reviewer pick follows completed builders by checkout, across prompt, reloa
   await tick();
   await a.ownerPrompt();
   const check = async (on: typeof a) => {
-    const here = await launch(on, "reviewer", "[fact-critical] check findings", { cwd: w.project, model: "strong" });
+    const here = await launch(on, "reviewer", "Check findings", { cwd: w.project });
     const there = await launch(on, "reviewer", "[second-opinion] check findings", { cwd: b });
     assert.equal(here.blocked, null);
     assert.equal(there.blocked, null);
@@ -56,29 +56,28 @@ test("the same reviewer pick serves pre-PR and high-stakes; a live foreman model
   assert.equal(base(hs.input), "fake/foreman");
 });
 
-test("reviewer list wins over below, but a tied builder is refused and reviewer top is still refused", async (t) => {
+test("reviewer and owner-listed builder may both use a model tied with the foreman", async (t) => {
   const config = cfg("fake/foreman");
   config.providers.fake.roles.builder.model = "fake/foreman";
   const { a } = await setup(t, { cfg: config });
   const review = await launch(a, "reviewer", "check findings");
   assert.equal(review.blocked, null);
   assert.equal(base(review.input), "fake/foreman");
-  assert.match((await launch(a, "builder", "build")).blocked ?? "", /rank_policy/);
-  assert.match((await launch(a, "reviewer", "review", { model: "top" })).blocked ?? "", /top_not_allowed|only.*explorer/i);
+  assert.equal((await launch(a, "builder", "build")).blocked, null);
 });
 
-test("the pick trace keeps bare and nested ids readable after scrubbing; explorer fact-critical still climbs", async (t) => {
+test("the pick trace keeps bare and nested ids readable after scrubbing; explorer research still climbs", async (t) => {
   const { w, a } = await setup(t, { cfg: cfg(["foreman", "alternate/foreman:low", "other/vendor/nested:high", "fake/reviewer"]) });
   const builder = await launch(a, "builder", "build", { cwd: w.project, model: "fake/vendor/nested" });
   assert.equal(builder.blocked, null);
   await end(a, builder, "builder", "done", w.project);
-  const review = await launch(a, "reviewer", "[fact-critical] review", { cwd: w.project });
+  const review = await launch(a, "reviewer", "[research] review", { cwd: w.project });
   assert.equal(review.blocked, null);
   assert.equal(base(review.input), "fake/reviewer");
   const picked = (await w.traceEvents()).find((e) => e.event === "reviewer_pick");
   assert.equal(picked?.model, "fake/reviewer");
   assert.equal(picked.skipped, "foreman,foreman,vendor|nested");
-  const explorer = await launch(a, "explorer", "[fact-critical] inspect");
+  const explorer = await launch(a, "explorer", "[research] inspect");
   assert.equal(explorer.blocked, null);
   assert.equal(base(explorer.input), "fake/explorer-strong");
 });

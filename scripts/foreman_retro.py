@@ -133,6 +133,7 @@ def trace_metrics(records):
     reported = collections.Counter()
     pack = collections.Counter()
     prpack = collections.Counter()
+    model_picks = collections.Counter()
     for r in records:
         ev, dec = r.get("event"), r.get("decision")
         if ev == "tool_pack" and r.get("pack") == "git":
@@ -158,6 +159,8 @@ def trace_metrics(records):
             m["budget_hits"] += 1
         elif ev == "rung_up":
             m["rung_up"] += 1
+        elif ev == "launch_sizing" and r.get("role") == "builder" and r.get("picked") in ("foreman", "harness"):
+            model_picks[r["picked"]] += 1
         elif ev == "child_read_budget" and r.get("action") in ("warn", "deny"):
             m["child_read_budget"] += 1
         elif ev == "review_defer_headless":
@@ -181,6 +184,8 @@ def trace_metrics(records):
     m["precondition_hit_rate"] = round(bad / (ran + bad), 3) if ran + bad else None
     m["git_pack"] = dict(pack)
     m["pr_pack"] = dict(prpack)
+    if model_picks:
+        m["builder_model_picks"] = dict(model_picks)
     return m
 
 
@@ -526,7 +531,7 @@ def explorer_metrics(trace, usage, sid, ranks=None):
     """Explorer launches by model. Single launches come from usage lines of role "explorer" (one per launchId);
     tasks/chain entries log role "child" there, so they come from research_rung trace events of kind "entry".
     A single marked launch is therefore counted once (its usage line), never again through its event.
-    Fact-critical = research_rung events with that marker. Top-rank share = launches on the models of the
+    Top-rank share = launches on the models of the
     best tier in providers.<p>.ranks (None without ranks). Unmarked tasks/chain explorer entries come from
     launch_entry events; marked ones emit only research_rung, so nothing is counted twice."""
     by_model = collections.Counter()
@@ -540,15 +545,12 @@ def explorer_metrics(trace, usage, sid, ranks=None):
                 continue
             seen.add(lid)
         by_model["%s/%s" % (r.get("provider"), r.get("model")) if r.get("provider") else str(r.get("model") or "?")] += 1
-    fact = 0
     for r in trace or []:
         if r.get("event") == "launch_entry" and r.get("role") == "explorer":
             by_model[str(r.get("model") or "?")] += 1
             continue
         if r.get("event") != "research_rung" or r.get("role") != "explorer":
             continue
-        if r.get("marker") == "fact-critical":
-            fact += 1
         if r.get("kind") == "entry":
             by_model[str(r.get("model") or "?")] += 1
     total = sum(by_model.values())
@@ -558,7 +560,7 @@ def explorer_metrics(trace, usage, sid, ranks=None):
     tiers = {m: _rank_tier(ranks, m) for m in by_model} if ranks else {}
     best = min(t["tier"] for lst in ranks.values() for t in lst) if ranks else None
     top = sum(n for m, n in by_model.items() if best is not None and tiers[m] == best)
-    return {"launches": total, "models": dict(by_model), "factCritical": fact,
+    return {"launches": total, "models": dict(by_model),
             "topShare": round(100.0 * top / total) if best is not None else None,
             "topModels": sorted(m for m in by_model if best is not None and tiers[m] == best),
             "tiers": {m: t for m, t in tiers.items()}}
@@ -569,20 +571,14 @@ def render_explorer(e):
         return m.rsplit("/", 1)[-1]
 
     order = sorted(e["models"], key=lambda m: (e["tiers"].get(m) is None, e["tiers"].get(m) or 0, m))
-    items, inline = [], False
+    items = []
     for m in order:
-        s = "%s %d" % (short(m), e["models"][m])
+        text = "%s %d" % (short(m), e["models"][m])
         if m in e["topModels"]:
-            extra = ["%d %%" % round(100.0 * e["models"][m] / e["launches"])]
-            if e["factCritical"] and not inline:
-                extra.append("fact-critical %d" % e["factCritical"])
-                inline = True
-            s += " (%s)" % ", ".join(extra)
-        items.append(s)
-    line = "explorer: %d launches, %s" % (e["launches"], "; ".join(items))
-    if e["factCritical"] and not inline:
-        line += "; fact-critical %d" % e["factCritical"]
-    return line
+            text += " (%d %%)" % round(100.0 * e["models"][m] / e["launches"])
+        items.append(text)
+    return "explorer: %d launches, %s" % (e["launches"], "; ".join(items))
+
 
 
 SIZING_CLIMBS = ("context", "turns", "stuck", "checks_failed", "review_fail")
@@ -600,6 +596,10 @@ def sizing_metrics(trace):
         m = out.setdefault(str(r.get("rule") or "?"), {"launches": 0, "rungs": collections.Counter(), "climbs": 0, "fails": 0})
         m["launches"] += 1
         m["rungs"][str(r.get("rung") or "?")] += 1
+        for key in ("floor", "picked"):
+            if r.get(key):
+                counts = m.setdefault(key, {})
+                counts[r[key]] = counts.get(r[key], 0) + 1
         nxt = next((j for j in idx[n + 1:] if recs[j].get("role") == r.get("role")), len(recs))
         window = recs[i + 1:nxt]
         if any(w.get("event") in ("rung_up", "rung_top") and w.get("role") == "builder" and w.get("reason") in SIZING_CLIMBS for w in window):
@@ -613,7 +613,8 @@ def render_sizing(s):
     L = ["sizing (heuristic join): per rule launches, final rung, later climbs, FAILs"]
     for rule in sorted(s):
         v = s[rule]
-        L.append("  %s: %d launches, rung %s, climbs %d, fails %d" % (rule, v["launches"], kv(dict(sorted(v["rungs"].items()))), v["climbs"], v["fails"]))
+        fields = "".join(", %s %s" % (key, kv(dict(sorted(v[key].items())))) for key in ("floor", "picked") if v.get(key))
+        L.append("  %s: %d launches, rung %s, climbs %d, fails %d%s" % (rule, v["launches"], kv(dict(sorted(v["rungs"].items()))), v["climbs"], v["fails"], fields))
     return L
 
 
@@ -844,9 +845,109 @@ def selftest():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+BUILDER_MODELS_DAYS = 30
+BUILDER_MODEL_EVENTS = re.compile(r'"event"\s*:\s*"(?:launch_sizing|launch_bound|review_done|role_result)"')
+BUILDER_STRONG_RISKS = {"guard", "permission", "security", "parser", "concurrency"}
+
+
+def _builder_trace(path, since, parse_ts):
+    """Join in one pass over one session's trace; the order of the links need not be the order of the lines."""
+    launches, bounds, reviews, stuck, costs = [], {}, {}, {}, {}
+    calls, bound_calls, bound_runs = (collections.Counter() for _ in range(3))
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            if not BUILDER_MODEL_EVENTS.search(line):
+                continue
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(rec, dict):
+                continue
+            event = rec.get("event")
+            if event == "launch_sizing":
+                call = rec.get("callId")
+                if isinstance(call, str) and call:
+                    calls[call] += 1
+                if rec.get("role") == "builder" and (parse_ts(rec.get("ts")) or 0) >= since:
+                    launches.append(rec)
+            elif event == "launch_bound":
+                call, run = rec.get("callId"), rec.get("runId")
+                if isinstance(call, str) and call and isinstance(run, str) and run:
+                    bounds[call] = run
+                    bound_calls[call] += 1
+                    bound_runs[run] += 1
+            elif event == "review_done":
+                run, decision = rec.get("builderRunId"), rec.get("decision")
+                if isinstance(run, str) and run and decision in ("pass", "fail") and rec.get("kind") != "shadow":
+                    reviews.setdefault(run, decision)
+            elif event == "role_result" and rec.get("role") == "builder":
+                run, cost = rec.get("runId"), rec.get("cost")
+                if isinstance(run, str) and run:
+                    stuck[run] = stuck.get(run, False) or bool(rec.get("cause"))
+                    if type(cost) in (int, float):
+                        costs.setdefault(run, cost)
+
+    for rec in launches:
+        call, model = rec.get("callId"), rec.get("model")
+        run = bounds.get(call) if isinstance(call, str) else None
+        if not run or calls[call] != 1 or bound_calls[call] != 1 or bound_runs[run] != 1 or not isinstance(model, str) or not model:
+            yield None
+        else:
+            risk = rec.get("risk")
+            strong = isinstance(risk, str) and not BUILDER_STRONG_RISKS.isdisjoint(risk.split(","))
+            yield model, strong, reviews.get(run), stuck.get(run), costs.get(run)
+
+
+def builder_models(state, since, window, parse_ts):
+    rows = {}
+    not_joined = 0
+    try:
+        with os.scandir(state) as entries:
+            for entry in entries:
+                if not entry.name.startswith("trace-") or not entry.name.endswith(".jsonl"):
+                    continue
+                try:
+                    if not entry.is_file() or entry.stat().st_mtime < since:
+                        continue
+                    for launch in _builder_trace(entry.path, since, parse_ts):
+                        if launch is None:
+                            not_joined += 1
+                            continue
+                        model, strong, decision, stuck, cost = launch
+                        row = rows.setdefault((model, strong), dict(model=model, strongRisk=strong, launches=0,
+                                              stuck=0, ended=0, firstReviewed=0, firstReviewFail=0, usd=None, costed=0))
+                        row["launches"] += 1
+                        row["ended"] += stuck is not None
+                        row["stuck"] += stuck is True
+                        row["firstReviewed"] += decision is not None
+                        row["firstReviewFail"] += decision == "fail"
+                        if cost is not None:
+                            row["costed"] += 1
+                            row["usd"] = (row["usd"] or 0) + cost
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    for row in rows.values():
+        if row["usd"] is not None:
+            row["usd"] = round(row["usd"], 4)
+    return {"window": window, "rows": [rows[k] for k in sorted(rows)], "notJoined": not_joined}
+
+
+def render_builder_models(table):
+    lines = ["builders (%s):" % table["window"], "model  strong risk  launches  stuck  first-review FAIL  USD (coverage)"]
+    for r in table["rows"]:
+        stuck = "%d/%d" % (r["stuck"], r["ended"]) if r["ended"] else "unknown"
+        fails = "%d/%d" % (r["firstReviewFail"], r["firstReviewed"]) if r["firstReviewed"] else "unknown"
+        cost = "$%.4f (%d/%d)" % (r["usd"], r["costed"], r["launches"]) if r["usd"] is not None else "unknown"
+        lines.append("%s  %s  %d  %s  %s  %s" % (r["model"], "yes" if r["strongRisk"] else "no", r["launches"], stuck, fails, cost))
+    lines.append("not joined: %d" % table["notJoined"])
+    return "\n".join(lines)
+
+
 def models_main(argv):
-    """`foreman retro models [--since 30d] [--source live|panel|bench] [--json]`: per model x rung review stats from the
-    findings store (scripts/foreman_findings.py). Writes nothing."""
+    """Per-model reviewer findings and builder launch outcomes. Writes nothing."""
     import foreman_findings as ff
     p = argparse.ArgumentParser(prog="foreman retro models")
     p.add_argument("--since")
@@ -870,20 +971,21 @@ def models_main(argv):
             rates = json.load(fh)
     except (OSError, ValueError):
         pass
-    cache = {}
 
     def usage(session):
-        if session not in cache:
-            cache[session] = read_jsonl(os.path.join(agent, "pi-foreman", "state", "usage",
-                                                     ff._session_id(session) + ".jsonl"))
-        return cache[session]
+        return read_jsonl(os.path.join(agent, "pi-foreman", "state", "usage", ff._session_id(session) + ".jsonl"))
 
-    table = ff.models_table(ff.load_records(agent), usage=usage, rates=rates, hunks=ff.git_hunks(cwd), since=since,
-                            source=args.source)
+    records = ff.load_records(agent)
+    table = ff.models_table(records, usage=usage, rates=rates, hunks=ff.git_hunks(cwd, records), since=since, source=args.source)
+    builder_since = since if since is not None else ff.parse_since(f"{BUILDER_MODELS_DAYS}d")
+    window = "since " + args.since if args.since else f"last {BUILDER_MODELS_DAYS} days (default)"
+    table["builders"] = builder_models(os.path.join(agent, "pi-foreman", "state"), builder_since, window, ff.parse_ts)
     if args.json:
         print(json.dumps(table, indent=2, sort_keys=True))
     else:
         print(ff.render_models(table))
+        print()
+        print(render_builder_models(table["builders"]))
     return 0
 
 

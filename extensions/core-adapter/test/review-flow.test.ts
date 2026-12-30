@@ -158,7 +158,7 @@ test("MINOR-6: foreman_copy/foreman_move destinations are the changed file", () 
 
 test("model map checks: registry gaps, auth gaps and the reviewer family warning", () => {
   assert.deepEqual(["anthropic/claude-sonnet-4-5:high", "openai/gpt-5", "o3-mini", "gemini-2.5-pro", "vendor/acme-large"].map(modelFamily), ["claude", "gpt", "gpt", "gemini", "acme"]);
-  const config = { providers: { p: { fallback: { provider: "q" }, roles: { builder: { model: "p/claude-a", strong: { model: "p/claude-b" } }, reviewer: { model: "p/claude-c" } } }, q: { roles: { explorer: { model: "q/x" } } } } };
+  const config = { providers: { p: { fallback: { provider: "q" }, roles: { builder: { model: ["p/claude-a", "p/claude-b"] }, reviewer: { model: "p/claude-c" } } }, q: { roles: { explorer: { model: "q/x" } } } } };
   const known = new Set(["p/claude-a", "p/claude-c"]);
   const registry = { find: (p: string, id: string) => (known.has(`${p}/${id}`) ? {} : undefined), getProviderAuthStatus: (p: string) => ({ configured: p === "p" }), getAvailable: () => [{ provider: "p", id: "claude-a" }, { provider: "p", id: "gpt-5" }, { provider: "z", id: "gemini" }] };
   const gaps = modelGaps(config, "p", registry);

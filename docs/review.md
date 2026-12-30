@@ -139,9 +139,9 @@ The reviewer should differ from the live foreman and the last builder that compl
 
 - **Ordinary pick:** take the first different entry. A usage limit or login failure makes a fresh review skip the failed entry and exact models of its provider. A provider safety refusal skips the failed entry and that exact model in the same checkout only. While a failure is remembered, exact eligible names win over loose ones. If all different entries were skipped, the first different entry runs again with a note. The harness does not start a fresh review itself.
 - **Write exact `provider/id` names**, as Pi lists them. A loose spelling or a different router entry can still resolve to the failed model. Its text can be recognized after it has failed once, not before. Notes last up to an hour in memory and do not survive a reload; a completed reviewer clears provider notes for the provider that ran and the entry it used. A verdict clears safety notes for its checkout, and changing the list clears all notes. Network errors, overload and a start timeout do not move the pick.
-- **Name a reviewer:** on a single fresh launch, pass `model: "provider/id"` and a non-empty `reason` other than `second-opinion`. A different model on the list wins even if skipped. A different model outside it is refused once as `[reviewer_off_list]`; repeat the same call in a later step within 30 minutes to use it once. Otherwise the list decides with a note. `top` is refused; `strong` and `default` do not pick a reviewer.
+- **Name a reviewer:** on a single fresh launch, pass `model: "provider/id"` and a non-empty `reason` other than `second-opinion`. A different model on the list wins even if skipped. A different model outside it is refused once as `[reviewer_off_list]`; repeat the same call in a later step within 30 minutes to use it once. Otherwise the list decides with a note.
 
-This applies to fresh primary reviews, including plan, pre-PR, second opinion and high stakes. List and named picks are exempt from child rank policy; panel shadows keep their own models and checks. Resume keeps the original model and requires an allowed reviewer role and that model's ID (without provider or thinking) in the live list. An unknown or removed ID needs a fresh review, even for an originally confirmed off-list model.
+This applies to fresh primary reviews, including plan, pre-PR, second opinion and high stakes. Neither list nor named picks are rank-checked. Panel shadows keep their configured models. Resume keeps the original model and requires an allowed reviewer role and that model's ID (without provider or thinking) in the live list. An unknown or removed ID needs a fresh review, even for an originally confirmed off-list model.
 
 Trace: `reviewer_pick {model, skipped, reason}`. The static generated subagent settings use the first entry; the adapter picks at launch.
 
@@ -164,11 +164,11 @@ The form of the plan is checked by code before the reviewer starts: a `[plan-rev
 Trace `plan_review {model, decision}`. The foreman's instructions carry the plan-review step only while it is on
 (`<!--planReview=on-->` variant). Plan review uses the model rule like any other occasion.
 
-Claim check before every plan review: an `explorer` launched with the structured field `occasion: "claim-check"` (one launch, initially without a `model` field, on a readable plan) must have a counted check on the current plan version before a `[plan-review]` reviewer launch is allowed. Otherwise the launch is refused with `[plan_claim_check_required]` (trace `launch_refused`, reason `plan_claim_check_required`; no reviewer is started). The version is the plan body hash of the checkpoint (a body edit needs a new check; a ruling appended below it keeps it; an HTML page change is a new version). Only a run that ended completed can count; a failed, timed-out or stopped run, a run in flight, or a resumed run records nothing. Recorded checks are saved in the session and restored on reload and resume (32 newest). Refusals of the claim-check launch itself: `claim_check_role` (not an explorer), `claim_check_single` (in a tasks or chain group), `claim_check_model` (a model other than an eligible `"strong"` retry, including when a plan name in a strong retry cannot be read), `claim_check_no_plan` (no readable plan named). The gate follows the tier (off at trivial only), not `ceremony.planReview`, and does not apply to a subagent child run. The write or edit result of the bound plan whose Summary form passes carries one advice line with the ready launch, once per plan path, while the lineage has no recorded verdict; it is advice and comes in the tool result (never the system prompt). When the latest verdict of a named plan is a FAIL with stored findings, the harness puts the `[pi-foreman earlier findings]` block in front of the explorer's task (with several plans, a line before each block names its plan); after a PASS or without an earlier review there is none.
+Claim check before every plan review: an `explorer` launched with the structured field `occasion: "claim-check"` (one launch, without a `model` field, on a readable plan) must have a counted check on the current plan version before a `[plan-review]` reviewer launch is allowed. Otherwise the launch is refused with `[plan_claim_check_required]` (trace `launch_refused`, reason `plan_claim_check_required`; no reviewer is started). The version is the plan body hash of the checkpoint (a body edit needs a new check; a ruling appended below it keeps it; an HTML page change is a new version). Only a run that ended completed can count; a failed, timed-out or stopped run, a run in flight, or a resumed run records nothing. Recorded checks are saved in the session and restored on reload and resume (32 newest). Refusals of the claim-check launch itself: `claim_check_role` (not an explorer), `claim_check_single` (in a tasks or chain group), `claim_check_model` (any model field), `claim_check_no_plan` (no readable plan named). The gate follows the tier (off at trivial only), not `ceremony.planReview`, and does not apply to a subagent child run. The write or edit result of the bound plan whose Summary form passes carries one advice line with the ready launch, once per plan path, while the lineage has no recorded verdict; it is advice and comes in the tool result (never the system prompt). When the latest verdict of a named plan is a FAIL with stored findings, the harness puts the `[pi-foreman earlier findings]` block in front of the explorer's task (with several plans, a line before each block names its plan); after a PASS or without an earlier review there is none.
 
 Named questions are the entire scope apart from leftovers: answer each question for each named plan. “Not decidable from the code” with a reason is an answer. With no named questions, inventory the code claims (start with claims the parts depend on), check the Summary against the parts and ledger, and list changed names with their callers and pinning tests and platform premises without probe output or source evidence, and list the failure cases a changed step does not cover (resume, reload, feature off, child session, remote session, timeout, two at once). In both modes, when the task carries earlier findings, quote for each one every passage that still says the old thing (leftovers). Use the named ledger or the only `LEDGER-*.md` in the plan's `.workflow/` folder; if neither resolves, say so and compare with the parts alone. List unreached claims, names, premises, failure cases or leftovers as `unread`; that counts as a complete report, and the foreman reads them before the plan review.
 
-Use `STATUS: stuck` only if you could not read the plan or code or left a named question unanswered. The first three non-empty lines of a completed report are checked for `STATUS: stuck` or `RUNG_UP:`. A stuck run records none of its plans if a strong rung was available but not used. Retry with `model: "strong"` only if each named plan can be read and has a stuck record; its report is included without taking an ordinary explorer handoff. Write each plan as a plain path, separated by spaces, with no Markdown marks, prefix, or comma joining it to another path (for example, `Check .workflow/scratch/plan-a.md and .workflow/scratch/plan-b.md`). An unreadable form refuses the retry and names the token to rewrite. A completed stuck result on strong, or when strong was unavailable (unmapped, identical to default, or disallowed by ranks), counts with a note. The harness does not interpret questions or findings.
+Use `STATUS: stuck` only if you could not read the plan or code or left a named question unanswered. The first three non-empty lines of a completed report are checked for `STATUS: stuck` or `RUNG_UP:`. A completed stuck result counts with a note only if the launch used a strong entry. Otherwise retry without a model field: a stuck record for any named plan sets the handoff floor, so the harness proposes a strong entry. It prepends the stuck reports without taking an ordinary explorer handoff. Write each plan as a plain path, separated by spaces (for example, `Check .workflow/scratch/plan-a.md and .workflow/scratch/plan-b.md`). Stuck records are kept only in memory. The harness does not interpret questions or findings.
 
 ## Security findings
 
@@ -176,7 +176,7 @@ The one `reviewer` is modular: `roles.reviewer.skills` names the shipped `securi
 
 The threat model in that skill is the scope of a security finding. The shell guards are guardrails against accidents by the harness's own agents, not a sandbox against an attacker; a `SECURITY:` line is only for a break of a hard floor (secrets, a child's publish or off-branch push, deletes outside its own worktree, a child changing guard or permission config, injection). Parser bypasses go to the report as `- [later]` CRITIQUE lines.
 
-A finding line starting `SECURITY:` (the agent file tells the reviewer to prefix security findings so) is an ordinary finding for the review cap and puts the answering revision on the strong rung (`strongOnRevision`); it does not bypass the cap.
+A finding line starting `SECURITY:` (the agent file tells the reviewer to prefix security findings so) counts like any other finding for the review cap. A builder revision after a FAIL needs a strong entry by default, whatever the type of finding.
 
 ## Per-occasion overrides
 
@@ -196,10 +196,7 @@ Its findings go to the findings store with `--gate high-stakes`.
 **When it is asked.** The change is risky, whatever its size; nothing is measured. The review is due for the session when
 any of these happened:
 
-- A builder launch carried a risk tag `security`, `permission`, `guard`, `concurrency` or `design` (fixed in code; `parser`
-  does not count). The tags are read from the launch with `ladder.sizing` and the ladder on or off, but the foreman is told
-  about the `risk` field only with launch sizing on, so with sizing off in practice only the next two apply. A malformed
-  `size` drops the launch's tags.
+- A builder launch carried a risk tag `security`, `permission`, `guard`, `concurrency` or `design`. The list is fixed; `parser` does not count for high-stakes review.
 - The task is heavy (tier `heavy`) and the session launched a builder or changed a project file. The reason `heavy` counts
   until the owner lowers the tier below heavy with `/ceremony`; a later `foreman_triage` or a raise that stays below heavy
   does not bring it back; a raise back to tier heavy (a heavy signal in a prompt, say) does. The tag and `foreman` reasons stay.
@@ -297,16 +294,14 @@ foreman to add one line per pass to the PR body, `High-stakes review: <verdict> 
 The primary launch is unchanged. When the primary's run ends on a gate occasion, the harness lists the shadow launches
 (shadows not equal to the primary or the foreman model). The foreman then issues one `subagent` reviewer call per
 shadow, each with only the marker line `[panel-shadow:<model>] [<gate>]`. A `[panel-shadow:...]` marker counts only in the head run of the task; one later in the text is a mention. The hook binds the call to the newest open
-pending panel of the same gate, replaces the task with the primary's stored task and facts, and sets the shadow model
-after the model rules: exempt from the role-map rule, still rank-checked by `ladder.childPolicy` and clamped by
-`maxThinking`. Shadows are optional for the verdict; the foreman may skip them when the budget is tight. The list
+pending panel of the same gate and replaces the task with the primary's stored task and facts. It runs the configured shadow model without a rank check and applies the thinking caps. Shadows are optional; the foreman may skip them when the budget is tight. The list
 reaches the foreman with the primary's held result, else as its own message that steers into the running turn or
 starts one. With shadows configured the foreman prompt carries the matching rule. A shadow launch is never held by
 `ceremony.launchWait`.
 
 The hook refuses a marker call (trace `panel {role, gate, models, primary, decision: refused, reason}`) when the panel is off
 or the caller is a child, there is no open panel (or the call is outside a gate), the model is not configured in `shadows`, the shadow already ran for that
-panel, the occasion differs, the call is not a single `reviewer` launch, or the rank policy rejects the model.
+panel, the occasion differs or the call is not a single `reviewer` launch.
 Otherwise the trace says `decision: launched`.
 
 Only the primary's verdict counts: shadows never block, mark, count or satisfy the PR gate. The block composes when
@@ -401,8 +396,7 @@ directory you name. Nothing is sent anywhere.
 
 ## Why one reviewer
 
-The runtime launches one reviewer per review. A climb from a cheap reviewer to a strong one on every finding was
-measured offline and not kept; the numbers are in [bench](bench.md#review-bench).
+The runtime picks one primary reviewer per review. Pick the reviewer list for independence and cost; see the [review bench](bench.md#review-bench) for comparisons.
 
 ## Example overlay
 

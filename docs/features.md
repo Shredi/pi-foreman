@@ -45,20 +45,20 @@ State is the fresh-install state with the package defaults: `on`, `off` (a switc
 | [package-updates](#package-updates) | install |  | on | At most once a day a background process asks the npm registry or git repository each package in `updates.packages` was installed from for a newer version, with your own `npm` and `git` and without ever prompting. A waiting update gives one line at the start of a session, and `/foreman update-check` lists the last result (`--now` checks first). For a package pinned to a commit of a GitHub fork it names the commits and releases of the fork's source that the commit lacks. The check installs nothing, the notice does not reach the model, and a failed check says nothing. A session started with the sidebar's button or `foreman update-check --packages --hand-over <name>` installs a waiting update through one script you approve, with undo. | on by default | [install](install.md#update-notice) |
 | [profiles](#profiles) | install |  | on | `foreman setup` applies a named profile (`orchestration`, `standard` or `full`) and per-feature toggles to the user `foreman.json` and records the choice; `foreman features` lists the state of every toggleable feature and the profile's deviations. | on by default | [install](install.md#profiles-features-and-add-ons) |
 | [doctor-providers](#doctor-providers) | install |  | on | `/foreman doctor` prints `providers: <list>`, the providers the model registry holds in this session; a missing `claude-bridge` there means the bridge is not loaded or has not registered yet (see the opened-session note). | on by default | [sessions](sessions.md#providers-in-opened-sessions) |
-| [model-map](#model-map) | models |  | opt-in | Maps each role to a model and thinking level per provider; until a model is mapped, children run on Pi's default model and an interactive session shows one notice. | `{"providers": {"<provider>": {"roles": {"foreman": {"model": "<provider>/<big-model>"}, "builder": {"model": "<provider>/<mid-model>"}}}}}` | [install](install.md#what-setup-writes) |
-| [presets](#presets) | models |  | opt-in | Opt-in model maps under `config/presets/` (role models, ranks, builder and explorer strong rungs, reviewer lists) merged into your `foreman.json` on request, never by default. The `inexpensive` preset names roles by rank tier and resolves them from your `providers.<x>.ranks` at apply time (docs/presets.md). | `/foreman config apply-preset claude-bridge --dry-run` | [presets](presets.md) |
+| [model-map](#model-map) | models |  | opt-in | Maps each role to its model or ordered model list per provider. A child without a usable mapped model is refused. A thinking suffix on a builder, explorer or custom role's list entry wins over the role's thinking default. | `{"providers": {"<provider>": {"roles": {"foreman": {"model": "<provider>/<big-model>"}, "builder": {"model": "<provider>/<mid-model>"}}}}}` | [install](install.md#what-setup-writes) |
+| [presets](#presets) | models |  | opt-in | Opt-in model maps under `config/presets/` (role models, ranks, builder and explorer lists, reviewer lists) merged into your `foreman.json` on request, never by default. The `inexpensive` preset names roles by rank tier and resolves them from your `providers.<x>.ranks` at apply time (docs/presets.md). | `/foreman config apply-preset claude-bridge --dry-run` | [presets](presets.md) |
 | [roles](#roles) | models |  | on | Per-role prompt file, appended prompt text, tool allowlist and run-time default of the neutral roles; a launch timeoutMs wins, capped by ceremony.launchTimeoutCapMinutes. roles.<x>.mcp is the ceiling of MCP servers a child may load on demand through tool_search (a child gets only the servers or tools its launch mcp field names; without that field it gets no MCP). mcp.directProviders lists the providers that fix a turn's tool list (default claude-bridge): a child on one gets its allowed deferred MCP tools declared before the first prompt, none when they are more than mcp.directMaxTools (default 40). | on by default | [roles](roles.md#further-role-and-provider-keys) |
 | [display-names](#display-names) | ui |  | on | Shows roles under a display-name preset (`classic` personal names, `plain` ids) or your own map; no code compares a display name. | on by default | [roles](roles.md#roles) |
 | [codemode](#codemode) | tools | toggle | on | Gives a role the `codemode` tool, whose script calls each pass the guards and permissions on their own (on by default for every role: foreman, opened sessions, explorer, builder and reviewer). | on by default | [ceremony](ceremony.md#triage-and-delegation) |
-| [ladder](#ladder) | models |  | opt-in | A child climbs to its role's strong model through the foreman after a context, turns, stuck or review-FAIL handoff; with no strong rung mapped nothing climbs. | `{"providers": {"<provider>": {"roles": {"builder": {"strong": {"model": "<provider>/<stronger-model>"}}}}}}` | [ladder](ladder.md#rungs-and-the-live-rung) |
+| [ladder](#ladder) | models |  | opt-in | The first entry is proposed for ordinary work and a strong entry when a floor applies. Relaunch after a context, turns or stuck handoff; a builder revision after FAIL also defaults to a strong entry. | `{"providers": {"<provider>": {"roles": {"builder": {"model": ["<provider>/<everyday-model>", "<provider>/<stronger-model>"]}}}}}` | [ladder](ladder.md#how-launches-pick-a-model) |
 | [idle-downshift](#idle-downshift) | models | toggle | opt-in | A notice turn (child, wake, intercom, other) that starts on a cold cache runs on the foreman's idle rung; the owner's next input restores the base model. The rung may name a model of another provider, whose own `providers.<q>.cache` entry then supplies TTL and warms. With no idle rung mapped nothing changes. | `{"providers": {"<provider>": {"roles": {"foreman": {"idle": {"model": "<provider>/<cheaper-model>"}}}}}}` | [ladder](ladder.md) |
-| [rank-policy](#rank-policy) | models |  | opt-in | Ranks models into tiers so checked children may only launch below (or at) the foreman's tier. Primary reviewer picks (list or named) are exempt. With no ranks anywhere the policy does nothing. | `{"providers": {"<provider>": {"ranks": [{"match": "*big*", "tier": 0}, {"match": "*mid*", "tier": 1}]}}, "ladder": {"childPolicy": "below"}}` | [roles](roles.md#role-ladder-rank-policy-and-presets) |
+| [rank-policy](#rank-policy) | models |  | opt-in | Ranks models into tiers to identify strong list entries and check off-list child picks. Listed models can run at any rank. An off-list pick for a non-reviewer child needs a reason and a rank strictly below the foreman. | `{"providers": {"<provider>": {"ranks": [{"match": "*big*", "tier": 0}, {"match": "*mid*", "tier": 1}]}}}` | [roles](roles.md#child-model-lists) |
 | [review-panel](#review-panel) | review |  | opt-in | Adds shadow reviewer models beside the primary on the named occasions; their findings are reported but never block, mark items or satisfy the PR gate. | `{"ladder": {"reviewPanel": {"shadows": ["<other-provider>/<other-model>"], "gates": ["pre-pr"]}}}` | [review](review.md#review-panel) |
 | [different-model-rule](#different-model-rule) | review |  | on | Reads the reviewer list live and prefers a model line different from the foreman and the checkout's last completed builder. Recent provider or safety failures move the pick when the list offers another choice. A fresh single review can name a different model with a reason. The list and provider fallback come from owner config, never from project config. | on by default | [review](review.md#different-model-rule) |
 | [review-overrides](#review-overrides) | review |  | opt-in | Sets the thinking level of the picked reviewer model per occasion (`item`, `plan-review`, `pre-pr`, `second-opinion`). | `{"ceremony": {"reviewByOccasion": {"pre-pr": {"thinking": "high"}}}}` | [review](review.md#per-occasion-overrides) |
 | [review-high-stakes](#review-high-stakes) | review |  | on | An extra review after the normal PASS for a heavy task that built something, a risky builder launch, or the foreman's own request. It uses the same reviewer list. A due review only reminds; an uncleared FAIL holds the PR and finish gates, and the failed head stays blocked unless cleared on that head. After one PASS, a different known HEAD permits one optional repeat after a normal PASS. At most two verdicts per checkout. | on by default | [review](review.md#high-stakes) |
 | [checkpoint-verdict](#checkpoint-verdict) | ceremony |  | on | The plan checkpoint is the owner's dialog in the session's own pane, also in a session opened by a parent; no file from a parent (`ruling.md`, `ruling-plan.md`) approves a plan, and `ceremony.checkpoint: parent` is refused. A plan phase that a parent's launch started (`--plan-first`) ends below tier heavy with the session's own plan-review PASS on the current plan version. Plan state, the user tier and the plan phase with its origin survive `/reload` and resume. | on by default | [ceremony](ceremony.md) |
-| [plan-review](#plan-review) | review | toggle | off | Refuses the owner checkpoint until a `[plan-review]` reviewer verdict exists for the current plan version (the body above any ruling, decision-log or addendum appendix, so an appended ruling needs no new review); on for heavy by default, opt-in for trivial and standard. Every plan review above the trivial tier also waits for a claim check (an explorer launched with occasion: "claim-check" with a counted check on the current plan version; a stuck check can be retried on strong unless it already counts), whatever `ceremony.planReview` says. | `{"ceremony": {"planReview": {"standard": true}}}` | [review](review.md#plan-review) |
+| [plan-review](#plan-review) | review | toggle | off | Refuses the owner checkpoint until a `[plan-review]` reviewer verdict exists for the current plan version (the body above any ruling, decision-log or addendum appendix, so an appended ruling needs no new review); on for heavy by default, opt-in for trivial and standard. Every plan review above the trivial tier also waits for a claim check (an explorer launched with occasion: "claim-check" with a counted check on the current plan version; a completed stuck check counts only on a strong entry; retry without a model field), whatever `ceremony.planReview` says. | `{"ceremony": {"planReview": {"standard": true}}}` | [review](review.md#plan-review) |
 | [findings](#findings) | review |  | on | Records completed reviewer runs' located findings locally when their launch facts are still in memory, keyed by workspace, repository and branch, with `foreman findings` to list, dismiss or export them, `foreman rounds` to count the review rounds of a change and `foreman retro models` to compare reviewer models. | on by default | [review](review.md#findings-store) |
 | [bench](#bench) | ops |  | opt-in | Measures harness changes over Harbor tasks in local Docker, and reviewer models over planted-defect diffs with `foreman bench review`. Review cells get the reviewer skills, changed-path read allowance, probe output folder and permission judge. | `foreman bench review --tasks bench/review-samples --dry-run` | [bench](bench.md#running) |
 | [judge-bench](#judge-bench) | ops |  | opt-in | Runs the gate judge over a synthetic corpus of logged command shapes and reports false-allow in danger classes, unsure/refuse/owner on harmless rows, invalid rate, latency and tokens. | `node scripts/judge_bench.mjs --validate` | [bench](bench.md#judge-bench) |
@@ -98,7 +98,7 @@ State is the fresh-install state with the package defaults: `on`, `off` (a switc
 | [sync](#sync) | ops |  | opt-in | `/sync` runs the retro, then pulls, commits (explicit paths only) and pushes the repositories you list, and prints the CLOSE report; it does nothing until you list one. | `{"sync": {"repos": [{"path": "<absolute path of a repository you trust>", "branch": "main", "paths": ["<glob of paths to sync>"]}]}}` | [sessions](sessions.md#commands) |
 | [retro](#retro) | retro | toggle | on | `/retro` and `foreman retro` print the session's friction metrics; they create no report entries. `foreman backlog` is retired: `foreman reports` replaces it. | on by default | [retro](retro.md#switches) |
 | [reports](#reports) | retro | toggle | on | Every role reports a fault of the harness, a rule, a prompt, a permission, routing or a skill with one `foreman_report` call at the moment it happens. The reports go to a small list in the notes of the repository (`.workflow/reports/`, never committed), each entry with a state; the foreman session manages it with `foreman_reports` and every session with `foreman reports`. `/foreman flag-ask` writes a report too. A main session without a parent gets the repeated open entries once at its first prompt (`retro.startNote`); `foreman reports migrate` moves the retired backlog over, and the reports of a remote or parent-opened session are imported when its notice arrives (`foreman reports import`). | `{"retro": {"report": true}}` | [retro](retro.md#reporting-at-the-source) |
-| [steward](#steward) | retro | toggle | off | Opt-in. `/foreman steward on` makes one main session the steward of the repository's report list: it groups the reports, starts one read-only helper on the strongest ranked model (`model: "top"`) to check each group, writes a steward report with the review-round numbers and the safe gate log table from the `reviewing-permissions` skill, and proposes rounds, one question per round; it never starts a round without the owner's yes. A watch wakes it when enough new reports arrived or the oldest waited too long. Without a steward the main session is shown the repeated open reports at its start. | `{"steward": {"enabled": true}}` | [retro](retro.md#steward) |
+| [steward](#steward) | retro | toggle | off | Opt-in. `/foreman steward on` makes one main session the steward of the repository's report list: it groups the reports, starts a read-only explorer with `[research]` on a strong list entry to check each group, writes a steward report with the review-round numbers and the safe gate log table from the `reviewing-permissions` skill, and proposes rounds, one question per round; it never starts a round without the owner's yes. A watch wakes it when enough new reports arrived or the oldest waited too long. Without a steward the main session is shown the repeated open reports at its start. | `{"steward": {"enabled": true}}` | [retro](retro.md#steward) |
 | [close](#close) | sessions |  | on | Records what a session creates, prints a CLOSE report and removes its own worktrees and scratch only when every precondition passes. | on by default | [close](close.md#config) |
 | [calm-view](#calm-view) | sessions |  | opt-in | Opt-in display mode. `/foreman calm on` (or `pi --calm`) draws pi-foreman's wait notes, timer, file, process and child wake notices, its info notices (panel, steward, review reminder, remote notice and receipt, restart, answered ask, read-only state, start note, close) and file writes and edits as one dim line each; Ctrl+O shows the full text. Questions, refusals, errors, failed checks, pull request notices and the other notices that stop a run never shrink. Drawing only: the model reads the same text in both views. | `/foreman calm on` | [sessions](sessions.md#calm-view) |
 | [trace](#trace) | ops | toggle | on | Writes allowlisted trace records per session and child (no command lines or file contents); by default it follows the effective retro switch. | on by default | [safety](safety.md#further-safety-and-runtime-keys) |
@@ -115,7 +115,7 @@ State is the fresh-install state with the package defaults: `on`, `off` (a switc
 | [herdr](#herdr) | ui | toggle | on | In a Herdr pane, shows any open dialog or permission ask as blocked and tags opened child and parent panes. | on by default | [sessions](sessions.md#herdr) |
 | [radar](#radar) | ops |  | on | `foreman radar` shows a live tree of the running pi-foreman sessions and their children from presence files. | on by default | [sessions](sessions.md#radar) |
 | [compaction](#compaction) | models |  | on | Caps the context size at which Pi's own auto-compaction fires: `foreman setup` writes a per-model point (a price-tier boundary minus headroom, or this cap) as Pi's compaction.modelOverrides. The idle warm compaction and the footer context bar use the same point. | on by default | [cache](cache.md) |
-| [resources](#resources) | ops |  | on | Samples load, free memory, free disk and used swap against RAM size. Swap is shown in the strip and defers launches only when swap is high and free memory is low. At high pressure child launches run one at a time and the strong climb pauses; at critical pressure launches are deferred until the host recovers (10 minutes at most). For critical load, swap or both, one new launch can start when the owner says Yes in a dialog (one Yes, one launch). `/foreman doctor` prints the current level and the last swap crossing with its top processes; `/foreman status` shows the last sample. `foreman test-run -- <cmd>` runs any command in any repository under the machine-wide test lock and slots, so parallel sessions do not overload the host (see docs/development.md). | on by default | [resources](resources.md) |
+| [resources](#resources) | ops |  | on | Samples load, free memory, free disk and used swap against RAM size. Swap is shown in the strip and defers launches only when swap is high and free memory is low. At high pressure child launches run one at a time without changing their models; at critical pressure launches are deferred until the host recovers (10 minutes at most). For critical load, swap or both, one new launch can start when the owner says Yes in a dialog (one Yes, one launch). `/foreman doctor` prints the current level and the last swap crossing with its top processes; `/foreman status` shows the last sample. `foreman test-run -- <cmd>` runs any command in any repository under the machine-wide test lock and slots, so parallel sessions do not overload the host (see docs/development.md). | on by default | [resources](resources.md) |
 | [page-server](#page-server) | ui |  | on | One small background server per machine serves the plan, note and brief pages of the sessions on this machine over HTTP, so a link opens in the browser you use (also a Windows browser under WSL, and a phone over a VPN when you set an address). Each page folder has its own secret link; the server lists nothing and writes nothing. It listens on 127.0.0.1 by default, stops after 12 hours of no use or when `pages.server.enabled` is false, and links stay file links when it is off or cannot start. `foreman pages` starts, finds and stops it. | on by default | [pages](pages.md) |
 | [plan-share](#plan-share) | ui |  | on | Share the plan page of one session with colleagues for a limited time (8 hours by default, 72 at most). A separate small HTTPS server on this machine serves only that plan; colleagues log in with a name and a PIN, comment on list elements and see what your agent did with each comment. Comments reach your session as one data message, at most once a minute; only you approve the plan. Nothing listens until you confirm a share: there is no on/off setting. `pages.share.port`, `pages.share.host` and `pages.share.masterName` are read when a share opens. A colleague's agent joins with `/foreman share join` (link, PIN and the certificate fingerprint the owner told them), reads the plan and comments through the `foreman_share_remote` tool, and checks that exact certificate on every request. | on by default | [share](share.md) |
 | [idle-cache](#idle-cache) | models | toggle | off | Per-provider prompt-cache TTL and keep-alive so an idle session does not resume cold; on by default for claude-bridge through the built-in defaults (the claude-bridge TTL is derived from `bridge.promptCacheTtl`, 3600 s for the foreman and 300 s for subagents; the claude-bridge preset keeps the keep-alive on and gives the foreman role an idle rung); github-copilot has built-in per-model TTLs (claude-* 300 s, gpt-* 1800 s; keep-alive on, children included, keepalive.children false stops them); a legacy per-request plan sets keepalive.enabled false; any other provider stays off until it has a TTL and keepalive.enabled: true; silent without an entry. keepalive.enabled is the only switch: pi-foreman sends every idle warm itself (Pi's own warmer is never used), at min(0.9 x TTL, TTL - 10 s) after the last touch, for any TTL above 10 s. A budget tier caps the spend per idle: half a cold re-cache while a subagent, background task or wait runs (or the owner is present and a turn, question, dialog or command is open), a quarter otherwise; the last warm is followed by one compaction above 0.6 x the context window. A downshifted session uses the cache entry of the idle model's provider. | `set providers.claude-bridge.cache.keepalive.enabled to false (off) or true (on) in user or overlay config, or /foreman config apply-preset claude-bridge --dry-run   # or: {"providers": {"<provider>": {"cache": {"ttlSeconds": 300, "keepalive": {"enabled": true}}}}}` | [cache](cache.md#config) |
@@ -184,12 +184,16 @@ No config key.
 
 ### model-map
 
-**Model map per provider and role.** Maps each role to a model and thinking level per provider; until a model is mapped, children run on Pi's default model and an interactive session shows one notice.
+**Model map per provider and role.** Maps each role to its model or ordered model list per provider. A child without a usable mapped model is refused. A thinking suffix on a builder, explorer or custom role's list entry wins over the role's thinking default.
 
 Switch: `providers` is non-empty.
 
 | Key | Default | Layer |
 |---|---|---|
+| `providers.<x>.roles.foreman.model` | unset | any layer |
+| `providers.<x>.roles.foreman.thinking` | unset | any layer |
+| `providers.<x>.roles.session-foreman.model` | unset | any layer |
+| `providers.<x>.roles.session-foreman.thinking` | unset | any layer |
 | `providers.<x>.roles.reviewer.thinking` | unset | any layer |
 | `providers.<x>.roles.<x>.model` | unset | any layer |
 | `providers.<x>.roles.<x>.thinking` | unset | any layer |
@@ -200,7 +204,7 @@ Switch: `providers` is non-empty.
 
 ### presets
 
-**Model presets.** Opt-in model maps under `config/presets/` (role models, ranks, builder and explorer strong rungs, reviewer lists) merged into your `foreman.json` on request, never by default. The `inexpensive` preset names roles by rank tier and resolves them from your `providers.<x>.ranks` at apply time (docs/presets.md).
+**Model presets.** Opt-in model maps under `config/presets/` (role models, ranks, builder and explorer lists, reviewer lists) merged into your `foreman.json` on request, never by default. The `inexpensive` preset names roles by rank tier and resolves them from your `providers.<x>.ranks` at apply time (docs/presets.md).
 
 | Key | Default | Layer |
 |---|---|---|
@@ -242,35 +246,25 @@ Switch: `roles.foreman.codemode` is true.
 | Key | Default | Layer |
 |---|---|---|
 | `roles.<x>.codemode` | `foreman`: `true`, `session-foreman`: `true`, `explorer`: `true`, `builder`: `true`, `reviewer`: `true` | tighten-only (only false is accepted) |
+| `providers.<x>.roles.foreman.codemode` | unset | tighten-only (only false is accepted) |
+| `providers.<x>.roles.session-foreman.codemode` | unset | tighten-only (only false is accepted) |
 | `providers.<x>.roles.reviewer.codemode` | unset | tighten-only (only false is accepted) |
 | `providers.<x>.roles.<x>.codemode` | unset | tighten-only (only false is accepted) |
 
 ### ladder
 
-**Role ladder (strong rung and climbs).** A child climbs to its role's strong model through the foreman after a context, turns, stuck or review-FAIL handoff; with no strong rung mapped nothing climbs.
-
-Switch: `providers.*.roles.*.strong` is set.
+**Child model lists and handoffs.** The first entry is proposed for ordinary work and a strong entry when a floor applies. Relaunch after a context, turns or stuck handoff; a builder revision after FAIL also defaults to a strong entry.
 
 | Key | Default | Layer |
 |---|---|---|
 | `roles.<x>.strongAbove` | `explorer`: `200000` | not in project/session (the ladder comes from the user or overlay config) |
 | `roles.<x>.childMaxTurns` | `reviewer`: `100` | not in project/session (the ladder comes from the user or overlay config) |
-| `roles.<x>.strongOnRevision` | unset | tighten-only (only false is accepted) |
-| `providers.<x>.roles.<x>.strong.model` | unset | not in project/session (the strong model is picked in the user or overlay config) |
-| `providers.<x>.roles.<x>.strong.thinking` | unset | not in project/session (the strong model is picked in the user or overlay config) |
 | `providers.<x>.strongAbove` | unset | not in project/session (the ladder comes from the user or overlay config) |
 | `providers.<x>.childMaxTurns` | unset | not in project/session (the ladder comes from the user or overlay config) |
-| `providers.<x>.strongOnRevision` | unset | tighten-only (only false is accepted) |
-| `ladder.strongAbove` | `100000` | not in project/session (the ladder and the child rank policy come from the user or overlay config) |
-| `ladder.childMaxTurns` | `60` | not in project/session (the ladder and the child rank policy come from the user or overlay config) |
-| `ladder.strongOnRevision` | `true` | tighten-only (only false is accepted) |
-| `ladder.sizing.enabled` | `true` | not in project/session (the launch sizing rules come from the user or overlay config) |
-| `ladder.sizing.strongRisks` | `["guard", "permission", "parser", "concurrency", "security"]` | not in project/session (the launch sizing rules come from the user or overlay config) |
-| `ladder.sizing.topRisks` | `["design"]` | not in project/session (the launch sizing rules come from the user or overlay config) |
-| `ladder.sizing.topRung` | `null` | not in project/session (the launch sizing rules come from the user or overlay config) |
-| `ladder.maxTurns` | `{"builder": 100}` | not in project/session (the ladder and the child rank policy come from the user or overlay config) |
-| `ladder.contextCap` | `{"builder": 250000}` | not in project/session (the ladder and the child rank policy come from the user or overlay config) |
-| `ladder.research.factCriticalRung` | `null` | not in project/session (the fact-critical research rung comes from the user or overlay config) |
+| `ladder.strongAbove` | `100000` | not in project/session (the ladder comes from the user or overlay config) |
+| `ladder.childMaxTurns` | `60` | not in project/session (the ladder comes from the user or overlay config) |
+| `ladder.maxTurns` | `{"builder": 100}` | not in project/session (the ladder comes from the user or overlay config) |
+| `ladder.contextCap` | `{"builder": 250000}` | not in project/session (the ladder comes from the user or overlay config) |
 
 ### idle-downshift
 
@@ -285,16 +279,13 @@ Switch: `providers.*.roles.foreman.idle` is set.
 
 ### rank-policy
 
-**Rank policy for child models.** Ranks models into tiers so checked children may only launch below (or at) the foreman's tier. Primary reviewer picks (list or named) are exempt. With no ranks anywhere the policy does nothing.
+**Ranks for child model picks.** Ranks models into tiers to identify strong list entries and check off-list child picks. Listed models can run at any rank. An off-list pick for a non-reviewer child needs a reason and a rank strictly below the foreman.
 
 Switch: `providers.*.ranks` is non-empty.
 
 | Key | Default | Layer |
 |---|---|---|
-| `providers.<x>.ranks` | unset | not in project/session (model ranks decide which children may launch: user or overlay config only) |
-| `ladder.rolePolicy` | unset | not in project/session (the ladder and the child rank policy come from the user or overlay config) |
-| `ladder.childPolicy` | unset | not in project/session (the ladder and the child rank policy come from the user or overlay config) |
-| `ladder.equalOnStrongRisk` | unset | tighten-only (only false is accepted) |
+| `providers.<x>.ranks` | unset | not in project/session (model ranks come from the user or overlay config) |
 
 ### review-panel
 
@@ -346,7 +337,7 @@ No config key.
 
 ### plan-review
 
-**Plan review below heavy.** Refuses the owner checkpoint until a `[plan-review]` reviewer verdict exists for the current plan version (the body above any ruling, decision-log or addendum appendix, so an appended ruling needs no new review); on for heavy by default, opt-in for trivial and standard. Every plan review above the trivial tier also waits for a claim check (an explorer launched with occasion: "claim-check" with a counted check on the current plan version; a stuck check can be retried on strong unless it already counts), whatever `ceremony.planReview` says.
+**Plan review below heavy.** Refuses the owner checkpoint until a `[plan-review]` reviewer verdict exists for the current plan version (the body above any ruling, decision-log or addendum appendix, so an appended ruling needs no new review); on for heavy by default, opt-in for trivial and standard. Every plan review above the trivial tier also waits for a claim check (an explorer launched with occasion: "claim-check" with a counted check on the current plan version; a completed stuck check counts only on a strong entry; retry without a model field), whatever `ceremony.planReview` says.
 
 Switch: `ceremony.planReview.standard` is true.
 
@@ -759,7 +750,7 @@ Switch: `retro.report` is true.
 
 ### steward
 
-**Report steward.** Opt-in. `/foreman steward on` makes one main session the steward of the repository's report list: it groups the reports, starts one read-only helper on the strongest ranked model (`model: "top"`) to check each group, writes a steward report with the review-round numbers and the safe gate log table from the `reviewing-permissions` skill, and proposes rounds, one question per round; it never starts a round without the owner's yes. A watch wakes it when enough new reports arrived or the oldest waited too long. Without a steward the main session is shown the repeated open reports at its start.
+**Report steward.** Opt-in. `/foreman steward on` makes one main session the steward of the repository's report list: it groups the reports, starts a read-only explorer with `[research]` on a strong list entry to check each group, writes a steward report with the review-round numbers and the safe gate log table from the `reviewing-permissions` skill, and proposes rounds, one question per round; it never starts a round without the owner's yes. A watch wakes it when enough new reports arrived or the oldest waited too long. Without a steward the main session is shown the repeated open reports at its start.
 
 Switch: `steward.enabled` is true.
 
@@ -913,7 +904,7 @@ No config key.
 
 ### resources
 
-**Host pressure gate.** Samples load, free memory, free disk and used swap against RAM size. Swap is shown in the strip and defers launches only when swap is high and free memory is low. At high pressure child launches run one at a time and the strong climb pauses; at critical pressure launches are deferred until the host recovers (10 minutes at most). For critical load, swap or both, one new launch can start when the owner says Yes in a dialog (one Yes, one launch). `/foreman doctor` prints the current level and the last swap crossing with its top processes; `/foreman status` shows the last sample. `foreman test-run -- <cmd>` runs any command in any repository under the machine-wide test lock and slots, so parallel sessions do not overload the host (see docs/development.md).
+**Host pressure gate.** Samples load, free memory, free disk and used swap against RAM size. Swap is shown in the strip and defers launches only when swap is high and free memory is low. At high pressure child launches run one at a time without changing their models; at critical pressure launches are deferred until the host recovers (10 minutes at most). For critical load, swap or both, one new launch can start when the owner says Yes in a dialog (one Yes, one launch). `/foreman doctor` prints the current level and the last swap crossing with its top processes; `/foreman status` shows the last sample. `foreman test-run -- <cmd>` runs any command in any repository under the machine-wide test lock and slots, so parallel sessions do not overload the host (see docs/development.md).
 
 | Key | Default | Layer |
 |---|---|---|
@@ -951,6 +942,10 @@ Switch: `providers.*.cache.keepalive.enabled` is true.
 
 | Key | Default | Layer |
 |---|---|---|
+| `providers.<x>.roles.foreman.idle.model` | unset | not in project/session (the idle model is picked in the user or overlay config) |
+| `providers.<x>.roles.foreman.idle.thinking` | unset | not in project/session (the idle model is picked in the user or overlay config) |
+| `providers.<x>.roles.session-foreman.idle.model` | unset | not in project/session (the idle model is picked in the user or overlay config) |
+| `providers.<x>.roles.session-foreman.idle.thinking` | unset | not in project/session (the idle model is picked in the user or overlay config) |
 | `providers.<x>.roles.reviewer.idle.model` | unset | not in project/session (the idle model is picked in the user or overlay config) |
 | `providers.<x>.roles.reviewer.idle.thinking` | unset | not in project/session (the idle model is picked in the user or overlay config) |
 | `providers.<x>.roles.<x>.idle.model` | unset | not in project/session (the idle model is picked in the user or overlay config) |
@@ -1013,7 +1008,7 @@ Switch: `providers.*.cache.keepalive.enabled` is true.
 What a private or organisation overlay usually sets, in this order (see [overlays](overlays.md)):
 
 1. [model-map](#model-map): Map every role you use to a model per provider (or apply a preset first and adjust it). Example: `{"providers": {"<provider>": {"roles": {"foreman": {"model": "<provider>/<big-model>"}, "builder": {"model": "<provider>/<mid-model>"}}}}}`
-2. [ladder](#ladder): Give the builder and reviewer a strong rung so the ladder has somewhere to climb. Example: `{"providers": {"<provider>": {"roles": {"builder": {"strong": {"model": "<provider>/<stronger-model>"}}}}}}`
+2. [ladder](#ladder): Put the strongest model last in the builder and explorer lists. For review, put your preferred independent reviewer first; high-stakes review is a separate occasion and two FAILs stop the review loop. Example: `{"providers": {"<provider>": {"roles": {"builder": {"model": ["<provider>/<everyday-model>", "<provider>/<stronger-model>"]}}}}}`
 3. [sessions](#sessions): pi-intercom ships with the package; keep it unless you set up with --no-intercom, and leave remote intercom off.
 4. [sync](#sync): List the repositories `/sync` may pull, commit and push; user or overlay config only. Example: `{"sync": {"repos": [{"path": "<absolute path of a repository you trust>", "branch": "main", "paths": ["<glob of paths to sync>"]}]}}`
 5. [review-panel](#review-panel): Add a second vendor's model as a silent shadow before a PR; user or overlay config only. Example: `{"ladder": {"reviewPanel": {"shadows": ["<other-provider>/<other-model>"], "gates": ["pre-pr"]}}}`
@@ -1053,7 +1048,6 @@ Keys the project and session layers may not set (`IGNORED_KEYS`; `*` = any entry
 | `mcp.directProviders` | the providers that get MCP tools declared up front come from the user or overlay config |
 | `mcp.directMaxTools` | the cap of MCP tools declared up front comes from the user or overlay config |
 | `roles.*.skills` | the skills a role gets come from the user or overlay config |
-| `providers.*.roles.*.strong` | the strong model is picked in the user or overlay config |
 | `tools.prHost` | the PR host program comes from the user or overlay config |
 | `tools.prGithubHosts` | the GitHub hosts of the PR tracker come from the user or overlay config |
 | `tools.prReadyLabel` | the label the harness writes to the PR host comes from the user or overlay config |
@@ -1083,16 +1077,12 @@ Keys the project and session layers may not set (`IGNORED_KEYS`; `*` = any entry
 | `ceremony.checkpoint` | the checkpoint mode (human only; parent is refused) comes from the user or overlay config |
 | `ceremony.reviewByOccasion` | the per-occasion reviewer thinking comes from the user or overlay config |
 | `resources.sampleSeconds` | the sampling interval comes from the user or overlay config |
-| `ladder.strongAbove` | the ladder and the child rank policy come from the user or overlay config |
-| `ladder.childMaxTurns` | the ladder and the child rank policy come from the user or overlay config |
-| `ladder.childPolicy` | the ladder and the child rank policy come from the user or overlay config |
-| `ladder.rolePolicy` | the ladder and the child rank policy come from the user or overlay config |
-| `ladder.maxTurns` | the ladder and the child rank policy come from the user or overlay config |
-| `ladder.contextCap` | the ladder and the child rank policy come from the user or overlay config |
-| `ladder.research` | the fact-critical research rung comes from the user or overlay config |
+| `ladder.strongAbove` | the ladder comes from the user or overlay config |
+| `ladder.childMaxTurns` | the ladder comes from the user or overlay config |
+| `ladder.maxTurns` | the ladder comes from the user or overlay config |
+| `ladder.contextCap` | the ladder comes from the user or overlay config |
 | `ladder.reviewPanel` | the review panel's models come from the user or overlay config |
-| `ladder.sizing` | the launch sizing rules come from the user or overlay config |
-| `providers.*.ranks` | model ranks decide which children may launch: user or overlay config only |
+| `providers.*.ranks` | model ranks come from the user or overlay config |
 | `providers.*.modelDataFrom` | it decides the reserve setup writes: user or overlay config only |
 | `providers.*.strongAbove` | the ladder comes from the user or overlay config |
 | `providers.*.childMaxTurns` | the ladder comes from the user or overlay config |

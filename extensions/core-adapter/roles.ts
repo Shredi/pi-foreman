@@ -3,7 +3,9 @@
 // definitions; a launch naming one is refused (fail closed). The allowed ids are the keys of
 // the merged config `roles` minus `foreman`, so overlay-added roles are allowed too.
 import { isManagementCall } from "./actions.ts";
+import { listOf } from "./modellist.ts";
 import { subagentAgents } from "./payload.ts";
+import { cleanLine } from "./strof.ts";
 
 type Json = Record<string, unknown>;
 
@@ -42,8 +44,8 @@ export interface RoleResolution {
 /**
  * Block reason for a `subagent` call that names a role without a resolved model for the active
  * provider, or undefined (design §3: never a silent default). Allowlisted non-launching actions pass. A role
- * passes when `roles[<id>].model` is a non-empty string; foreman_config resolves a provider
- * fallback into that field. Fails closed when the config CLI did not run.
+ * passes when the resolved role has a usable list (or reviewer preference). The resolver also
+ * handles provider fallback. Fails closed when the config CLI did not run.
  */
 export function roleModelBlock(input: Json, res: RoleResolution): string | undefined {
   if (!input || typeof input !== "object") return undefined;
@@ -53,14 +55,19 @@ export function roleModelBlock(input: Json, res: RoleResolution): string | undef
   if (res.source !== "cli") {
     return "pi-foreman: the config could not be loaded, so no child role has a resolved model; the launch is blocked. Fix Python and foreman.json (see /foreman doctor) and restart the session.";
   }
-  const p = res.provider;
-  if (!p) {
-    return `pi-foreman: no provider is active, so role '${agents[0]}' has no resolved model; the launch is blocked. Select a model and retry.`;
-  }
+  if (!res.provider) return unmappedRole(agents[0], undefined);
   const missing = agents.find((a) => {
-    const r = res.roles[a];
-    return !r || typeof r !== "object" || typeof r.model !== "string" || r.model === "";
+    if (a !== "reviewer") return listOf(res.roles[a]).length === 0;
+    const model = res.roles[a]?.model;
+    const entries = Array.isArray(model) ? model : [model];
+    return entries.length === 0 || !entries.every((entry) => typeof entry === "string" && entry.trim());
   });
-  if (missing === undefined) return undefined;
-  return `pi-foreman: role '${missing}' has no model for provider '${p}' and no fallback; add providers.${p}.roles.${missing}.model to foreman.json (or a providers.${p}.fallback) and ${missing === "reviewer" ? "launch again" : "restart the session"}.`;
+  return missing === undefined ? undefined : unmappedRole(missing, res.provider);
+}
+
+export function unmappedRole(id: string, activeProvider: string | undefined): string {
+  const role = cleanLine(id, 64);
+  if (!activeProvider) return `pi-foreman: no provider is active, so role '${role}' has no resolved model; the launch is blocked. Select a model and retry.`;
+  const provider = cleanLine(activeProvider, 64);
+  return `pi-foreman: role '${role}' has no model for provider '${provider}' and no fallback; add providers.${provider}.roles.${role}.model to foreman.json (or a providers.${provider}.fallback) and ${id === "reviewer" ? "launch again" : "restart the session"}.`;
 }

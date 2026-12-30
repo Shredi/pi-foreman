@@ -71,7 +71,7 @@ export function installLines(i: { python: PythonResolution; coreDir: string; pkg
 /** Where the merged config came from and whether it loaded clean. */
 export function configLines(c: MergedConfig): string[] {
   if (c.source === "defaults") return [failLine("config CLI did not run; L1 defaults in use", "fix Python first, then check scripts/foreman_config.py.")];
-  if (c.errors.length) return [failLine(`config errors: ${c.errors.join("; ")}`, "correct the named keys in your foreman.json.")];
+  if (c.errors.length) return [failLine(`config errors: ${c.errors.join("; ")}`, "correct the named keys in your foreman.json."), ...c.warnings.map((w) => `WARN ${w}`)];
   return [okLine(`config loaded (${c.warnings.length} warning(s)${c.warnings.length ? ": " + c.warnings.join("; ") : ""})`)];
 }
 

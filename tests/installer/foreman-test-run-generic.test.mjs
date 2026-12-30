@@ -38,6 +38,47 @@ test("genericArgs maps the generic form to --exec and rejects a missing command"
   assert.equal(genericArgs(["--"]), undefined);
 });
 
+test("node mode refuses a misplaced wrapper option, direct, generic and detached", (t) => {
+  const lock = tmp();
+  const out = tmp();
+  const cwd = tmp();
+  const e = env(lock, out);
+  const message = /foreman_test_run: --detach goes at the start, before the node options and files/;
+  const direct = (args) => spawnSync(process.execPath, [SCRIPT, ...args], { env: e, cwd, encoding: "utf8", timeout: 60_000 });
+  const nodeArgs = ["--targeted", "--import", "./unused.mjs", "--detach", "example.test.mjs"];
+  const cases = [
+    ["direct", () => direct(["--targeted", "--detach", "example.test.mjs"])],
+    ["generic", () => foreman(nodeArgs, e, cwd)],
+    ["detached", () => {
+      const start = foreman(["--detach", ...nodeArgs], e, cwd);
+      assert.equal(start.status, 0, start.stdout + start.stderr);
+      const id = /run (\S+) detached/.exec(start.stdout + start.stderr)?.[1];
+      assert.ok(id, start.stdout + start.stderr);
+      const waited = foreman(["--wait", id, "--max", "30"], e, cwd);
+      assert.match(waited.stdout, /done, exit 2/, waited.stdout + waited.stderr);
+      return waited;
+    }],
+  ];
+  return Promise.all(cases.map(([name, run]) => t.test(name, () => {
+    const r = run();
+    assert.equal(r.status, 2, r.stdout + r.stderr);
+    assert.match(r.stdout + r.stderr, message);
+  })));
+});
+
+test("node mode leaves wrapper-like option values and words after a file or -- to Node", () => {
+  const cwd = tmp();
+  const e = env(tmp(), tmp());
+  const file = "example.test.mjs";
+  fs.writeFileSync(path.join(cwd, file), 'import { test } from "node:test"; test("--detach", () => {});');
+  for (const tail of [["--test-name-pattern", "--detach", file], [file, "--detach"], ["--", "--detach", file]]) {
+    // Start with a Node option so genericArgs enters node mode before seeing a bare --.
+    const r = foreman(["--targeted", "--no-warnings", ...tail], e, cwd);
+    assert.match(r.stderr, /foreman_test_run: run /, r.stdout + r.stderr);
+    assert.doesNotMatch(r.stdout + r.stderr, /goes at the start/);
+  }
+});
+
 test("a foreground run in a temp repo writes one log under FOREMAN_OUT and prints its path", () => {
   const lock = tmp();
   const out = tmp();
