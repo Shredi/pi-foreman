@@ -166,6 +166,7 @@ import shlex
 import sys
 import tempfile
 import time
+import unicodedata
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -188,6 +189,14 @@ def model_ref(ref, map_provider):
         base, suffix = ref, None
     provider, slash, model_id = base.partition("/")
     return (provider, model_id, suffix) if slash and provider else (map_provider, base, suffix)
+
+
+def valid_model_ref(ref):
+    """Role-map refs allow surrounding spaces, not internal whitespace or controls."""
+    return (isinstance(ref, str)
+            and not any(unicodedata.category(c) in ("Cc", "Cf") for c in ref)
+            and not any(c.isspace() for c in ref.strip())
+            and bool(model_ref(ref, "")[1]) and not ref.lstrip().startswith("/"))
 
 
 # project-layer tightening of safety.* (see module docstring)
@@ -897,10 +906,10 @@ def semantic_issues(cfg):
                 key = f"providers.{provider}.roles.{role}.model"
                 if isinstance(model, list) and role in ("foreman", SESSION_FOREMAN):
                     issues.append(("error", key, f"{key}: expected string"))
-                elif isinstance(model, list) and (not model or any(isinstance(m, str) and not m.strip() for m in model)):
-                    issues.append(("error", key, f"{key}: expected a non-empty list of non-empty model strings"))
-                elif isinstance(model, str) and not model.strip():
-                    issues.append(("error", key, f"{key}: expected a non-empty model string"))
+                elif isinstance(model, list) and (not model or any(isinstance(m, str) and not valid_model_ref(m) for m in model)):
+                    issues.append(("error", key, f"{key}: expected a non-empty list of valid model refs (id required; no internal whitespace or control characters)"))
+                elif isinstance(model, str) and not valid_model_ref(model):
+                    issues.append(("error", key, f"{key}: expected a valid model ref (id required; no internal whitespace or control characters)"))
     dn = cfg.get("displayNames")
     presets = cfg.get("displayPresets")
     if isinstance(dn, str) and isinstance(presets, dict) and dn not in presets:
@@ -1537,8 +1546,8 @@ def resolve_role(cfg, role, provider):
     thinking = cap_thinking(role_thinking, max_thinking)
     was_list = isinstance(model, list)
     refs = model if was_list else [model]
-    if (was_list and not child and role != "reviewer") or not refs or not all(isinstance(m, str) and m.strip() for m in refs):
-        raise ConfigError(f"providers.{provider}.roles.{role}.model is invalid")
+    if (was_list and not child and role != "reviewer") or not refs or not all(valid_model_ref(m) for m in refs):
+        raise ConfigError(f"providers.{map_provider}.roles.{role}.model is invalid")
 
     entries = []
     if child or role == "reviewer":

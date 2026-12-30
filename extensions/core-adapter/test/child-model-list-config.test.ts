@@ -42,6 +42,32 @@ test("blank or empty models and lists on main-session roles are invalid", () => 
   }
 });
 
+test("model refs require an id and reject interior whitespace and controls in both config forms", () => {
+  const f = fx();
+  const invalid = [":high", "fake/", "fake/:high", "/x", "fake/two words", "fa ke/id", "fake/a :high", "fake/a\u00a0b", "fake/a\u2028b", "fake/a\u0085b", "fake/a\u0001b", "fake/a\u202eb", "\ufefffake/x", "fake/x\n"];
+  for (const role of ["builder", "reviewer"]) for (const ref of invalid) for (const value of [ref, ["fake/valid", ref]]) {
+    const spec = mapping(role, value);
+    f.l2(spec);
+    const { config, errors } = f.load();
+    const key = `providers.p.roles.${role}.model`;
+    const issue = errors.find((message) => message.startsWith(`${key}:`));
+    assert.ok(issue, `${role}: ${JSON.stringify(value)}`);
+    assert.doesNotMatch(issue, /[\p{Cc}\p{Cf}\u2028\u2029]/u);
+    assert.throws(() => resolveRole(config, role, "p"), { message: `${key} is invalid` });
+  }
+  f.l2({ providers: { p: { fallback: { provider: "q" } }, q: { roles: { builder: { model: "fake/:high" } } } } });
+  const fallback = f.load();
+  assert.ok(fallback.errors.some((s) => s.startsWith("providers.q.roles.builder.model:")));
+  assert.throws(() => resolveRole(fallback.config, "builder", "p"), { message: "providers.q.roles.builder.model is invalid" });
+  for (const role of ["builder", "reviewer"]) for (const value of [" \u00a0fake/x:high\u2003 ", [" \u00a0fake/x:high\u2003 "]]) {
+    f.l2(mapping(role, value));
+    const { config, errors } = f.load();
+    assert.deepEqual(errors, []);
+    const expected = role === "builder" ? "fake/x" : Array.isArray(value) ? ["fake/x:high"] : "fake/x:high";
+    assert.deepEqual(plain(resolveRole(config, role, "p").get("model")), expected);
+  }
+});
+
 test("only owner layers set custom role model, thinking and source fallback", () => {
   const f = fx();
   f.l2({ roles: { custom: {} }, providers: { p: { fallback: { provider: "q" } }, q: { roles: { custom: { model: ["q/a", "q/b:xhigh"], thinking: "max" } } } } });

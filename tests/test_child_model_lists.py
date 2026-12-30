@@ -32,6 +32,37 @@ def apply(path, name, *flags):
 
 
 class ChildModelListsTest(unittest.TestCase):
+    def test_model_refs_require_id_and_reject_whitespace_and_controls(self):
+        invalid = (":high", "fake/", "fake/:high", "/x", "fake/two words", "fa ke/id", "fake/a :high", "fake/a\u00a0b", "fake/a\u2028b", "fake/a\u0085b", "fake/a\u0001b", "fake/a\u202eb", "\ufefffake/x", "fake/x\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "foreman.json"
+            for role in ("builder", "reviewer"):
+                for ref in invalid:
+                    for value in (ref, ["fake/valid", ref]):
+                        with self.subTest(role=role, value=value):
+                            path.write_text(json.dumps({"providers": {"p": {"roles": {role: {"model": value}}}}}), encoding="utf-8")
+                            result = fc.load_config(agent_dir=tmp)
+                            key = f"providers.p.roles.{role}.model"
+                            issue = next((message for message in result["errors"] if message.startswith(key + ":")), "")
+                            self.assertTrue(issue)
+                            self.assertNotRegex(issue, r"[\x00-\x1f\x7f-\x9f\u2028\u2029\u202e\ufeff]")
+                            with self.assertRaises(fc.ConfigError) as caught:
+                                fc.resolve_role(result["config"], role, "p")
+                            self.assertEqual(str(caught.exception), f"{key} is invalid")
+                padded = " \u00a0fake/x:high\u2003 "
+                for value in (padded, [padded]):
+                    path.write_text(json.dumps({"providers": {"p": {"roles": {role: {"model": value}}}}}), encoding="utf-8")
+                    result = fc.load_config(agent_dir=tmp)
+                    self.assertEqual(result["errors"], [])
+                    expected = "fake/x" if role == "builder" else ["fake/x:high"] if isinstance(value, list) else "fake/x:high"
+                    self.assertEqual(fc.resolve_role(result["config"], role, "p")["model"], expected)
+            path.write_text(json.dumps({"providers": {"p": {"fallback": {"provider": "q"}}, "q": {"roles": {"builder": {"model": "fake/:high"}}}}}), encoding="utf-8")
+            result = fc.load_config(agent_dir=tmp)
+            self.assertTrue(any(message.startswith("providers.q.roles.builder.model:") for message in result["errors"]))
+            with self.assertRaises(fc.ConfigError) as caught:
+                fc.resolve_role(result["config"], "builder", "p")
+            self.assertEqual(str(caught.exception), "providers.q.roles.builder.model is invalid")
+
     def test_presets_keep_effective_child_entries(self):
         self.assertEqual(set(EXPECTED), set(fc.preset_names()))
         for name, want in EXPECTED.items():

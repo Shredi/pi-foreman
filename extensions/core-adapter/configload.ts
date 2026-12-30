@@ -15,8 +15,7 @@ import { dropRemovedModelKeys } from "./configignored.ts";
 import {
   clone, cmpCodePoints, get, isDict, isValueError, isDirStrictP, isFileStrictP, mapGet, orDict, pathlibFor, pyList, typeName, uncaughtOS, type D, type V,
 } from "./configvalue.ts";
-import { modelRef } from "./model-ref.mjs";
-import { pyStrip } from "./pytext.ts";
+import { modelRef, validModelRef } from "./model-ref.mjs";
 
 
 const sandbox = (e: unknown): boolean => e instanceof Error && e.message.startsWith("file access outside the sandbox: ");
@@ -316,9 +315,8 @@ export function resolveRole(cfg: V, role: string, provider: string): D {
   const maxThinking = get(cfg, "maxThinking");
   let thinking = capThinking(roleThinking, maxThinking);
   const refs = isDict(model) ? [] : Array.isArray(model) ? model : [model];
-  if ((Array.isArray(model) && !child && role !== "reviewer") || refs.length === 0 ||
-    !refs.every((x): x is string => typeof x === "string" && pyStrip(x) !== "")) {
-    throw new ConfigError(`providers.${provider}.roles.${role}.model is invalid`);
+  if ((Array.isArray(model) && !child && role !== "reviewer") || refs.length === 0 || !refs.every(validModelRef)) {
+    throw new ConfigError(`providers.${mapProvider}.roles.${role}.model is invalid`);
   }
   const wasList = Array.isArray(model);
   let entries: D[] | undefined;

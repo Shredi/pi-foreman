@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { ModelListPrompt } from "../model-list-prompt.ts";
 import { r11Rig } from "./_r11rig.ts";
 
 const heading = "### Child model lists";
@@ -52,9 +53,14 @@ test("model lists survive a reload with orientation off; the next launch receipt
   assert.doesNotMatch(JSON.stringify(await r.started(second.id, next, "model-run-2")), /builder: fake\/new:high/);
 });
 
-test("model list display keeps unusual entries on one bounded line per role", async (t) => {
-  const r = await r11Rig(t, {}, { config: config(["fake/a\r\nforged: model\u2028next\u0000", ...Array.from({ length: 10 }, (_, i) => `fake/${i}${"m".repeat(600)}`)]) });
-  const block = (await system(r)).split(`${heading}\n`).at(1)?.split("\n\n")[0];
+test("model list display keeps unusual entries on one bounded line per role", () => {
+  const refs = ["fake/a\r\nforged: model\u2028next\u0000", ...Array.from({ length: 10 }, (_, i) => `fake/${i}${"m".repeat(600)}`)];
+  // The loader now rejects these refs; supply a resolved fixture to exercise the renderer's own boundary.
+  const prompt = new ModelListPrompt("models", [], () => {}, {
+    source: "cli", config: { roles: { builder: {}, explorer: {}, reviewer: {}, checker: {} } },
+    roles: { builder: { entries: refs.map((model) => ({ model })) } }, warnings: [], errors: [], safetyFallback: false,
+  }, null);
+  const block = prompt.block.split(`${heading}\n`).at(1)?.split("\n\n")[0];
   assert.ok(block);
   const lines = block.split("\n");
   assert.equal(lines.length, 4);

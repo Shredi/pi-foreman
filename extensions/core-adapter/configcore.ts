@@ -12,6 +12,7 @@
 // Not ported here (reached only by other subcommands or by the adapter): generate_subagents, apply_preset and their helpers, cache_policy, warm_policy,
 // derived_bridge_ttl, the lock and atomic-write helpers, role_file_prompt, the skill helpers (see the report of the step).
 import { IGNORED_KEYS } from "./configignored.ts";
+import { validModelRef } from "./model-ref.mjs";
 import type { FileRoot } from "./paritykit.ts";
 import { PY_SPACE_CLASS, PyUncaught, pyIntOfDigits, pyLen, pyRepr, pyStrip } from "./pytext.ts";
 import { ValueError, pyEq, pyFormatG, pyIn, pyStr, pyTruthy, pyValueRepr } from "./pyjson.ts";
@@ -690,10 +691,8 @@ export function semanticIssues(cfg: D): Issue[] {
       const key = `providers.${p}.roles.${role}.model`;
       if (isList(model) && (role === "foreman" || role === SESSION_FOREMAN)) {
         issues.push(["error", key, `${key}: expected string`]);
-      } else if (isList(model) && (model.length === 0 || model.some((x) => typeof x === "string" && pyStrip(x) === ""))) {
-        issues.push(["error", key, `${key}: expected a non-empty list of non-empty model strings`]);
-      } else if (typeof model === "string" && pyStrip(model) === "") {
-        issues.push(["error", key, `${key}: expected a non-empty model string`]);
+      } else if (isList(model) ? model.length === 0 || model.some((x) => typeof x === "string" && !validModelRef(x)) : typeof model === "string" && !validModelRef(model)) {
+        issues.push(["error", key, `${key}: expected ${isList(model) ? "a non-empty list of valid model refs" : "a valid model ref"} (id required; no internal whitespace or control characters)`]);
       }
     }
   }

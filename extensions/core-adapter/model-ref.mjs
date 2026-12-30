@@ -22,3 +22,11 @@ export function modelRef(ref, mapProvider) {
   const qualified = provider ? `${provider}/${id}` : id;
   return { provider, id, base: qualified, level, rung: level ? `${qualified}:${level}` : qualified };
 }
+
+/** A role-map ref permits surrounding spaces, not internal whitespace or any control/format character.
+ * @param {unknown} ref @returns {ref is string}
+ */
+export function validModelRef(ref) {
+  return typeof ref === "string" && !/[\p{Cc}\p{Cf}]/u.test(ref) && !/\s/u.test(ref.trim()) &&
+    !!modelRef(ref, "").id && !ref.trimStart().startsWith("/");
+}
