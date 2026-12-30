@@ -4,7 +4,7 @@ import { launchEntries, type Climb, type Handoff, type LadderState } from "./lad
 import { cappedRung, mappedLaunchModel, type Tier } from "./launchmodel.ts";
 import { checkPick, currentModelList, isStrongModel, listOf, outdatedModelList, writtenModel, type ModelFloor, type ModelPick, type ModelRefusal, type Rank } from "./modellist.ts";
 import { researchMarkerOf } from "./research.ts";
-import type { RoleResolution } from "./roles.ts";
+import { unmappedRole, type RoleResolution } from "./roles.ts";
 import { planSizing, type EntryPlan, type takeSizing } from "./sizing.ts";
 import { cleanLine } from "./strof.ts";
 
@@ -59,7 +59,7 @@ export function chooseLaunchModels(input: Json, facts: LaunchFacts): LaunchChoic
       return { code: "model_list_outdated", text: outdatedModelList(role, r, list, facts.resolution.provider ?? "<provider>", "launch") };
     }
     const pick = checkPick(list, entry.model ?? topModel, floor, entry.reason ?? topReason, facts.ranks, facts.foreman);
-    if (!pick) continue;
+    if (!pick) return { code: "model_off_list", text: unmappedRole(role, facts.resolution.provider) };
     if ("code" in pick) return { code: pick.code, text: `pi-foreman: launch refused [${pick.code}]: ${pick.why} ${currentModelList(role, list)}` };
     picks.set(entry, pick);
     const model = cappedRung(pick.written, facts.maxThinking, facts.childMaxThinking);

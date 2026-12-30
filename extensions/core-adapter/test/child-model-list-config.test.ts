@@ -107,7 +107,7 @@ test("automatic permission review picks the cheapest list entry, not the removed
 
 test("raw model checks enumerate mapped entries and refuse unusable lists", () => {
   assert.deepEqual(mappedModels(mapping("builder", refs), "p").map((m) => m.id), ["a", "b", "c"]);
-  const block = (model: unknown) => roleModelBlock({ agent: "builder" }, { source: "cli", provider: "p", roles: { builder: { model } } });
+  const block = (entries: string[]) => roleModelBlock({ agent: "builder" }, { source: "cli", provider: "p", roles: { builder: { model: entries[0], entries: entries.map((model) => ({ model })) } } });
   assert.equal(block(refs), undefined);
   assert.match(block(["p/a", " "]) ?? "", /has no model/);
 });

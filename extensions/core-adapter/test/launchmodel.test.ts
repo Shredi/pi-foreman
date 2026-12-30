@@ -56,6 +56,24 @@ test("a differing unlisted foreman model is refused, not silently replaced", () 
   assert.equal(input.model, "p2/other:low");
 });
 
+test("an unmapped child list refuses single, tasks and chain picks without writing any unchecked model", () => {
+  const roles = { ...ROLES, builder: { model: "p1/stale", entries: [] } };
+  const caller = { agent: "builder", task: "Build", model: "p1/unlisted", reason: "Try it.", risk: ["parser"] };
+  const { risk: _risk, ...stripped } = caller;
+  for (const [input, expected] of [
+    [structuredClone(caller), stripped],
+    [{ tasks: [{ agent: "explorer" }, structuredClone(caller)] }, { tasks: [{ agent: "explorer" }, stripped] }],
+    [{ chain: [{ parallel: [structuredClone(caller)] }] }, { chain: [{ parallel: [stripped] }] }],
+    [{ agent: "builder" }, { agent: "builder" }],
+  ]) {
+    const out = choose(input, roles, new LadderState());
+    assert.ok("text" in out);
+    assert.equal(out.code, "model_off_list");
+    assert.match(out.text, /role 'builder' has no model for provider 'p' and no fallback/);
+    assert.deepEqual(input, expected); // Sizing still strips risk; no launch model is written.
+  }
+});
+
 test("tasks and chain entries each get their role's model; top-level model is dropped", () => {
   const input: Record<string, unknown> = {
     model: "p2/x",

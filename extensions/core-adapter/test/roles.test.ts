@@ -4,6 +4,7 @@ import { childRoleIds, roleLaunchBlock, roleModelBlock } from "../roles.ts";
 import type { RoleResolution } from "../roles.ts";
 import { subagentActionCheck } from "../actions.ts";
 import type { RunRegistry } from "../actions.ts";
+import { r11Rig, reviewAllowOpts } from "./_r11rig.ts";
 
 const ROLES = { foreman: {}, explorer: {}, builder: {}, reviewer: {} };
 const allowed = childRoleIds(ROLES);
@@ -71,6 +72,15 @@ test("model check: role with a resolve error or without a model is refused", () 
   assert.match(roleModelBlock({ agent: "scout", task: "t" }, RESOLVED) ?? "", /role 'scout'/); // a role the config does not name
 });
 
+test("model check: a stale first model does not make empty or invalid resolved entries usable", () => {
+  const input = { agent: "builder", task: "Build", model: "fake/caller" };
+  for (const entries of [[], [{ model: " " }], [{ model: "fake/ok" }, { model: " " }]]) {
+    const resolved = { ...RESOLVED, roles: { ...RESOLVED.roles, builder: { model: "fake/stale", entries } } };
+    assert.equal(roleModelBlock(input, resolved), NO_BUILDER);
+  }
+  assert.equal(roleModelBlock({ agent: "builder", task: "Build" }, { ...RESOLVED, roles: { builder: { entries: [{ model: "other/from-fallback" }] } } }), undefined);
+});
+
 test("model check: no roles map, no provider or no config CLI is refused", () => {
   assert.match(roleModelBlock({ agent: "explorer", task: "t" }, { ...RESOLVED, roles: {} }) ?? "", /role 'explorer' has no model/);
   assert.match(roleModelBlock({ agent: "explorer", task: "t" }, { provider: undefined, roles: {}, source: "cli" }) ?? "", /no provider is active/);
@@ -83,6 +93,21 @@ test("model check: management calls pass, tasks and chain entries are checked", 
   assert.equal(roleModelBlock({ tasks: [{ agent: "explorer", task: "a" }, { agent: "builder", task: "b" }] }, RESOLVED), NO_BUILDER);
   assert.equal(roleModelBlock({ chain: [{ agent: "explorer" }, { parallel: [{ agent: "scribe", task: "x" }] }] }, RESOLVED), undefined);
   assert.equal(roleModelBlock({ chain: [{ agent: "explorer" }, { parallel: [{ agent: "builder", task: "x" }] }] }, RESOLVED), NO_BUILDER);
+});
+
+test("invalid config lists do not affect a role inheriting its model, in foreman and child sessions", async (t) => {
+  for (const child of [false, true]) await t.test(child ? "child" : "foreman", async (st) => {
+    const base = reviewAllowOpts();
+    const a = await r11Rig(st, { default: "standard" }, { ...base, child, config: { ...base.config, providers: {
+      fake: { fallback: { provider: "other" }, roles: { builder: { model: child ? [" "] : [] } } },
+      other: { roles: { explorer: { model: ["other/explorer:low"] } } },
+    } } });
+    assert.equal((await a.launch({ agent: "builder", task: "Build", model: "fake/caller" })).res?.reason, NO_BUILDER);
+    const explore: Record<string, unknown> = { agent: "explorer", task: "Inspect" };
+    const launched = await a.launch(explore);
+    assert.equal(launched.res, undefined, launched.res?.reason);
+    assert.equal(explore.model, "other/explorer:low");
+  });
 });
 
 test("model check: a listed strong entry passes and a run on that entry may resume", () => {

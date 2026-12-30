@@ -33,7 +33,7 @@ At the start the foreman sees one short line per child role, with strength, rank
 
 ### Refusals and resume
 
-- An unmapped role cannot launch. For `model_off_list`, choose a listed entry, omit `model` or meet the off-list trial rule.
+- A role without a usable resolved list cannot launch, even with an explicit `model`. Fix its mapping or provider fallback. For `model_off_list` on a mapped role, choose a listed entry, omit `model` or meet the off-list trial rule.
 - For `model_below_floor`, omit `model` or choose a strong entry. A reason permits a weaker listed entry only for a non-risk floor.
 - For `model_list_outdated`, replace the separate `strong` setting beside the old model string with a list in user or overlay config. The refusal gives the format. Ordinary launches still run, but launches and resumes with a floor are refused.
 - Resume by the ID of a tracked single run of an allowed role, not by directory or with a `tasks` or `chain` attached. The original, uncapped entry (including its written thinking level) must still be listed. An entry admitted off list can still run if it now appears in the list or still ranks below the base foreman. A builder that launched with a risk floor or now has recorded floor risks must still qualify as strong; other original floors only trigger the outdated-list check on resume. The check uses the current list. If the run record is gone after a reload or restart, launch fresh. See [review](review.md#different-model-rule) for reviewer resumes.
