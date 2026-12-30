@@ -5,7 +5,7 @@ import * as path from "node:path";
 import { test } from "node:test";
 import { resolveSubagentLaunchContract } from "pi-subagents/preflight";
 import { outageCategory } from "../judgeoutage.ts";
-import { POLICY_BLOCK_LINE, REVIEWER_POLICY_BLOCK_LINE, launchWaitText, runEndOf } from "../launchwait.ts";
+import { REVIEWER_POLICY_BLOCK_LINE, launchWaitText, runEndOf } from "../launchwait.ts";
 import { ReviewerLaunches } from "../reviewerlaunch.ts";
 import { modelLineOf, pickReviewer, reviewerModels } from "../reviewerpick.ts";
 import { entryState, ReviewerSkips } from "../reviewerskip.ts";
@@ -34,11 +34,13 @@ test("OAuth expiry texts classify as login; provider safety lines distinguish re
   assert.equal(outageCategory("Your sign-in is no longer valid. Run /login to sign in again."), "login");
   assert.equal(outageCategory("Run /login again"), "login");
   const text = "This content was flagged for possible cybersecurity risk. For authorized use, see support.";
-  for (const [role, line] of [["reviewer", REVIEWER_POLICY_BLOCK_LINE], ["builder", POLICY_BLOCK_LINE]]) {
+  const held = (role: string) => {
     const end = runEndOf({ runId: "r", agent: role, error: text });
     assert.equal(end?.policyBlock, true);
-    assert.ok(launchWaitText({ outcome: "done", runId: "r", role, ms: 1, maxSeconds: 30, end: end ?? undefined }).includes(line));
-  }
+    return launchWaitText({ outcome: "done", runId: "r", role, ms: 1, maxSeconds: 30, end: end ?? undefined });
+  };
+  assert.ok(held("reviewer").includes(REVIEWER_POLICY_BLOCK_LINE));
+  assert.doesNotMatch(held("builder"), /stopped for a usage-policy block/);
 });
 
 test("exact eligible entries rank before each other loose spelling or a router alias while any failure is noted", () => {
