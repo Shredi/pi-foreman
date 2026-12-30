@@ -691,7 +691,8 @@ export function semanticIssues(cfg: D): Issue[] {
       const key = `providers.${p}.roles.${role}.model`;
       if (isList(model) && (role === "foreman" || role === SESSION_FOREMAN)) {
         issues.push(["error", key, `${key}: expected string`]);
-      } else if (isList(model) ? model.length === 0 || model.some((x) => typeof x === "string" && !validModelRef(x)) : typeof model === "string" && !validModelRef(model)) {
+      } else if (isList(model) ? model.length === 0 || model.some((x) => typeof x === "string" && !validModelRef(x))
+        : typeof model === "string" && !validModelRef(model)) {
         issues.push(["error", key, `${key}: expected ${isList(model) ? "a non-empty list of valid model refs" : "a valid model ref"} (id required; no internal whitespace or control characters)`]);
       }
     }
