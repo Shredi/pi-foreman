@@ -49,7 +49,7 @@ export function chipText(p) {
 export const pageStamp = (p) => `${p.at ?? ""}|${p.version}|${p.state}`;
 
 /** True when a page is not seen at its current stamp: `seenOf(id)` is the stamp last opened, undefined when never. */
-export const pageUnseen = (p, seenOf) => seenOf(p.id) !== pageStamp(p);
+export const pageUnseen = (p, seenOf) => p.state !== "settled" && seenOf(p.id) !== pageStamp(p);
 
 /** The page file path of a session folder: `<show dir>/pages/<file>`, with the separator the dir uses; null for a name that is not a page file. */
 export function pagePath(showDir, file) {

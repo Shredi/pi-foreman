@@ -204,7 +204,7 @@ import { LIVE_DEAD_MS, LiveState, intercomIdOf, labelOfHandoff, liveDir, prWatch
 import { PaneResume, RESTART_MESSAGE_TYPE, signalEnded, taskEndedCheck } from "./paneresume.ts";
 import { readLiveRecord, readResumeSetting } from "./paneresume-core.ts";
 import { OWNER_TEXT_POINTS, ownerFactsLine, ownerFormHints, ownerSectionIssues, ownerSummary, PLAN_REQUIRED_HEADINGS, planFormIssues, prefixQuestions, projectNameOf, questionHint, questionPrefix } from "./ownertext.ts";
-import { isPlanNotice, NOTE_MAX_BYTES, NOTE_TITLE_MAX, planPageLineOf, planPageLineServed, planPageOutcome, Show, SHOW_TOOL, showOffReason } from "./show.ts";
+import { isPlanNotice, NOTE_MAX_BYTES, NOTE_TITLE_MAX, notifyNotePage, planPageLineOf, planPageLineServed, planPageOutcome, Show, SHOW_TOOL, showOffReason } from "./show.ts";
 import { pageLinks } from "./pagelinks.ts";
 import { renderReviewPage, REVIEW_PAGE_TITLE } from "./reviewpage.ts";
 import { cleanDialogText, shapedConfirm, shapedSelect } from "./ownerdialog.ts";
@@ -723,19 +723,6 @@ interface Session {
 async function pagesConfigOf(s: Session) {
   await s.pageCfg.refresh();
   return s.pageCfg.current().config;
-}
-
-/** A served URL belongs only in the owner's UI. The caller learns only whether it was sent. */
-async function notifyNotePage(s: Session, ctx: Session["pageUi"], page: string, label: string): Promise<boolean> {
-  if (!ctx.hasUI) return false;
-  try {
-    const url = await pageLinks.url(page, "dir", await pagesConfigOf(s));
-    if (!url) return false;
-    ctx.ui.notify(`${label}: ${url}`, "info");
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 export interface AdapterDeps {
@@ -4476,10 +4463,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   }
 
   async function recordCodeCap(s: Session, checkout: string, runId: string, head: string | null, verdict: "pass" | "fail", r: ReviewResult, report: string | null): Promise<void> {
-    const wasStopped = !!s.cap.capStop[checkout];
+    const previous = s.cap.capStop[checkout];
     const stop = capVerdict(s.cap, checkout, runId, head, verdict, r.findings, r.items);
     if (!stop) return;
-    if (!wasStopped) s.trace?.emit({ event: "review_loop", rule: "cap", kind: "code", runId });
+    if (previous?.page) s.show?.settlePages([previous.page.path]);
+    if (!previous) s.trace?.emit({ event: "review_loop", rule: "cap", kind: "code", runId });
+    const current = () => s.cap.capStop[checkout] === stop;
     if (stop.entries.some((e) => e.kind === "defect" && e.file)) {
       await s.reviewRuns.findings.get(runId);
       const ids = storedFindingIds(s.agentDir, s.usage.line.foremanSession, runId, r.occasion);
@@ -4493,17 +4482,27 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (s.show && stop.entries.length) {
       try {
         const { page } = await s.show.note(REVIEW_PAGE_TITLE, "", renderReviewPage(checkout, stop, report));
-        if (page) stop.page = { path: page, notified: !isRemoteSession(process.env) && await notifyNotePage(s, s.pageUi, page, "Review page") };
+        if (!current()) {
+          if (page) s.show.settlePages([page]);
+          return;
+        }
+        if (page) {
+          const notice: NonNullable<CapRecord["page"]> = { path: page, notified: false };
+          stop.page = notice;
+          notice.notified = !isRemoteSession(process.env) && await notifyNotePage(s.pageUi, page, "Review page", () => pagesConfigOf(s), current);
+        }
       } catch {
         // A page is optional. Its write cannot suppress the chat form or the cap stop.
       }
     }
-    pi.sendMessage({ customType: "pi-foreman-review-loop", content: reviewStopText(s, stop).replace("launch refused", "review stopped"), display: true }, { triggerTurn: false });
+    if (current()) pi.sendMessage({ customType: "pi-foreman-review-loop", content: reviewStopText(s, stop).replace("launch refused", "review stopped"), display: true }, { triggerTurn: false });
   }
 
   function liftReviewStops(s: Session): void {
+    const pages = Object.values(s.cap.capStop).flatMap((stop) => stop.page ? [stop.page.path] : []);
     s.loopStop = null;
     liftCap(s.cap);
+    s.show?.settlePages(pages);
   }
 
   /** A panel shadow launch (panel.ts): it never counts for steps, rounds or review_done. */
@@ -8660,7 +8659,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             ? " It is listed as a page button on the session's card in the Herdr sidebar (see docs/herdr.md#notes)."
             : ` No Herdr pane was detected, so the sidebar cannot list it: the note is written at ${r.path} (see docs/herdr.md#notes).`;
           const page = r.page ? ` It writes a page the user opens in the browser: ${r.page}.` : " Its page could not be written.";
-          if (r.page) await notifyNotePage(s, ctx, r.page, "Note page");
+          if (r.page) await notifyNotePage(ctx, r.page, "Note page", () => pagesConfigOf(s));
           return { content: [{ type: "text" as const, text: `shown: ${title} (v${r.v}, ${r.diagrams} diagram${r.diagrams === 1 ? "" : "s"}) at ${r.path}.${page}${hint}` }], details: { decision: "shown", v: r.v, diagrams: r.diagrams } };
         } catch {
           return refuse(`${SHOW_TOOL}: the note could not be written.`);
