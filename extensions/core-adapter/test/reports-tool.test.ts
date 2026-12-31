@@ -6,7 +6,7 @@ import * as path from "node:path";
 import { test } from "node:test";
 import { BINDINGS_ENV, BINDING_NS } from "../usage.ts";
 import { DATA_LINE, foldRows, readRows, storeFor } from "../reports.ts";
-import { REPORT_DESCRIPTION, REPORTS_DESCRIPTION } from "../reportstool.ts";
+import { REPORT_DESCRIPTION, REPORTS_DESCRIPTION, REPORTS_PARAMS } from "../reportstool.ts";
 import { r11Rig } from "./_r11rig.ts";
 
 process.env.PI_OFFLINE = "1"; // the child rig must not start npm
@@ -23,6 +23,7 @@ interface Rig {
   tools: Map<string, Tool>;
   call: (name: string, params: Record<string, unknown>) => Promise<{ text: string; isError: boolean }>;
   project: string;
+  ctx: unknown;
   rows: () => Record<string, unknown>[];
   sessionId: string;
   active: string[];
@@ -60,6 +61,7 @@ async function rig(t: T, o: { role?: string; launchId?: string; config?: Record<
   return {
     tools,
     project: r.project,
+    ctx: r.ctx,
     sessionId: r.sessionId,
     active,
     notes,
@@ -273,4 +275,42 @@ test("foreman_reports group: a new key joins a group that already exists", async
   assert.match((await a.call("foreman_reports", { action: "group", keys: [k1, k2], name: "both" })).text, /grouped 2 keys/);
   assert.match((await a.call("foreman_reports", { action: "group", keys: [k2, k3], name: "all" })).text, /grouped 2 keys under/);
   assert.equal(foldRows(a.rows()).length, 1, "the three keys are one entry");
+});
+
+test("foreman_reports group advertises a named split, refuses no name, and lists the leaving member separately", async (t) => {
+  const a = await rig(t);
+  for (const subject of ["alpha", "beta"]) await a.call("foreman_report", { ...REPORT, subject });
+  const [head, member] = foldRows(a.rows()).map((e) => e.key);
+  await a.call("foreman_reports", { action: "group", keys: [head, member], name: "old name" });
+  const split = { action: "group", keys: [member] };
+  const noName = await a.call("foreman_reports", split);
+  assert.deepEqual(noName, { text: "foreman_reports: one key leaves its group and needs a new name; a merge needs at least two keys", isError: true });
+  const result = await a.tools.get("foreman_reports")!.execute("id", { ...split, name: "new name" }, undefined, undefined, a.ctx);
+  assert.notEqual(result.isError, true);
+  assert.equal(result.details?.decision, "split");
+  assert.equal(result.content[0].text, `${member} left group ${head}; 1 key stays under ${head}`);
+  const listed = await a.call("foreman_reports", { action: "list", key: member });
+  assert.equal(listed.isError, false);
+  assert.ok(listed.text.startsWith(`${DATA_LINE}\n- ${member} [open]`));
+  assert.ok(listed.text.endsWith('group "new name"'));
+  assert.match(a.tools.get("foreman_reports")!.description!, /one key plus a name takes that key out of its group/);
+  assert.match(REPORTS_PARAMS.properties.keys.description, /one key.*its group/i);
+  assert.match(REPORTS_PARAMS.properties.name.description, /required.*split/i);
+});
+
+test("foreman_reports split answers with the rest's canonical key even when its state row uses a reported key", async (t) => {
+  const a = await rig(t);
+  const [head, absent, reported, other] = ["aaaa00000000", "bbbb00000000", "cccc00000000", "dddd00000000"];
+  const store = storeFor(a.project);
+  fs.mkdirSync(store.dir, { recursive: true });
+  fs.writeFileSync(store.file, [
+    ...[reported, head, other].map((key) => ({ row: "report", key, id: key, kind: "rule", subject: key, what: "fixture" })),
+    { row: "group", keys: [head, absent, other, reported], name: "old name" },
+    { row: "state", key: head, state: "planned", label: "round" },
+  ].map((row) => JSON.stringify(row)).join("\n") + "\n");
+  assert.deepEqual(await a.call("foreman_reports", { action: "group", keys: [head], name: "new name" }), {
+    text: `${head} left group ${head}; 2 keys stay under ${absent}`, isError: false,
+  });
+  assert.equal(a.rows().at(-2)!.key, reported);
+  assert.deepEqual(await a.call("foreman_reports", { action: "set", key: absent, state: "open" }), { text: `${absent} is now open`, isError: false });
 });
