@@ -64,7 +64,7 @@ for (const stage of ["findings", "note write", "URL lookup"] as const) {
     assert.ok(text.includes(`run-${newer.id}`), text);
     await settled(dir, 1);
     assert.equal(entry(dir, 2)?.state, "shown");
-    assert.deepEqual(w.notes.filter((n) => n.includes(notice)), [`Review page: ${notice}/new`]);
+    assert.deepEqual(w.notes.filter((n) => n.startsWith("Review page: ")), [`Review page: ${notice}/new`]);
     const messages = sent.filter(({ message }) => message.customType === "pi-foreman-review-loop");
     assert.equal(messages.length, 1);
     assert.match(messages[0]!.message.content, new RegExp(`review run-${newer.id} `));

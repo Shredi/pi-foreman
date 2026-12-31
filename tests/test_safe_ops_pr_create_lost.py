@@ -62,10 +62,10 @@ class LostCreateTest(PrCase):
                 with self.subTest(kind=kind, timeout=timeout):
                     self.scn({("gh pr list" if kind == "gh" else "glab mr list"): {"stdout": j([row])}})
                     argv_seen = []
-                    def run_or_fail(argv, *args, **kwargs):
+                    def run_or_fail(argv, *args, seen=argv_seen, should_timeout=timeout, **kwargs):
                         if argv[1:3] == ["pr", "create"] or argv[1:2] == ["api"]:
-                            argv_seen.append(argv)
-                            if timeout:
+                            seen.append(argv)
+                            if should_timeout:
                                 raise subprocess.TimeoutExpired(argv, 30)
                             raise OSError("start failed")
                         return run(argv, *args, **kwargs)
@@ -107,7 +107,9 @@ class LostCreateTest(PrCase):
             for first in ({"stdout": "[]"}, {"exit": 1}):
                 with self.subTest(kind=kind, first=first):
                     self.sleep.reset_mock()
-                    self.sleep.side_effect = lambda _: self.scn({("gh pr list" if kind == "gh" else "glab mr list"): {"stdout": j([row])}})
+                    self.sleep.side_effect = lambda _, kind=kind, row=row: self.scn({
+                        ("gh pr list" if kind == "gh" else "glab mr list"): {"stdout": j([row])},
+                    })
                     res, calls = self.scenario(kind, {"exit": 1, "stderr": "HTTP 502"}, first)
                     self.recovered(res, row)
                     self.assertEqual(len(calls), 2)
