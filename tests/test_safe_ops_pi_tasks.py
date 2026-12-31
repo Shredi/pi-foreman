@@ -77,8 +77,8 @@ class PiTasksTest(RepoCase):
                 else:
                     put(self.pi, sibling, data)
                 self.refused()
-                self.assertEqual(task.read_text(), "x\n")
-                self.assertEqual(None if path.is_dir() else path.read_text(), data)
+                self.assertEqual(task.read_text(encoding="utf-8"), "x\n")
+                self.assertEqual(None if path.is_dir() else path.read_text(encoding="utf-8"), data)
                 if path.parent != self.pi:
                     shutil.rmtree(path.parent)
                 elif data is None:
@@ -89,12 +89,12 @@ class PiTasksTest(RepoCase):
     def test_user_file_without_tasks_blocks(self):
         user = put(self.pi, "personal.txt", "keep")
         self.refused()
-        self.assertEqual(user.read_text(), "keep")
+        self.assertEqual(user.read_text(encoding="utf-8"), "keep")
 
     def test_tasks_as_a_file_blocks(self):
         task = put(self.pi, "tasks", "keep")
         self.refused()
-        self.assertEqual(task.read_text(), "keep")
+        self.assertEqual(task.read_text(encoding="utf-8"), "keep")
 
     def test_tasks_as_a_link_outside_blocks(self):
         self.pi.mkdir()
@@ -102,7 +102,7 @@ class PiTasksTest(RepoCase):
         directory_link(self.tasks, marker.parent)
         self.refused()
         self.assertTrue(safe_ops.is_link(self.tasks))
-        self.assertEqual(marker.read_text(), "outside")
+        self.assertEqual(marker.read_text(encoding="utf-8"), "outside")
 
     def test_tasks_as_a_link_inside_blocks(self):
         # A tracked target inside the worktree gives the status check no other dirty record.
@@ -114,21 +114,21 @@ class PiTasksTest(RepoCase):
         directory_link(self.tasks, self.wt / "inside")
         self.refused()
         self.assertTrue(safe_ops.is_link(self.tasks))
-        self.assertEqual((self.wt / "inside/keep").read_text(), "inside")
+        self.assertEqual((self.wt / "inside/keep").read_text(encoding="utf-8"), "inside")
 
     def test_pi_as_a_link_blocks(self):
         marker = put(self.tmp, "outside/tasks/keep", "outside")
         directory_link(self.pi, marker.parent.parent)
         self.refused()
         self.assertTrue(safe_ops.is_link(self.pi))
-        self.assertEqual(marker.read_text(), "outside")
+        self.assertEqual(marker.read_text(encoding="utf-8"), "outside")
 
     def test_link_inside_tasks_is_not_followed_and_only_the_link_goes(self):
         put(self.wt, TASK)
         marker = put(self.tmp, "outside/.git/keep", "outside")
         directory_link(self.tasks / "link", marker.parent.parent)
         self.remove()
-        self.assertEqual(marker.read_text(), "outside")
+        self.assertEqual(marker.read_text(encoding="utf-8"), "outside")
 
     def test_nested_git_files_and_directories_at_both_depths(self):
         task = put(self.wt, TASK)
@@ -143,7 +143,7 @@ class PiTasksTest(RepoCase):
                                 self.refused(NESTED + ".pi/tasks/")
                             else:
                                 self.assertEqual(self.check()["untracked"], [".pi/tasks/"])
-                            self.assertEqual((task.read_text(), item.read_text()), ("x\n", "x\n"))
+                            self.assertEqual((task.read_text(encoding="utf-8"), item.read_text(encoding="utf-8")), ("x\n", "x\n"))
                         finally:
                             item.unlink(missing_ok=True)
                             if contents:
@@ -161,7 +161,7 @@ class PiTasksTest(RepoCase):
                             self.refused(NESTED + ".workflow/", top_level=(".workflow",))
                         else:
                             self.assertEqual(self.check(top_level=(".workflow",))["untracked"], [".workflow/"])
-                        self.assertEqual((note.read_text(), item.read_text()), ("x\n", "x\n"))
+                        self.assertEqual((note.read_text(encoding="utf-8"), item.read_text(encoding="utf-8")), ("x\n", "x\n"))
                     finally:
                         item.unlink(missing_ok=True)
                         if contents:
@@ -174,7 +174,7 @@ class PiTasksTest(RepoCase):
         g(other, "init", "-q")
         self.refused()
         self.assertTrue((other / ".git/HEAD").is_file())
-        self.assertEqual(task.read_text(), "x\n")
+        self.assertEqual(task.read_text(encoding="utf-8"), "x\n")
 
     def test_lstat_and_listing_failures_refuse_without_deleting(self):
         task = put(self.wt, TASK)
@@ -194,7 +194,7 @@ class PiTasksTest(RepoCase):
                 with mock.patch.object(os, method, denied):
                     self.refused(detail)
                 self.assertTrue(triggered, f"{method} attempted for {where}")
-                self.assertEqual(task.read_text(), "x\n")
+                self.assertEqual(task.read_text(encoding="utf-8"), "x\n")
 
     def test_tasks_vanishes_after_listing_pi(self):
         put(self.wt, TASK)
@@ -209,13 +209,13 @@ class PiTasksTest(RepoCase):
 
         with mock.patch.object(os, "listdir", rename_after_list):
             self.refused()
-        self.assertEqual((moved / "s-1/output").read_text(), "x\n")
+        self.assertEqual((moved / "s-1/output").read_text(encoding="utf-8"), "x\n")
 
     def test_tasks_over_the_cap_refuses(self):
         task = put(self.wt, TASK)
         with mock.patch.object(safe_ops, "IGNORED_WALK_CAP", 1):
             self.refused("untracked .pi/tasks/ too large to check")
-        self.assertEqual(task.read_text(), "x\n")
+        self.assertEqual(task.read_text(encoding="utf-8"), "x\n")
 
     @unittest.skipIf(os.name == "nt" or getattr(os, "geteuid", lambda: 0)() == 0, "needs POSIX permission bits and an unprivileged user")
     def test_unreadable_tasks_refuses(self):
@@ -233,21 +233,21 @@ class PiTasksTest(RepoCase):
                 self.refused("untracked .pi/tasks/ could not be read")
         finally:
             self.tasks.chmod(0o700)
-        self.assertEqual(task.read_text(), "x\n")
+        self.assertEqual(task.read_text(encoding="utf-8"), "x\n")
 
     def test_case_variants_are_not_admitted(self):
         for rel in (".pi/Tasks/output", ".PI/tasks/output"):
             with self.subTest(path=rel):
                 task = put(self.wt, rel)
                 self.refused()
-                self.assertEqual(task.read_text(), "x\n")
+                self.assertEqual(task.read_text(encoding="utf-8"), "x\n")
                 shutil.rmtree(task.parent.parent)
 
     def test_config_without_tasks_refuses(self):
         task = put(self.wt, TASK)
         self.cfg = safe_ops.ops_config({"worktreeDisposable": ["node_modules/"]})
         self.refused()
-        self.assertEqual(task.read_text(), "x\n")
+        self.assertEqual(task.read_text(encoding="utf-8"), "x\n")
 
     def test_config_disposing_of_pi_keeps_its_old_behavior(self):
         put(self.wt, TASK)
@@ -263,7 +263,7 @@ class PiTasksTest(RepoCase):
             safe_ops.remove_worktree(chk)
         self.assertEqual(cm.exception.name, "git_failed")
         self.assertFalse(self.tasks.exists())
-        self.assertEqual(new.read_text(), "keep")
+        self.assertEqual(new.read_text(encoding="utf-8"), "keep")
 
     def test_tracked_pi_still_matches_tasks_directly(self):
         put(self.repo, ".pi/tracked")
@@ -279,7 +279,7 @@ class PiTasksTest(RepoCase):
         task = put(self.wt, TASK)
         ignored = put(self.wt, "personal.log", "keep")
         self.refused("ignored file outside safety.ops.worktreeDisposable: personal.log", name="ignored_files")
-        self.assertEqual((task.read_text(), ignored.read_text()), ("x\n", "keep"))
+        self.assertEqual((task.read_text(encoding="utf-8"), ignored.read_text(encoding="utf-8")), ("x\n", "keep"))
 
     def test_session_close_selfclean_removes_untracked_tasks(self):
         put(self.wt, TASK)
