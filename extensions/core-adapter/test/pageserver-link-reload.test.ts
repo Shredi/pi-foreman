@@ -36,8 +36,13 @@ test("the next link after a baseUrl change uses the new base; the snapshot would
 });
 
 test("the session's page-link call sites read the reloading config, not s.config.config", () => {
-  const src = fs.readFileSync(path.join(import.meta.dirname, "..", "index.ts"), "utf8");
-  const calls = src.split("\n").filter((l) => l.includes("pageLinks.url("));
-  assert.equal(calls.length, 2);
-  for (const l of calls) assert.match(l, /pagesConfigOf\(s\)/);
+  const index = fs.readFileSync(path.join(import.meta.dirname, "..", "index.ts"), "utf8");
+  const show = fs.readFileSync(path.join(import.meta.dirname, "..", "show.ts"), "utf8");
+  assert.equal(index.split("pageLinks.url(").length - 1, 1, "direct page-link calls in index.ts");
+  assert.ok(/pageLinks\.url\([^\n]*, await pagesConfigOf\(s\)\)/.test(index), "the direct link uses the reloading config");
+  assert.equal(index.split("notifyNotePage(").length - 1, 2, "notifyNotePage calls in index.ts");
+  assert.equal(index.match(/notifyNotePage\([^\n]*, \(\) => pagesConfigOf\(s\)[,)]/g)?.length, 2,
+    "both callers hand off the reloading config callback");
+  assert.equal(show.split("pageLinks.url(").length - 1, 1, "page-link calls in show.ts");
+  assert.ok(/pageLinks\.url\([^\n]*, await config\(\)\)/.test(show), "show.ts uses the caller's config callback");
 });
