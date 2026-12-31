@@ -8,7 +8,7 @@ import { test, type TestContext } from "node:test";
 import { boardIo } from "../board.ts";
 import { main } from "../safe-ops.ts";
 import { defaultSpawner, type SpawnOptions, type Spawner } from "../spawn.ts";
-import { git, initRepo, noConfig, write } from "./_safeops.ts";
+import { git, gitControlEnv, initRepo, noConfig, write } from "./_safeops.ts";
 import { mkTestTmp, rmTestTmp } from "./_tmpbase.ts";
 
 const win = process.platform === "win32";
@@ -395,7 +395,7 @@ test("a git mv runs no planted fsmonitor or hook", { skip: win && "the planted p
   const script = path.join(r.tmp, "planted.sh");
   fs.writeFileSync(script, `#!/bin/sh\necho ran >> '${marker}'\n`, { mode: 0o755 });
   git(r.repo, "config", "core.fsmonitor", script);
-  assert.equal(spawnSync("git", ["status", "--porcelain"], { cwd: r.repo }).status, 0);
+  assert.equal(spawnSync("git", ["status", "--porcelain"], { cwd: r.repo, env: { ...gitControlEnv(), ...noConfig(r.tmp) } }).status, 0);
   assert.ok(fs.existsSync(marker), "control: plain git runs it");
   fs.rmSync(marker);
   assert.equal((await r.op("move", "tracked.txt", "moved.txt")).action, "git_mv");

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parsePages, chipText, PAGE_FILE } from "./pages.js";
+import { parsePages, chipText, pageUnseen, PAGE_FILE } from "./pages.js";
 import { pageOpenerArgv, slotPath, dirFileUrl, rewriteRelative } from "./opener.js";
 
 const entry = (file, o = {}) => ({ id: file.replace(/\.html$/, ""), kind: "plan", title: "T", state: "draft", version: 1, at: "2026-11-06T10:00:00Z", file, ...o });
@@ -46,6 +46,12 @@ test("the state chip: kind, version, state; a result has no version", () => {
   assert.equal(chipText({ kind: "plan", version: 3, state: "waits for you" }), "plan v3 · waits for you");
   assert.equal(chipText({ kind: "result", version: 1, state: "written" }), "result · written");
   assert.equal(chipText({ kind: "note", version: 2, state: "" }), "note v2");
+});
+
+test("settled notes do not raise an unseen dot, even when never opened", () => {
+  const [p] = parsePages(idx([entry("note-1.html", { state: "settled" })])).pages;
+  assert.equal(pageUnseen(p, () => undefined), false);
+  assert.equal(pageUnseen({ ...p, state: "shown" }, () => undefined), true);
 });
 
 const HOME = "/app";

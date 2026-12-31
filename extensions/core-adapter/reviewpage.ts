@@ -2,6 +2,14 @@
 import { reviewAnswerHeader, type CapRecord } from "./reviewloop.ts";
 
 export const REVIEW_PAGE_TITLE = "Review decisions";
+const SETTLED_BODY = "<body data-settled>";
+const REVIEW_DATA = '<script type="application/json" id="review-data">';
+
+/** Mark a generated review note without changing the report or its data. Null for other pages. */
+export function settleReviewPage(html: string): string | null {
+  if (!html.includes(REVIEW_DATA) || !html.includes('id="settled-banner"')) return null;
+  return html.replace("<body>", SETTLED_BODY);
+}
 
 export function renderReviewPage(checkout: string, stop: CapRecord, report: string | null): string {
   const data = JSON.stringify({ checkout, header: reviewAnswerHeader(stop), run: stop.run, head: stop.head ?? "-", report, entries: stop.entries, more: stop.more ?? 0 })
@@ -26,6 +34,9 @@ label, dt { font-weight: 600; }
 dd { margin: 0 0 .4rem; }
 .literal { white-space: pre-wrap; overflow-wrap: anywhere; }
 #report { user-select: all; }
+#settled-banner { display: none; }
+body[data-settled] #settled-banner { display: block; }
+body[data-settled] :is(#copy-bar, #review-instructions, label, #general) { display: none; }
 </style>
 </head>
 <body>
@@ -35,7 +46,8 @@ dd { margin: 0 0 .4rem; }
 </div>
 <main>
 <h1>${REVIEW_PAGE_TITLE}</h1>
-<p>Choose what to do with the latest findings, then copy your answer and paste it into chat.</p>
+<p id="settled-banner"><strong>Settled.</strong> This page no longer asks for a decision.</p>
+<p id="review-instructions">Choose what to do with the latest findings, then copy your answer and paste it into chat.</p>
 <dl>
 <dt>Checkout</dt><dd class="literal" id="checkout"></dd>
 <dt>Run id</dt><dd class="literal" id="run"></dd>
@@ -48,7 +60,7 @@ dd { margin: 0 0 .4rem; }
 <label for="general">General note</label>
 <textarea id="general" rows="3"></textarea>
 </main>
-<script type="application/json" id="review-data">${data}</script>
+${REVIEW_DATA}${data}</script>
 <script>${SCRIPT}</script>
 </body>
 </html>`;

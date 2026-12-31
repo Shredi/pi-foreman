@@ -169,6 +169,15 @@ export function spyOn(spawn: Spawner, calls: GitCall[], top: string): Spawner {
 /** The real `io` of a run: git is found and started, and the file root is the root of the drive, as `boardIo` sets it. */
 export const realIo = (io: PortIo, spawn: Spawner = defaultSpawner): PortIo => ({ ...io, spawn, fs: createFileRoot(path.parse(io.cwd).root, { cwd: io.cwd }) });
 
+/** A plain Git control must see the fixture's repository settings, not an inherited command-scope override. */
+export function gitControlEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (/^GIT_CONFIG_(?:COUNT|PARAMETERS|(?:KEY|VALUE)_\d+)$/.test(key)) delete env[key];
+  }
+  return env;
+}
+
 /** git for the setup of a case: no config but the given one, fixed names and dates, so both sides get equal ids. */
 export function git(cwd: string, ...args: string[]): string {
   const id = { NAME: "t", EMAIL: "t@example.invalid", DATE: "2026-01-02T03:04:05+00:00" };

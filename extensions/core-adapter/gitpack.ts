@@ -529,8 +529,11 @@ export function registerPrPack(pi: Pick<ExtensionAPI, "registerTool">, deps: PrP
         const attachNote = (o: SafeOpOutcome): string => {
           if (o.kind !== "ran" || attachFiles.length === 0) return "";
           const why = typeof o.result.attach_degraded === "string" ? o.result.attach_degraded : "";
-          s.trace({ event: "pr_attach", tool: t.name, attach: attachFiles.length, attach_outcome: why ? `degraded:${why}` : "uploaded" });
-          const partial = typeof o.result.attach_partial === "string" && o.result.attach_partial ? `\nattach_partial: ${o.result.attach_partial} (${typeof o.result.attach_requested === "number" ? `${o.result.attach_requested} requested, some failed; ` : ""}the ${t.op === "pr_attach" ? "comment was posted" : "pull request was created"} with the attachments that uploaded; do not retry)` : "";
+          const unknown = t.op === "pr_create" && o.result.recovered === true && !why;
+          s.trace({ event: "pr_attach", tool: t.name, attach: attachFiles.length, attach_outcome: unknown ? "unknown" : why ? `degraded:${why}` : "uploaded" });
+          const detail = typeof o.result.attach_partial === "string" ? o.result.attach_partial : "";
+          if (unknown) return `\nattach_partial: ${detail || "upload status is unknown"} (the pull request was found; do not retry)`;
+          const partial = detail ? `\nattach_partial: ${detail} (${typeof o.result.attach_requested === "number" ? `${o.result.attach_requested} requested, some failed; ` : ""}the ${t.op === "pr_attach" ? "comment was posted" : "pull request was created"} with the attachments that uploaded; do not retry)` : "";
           return (why ? `\nattachments not uploaded: ${why} (needs gh 2.99.0+ on github.com or GHE Cloud); ${t.op === "pr_attach" ? "nothing was posted" : "the body names the files"}` : "") + partial;
         };
         // the files again, right before the host call: a file changed since the first check (after the review's hash) is refused, so no --attach goes out for it

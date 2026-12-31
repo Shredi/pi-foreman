@@ -24,19 +24,24 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { clean, handoffPlanPath, HANDOFF_PLAN, HANDOFF_RESULT, isPlanPath, PLAN_MAX_BYTES, PLAN_NAME, planBody, planHash, planTitle, readHandoffPlan, readHandoffResult, readPlan, sha256 } from "./checkpoint.ts";
 import type { PlanOpts } from "./checkpoint.ts";
+import type { Json } from "./config.ts";
 import { scratchRoot } from "./editmode.ts";
+import { sameFileId } from "./fileid.ts";
 import { planReviewFiles } from "./findings.ts";
 import { liveDir } from "./livestate.ts";
 import type { LiveShow } from "./livestate.ts";
 import { createEngine, DIAGRAMS_DIR, diagramName, renderSidecars, scanFences, sidecarOnDisk, SVG_MAX_BYTES, validateSvg } from "./mermaid.ts";
 import type { Diagram, Engine, Fence } from "./mermaid.ts";
-import { EVENTS_MAX, fileOfId, foldPlanSection, NOTES_KEPT, noteId, PAGES_DIR, PAGES_JSON, parsePagesJson, renderHtmlPlanPage, renderPage } from "./pages.ts";
+import { pageLinks } from "./pagelinks.ts";
+import { EVENTS_MAX, fileOfId, foldPlanSection, NOTES_KEPT, noteId, PAGE_MAX_BYTES, PAGES_DIR, PAGES_JSON, parsePagesJson, renderHtmlPlanPage, renderPage } from "./pages.ts";
 import type { PageEntry, PageEvent, PagesIndex, Svgs } from "./pages.ts";
 import { resolveTaskReference, resolveToolPath } from "./payload.ts";
 import { planPathsOf } from "./planreview.ts";
 import { workspaceOf } from "./python.ts";
+import { settleReviewPage } from "./reviewpage.ts";
 import { realDeep } from "./triage.ts";
 import { strRaw } from "./strof.ts";
 
@@ -278,6 +283,19 @@ function noteHashOnDisk(file: string): string | null {
   }
 }
 
+/** A served URL belongs only in the owner's UI. The caller learns only whether it was sent. */
+export async function notifyNotePage(ctx: Pick<ExtensionContext, "hasUI" | "ui">, page: string, label: string, config: () => Promise<Json>, current?: () => boolean): Promise<boolean> {
+  if (!ctx.hasUI) return false;
+  try {
+    const url = await pageLinks.url(page, "dir", await config());
+    if (!url || (current && !current())) return false;
+    ctx.ui.notify(`${label}: ${url}`, "info");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Why a session has no Show (Show.start returned null or never ran): live state off, an unsafe session id, else the scratch dir is off. */
 export function showOffReason(hasLive: boolean, sessionId: string): string {
   if (!hasLive) return "live state off";
@@ -402,6 +420,52 @@ export class Show {
           throw e;
         }
       }).catch((e) => this.init.trace?.({ event: "show_error", kind: "note", errorKind: codeOf(e) }));
+    });
+  }
+
+  /** Mark the given review pages settled, without creating any directory or moving their place in the index. */
+  settlePages(paths: readonly string[]): void {
+    if (!paths.length) return;
+    this.enqueue("settle", async () => {
+      const dir = path.join(this.dir, PAGES_DIR);
+      try {
+        for (const d of [this.showRoot, this.dir, dir]) realDir(d);
+      } catch (e) {
+        if (codeOf(e) === "ENOENT") return;
+        throw e;
+      }
+      const f = fold(this.init.platform);
+      const wanted = new Set(paths.map(f));
+      const pages = [...this.pages.pages];
+      let changed = false;
+      for (const [i, entry] of pages.entries()) {
+        if (entry.kind !== "note" || entry.state === "settled") continue;
+        const file = path.join(dir, entry.file);
+        if (!wanted.has(f(file))) continue;
+        try {
+          const st = fs.lstatSync(file, { bigint: true });
+          if (!st.isFile() || st.nlink !== 1n || st.size > BigInt(PAGE_MAX_BYTES)) continue;
+          const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
+          let html: string;
+          try {
+            const opened = fs.fstatSync(fd, { bigint: true });
+            if (!opened.isFile() || opened.nlink !== 1n || opened.size !== st.size || !sameFileId(opened, st)) continue;
+            const bytes = Buffer.alloc(Number(st.size));
+            if (fs.readSync(fd, bytes, 0, bytes.length, 0) !== bytes.length || fs.fstatSync(fd, { bigint: true }).size !== st.size) continue;
+            html = bytes.toString("utf8");
+          } finally {
+            fs.closeSync(fd);
+          }
+          const settled = settleReviewPage(html);
+          if (settled === null) continue;
+          if (settled !== html) await this.atomic(file, settled);
+          pages[i] = { ...entry, state: "settled" };
+          changed = true;
+        } catch (e) {
+          if (codeOf(e) !== "ENOENT") this.init.trace?.({ event: "show_error", kind: "settle", errorKind: codeOf(e) });
+        }
+      }
+      if (changed) await this.writeIndex(dir, pages);
     });
   }
 
