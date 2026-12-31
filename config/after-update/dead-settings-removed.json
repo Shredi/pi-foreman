@@ -35,5 +35,5 @@
     "providers.<provider>.cache.keepalive.beyondPiCap",
     "providers.<provider>.cache.keepalive.selfWarmWindowMinutes"
   ],
-  "release": ""
+  "release": "0.2.0-rc.5"
 }
