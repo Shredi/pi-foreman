@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_safe_ops_workflow_untracked import RepoCase, g, put, safe_ops
 
 import foreman_close
@@ -183,12 +184,12 @@ class PiTasksTest(RepoCase):
                 real = getattr(os, method)
                 triggered = False
 
-                def denied(p, *args, **kw):
+                def denied(p, *args, denied_path=where, original=real, **kw):
                     nonlocal triggered
-                    if not isinstance(p, int) and Path(p) == where:
+                    if not isinstance(p, int) and Path(p) == denied_path:
                         triggered = True
-                        raise PermissionError(str(where))
-                    return real(p, *args, **kw)
+                        raise PermissionError(str(denied_path))
+                    return original(p, *args, **kw)
 
                 with mock.patch.object(os, method, denied):
                     self.refused(detail)
