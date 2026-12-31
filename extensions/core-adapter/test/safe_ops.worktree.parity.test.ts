@@ -139,6 +139,15 @@ cases("worktree_remove", {
   "a deleted file": { request: ask(), setup: wt((cwd) => fs.rmSync(path.join(wtOf(cwd), "tracked.txt"))), check: refused("worktree_dirty") },
   "a renamed file": { request: ask(), setup: wt(inTree("mv", "tracked.txt", "a.txt")), check: refused("worktree_dirty") },
   "an untracked file": { request: ask(), setup: wt(file("new.txt")), check: refused("worktree_dirty") },
+  "an untracked .pi/ containing only tasks (including ignored logs)": {
+    request: ask(),
+    setup: tree([(cwd) => { write(cwd, ".gitignore", "*.log\n"); git(cwd, "commit", "-qam", "ignore logs only"); }],
+      [file(".pi/tasks/s-1/output"), file(".pi/tasks/s-1/ignored.log")]),
+    check: all(removed(), calls(...CHECKED, "worktree remove", "branch"), goneFirst("wt/.pi/tasks"), (run) => {
+      const { tree } = run.calls.find((c) => c.argv[7] === "remove")!;
+      assert.ok(tree.some(([p]) => p === "wt/.pi"), "only tasks is removed before Git runs");
+    }),
+  },
   "an untracked folder": { request: ask(), setup: wt(file("new/a.txt"), file("dist/a.js")), check: all(refused("worktree_dirty"), there("wt/dist/a.js")) },
   "untracked litter that holds a repository": { request: ask(), setup: wt((cwd) => { fs.mkdirSync(path.join(wtOf(cwd), "dist")); initRepo(path.join(wtOf(cwd), "dist")); }), check: all(refused("worktree_dirty", /holds a nested repository: dist\//), there("wt/dist/.git")) },
   "a broken .git file of the worktree": { request: ask(), setup: wt((cwd) => { fs.rmSync(path.join(wtOf(cwd), ".git")); file(".git", "gitdir: nowhere\n")(cwd, {} as RecordRoots); }), check: refused("worktree_dirty", /git status failed/) },

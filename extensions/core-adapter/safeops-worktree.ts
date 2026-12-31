@@ -21,11 +21,27 @@ const PLATFORM = process.platform;
 /** Paths an `ignored_files` refusal carries; the count is exact. */
 const IGNORED_FILES_KEPT = 50;
 
-const WORKFLOW_REFUSAL = {
-  nested: "an untracked folder holds a nested repository: .workflow/",
-  too_large: "untracked .workflow/ too large to check",
-  unreadable: "untracked .workflow/ could not be read",
-};
+const walkRefusal = (folder: string, reason: NonNullable<Awaited<ReturnType<typeof workflowHasGit>>>): string => ({
+  nested: `an untracked folder holds a nested repository: ${folder}`,
+  too_large: `untracked ${folder} too large to check`,
+  unreadable: `untracked ${folder} could not be read`,
+})[reason];
+
+/** A collapsed untracked `.pi/` gets no exemption except for a sole real `tasks` folder. */
+function hasOnlyPiTasks(io: PathIo, root: string): boolean {
+  const pi = join(root, ".pi");
+  const tasks = join(pi, "tasks");
+  const plainDir = (p: string): boolean => lstat(io.fs, p).kind === "dir" && !isLink(io, p);
+  try {
+    if (!plainDir(pi)) return false;
+    const entries = scanNames(io.fs, pi);
+    const ent = entries[0];
+    return entries.length === 1 && ent?.name === "tasks" && ent.dir !== null && plainDir(tasks);
+  } catch (e) {
+    if (isOSError(e) || isSandboxRefusal(e)) return false;
+    throw e;
+  }
+}
 
 /** A record of `git worktree list`: a key without a value is true. */
 type Listed = Map<string, string | true>;
@@ -120,13 +136,21 @@ export async function checkWorktree(ctx: GitContext, cwdGiven: V | undefined, ra
   const status = await ctx.git(["status", "--porcelain", "-z", "--untracked-files=normal"], target);
   if (status.code !== 0) throw dirty("git status failed");
   const untracked: string[] = [];
+  const dirtyStatus = "git status is not empty (changes or untracked files)";
+  const piTasks = ".pi/tasks/";
   for (const rec of status.out.split("\0").filter(Boolean)) {
     const rel = rec.slice(3);
     if (rec === "?? .workflow/" && topLevel.includes(".workflow")) { // archived in full before it goes
       const reason = await workflowHasGit(io, join(target, ".workflow"));
-      if (reason) throw dirty(WORKFLOW_REFUSAL[reason]);
+      if (reason) throw dirty(walkRefusal(rel, reason));
+    } else if (rec === "?? .pi/" && !disposable(rel, patterns) && disposable(piTasks, patterns)) {
+      if (!hasOnlyPiTasks(io, target)) throw dirty(dirtyStatus);
+      const reason = await workflowHasGit(io, below(target, piTasks));
+      if (reason) throw dirty(walkRefusal(piTasks, reason));
+      untracked.push(piTasks);
+      continue;
     } else {
-      if (!rec.startsWith("?? ") || !(disposable(rel, patterns) || disposableLink(io, target, rel, patterns))) throw dirty("git status is not empty (changes or untracked files)");
+      if (!rec.startsWith("?? ") || !(disposable(rel, patterns) || disposableLink(io, target, rel, patterns))) throw dirty(dirtyStatus);
       if (rel.endsWith("/") && lexists(io, join(below(target, rel), ".git"))) throw dirty(`an untracked folder holds a nested repository: ${cleanPath(rel)}`);
     }
     untracked.push(rel);

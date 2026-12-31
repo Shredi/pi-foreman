@@ -47,6 +47,7 @@ Documented limits:
   (`.pi/tasks/`) matches only at the worktree's top level. A wholly ignored folder that git reports as one
   record is walked (symlinks are leaf files, never followed; 20 000 entries at most, else the folder
   counts) and judged file by file. The refusal names the first offending files.
+- An untracked `.pi/` with only a real, disposable `tasks/` folder is admitted after a bounded nested Git scan; only `tasks/` is pre-deleted.
 - Worktree removal checks the holding folder and entry immediately before deleting an untracked path.
   A swap between the check and the call can still affect one entry, or a whole folder before
   `shutil.rmtree`. On Windows there are also such gaps inside `rmtree`. Paths already deleted stay gone.
@@ -950,11 +951,28 @@ def is_default_branch(ws, branch, configured):
 
 
 WORKFLOW_NESTED, WORKFLOW_TOO_LARGE, WORKFLOW_UNREADABLE = "nested", "too_large", "unreadable"
-WORKFLOW_REFUSAL = {
-    WORKFLOW_NESTED: "an untracked folder holds a nested repository: .workflow/",
-    WORKFLOW_TOO_LARGE: "untracked .workflow/ too large to check",
-    WORKFLOW_UNREADABLE: "untracked .workflow/ could not be read",
-}
+
+
+def _walk_refusal(folder, reason):
+    return {
+        WORKFLOW_NESTED: f"an untracked folder holds a nested repository: {folder}",
+        WORKFLOW_TOO_LARGE: f"untracked {folder} too large to check",
+        WORKFLOW_UNREADABLE: f"untracked {folder} could not be read",
+    }[reason]
+
+
+def _has_only_pi_tasks(root):
+    """A collapsed untracked `.pi/` gets no exemption except for a sole real `tasks` folder."""
+    pi = os.path.join(root, ".pi")
+    tasks = os.path.join(pi, "tasks")
+
+    def plain_dir(path):
+        return stat.S_ISDIR(os.lstat(path).st_mode) and not is_link(path)
+
+    try:
+        return plain_dir(pi) and os.listdir(pi) == ["tasks"] and plain_dir(tasks)
+    except OSError:
+        return False
 
 
 def workflow_has_git(root):
@@ -966,7 +984,7 @@ def workflow_has_git(root):
             with os.scandir(stack.pop()) as it:
                 for ent in it:
                     seen += 1
-                    if ent.name == ".git":
+                    if (ent.name.lower() if CASE_INSENSITIVE else ent.name) == ".git":
                         return WORKFLOW_NESTED
                     if seen > IGNORED_WALK_CAP:
                         return WORKFLOW_TOO_LARGE
@@ -1039,19 +1057,29 @@ def check_worktree(cwd, raw, cfg, verified_merged=False, top_level=(), archive_w
     if code != 0:
         raise Precondition("worktree_dirty", "git status failed")
     untracked = []  # untracked paths under worktreeDisposable: deleted by remove_worktree right before `git worktree remove`
+    dirty_status = "git status is not empty (changes or untracked files)"
+    pi_tasks = ".pi/tasks/"
+    pats = cfg.get("worktreeDisposable") or []
     for rec in out.split("\0"):
         if not rec:
             continue
+        rel = rec[3:]
         if rec == "?? .workflow/" and ".workflow" in top_level:  # the archived notes folder (complete archive only)
             reason = workflow_has_git(os.path.join(target, ".workflow"))
             if reason:
-                raise Precondition("worktree_dirty", WORKFLOW_REFUSAL[reason])
-            untracked.append(".workflow/")
+                raise Precondition("worktree_dirty", _walk_refusal(rel, reason))
+            untracked.append(rel)
             continue
-        pats = cfg.get("worktreeDisposable") or []
-        if not rec.startswith("?? ") or not (disposable(rec[3:], pats) or disposable_link(target, rec[3:], pats)):
-            raise Precondition("worktree_dirty", "git status is not empty (changes or untracked files)")
-        rel = rec[3:]
+        if rec == "?? .pi/" and not disposable(rel, pats) and disposable(pi_tasks, pats):
+            if not _has_only_pi_tasks(target):
+                raise Precondition("worktree_dirty", dirty_status)
+            reason = workflow_has_git(os.path.join(target, ".pi", "tasks"))
+            if reason:
+                raise Precondition("worktree_dirty", _walk_refusal(pi_tasks, reason))
+            untracked.append(pi_tasks)
+            continue
+        if not rec.startswith("?? ") or not (disposable(rel, pats) or disposable_link(target, rel, pats)):
+            raise Precondition("worktree_dirty", dirty_status)
         if rel.endswith("/") and os.path.lexists(os.path.join(target, *rel.split("/"), ".git")):
             raise Precondition("worktree_dirty", "an untracked folder holds a nested repository: %s" % clean_path(rel))
         untracked.append(rel)
