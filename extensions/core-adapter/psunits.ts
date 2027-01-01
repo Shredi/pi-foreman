@@ -411,6 +411,36 @@ export function iexBody(arg: string): string | null {
   return /^"([^"`$]*)"$/.exec(arg)?.[1] ?? null;
 }
 
+/** Read one string with plain outer quotes and nothing to expand. A doubled delimiter retains its second character. */
+export function psFixedText(arg: string): string | null {
+  const single = arg[0] === "'";
+  if ((!single && arg[0] !== '"') || arg.at(-1) !== arg[0] || (!single && (arg.includes("$") || arg.includes("`")))) return null;
+  const closes = single ? psSingleQuote : psDoubleQuote;
+  let out = "", from = 1;
+  for (let i = 1; i < arg.length; i++) if (closes(arg[i])) {
+    if (!closes(arg[i + 1])) return i === arg.length - 1 ? out + arg.slice(from, i) : null;
+    out += arg.slice(from, i);
+    from = ++i;
+  }
+  return null;
+}
+
+/** Exact texts can lead to more exact texts. Keep the legacy checks on misreadings without branching into new readings from them. */
+export function iexReadings(calls: { bodies: string[]; fixed: string[] }, misread: boolean): Map<string, boolean> {
+  const out = new Map<string, boolean>();
+  if (!misread) for (const body of calls.fixed) out.set(body, false);
+  for (const body of calls.bodies) if (!out.has(body)) out.set(body, true);
+  return out;
+}
+
+// `${env:X}` is read as `$env:X` before lexing (the lexer cuts a braced name into a block).
+const psEnvNames = (line: string) => line.replace(/\$\{env:(\w+)\}/gi, "$$env:$1");
+
+/** The lexer units, including nested scripts and substitutions; whole lines and pipelines that still hold separators are not units. */
+export function psUnits(line: string, intact?: string[][], sources?: PsSource[]): string[][] {
+  return psUnitTexts(psEnvNames(line), intact, sources).filter((t) => !/[;|&\n]/.test(t.replace(/'[^']*'|"[^"]*"/g, ""))).map((t) => t.trim().split(/\s+/).filter(Boolean)).filter((w) => w.length > 0);
+}
+
 /** The PowerShell callers share their existing pre-lexer normalizations, including backtick-CRLF as backtick-LF. */
 export function psSource(text: string, exact = false, comments?: "spaced" | "glued"): PsSource {
   const src = psProfile(psDashes(text, exact)).replace(/`\r\n/g, "`\n");
