@@ -2,6 +2,7 @@
 // hit), the fixed limits are decided in code before the judge (no judge call, a sentence changes nothing), and `/foreman perms list` shows A# lines.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -29,7 +30,8 @@ test("a judge clear that cites A1 runs the call; trace label judge:<danger>:sent
   const before = r.trace().length;
   assert.equal(await r.call("bash", { command: REMOTE }), undefined);
   assert.equal(j.prompts.length, 1);
-  assert.ok(j.prompts[0].text.includes(SENTENCE) && j.prompts[0].text.includes("A1:"));
+  assert.ok(j.prompts[0].system.includes(`\nA1: ${JSON.stringify(SENTENCE)}\n`));
+  assert.ok(!j.prompts[0].text.includes(SENTENCE));
   assert.match(j.prompts[0].system, /standing approvals/);
   assert.equal(gateOutcome(r.trace().slice(before)), "allowed:judge:danger-remote:sentence:A1");
   const row = gateRows(r.agentDir).find((x) => x.layer === "classifier" && x.verdict === "allow");
@@ -42,6 +44,24 @@ test("a judge clear that cites A1 runs the call; trace label judge:<danger>:sent
   assert.equal(gateOutcome(r.trace().slice(mid)), "allowed:judge:danger-remote:sentence:A1");
   const hit = gateRows(r.agentDir).filter((x) => x.layer === "cache" && x.verdict === "allow").at(-1);
   assert.equal(hit?.sentence, `A1#${allowHash(SENTENCE)}`);
+});
+
+test("layout 11: the live caller splits trusted user and project sentences; untrusted project text is absent", async (t) => {
+  const project = "Checking the demo service on host.example.net is fine.";
+  for (const trusted of [true, false]) await t.test(trusted ? "ignored project file" : "unignored project file", async (t) => {
+    const j = judge(CITE_A1);
+    const r = await r11Rig(t, {}, { git: "real", ctx: { hasUI: false, modelRegistry: j.registry, [RIG_PERMISSIONS]: { classifier: { allow: [SENTENCE] } } }, config });
+    execFileSync("git", ["init", "-q"], { cwd: r.project, windowsHide: true });
+    fs.writeFileSync(path.join(r.project, ".gitignore"), trusted ? "/.workflow/\n" : "!/.workflow/\n!/.workflow/*\n");
+    fs.writeFileSync(path.join(r.project, ".workflow", "permissions.json"), JSON.stringify({ classifier: { allow: [project] } }));
+    assert.equal(await r.call("bash", { command: REMOTE }), undefined);
+    assert.equal(j.prompts.length, 1);
+    const { system, text } = j.prompts[0];
+    assert.ok(system.endsWith(`## The owner's allow sentences (user file)\nA1: ${JSON.stringify(SENTENCE)}\n(end of the owner's allow sentences)`));
+    assert.ok(!system.includes(project) && !text.includes(SENTENCE));
+    if (trusted) assert.match(text, /A2:\nBEGIN DATA ALLOW ([a-f0-9]+)\nChecking the demo service on host\.example\.net is fine\.\nEND DATA ALLOW \1/);
+    else assert.ok(!text.includes(project) && !text.includes("BEGIN DATA ALLOW"));
+  });
 });
 
 test("without sentences the judge call is as before: no section, no sentence label or log field", async (t) => {
@@ -61,7 +81,8 @@ test("a sentence file edited between calls: the next identical call goes to the 
   fs.writeFileSync(path.join(r.agentDir, "pi-foreman", "permissions.json"), JSON.stringify({ classifier: { allow: [SENTENCE, "Another sentence."] } }));
   await r.call("bash", { command: REMOTE });
   assert.equal(j.prompts.length, 2);
-  assert.ok(j.prompts[1].text.includes("A2:"));
+  assert.ok(j.prompts[1].system.includes('\nA2: "Another sentence."\n'));
+  assert.ok(!j.prompts[1].text.includes("Another sentence."));
 });
 
 test("a credential read is denied by the floors with a sentence present: no judge call", async (t) => {

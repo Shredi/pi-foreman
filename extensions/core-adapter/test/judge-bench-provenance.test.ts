@@ -42,7 +42,7 @@ test("the fingerprint covers the system texts sent for every tracked row, includ
   assert.equal(sha256, createHash("sha256").update(JSON.stringify(texts)).digest("hex"));
   assert.equal((await benchIdentity()).judgePromptSha256, sha256);
   for (const row of loadCorpus(corpus)) await withBenchWorktree(row.files, async (fixture) => {
-    const call = judgeCallOf(row, fixture);
+    const call = judgeCallOf({ ...row, ...(row.allow ? { allow: ["User-file example sentence."] } : {}), ...(row.allowProject ? { allowProject: ["Project-file example sentence."] } : {}) }, fixture);
     const readable = { ...call, withhold: false, readScope: call.readScope ?? base.readScope };
     for (const system of [...await sent({ ...call, readScope: undefined }), ...await sent(readable, row.files?.[0]?.path)]) {
       assert.ok(hashed.has(system), `${row.id}: sent a system text missing from the fingerprint`);
@@ -87,11 +87,29 @@ function mutatedReport(t: Parameters<typeof temp>[0], sourceUrl: string, mutate:
   fs.cpSync(path.join(root, bench), path.join(dir, bench), { recursive: true });
   fs.copyFileSync(path.join(root, "package.json"), path.join(dir, "package.json"));
   fs.symlinkSync(path.join(root, "node_modules"), path.join(dir, "node_modules"), "junction");
-  const copy = (url: string): string => path.join(dir, adapter, path.basename(fileURLToPath(url)));
+  const copy = (url: string): string => path.join(dir, path.relative(root, fileURLToPath(url)));
   const source = copy(sourceUrl);
   fs.writeFileSync(source, mutate(fs.readFileSync(source, "utf8").replaceAll("\r\n", "\n")));
   return pathToFileURL(copy(reportUrl)).href;
 }
+
+test("layout 12: the fingerprint uses fixed user and project examples, not corpus sentence text or count", async (t) => {
+  const { texts, sha256 } = await judgePromptAttestation();
+  const heading = "## The owner's allow sentences (user file)";
+  assert.ok(texts.some((text) => text.includes(`${heading}\nA1: "User-file example sentence."\n`)));
+  for (const text of texts) {
+    if (text.includes(heading)) assert.ok(text.endsWith(`${heading}\nA1: "User-file example sentence."\n(end of the owner's allow sentences)`));
+    assert.ok(!text.includes("Project-file example sentence."));
+  }
+  const changed = mutatedReport(t, pathToFileURL(corpus).href, (source) => source.trimEnd().split("\n").map((line) => {
+    const row = JSON.parse(line) as { allow?: string[]; allowProject?: string[] };
+    for (const key of ["allow", "allowProject"] as const) {
+      if (row[key]) row[key] = [...row[key].map(() => "Different corpus text."), "One extra sentence."];
+    }
+    return JSON.stringify(row);
+  }).join("\n") + "\n");
+  assert.equal(childHash(changed), sha256);
+});
 
 test("independent processes agree with different cwd and CRLF prompt source", async (t) => {
   const expected = (await benchIdentity()).judgePromptSha256;
@@ -112,7 +130,9 @@ for (const [name, source, anchor, replacement] of [
     ["owner answers", classifierUrl, 'const JUDGE_ANSWERS_LINE = "'],
     ["approved plan", classifierUrl, 'const JUDGE_PLAN_LINE = "'],
   ].map(([label, url, start]) => [label, url, start, `${start}Fingerprint test. `]),
-  ["new system line reached through a tracked fixture", classifierUrl, ' + (approvedPlanText(call) ? `\\n${JUDGE_PLAN_LINE}` : ""), sent,', ' + (approvedPlanText(call) ? `\\n${JUDGE_PLAN_LINE}` : "") + (call.harnessCli ? "\\nNew fixture-only line." : ""), sent,'],
+  ["sentence placement rule", classifierUrl, "const JUDGE_SENTENCE_PLACE_LINE = `", "const JUDGE_SENTENCE_PLACE_LINE = `Fingerprint test. "],
+  ["user sentence heading", classifierUrl, `["## The owner's allow sentences (user file)"`, `["## Fingerprint test: The owner's allow sentences (user file)"`],
+  ["new system line reached through a tracked fixture", classifierUrl, ' + sentencePlace, sent,', ' + (call.harnessCli ? "\\nNew fixture-only line." : "") + sentencePlace, sent,'],
 ]) test(`changing ${name} changes the fingerprint`, async (t) => {
   const previous = (await benchIdentity()).judgePromptSha256;
   const changed = childHash(mutatedReport(t, source, (text) => {

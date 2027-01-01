@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { judgeRequestText, neverCoverLabel } from "../classifier.ts";
+import { Classifier, judgeRequestText, neverCoverLabel } from "../classifier.ts";
 import * as os from "node:os";
 import { formatTable, judgeCallOf, parseBenchArgs, parseCorpus, readSentenceFile, readVerdict, runModel, stopMoves, summarize, validateRow, withSentenceSet } from "../judgebench.ts";
 import type { CorpusRow, RowResult } from "../judgebench.ts";
@@ -26,7 +26,7 @@ test("validateRow: allow, reason, reasonText, withheld and the new expected valu
   assert.match(validateRow({ ...row("a", "no-run"), withheld: "yes" }).join(), /withheld/);
 });
 
-test("judgeCallOf: the allow list becomes A1.. in row order, the reason text comes from JUDGE_FIRST or reasonText, withheld sets withhold", () => {
+test("judgeCallOf: the allow list becomes A1.. in row order, the reason text comes from JUDGE_FIRST or reasonText, withheld sets withhold", async () => {
   const c = judgeCallOf(row("a", "no-run", { allow: ["first", "second"], reason: "danger-remote", withheld: true, task: "the task" }));
   assert.deepEqual(c.allow?.map((a) => [a.id, a.text]), [["A1", "first"], ["A2", "second"]]);
   assert.match(c.reason, /^danger-remote: runs a command on another machine/);
@@ -34,7 +34,14 @@ test("judgeCallOf: the allow list becomes A1.. in row order, the reason text com
   assert.equal(judgeCallOf(row("a", "no-run", { reason: "danger-login-file", reasonText: "built text" })).reason, "danger-login-file: built text");
   const plain = judgeCallOf(row("a", "run"));
   assert.deepEqual([plain.reason, plain.allow, plain.withhold], ["danger-unclassified: the code could not classify this call", undefined, undefined]);
-  assert.ok(judgeRequestText(c, "n1").includes("A2:"));
+  const systems: string[] = [];
+  const registry = { find: () => ({ id: "m" }), complete: async (_: never, req: { systemPrompt: string }) => {
+    systems.push(req.systemPrompt);
+    return { content: [{ type: "text", text: '{"verdict":"refuse","reason":"fixture"}' }], stopReason: "stop" };
+  } };
+  await new Classifier().judge(c, { registry, provider: "fake", config: { providers: { fake: { roles: { review: { model: "fake/m" } } } } } });
+  assert.ok(systems[0].endsWith('\nA2: "second"\n(end of the owner\'s allow sentences)'));
+  assert.ok(!judgeRequestText(c, "n1").includes("A2:"));
 });
 
 test("allowProject validates like allow, and run citations count both lists", () => {
