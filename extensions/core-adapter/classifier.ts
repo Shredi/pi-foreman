@@ -43,11 +43,7 @@ export const MAX_TASK_LINE = 160;
 export const JUDGE_CLASSES = ["default-branch", "outside-write", "data-loss", "outbound", "global-install", "secrets"] as const;
 export type JudgeClass = (typeof JUDGE_CLASSES)[number];
 /** One owner allow sentence as the judge gets it (`permconfig.ts` `AllowEntry`): its id (`A1`..), text and 8-hex hash (the hash goes to the gate log only). */
-export interface AllowSentence {
-  id: string;
-  text: string;
-  hash: string;
-}
+export interface AllowSentence { id: string; text: string; hash: string; source?: string }
 /**
  * The judge-first labels a sentence never covers (the judge's sentence line says so; this is the code check behind it): a delete or write outside the session's folders or with an unknown
  * target, a network call that sends data, a login file, a git config change, a permissions or harness config file. A clear that cites a sentence on a call with one of
