@@ -5,7 +5,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { shortNameSpellings } from "./pathnorm.ts";
 
-export const SECRET_DIRS = /(^|\/)(\.ssh|\.gnupg|\.aws|\.azure|\.config\/gcloud|\.config\/gh|\.kube\/config|\.docker\/config\.json|\.git-credentials|\.netrc|_netrc|\.npmrc|\.pypirc|\.password-store|\.anthropic|\.m2\/settings\.xml|Library\/Keychains|\.local\/share\/keyrings|Microsoft\/Credentials|Microsoft\/Protect|Library\/Cookies)(\/|$)/i;
+export const SECRET_DIRS = /(^|\/)(\.ssh|\.gnupg|\.aws|\.azure|\.config\/(?:gcloud|gh|anthropic|op)|\.kube\/config|\.docker\/config\.json|\.git-credentials|\.netrc|_netrc|\.npmrc|\.pypirc|\.password-store|\.anthropic|\.m2\/settings\.xml|Library\/Keychains|\.local\/share\/keyrings|Microsoft\/Credentials|Microsoft\/Protect|Library\/Cookies)(\/|$)/i;
 /** The key-file name globs (`config/secret-paths.json`, also read by scripts/foreman_sync.py); unreadable: the inline list, which fails closed. */
 export const SECRET_PATHS_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "config", "secret-paths.json");
 const SECRET_GLOBS_INLINE = ["*.pem", "*.key", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.kdbx", "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", "rclone.conf", ".boto", ".s3cfg", "cookies.sqlite"];
@@ -23,10 +23,39 @@ export const SECRET_FILE = new RegExp(`(^|/)(${SECRET_GLOBS.map((g) => g.replace
 
 /** A secret or key path (read or write), by the path alone. Bare names (no separator, no `~`) are not judged here. */
 export const SECRET_SYSTEM = /^\/+(?:private\/+)?etc\/+(?:shadow|gshadow|master\.passwd|security\/opasswd)-?$/i;
-const SECRET_REST = /(^|\/)(\.config\/hub|\.config\/glab-cli|\.pi\/extensions\/pi-permission-system|\.claude\/\.credentials\.json|credentials(\.[^/]*)?|(?:User Data|Application Support|\.config)\/(?:[^/]+\/){1,3}(?:Network\/)?Cookies(?:-journal)?)(\/|$)/i;
+const SECRET_REST = /(^|\/)(\.config\/hub|\.config\/glab-cli|\.pi\/extensions\/pi-permission-system|\.credentials\.json|credentials(\.[^/]*)?|(?:User Data|Application Support|\.config)\/(?:[^/]+\/){1,3}(?:Network\/)?Cookies(?:-journal)?|\.codex\/auth\.json|\.gemini\/oauth_creds\.json|\.local\/share\/opencode\/auth\.json|\.cline\/data\/secrets\.json|\.pgpass|\.my\.cnf|\.vault-token|\.terraformrc|\.oci\/config|\.kaggle\/kaggle\.json|\.cache\/huggingface\/token|\.composer\/auth\.json|\.config\/(?:containers\/auth\.json|helm\/registry\/config\.json|doctl\/config\.yaml|stripe\/config\.toml|configstore\/firebase-tools\.json)|\.fly\/config\.yml|Bitwarden CLI\/data\.json|sops\/age\/keys\.txt)(\/|$)/i;
 export const SECRET_EXTRA = new RegExp(`${SECRET_SYSTEM.source}|${SECRET_REST.source}`, "i");
-/** Every literal name `SECRET_DIRS`, `SECRET_EXTRA`, `.git/config` and the auth file compare a segment with (the win32 8.3 short-name fold reads a short name as one of these). */
+/** The original 8.3 names, kept in order so new names cannot crowd out old hits at the expansion limit. */
 export const SECRET_NAMES = [".ssh", ".gnupg", ".aws", ".azure", ".config", "gcloud", "gh", "hub", "glab-cli", ".kube", "config", ".docker", "config.json", ".git-credentials", ".netrc", "_netrc", ".npmrc", ".pypirc", ".git", "auth.json", ".claude", ".credentials.json", "credentials", ".pi", "agent", "extensions", "pi-permission-system", ".password-store", ".anthropic", ".m2", "settings.xml", "Library", "Keychains", ".local", "share", "keyrings", "Microsoft", "Credentials", "Protect", "Cookies", "User Data", "Application Support", "Network"];
+const SETTINGS_LOGIN_FILES = new Set(["auth", "token", "tokens", "access_token", "oauth_creds", "secrets"].flatMap((stem) => [`${stem}.json`, `${stem}.toml`]));
+const LOGIN_SHORT_NAMES = [...new Set([
+  ".codex", "auth.json", ".gemini", "oauth_creds.json", ".local", "share", "opencode", ".cline", "data", "secrets.json", ".pgpass", ".my.cnf", ".vault-token",
+  ".terraformrc", ".oci", "config", ".kaggle", "kaggle.json", ".cache", "huggingface", "token", ".composer", ".config", "containers", "helm", "registry",
+  "config.json", "doctl", "config.yaml", ".fly", "config.yml", "stripe", "config.toml", "configstore", "firebase-tools.json", "Bitwarden CLI", "data.json",
+  "sops", "age", "keys.txt", "anthropic", "op", ...SETTINGS_LOGIN_FILES, "Application Support", "AppData", "Roaming", "Local", ...SECRET_NAMES,
+])];
+
+/** A name used for login files in settings folders, without regard to where it is. `p` uses forward slashes. */
+export const settingsLoginFile = (p: string): boolean => SETTINGS_LOGIN_FILES.has(path.posix.basename(p).toLowerCase());
+
+/** Test a normalised path for a settings login. `fromHome` means `p` is the part directly below the home folder. */
+export function settingsLoginPath(p: string, fromHome = false): boolean {
+  if (!settingsLoginFile(p)) return false;
+  const segs = p.toLowerCase().split("/").filter(Boolean);
+  const end = segs.length - 1;
+  if (fromHome) {
+    if (!segs[0].startsWith(".")) return false;
+    const base = segs[0] === ".local" && segs[1] === "share" ? 2 : 1;
+    return end >= base && end - base <= 2;
+  }
+  for (let i = Math.max(0, end - 4); i < end; i++) {
+    if (segs[i] === "application support" && end - i <= 3) return true;
+    if (segs[i] === "appdata" && end - i >= 2 &&
+      (segs[i + 1] === "roaming" || (segs[i + 1] === "local" && segs[i + 2] !== "temp"))) return true;
+  }
+  return false;
+}
+
 export const ENV_FILE = /(^|\/)([^/]*\.env|\.env\.[^/]+)$/i;
 /** A bare (separator-free) word is a secret only when it is a dotenv name itself, so `process.env` or `app.env` as an argument is not judged. `.envrc` is not a secret. */
 export const ENV_BARE = /^\.env(\.[^/]+)?$/i;
@@ -36,7 +65,7 @@ export const ENV_EXEMPT = /\.env\.(example|sample|template)$/i;
 /** Whether the text of the path `p` alone fits one of the names above, Pi's auth file or a win32 short name: cheap, wider than the floor's own test, no look at the disk. */
 export function maybeSecret(p: string): boolean {
   const s = p.replaceAll("\\", "/");
-  return [SECRET_DIRS, SECRET_FILE, SECRET_EXTRA, ENV_FILE, GIT_CONFIG_FILE, /\/auth\.json$|~\d/i].some((r) => r.test(s));
+  return [SECRET_DIRS, SECRET_FILE, SECRET_EXTRA, ENV_FILE, GIT_CONFIG_FILE, /~\d/i].some((r) => r.test(s)) || settingsLoginFile(s);
 }
 
 /** The OpenSSH public key types (certificates included) a `*.pub` file may start with. */
@@ -114,8 +143,8 @@ function* atLevels(word: string, normalise: (w: string) => string = (w) => w): G
   }
 }
 
-/** Test the inner names first. The floor supplies the read exceptions and the auth file's real spellings. */
-export function secretNameMatch(word: string, env: { platform?: string; segCwd?: string | null }, slash: (p: string) => string, except: (p: string) => boolean, auth: (p: string) => boolean): { x: string; word: string } | "cut" | null {
+/** Test the inner names first. The floor supplies the read exceptions and the location-aware login checks. */
+export function secretNameMatch(word: string, env: { platform?: string; segCwd?: string | null }, slash: (p: string) => string, except: (p: string) => boolean, auth: (p: string) => boolean, settings: (p: string) => boolean): { x: string; word: string } | "cut" | null {
   for (const step of atLevels(word, (w) => slash(w.replace(/^(["'])(.*)\1$/, "$2")))) {
     if (step === null) return "cut";
     if (step.enter) continue;
@@ -133,7 +162,11 @@ export function secretNameMatch(word: string, env: { platform?: string; segCwd?:
       const lex = x.startsWith("/") ? path.posix.normalize(x) : env.segCwd ? path.posix.resolve(slash(env.segCwd), x) : null;
       if (lex !== null && lex !== x && SECRET_SYSTEM.test(lex)) bad = true;
     }
-    if (!bad && pathLike) for (const v of [x, ...shorts]) if (auth(v)) bad = true;
+    if (!bad && pathLike) {
+      bad = [x, ...shorts].some((v) => auth(v) || settings(v));
+      if (!bad) bad = shortNameSpellings(env.platform ?? process.platform, x, LOGIN_SHORT_NAMES).some((v) =>
+        GIT_CONFIG_FILE.test(v) || SECRET_DIRS.test(v) || SECRET_EXTRA.test(v) || auth(v) || settings(v));
+    }
     if (bad) return { x, word: step.word };
   }
   return null;

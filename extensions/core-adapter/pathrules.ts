@@ -227,7 +227,7 @@ export function realSpelling(platform: string, abs: string, real: (p: string) =>
 }
 
 /** `word` without its outer quotes, a leading `~` or `$HOME` expanded; null when the home folder is not known. */
-function expandHome(word: string, env: { home?: string }, win: boolean, preserveParents: boolean): string | null {
+export function expandHome(word: string, env: { home?: string }, win: boolean, preserveParents: boolean): string | null {
   const px = win ? path.win32 : path.posix;
   const v = word.replace(/^(["'])(.*)\1$/, "$2");
   const home = env.home ?? "";

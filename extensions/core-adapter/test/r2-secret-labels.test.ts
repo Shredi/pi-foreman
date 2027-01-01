@@ -42,13 +42,14 @@ test("win32 spellings of the file are a secret path", () => {
   }
 });
 
-test("near misses: other files of the folder and other dirs' dot-credentials files are not judged by the new name; `credentials.*` keeps what the old pattern does", () => {
+test("dot-credentials counts in every directory; other names beside it stay open", () => {
   const env = envOf(false);
-  // not matched by the new entry (nor by the old `credentials(\.[^/]*)?` pattern, which needs the name to start after a slash)
-  for (const p of ["~/.claude/settings.json", "~/.claude/.credentials.json.md", "~/.claude/x.credentials.json", "src/.credentials.json", "~/other/.credentials.json"]) {
+  for (const p of ["~/.claude/settings.json", "~/.claude/.credentials.json.md", "~/.claude/x.credentials.json"]) {
     assert.equal(secretPath(p, env), null, p);
   }
-  // already judged before this change by the existing `credentials(\.[^/]*)?` pattern, unchanged
+  // The owner's 31.12.2026 decision covers the exact `.credentials.json` name in any directory.
+  for (const p of ["src/.credentials.json", "~/other/.credentials.json"]) assert.equal(secretPath(p, env)?.rule, "floor-secret-path", p);
+  // The separate `credentials(\.[^/]*)?` pattern still counts names without the leading dot.
   for (const p of ["src/credentials.ts", "src/credentials.json.md"]) assert.notEqual(secretPath(p, env), null, p);
 });
 
