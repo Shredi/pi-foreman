@@ -44,8 +44,23 @@ for (const eol of ["\n", "\r", "\r\n"]) {
   test(`PowerShell line comment before a quoted substitution (${JSON.stringify(eol)})`, () => {
     assert.ok(psUnitTexts(`${prefix}"$(bb cc)"`).includes("bb cc"));
   });
-  test(`PowerShell comment parenthesis does not close a quoted substitution (${JSON.stringify(eol)})`, () => {
-    assert.ok(psUnitTexts(`"$(aa # )${eol}bb cc)"`).includes("bb cc"));
+  test(`PowerShell unquoted substitution skips a line comment with a parenthesis (${JSON.stringify(eol)})`, () => {
+    assert.ok(psUnitTexts(`$(aa # )'${eol}"$(bb cc)")`).includes("bb cc"));
+  });
+}
+
+for (const [name, line] of [
+  ["block comment", `$(aa <# )' #>; "$(bb cc)")`],
+  ["preceding line comment", `aa # '\n$(bb <# ) #>; "$(bb cc)")`],
+  ["preceding block comment", `aa <# ' #>\n$(bb <# ) #>; "$(bb cc)")`],
+]) test(`PowerShell unquoted substitution skips a block comment with a parenthesis (${name})`, () => {
+  assert.ok(psUnitTexts(line).includes("bb cc"));
+});
+
+for (const child of [false, true]) for (const key of ["command", "cmd"]) {
+  test(`PowerShell unquoted substitution reaches the recursive home deletion floor (${child ? "child" : "main"}, ${key})`, () => {
+    const line = `$(aa <# )' #>; "$(Remove-Item -Recurse ~)")`;
+    assert.equal(tag(gateEvaluate("powershell", { [key]: line }, cwd, depsOf(child))), "block:floor-rm-system");
   });
 }
 
