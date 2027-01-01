@@ -214,7 +214,7 @@ test("search gate: mapped string, list and null read fields, native and alternat
 });
 
 test("grep keeps path exceptions for a real public key and a scratch git config", () => {
-  const cwd = trackedTmp("pf-glob-exceptions-");
+  const cwd = fs.realpathSync.native(trackedTmp("pf-glob-exceptions-"));
   const home = path.join(cwd, "home");
   const pub = path.join(home, ".ssh", "id_rsa.pub");
   const cfg = path.join(cwd, "scratch", "copy", ".git", "config");
