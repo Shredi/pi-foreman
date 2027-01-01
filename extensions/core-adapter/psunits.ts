@@ -2,6 +2,7 @@
 // script a shell unit carries. floors.ts splits a line of the powershell tool into the units its `bash.deny` patterns are matched against (psUnitTexts).
 
 import { baseName } from "./patternargs.ts";
+import { memoLookup } from "./pathnorm.ts";
 import { psCommentEnd, psCommentReadings, psCommentStart, psDoubleQuote, psSingleQuote, psTypographicDash, psWhiteSpace } from "./pschars.ts";
 
 export interface Parsed {
@@ -11,6 +12,55 @@ export interface Parsed {
   subs: string[];
   /** The legacy PowerShell reading may differ from the PowerShell character rules. */
   differs?: true;
+}
+
+/** The shared PowerShell reading budget ran out. Callers format this reason for their own refusal. */
+export class PsNestingError extends Error {
+  constructor() {
+    super("the sub-expressions of this PowerShell line are nested too deeply to read. Write the inner commands as separate statements");
+  }
+}
+
+/** Base character budget for distinct nested texts, before the allowance for the input length. */
+const NESTED_CHARS = 1 << 20;
+/** Base work budget for scans, visits, comparisons and walking the results. */
+const NESTED_WORK = 1 << 24;
+
+export interface PsBudget { chars: number; work: number }
+
+/** One budget for all PowerShell lines of a gate call; outside a gate call each line has its own. */
+function psBudget(line: string): PsBudget {
+  return memoLookup("ps-budget", (): PsBudget => {
+    const input = memoLookup<unknown>("ps-input", () => line);
+    const length = typeof input === "string" ? input.length : JSON.stringify(input)?.length ?? 0;
+    return { chars: NESTED_CHARS + 8 * length, work: NESTED_WORK + 64 * length };
+  });
+}
+
+/** The budget of this gate call grows with its whole input, not with the first line read. */
+export const psInput = (input: unknown): void => void memoLookup("ps-input", () => input);
+
+function spend(budget: PsBudget, kind: keyof PsBudget, n: number): void {
+  if ((budget[kind] -= n) < 0) throw new PsNestingError();
+}
+
+type Reading = "powershell" | "exact" | "posix" | "spaced" | "glued";
+
+/** A line's reader parses each distinct text once per reading and charges the shared budget. */
+export function psReader(line: string, budget = psBudget(line)): (src: string, as?: Reading) => PsSource {
+  const read = { powershell: new Map<string, PsSource>(), exact: new Map<string, PsSource>(), posix: new Map<string, PsSource>(), spaced: new Map<string, PsSource>(), glued: new Map<string, PsSource>() };
+  // a scan step costs about an eighth of a character put out
+  const charge = (chars: number): void => spend(budget, "work", Math.floor(chars / 8));
+  return (src, as = "powershell") => {
+    let source = read[as].get(src);
+    if (!source) {
+      // the exact reading repeats a text already counted, and the comment readings have their own limit (psUncommentedLimit)
+      if (as === "powershell" || as === "posix") spend(budget, "chars", src.length);
+      read[as].set(src, source = as === "posix" ? { src, parsed: parseShell(src, as, false, undefined, charge) } : psSource(src, as !== "powershell", as === "spaced" || as === "glued" ? as : undefined, charge));
+      spend(budget, "work", Math.floor(source.parsed.subs.reduce((n, x) => n + x.length, 0) / 64));
+    }
+    return source;
+  };
 }
 
 export type PsSource = { src: string; parsed: Parsed; added?: true; uncommented?: true; over?: true };
@@ -34,8 +84,15 @@ function psQuoteEnd(src: string, open: number, single: boolean): number {
   return i;
 }
 
-function matchParen(src: string, open: number, exact: boolean, comments?: "spaced" | "glued"): number {
-  let depth = 0;
+/** `ends` keeps the end of every parenthesis a scan passed outside a string: a later scan that meets one there jumps to its end. */
+function matchParen(src: string, open: number, exact: boolean, ends: Map<number, number>, comments?: "spaced" | "glued", charge?: (chars: number) => void): number {
+  const stack: number[] = [];
+  let jumped = 0;
+  const unclosed = (): number => {
+    for (const p of stack) ends.set(p, src.length);
+    charge?.(src.length - open - jumped);
+    return src.length;
+  };
   for (let i = open; i < src.length; i++) {
     const c = src[i];
     if (comments && psCommentStart(src, i, comments === "glued")) i = psCommentEnd(src, i) - 1;
@@ -43,20 +100,37 @@ function matchParen(src: string, open: number, exact: boolean, comments?: "space
     else if (exact && (psSingleQuote(c) || psDoubleQuote(c))) i = psQuoteEnd(src, i, psSingleQuote(c));
     else if (c === "'") {
       const j = src.indexOf("'", i + 1);
-      if (j < 0) return src.length;
+      if (j < 0) return unclosed();
       i = j;
     } else if (c === '"') {
       i++;
       while (i < src.length && src[i] !== '"') i += src[i] === "\\" ? 2 : 1;
-    } else if (c === "(") depth++;
-    else if (c === ")" && --depth === 0) return i;
+    } else if (c === "(") {
+      const end = ends.get(i);
+      if (end === undefined) stack.push(i);
+      else if (end === src.length) {
+        jumped += end - i;
+        return unclosed();
+      } else if (stack.length === 0) return end;
+      else {
+        jumped += end - i;
+        i = end;
+      }
+    } else if (c === ")") {
+      ends.set(stack.pop()!, i);
+      if (stack.length === 0) {
+        charge?.(i - open - jumped);
+        return i;
+      }
+    }
   }
-  return src.length;
+  return unclosed();
 }
 
 /** Inner text of `$( )` and backtick substitutions, also inside double quotes (never inside single quotes). */
-function substitutions(src: string, shell: "posix" | "powershell", exact: boolean, comments?: "spaced" | "glued"): string[] {
+function substitutions(src: string, shell: "posix" | "powershell", exact: boolean, comments?: "spaced" | "glued", charge?: (chars: number) => void): string[] {
   const out: string[] = [];
+  const ends = new Map<number, number>();
   const single = exact ? psSingleQuote : singleQuote;
   const double = exact ? psDoubleQuote : doubleQuote;
   let inDq = false;
@@ -76,7 +150,7 @@ function substitutions(src: string, shell: "posix" | "powershell", exact: boolea
         i = j;
       }
     } else if (c === "$" && src[i + 1] === "(") {
-      const end = matchParen(src, i + 1, exact, comments);
+      const end = matchParen(src, i + 1, exact, ends, comments, charge);
       out.push(src.slice(i + 2, end));
       if (comments) i = end;
     } else if (c === "`" && shell === "posix") {
@@ -144,7 +218,7 @@ export function unitHasRedirect(unit: string[]): boolean {
  * pipelines -> units -> words (quotes removed). PowerShell defaults to the legacy reading; exact adds the native character rules.
  * The comment readings use exact and skip comments. They list only the outermost substitutions, whose own readings find the inner ones.
  */
-export function parseShell(src: string, shell: "posix" | "powershell" = "posix", exact = false, comments?: "spaced" | "glued"): Parsed {
+export function parseShell(src: string, shell: "posix" | "powershell" = "posix", exact = false, comments?: "spaced" | "glued", charge?: (chars: number) => void): Parsed {
   const posix = shell === "posix";
   exact &&= !posix;
   let differs = false;
@@ -327,7 +401,7 @@ export function parseShell(src: string, shell: "posix" | "powershell" = "posix",
   }
   pos = src.length;
   endPipe("end");
-  return { pipelines, seps, subs: substitutions(src, shell, exact, comments), ...(differs ? { differs: true } : {}) };
+  return { pipelines, seps, subs: substitutions(src, shell, exact, comments, charge), ...(differs ? { differs: true } : {}) };
 }
 
 export const WRAPPERS = new Set(["sudo", "doas", "env", "command", "builtin", "exec", "nohup", "time", "nice", "ionice", "timeout", "stdbuf", "setsid", "xargs", "watch", "chroot"]);
@@ -356,8 +430,9 @@ export function variants(words: string[]): { texts: string[]; core: string[]; en
       texts.push(w.join(" "));
     }
     if (!WRAPPERS.has(base)) break;
-    w = w.slice(1);
-    while (w.length && (w[0].startsWith("-") || /^\d+(\.\d+)?[smhd]?$/.test(w[0]))) w = w.slice(1);
+    let k = 1;
+    while (k < w.length && (w[k].startsWith("-") || /^\d+(\.\d+)?[smhd]?$/.test(w[k]))) k++;
+    w = w.slice(k);
   }
   return { texts, core: w, env };
 }
@@ -367,7 +442,7 @@ export function innerScript(core: string[]): { script: string; shell: "posix" | 
   if (!core.length) return null;
   const cmd = baseName(core[0]);
   if (SHELLS.has(cmd)) {
-    const i = core.findIndex((x, k) => k > 0 && /^-[A-Za-z]*c[A-Za-z]*$/.test(x));
+    const i = core.findIndex((x, k) => k > 0 && /^-[A-Za-z]+$/.test(x) && x.includes("c"));
     return i > 0 && core[i + 1] !== undefined ? { script: core[i + 1], shell: "posix" } : null;
   }
   if (cmd === "eval") return core.length > 1 ? { script: core.slice(1).join(" "), shell: "posix" } : null;
@@ -412,9 +487,24 @@ export function iexBody(arg: string): string | null {
 }
 
 /** The PowerShell callers share their existing pre-lexer normalizations, including backtick-CRLF as backtick-LF. */
-export function psSource(text: string, exact = false, comments?: "spaced" | "glued"): PsSource {
+export function psSource(text: string, exact = false, comments?: "spaced" | "glued", charge?: (chars: number) => void): PsSource {
   const src = psProfile(psDashes(text, exact)).replace(/`\r\n/g, "`\n");
-  return { src, parsed: parseShell(src, "powershell", exact, comments) };
+  return { src, parsed: parseShell(src, "powershell", exact, comments, charge) };
+}
+
+interface View { size: number; key: string; line: string; texts: string[]; core: string[]; inner: ReturnType<typeof innerScript>; exec: string[] | null }
+
+/** What one unit gives: the texts of its variants, its core words, the script it carries and the command of a `-exec`. */
+function unitView(allWords: string[]): View {
+  let lead = 0;
+  while (lead < allWords.length && LEAD_KEYWORDS.has(allWords[lead])) lead++;
+  const v = variants(lead ? allWords.slice(lead) : allWords);
+  const line = allWords.join(" ");
+  const at = v.core.findIndex((x) => x === "-exec" || x === "-execdir" || x === "-ok" || x === "-okdir");
+  const rest = at < 0 ? null : v.core.slice(at + 1);
+  const end = rest ? rest.findIndex((x) => x === ";" || x === "+") : -1;
+  const key = JSON.stringify(allWords), texts = lead ? [line, ...v.texts] : v.texts;
+  return { size: key.length + texts.reduce((n, x) => n + x.length, 0), key, line, texts, core: v.core, inner: innerScript(v.core), exec: rest && end >= 0 ? rest.slice(0, end) : rest };
 }
 
 /**
@@ -424,6 +514,21 @@ export function psSource(text: string, exact = false, comments?: "spaced" | "glu
  * the command of a `-exec`. `units` keeps the core words; `sources` keeps the text that the PowerShell word spans index.
  */
 export function psUnitTexts(rawCommand: string, units?: string[][], sources?: PsSource[]): string[] {
+  let fresh = false;
+  const read = memoLookup(`ps:${rawCommand}`, () => {
+    fresh = true;
+    const units: string[][] = [], sources: PsSource[] = [];
+    const texts = readUnitTexts(rawCommand, units, sources);
+    return { texts, units, sources, size: texts.reduce((n, x) => n + x.length + 1, sources.length) };
+  });
+  // the caller goes through the result again
+  if (!fresh) spend(psBudget(rawCommand), "work", read.size);
+  for (const u of read.units) units?.push(u);
+  for (const s of read.sources) sources?.push(s);
+  return read.texts;
+}
+
+function readUnitTexts(rawCommand: string, units: string[][], sources: PsSource[]): string[] {
   const command = psDashes(rawCommand, false);
   const out: string[] = [command.trim(), command.trim().replace(/\s+/g, " ")];
   const pending: Array<{ src: string; depth: number }> = [];
@@ -431,9 +536,30 @@ export function psUnitTexts(rawCommand: string, units?: string[][], sources?: Ps
   // The added pass skips only its own repeats: a text the legacy pass visited is visited again as added, or its texts would miss the added set.
   const seen = sets();
   let seenAdded: typeof seen | undefined;
+  const budget = psBudget(command);
+  const reader = psReader(command, budget);
+  // Each unit text -> how many different ones stood in the result when it was last put there. While that number stays, putting it again tells the callers nothing
+  // new: the only state they carry from text to text is which texts they have seen (moved in psUnknownDeletes).
+  const put = new Map<string, number>();
+  const news = (key: string): boolean => {
+    if (put.get(key) === put.size) return false;
+    put.set(key, put.size);
+    return true;
+  };
+  const listed = [new Set<Parsed>(), new Set<Parsed>()];
+  const views = new Map<string[], View>();
+  const viewOf = (allWords: string[]): View => {
+    let view = views.get(allWords);
+    if (!view) views.set(allWords, view = unitView(allWords));
+    return view;
+  };
+  const visits = () => Array.from({ length: MAX_DEPTH + 1 }, () => ({ posix: new Map<string, number>(), powershell: new Map<string, number>() }));
+  let visited = visits();
   // In each comment reading the set serves as a queue, so each text is visited once regardless of depth.
   let uncommented: Set<string> | undefined;
   const collect = (src: string, shell: "posix" | "powershell", depth: number, added = false): void => {
+    // the maps below hash and compare the whole text
+    spend(budget, "work", 1 + Math.floor(src.length / 64));
     if (uncommented && shell === "powershell") {
       uncommented.add(src);
       return;
@@ -442,54 +568,63 @@ export function psUnitTexts(rawCommand: string, units?: string[][], sources?: Ps
     const texts = (added ? (seenAdded ??= sets()) : seen)[depth][shell];
     if (added && texts.has(src)) return;
     texts.add(src);
-    const source = shell === "powershell" ? psSource(src) : { src, parsed: parseShell(src, shell) };
+    if (!added) {
+      if (visited[depth][shell].get(src) === put.size) return;
+      visited[depth][shell].set(src, put.size);
+    }
+    const source = reader(src, shell);
     if (source.parsed.differs && !repeated) pending.push({ src: source.src, depth });
     visitSource(source, shell, depth, added);
   };
   const visitSource = (source: PsSource, shell: "posix" | "powershell", depth: number, added: boolean): void => {
     const { parsed } = source;
-    if (shell === "powershell") sources?.push(uncommented ? { ...source, uncommented: true } : added ? { ...source, added: true } : source);
+    if (shell === "powershell" && uncommented) sources.push({ ...source, uncommented: true });
+    else if (shell === "powershell" && (sources.length === 1 || !listed[+added].has(parsed))) {
+      listed[+added].add(parsed);
+      sources.push(added ? { ...source, added: true } : source);
+    }
     for (const inner of parsed.subs) if (depth < MAX_DEPTH) collect(inner, shell, depth + 1, added);
     const visit = (allWords: string[]): void => {
-      let lead = 0;
-      while (lead < allWords.length && LEAD_KEYWORDS.has(allWords[lead])) lead++;
-      const unitWords = lead ? allWords.slice(lead) : allWords;
-      if (lead) out.push(allWords.join(" "));
-      const v = variants(unitWords);
-      out.push(...v.texts);
-      if (shell === "powershell") units?.push(v.core);
-      const inner = innerScript(v.core);
-      if (inner && depth < MAX_DEPTH) collect(inner.script, inner.shell, depth + 1, added);
-      const exec = v.core.findIndex((x) => x === "-exec" || x === "-execdir" || x === "-ok" || x === "-okdir");
-      if (exec >= 0 && depth < MAX_DEPTH) {
-        const rest = v.core.slice(exec + 1);
-        const end = rest.findIndex((x) => x === ";" || x === "+");
-        visit(end >= 0 ? rest.slice(0, end) : rest);
+      const { size, key, texts, core, inner, exec } = viewOf(allWords);
+      spend(budget, "work", size);
+      if (news(`${shell} ${key}`)) {
+        out.push(...texts);
+        if (shell === "powershell") units.push(core);
       }
+      if (depth >= MAX_DEPTH) return;
+      if (inner) collect(inner.script, inner.shell, depth + 1, added);
+      if (exec) visit(exec);
     };
     for (const pipe of parsed.pipelines) {
-      out.push(pipe.map((u) => u.join(" ")).join(" | "));
+      const text = pipe.length === 1 ? viewOf(pipe[0]).line : pipe.map((u) => viewOf(u).line).join(" | ");
+      spend(budget, "work", text.length + 1);
+      if (news(`| ${text}`)) out.push(text);
       for (const u of pipe) visit(u);
     }
   };
   collect(command, "powershell", 0);
-  // Finish the legacy tree first, so repeated legacy sources keep their order and only additional visits are deduplicated.
-  for (const { src, depth } of pending) visitSource(psSource(src, true), "powershell", depth, true);
+  // Finish the legacy tree before adding its exact twins, keeping the legacy sources in first-seen order.
+  for (const { src, depth } of pending) visitSource(reader(src, "exact"), "powershell", depth, true);
   if (!command.includes("#")) return out;
   // Keep the earlier readings' texts in order; append only new texts from the readings that skip comments.
   const known = new Set(out), from = out.length;
   for (const comments of psCommentReadings(command)) {
     uncommented = new Set([command]);
+    // a posix text that an earlier reading visited is visited again: its PowerShell scripts go into the queue of this reading
+    visited = visits();
     let left = psUncommentedLimit(command);
     for (const src of uncommented) {
       if ((left -= src.length) < 0) {
-        if (sources?.[0]) sources[0] = { ...sources[0], over: true };
+        if (sources[0]) sources[0] = { ...sources[0], over: true };
         break;
       }
-      visitSource(psSource(src, true, comments), "powershell", 0, false);
+      visitSource(reader(src, comments), "powershell", 0, false);
     }
   }
   const extra = new Set(out.splice(from));
   for (const text of extra) if (!known.has(text)) out.push(text);
   return out;
 }
+
+/** Snapshot for the work-count assertions in ps-nested-reader.test.ts and gate-ps-nesting.test.ts. */
+export const remainingPsBudget = (line: string): Readonly<PsBudget> => ({ ...psBudget(line) });

@@ -8,7 +8,7 @@ import { forEachChild, parse } from "unbash";
 import type { Command, Redirected, SyntaxNode } from "unbash";
 import { inlineCode, segWriteWords, shellWriteTargets, unresolvedShellWriteWords, unresolvedWriteWords } from "./defaults.ts";
 import { psCommentReadings, psDoubleQuote, psSingleQuote, psWhiteSpace } from "./pschars.ts";
-import { MAX_DEPTH, psSource, psUncommentedLimit, type Parsed } from "./psunits.ts";
+import { MAX_DEPTH, psReader, PsNestingError, psUncommentedLimit, type Parsed } from "./psunits.ts";
 import { psWords as psPathWords, type PhysicalPsWord } from "./pswords.ts";
 import { READ_PROGS, braceVariants } from "./floors.ts";
 import { realDefault, realSpelling } from "./pathrules.ts";
@@ -200,27 +200,27 @@ const namesFileIn = (text: string, forms: string[]): boolean => {
 const psWords = (src: string): string[] => {
   const words: string[] = [];
   const pending: Array<{ src: string; depth: number }> = [];
+  const reader = psReader(src);
   const seen = Array.from({ length: MAX_DEPTH + 1 }, () => new Set<string>());
-  const read = (parsed: Parsed, depth: number, added: boolean): void => {
+  const read = (parsed: Parsed, depth: number): void => {
     for (const pipe of parsed.pipelines) for (const unit of pipe) for (const word of unit) words.push(word);
-    if (depth < MAX_DEPTH) for (const s of parsed.subs) collect(s, depth + 1, added);
+    if (depth < MAX_DEPTH) for (const s of parsed.subs) collect(s, depth + 1);
   };
-  const collect = (s: string, depth: number, added: boolean): void => {
-    const repeated = seen[depth].has(s);
-    if (repeated && added) return;
+  const collect = (s: string, depth: number): void => {
+    if (seen[depth].has(s)) return;
     seen[depth].add(s);
-    const source = psSource(s);
-    if (source.parsed.differs && !repeated) pending.push({ src: source.src, depth });
-    read(source.parsed, depth, added);
+    const source = reader(s);
+    if (source.parsed.differs) pending.push({ src: source.src, depth });
+    read(source.parsed, depth);
   };
-  collect(src, 0, false);
-  for (const source of pending) read(psSource(source.src, true).parsed, source.depth, true);
+  collect(src, 0);
+  for (const source of pending) read(reader(source.src, "exact").parsed, source.depth);
   for (const comments of psCommentReadings(src)) {
     const uncommented = new Set([src]);
     let left = psUncommentedLimit(src);
     for (const text of uncommented) {
       if ((left -= text.length) < 0) break;
-      const { parsed } = psSource(text, true, comments);
+      const { parsed } = reader(text, comments);
       for (const pipe of parsed.pipelines) for (const unit of pipe) for (const word of unit) words.push(word);
       for (const inner of parsed.subs) uncommented.add(inner);
     }
@@ -336,7 +336,14 @@ function shellNamesRuling(toolName: string, cmd: string, cwd: string, dirs: Set<
   const forms = childDirs.flatMap((d) => [path.resolve(d), realDir(d)]);
   if (shellOf(toolName) === "powershell") {
     const readings = (w: string): string[] => [w, w.replace(/^-{0,2}[A-Za-z][\w-]*[:=]/, ""), ...(codeWords(w) ?? w.match(/[A-Za-z0-9._-]+/g) ?? [])];
-    const words = psWords(cmd).flatMap((w) => {
+    let read: string[];
+    try {
+      read = psWords(cmd);
+    } catch (e) {
+      if (e instanceof PsNestingError) return e.message;
+      throw e;
+    }
+    const words = read.flatMap((w) => {
       let plain = "";
       for (const c of w) plain += c <= "\x7f" ? c : psSingleQuote(c) ? "'" : psDoubleQuote(c) ? '"' : psWhiteSpace(c) ? " " : c;
       return plain === w ? readings(w) : [...readings(w), ...readings(plain)];

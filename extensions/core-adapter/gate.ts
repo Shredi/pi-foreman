@@ -8,7 +8,7 @@ import { JUDGE_FIRST, OWN_TOOLS, braceWriteTargets, createsPullRequest, dangerMa
 import { FIND_BAD, segmentAlias } from "./effects.ts";
 import { psSkipOnlyOk, readGlobSegment } from "./fastallow.ts";
 import { psWords, type PhysicalPsWord } from "./pswords.ts";
-import { MAX_DEPTH } from "./psunits.ts";
+import { MAX_DEPTH, PsNestingError, psInput } from "./psunits.ts";
 import * as path from "node:path";
 import { toolPath, toolPathCandidates, withLookupCache } from "./pathnorm.ts";
 import type { DangerHit, GitFacts } from "./defaults.ts";
@@ -490,7 +490,10 @@ export const WEB_READ_RULE = "builtin-web-read";
  */
 export function gateEvaluate(toolName: string, input: unknown, cwd: string, deps: GateDeps): GateOutcome {
   // each distinct path is looked up once for the whole call (a powershell line has one word per path; a shell line walks function bodies and the words behind an unknown program, which repeat the same paths)
-  return withLookupCache(() => toolName === "powershell" ? powershellGate(input, cwd, deps) : gateRun(toolName, input, cwd, deps));
+  return withLookupCache(() => {
+    psInput(input);
+    return toolName === "powershell" ? powershellGate(input, cwd, deps) : gateRun(toolName, input, cwd, deps);
+  });
 }
 
 const IEX_TEXT_LIMIT = 256;
@@ -767,6 +770,7 @@ function gateRun(toolName: string, input: unknown, cwd: string, deps: GateDeps, 
 }
 
 function gateError(e: unknown): GateOutcome {
+  if (e instanceof PsNestingError) return { result: { block: true, rule: "ps-nesting", layer: "floor", reason: `pi-foreman: ${e.message}.` }, danger: null };
   return { result: { block: true, rule: "gate-error", layer: "floor", reason: `pi-foreman: the permission gate failed (${e instanceof Error ? e.message : String(e)}), so the call is denied. Report this to the user.` }, danger: null };
 }
 

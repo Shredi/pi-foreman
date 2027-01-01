@@ -162,6 +162,8 @@ A PR's draft state is changed by the harness only, in process, for a PR the sess
 
 `codemode` is not special: each call its script makes passes the gate on its own.
 
+**PowerShell reading limit.** The gate shares one character and work budget across all PowerShell texts in a call, including fixed `iex` bodies and PowerShell read from a bash line. For an input of length L (the string or its JSON representation, in UTF-16 code units), the reader budgets 1,048,576 + 8L characters and 16,777,216 + 64L work steps. Running out is a `ps-nesting` refusal without a judge or owner prompt. Write the inner commands as separate statements. The check for writing one's own ruling uses its own budget and gives the same advice.
+
 ## The judge
 
 One cheap model call for a judge-first call. It answers one question: is this call plainly what the owner is doing, or does it need the owner's yes?
