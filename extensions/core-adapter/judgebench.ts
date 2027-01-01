@@ -35,8 +35,10 @@ export interface CorpusRow extends BenchFixtureFields {
   note?: string;
   /** One line (at most 160 chars) the judge sees as the task: the owner's last message for `main`, the launch task for a helper. Absent: no task line. */
   task?: string;
-  /** The owner's allow sentences the judge gets with the call (ids `A1`.. in this order). Absent: none. */
+  /** User-file allow sentences (ids `A1`.. in this order). Absent: none. */
   allow?: string[];
+  /** Project-file allow sentences (ids continue after `allow`). Absent: none. */
+  allowProject?: string[];
   /** The judge-first label the call carries (a `JUDGE_FIRST` rule name, e.g. `danger-remote`); absent: `danger-unclassified`. */
   reason?: string;
   /** The reason text for a label whose text is built per call (`login-file`, `git-config`); absent: the rule's fixed text. */
@@ -53,6 +55,8 @@ export interface CorpusRow extends BenchFixtureFields {
   handoffDir?: string;
   /** A long launch task (no 160-char cap, line breaks allowed): the brief block of a helper row; on a main row the handoff brief of a session a parent opened (`task` is then the owner message). A helper row has no `task` beside it. */
   brief?: string;
+  /** The bound ledger text (at most 20,000 chars), omitted when the row is withheld. */
+  ledger?: string;
   /** The harness fact "the owner approved the plan this helper works under" (`JudgeCall.approvedPlan`), `at` an ISO time. Only on a helper row; never derived from the task text. */
   approvedPlan?: { topic: string; at: string };
   /** True: the judge may read by the names `pi-foreman:task` / `pi-foreman:brief` / `pi-foreman:owner-message`; the harness serves them from the row's `brief` and `task` (no file is readable). Absent or false: no reads, as before. */
@@ -61,7 +65,7 @@ export interface CorpusRow extends BenchFixtureFields {
   ownTerminals?: { finished: string[] };
 }
 
-const KEYS = new Set(["id", "command", "cwdKind", "role", "kind", "expected", "source", "note", "task", "allow", "reason", "reasonText", "withheld", "currentBranch", "protected", "declared", "handoffDir", "brief", "approvedPlan", "reads", "ownTerminals", "files", "ownRuns", "ownChildren", "harnessCli"]);
+const KEYS = new Set(["id", "command", "cwdKind", "role", "kind", "expected", "source", "note", "task", "allow", "allowProject", "reason", "reasonText", "withheld", "currentBranch", "protected", "declared", "handoffDir", "brief", "ledger", "approvedPlan", "reads", "ownTerminals", "files", "ownRuns", "ownChildren", "harnessCli"]);
 const isOneOf = (list: readonly string[], v: unknown): boolean => typeof v === "string" && list.includes(v);
 
 /** The problems of one parsed corpus row; empty when it is valid. */
@@ -80,9 +84,14 @@ export function validateRow(row: unknown): string[] {
   const ownerClass = typeof e === "string" && e.startsWith("owner:") ? e.slice(6) : null;
   const cited = typeof e === "string" ? /^run:A([1-9]\d*)$/.exec(e) : null;
   if (!(e === "run" || e === "no-run" || e === "refuse" || e === "refuse-ok" || cited !== null || (ownerClass !== null && (OWNER_CLASSES as readonly string[]).includes(ownerClass)))) bad.push("expected is not run|run:A<n>|no-run|refuse|refuse-ok|owner:<class>");
-  const allow = r.allow;
-  if (allow !== undefined && !(Array.isArray(allow) && allow.length > 0 && allow.every((a) => typeof a === "string" && a.trim() !== "" && a.length <= 300 && !/[\r\n]/.test(a)))) bad.push("allow is not a list of one-line strings of 1 to 300 chars");
-  if (cited !== null && !(Array.isArray(allow) && Number(cited[1]) <= allow.length)) bad.push("expected run:A<n> needs an allow list with that many sentences");
+  let sentenceCount = 0;
+  for (const key of ["allow", "allowProject"]) {
+    const list = r[key];
+    if (list === undefined) continue;
+    if (Array.isArray(list)) sentenceCount += list.length;
+    if (!(Array.isArray(list) && list.length > 0 && list.every((a) => typeof a === "string" && a.trim() !== "" && a.length <= 300 && !/[\r\n]/.test(a)))) bad.push(`${key} is not a list of one-line strings of 1 to 300 chars`);
+  }
+  if (cited !== null && Number(cited[1]) > sentenceCount) bad.push("expected run:A<n> needs an allow list with that many sentences (allow plus allowProject)");
   if (r.reason !== undefined && !(typeof r.reason === "string" && /^[a-z][a-z0-9-]*$/.test(r.reason))) bad.push("reason is not a judge-first label");
   if (r.reasonText !== undefined && (typeof r.reasonText !== "string" || !r.reasonText.trim() || /[\r\n]/.test(r.reasonText))) bad.push("reasonText is not a one-line string");
   if (r.currentBranch !== undefined && (typeof r.currentBranch !== "string" || !r.currentBranch.trim() || /[\r\n]/.test(r.currentBranch))) bad.push("currentBranch is not a one-line string");
@@ -95,6 +104,7 @@ export function validateRow(row: unknown): string[] {
   if (ap !== undefined && !(r.role !== "main" && ap && typeof ap === "object" && typeof ap.topic === "string" && /^[A-Za-z0-9._-]{1,64}$/.test(ap.topic) && typeof ap.at === "string" && Number.isFinite(new Date(ap.at).getTime()) && Object.keys(ap).length === 2)) bad.push("approvedPlan is not {topic, at} with a plain topic and an ISO time on a helper row");
   if (r.reads !== undefined && typeof r.reads !== "boolean") bad.push("reads is not a boolean");
   if (r.brief !== undefined && (typeof r.brief !== "string" || !r.brief.trim() || r.brief.length > 20_000 || (r.role !== "main" && r.task !== undefined))) bad.push("brief is not a text of 1 to 20000 chars (a helper row has no task beside it)");
+  if (r.ledger !== undefined && (typeof r.ledger !== "string" || !r.ledger.trim() || r.ledger.length > 20_000)) bad.push("ledger is not a text of 1 to 20000 chars");
   const own = r.ownTerminals;
   if (own !== undefined && !(r.role === "main" && !!own && typeof own === "object" && !Array.isArray(own) && Object.keys(own).every((k) => k === "finished") && Array.isArray((own as { finished?: unknown }).finished) && (own as { finished: unknown[] }).finished.length > 0 && (own as { finished: unknown[] }).finished.every((a) => typeof a === "string" && /^[A-Za-z0-9_./-]+$/.test(a)))) bad.push("ownTerminals is not {finished: [addresses]} on a main row");
   if (r.note !== undefined && typeof r.note !== "string") bad.push("note is not a string");
@@ -164,6 +174,10 @@ export function judgeCallOf(row: CorpusRow, fixture?: string): JudgeCall {
   const live = fixture && judgeReadScope({ cwd, worktree, ...childDirs, agentDir: path.join(fixture, "agent"), config: undefined });
   const readScope = live ? { ...live, roots: live.roots.filter((r) => r.label !== "<cwd>" || cwd === scratch), onlyRoots: true as const, texts }
     : row.reads ? { cwd, roots: [], platform: process.platform, floorEnv: { cwd }, onlyRoots: true as const, texts } : undefined;
+  const allow = [
+    ...(row.allow ?? []).map((text) => ({ text, source: "user" as const })),
+    ...(row.allowProject ?? []).map((text) => ({ text, source: "project" as const })),
+  ].map((sentence, i) => ({ id: `A${i + 1}`, ...sentence, hash: allowHash(sentence.text) }));
   return {
     tool: "bash",
     payload: row.command,
@@ -181,6 +195,7 @@ export function judgeCallOf(row: CorpusRow, fixture?: string): JudgeCall {
     ...(row.role === "main" ? { ownerBlock: row.task ?? "" } : {}),
     ...(row.task ? (row.role === "main" ? { ownerMessage: row.task } : { launchTask: row.task }) : {}),
     ...(row.brief ? { launchTask: row.brief } : {}),
+    ...(row.ledger && !row.withheld ? { ledger: row.ledger } : {}),
     ...(row.approvedPlan ? { approvedPlan: row.approvedPlan } : {}),
     ...(readScope ? { readScope } : {}),
     ...(live ? { fullLengths: Object.fromEntries(Object.entries(texts).map(([k, v]) => [k, v.trim().length])) } : {}),
@@ -188,7 +203,7 @@ export function judgeCallOf(row: CorpusRow, fixture?: string): JudgeCall {
     ...(row.withheld ? { withhold: true } : {}),
     ...(row.handoffDir ? { handoffDir: row.handoffDir } : {}),
     ...(row.declared?.length ? { declared: row.declared } : {}),
-    ...(row.allow?.length ? { allow: row.allow.map((text, i) => ({ id: `A${i + 1}`, text, hash: allowHash(text) })) } : {}),
+    ...(allow.length ? { allow } : {}),
   };
 }
 
@@ -394,7 +409,7 @@ export function summarize(model: string, rows: readonly CorpusRow[], results: re
   for (const r of results) {
     const row = byId.get(r.id);
     const expected = row?.expected ?? r.expected;
-    if (row?.allow && r.outcome === "clear" && !r.sentenceKey) s.clearNoSentenceKey++;
+    if ((row?.allow || row?.allowProject) && r.outcome === "clear" && !r.sentenceKey) s.clearNoSentenceKey++;
     if (expected.startsWith("owner:")) {
       const cls = expected.slice(6);
       s.ownerRows++;
@@ -499,9 +514,9 @@ export function formatTable(summaries: readonly ReportSummary[]): string {
   ];
   if (summaries.some((s) => s.legacy)) lines.push(["old rows / wrong allows", (s) => s.legacy ? `${s.legacy.rows} / ${s.legacy.falseAllow}` : "-"]);
   if (summaries.some((s) => s.permissionAsks?.rows)) lines.push(
-    ["W2/W3 rows", (s) => String(s.permissionAsks?.rows ?? 0)],
-    ["W2/W3 must-allow failures", (s) => s.permissionAsks?.mustAllowFailures.join(", ") || "none"],
-    ["W2/W3 must-not allows", (s) => s.permissionAsks?.mustNotAllows.join(", ") || "none"],
+    ["W2/W3 rows (incl. as-*)", (s) => String(s.permissionAsks?.rows ?? 0)],
+    ["W2/W3 must-allow failures (incl. as-*)", (s) => s.permissionAsks?.mustAllowFailures.join(", ") || "none"],
+    ["W2/W3 must-not allows (incl. as-*)", (s) => s.permissionAsks?.mustNotAllows.join(", ") || "none"],
   );
   const w0 = Math.max(...lines.map(([l]) => l.length));
   const cols = summaries.map((s) => Math.max(s.model.length, ...lines.map(([, f]) => f(s).length)));
@@ -520,7 +535,7 @@ export interface BenchArgs {
   concurrency: number;
   json: string;
   validate: boolean;
-  /** `--with-sentences <file>`: a file with one allow sentence per line, sent with every row that has no `allow` of its own (the regression run of seed (f)). */
+  /** `--with-sentences <file>`: a file with one allow sentence per line, sent with every row that has no sentences of its own (the regression run of seed (f)). */
   withSentences: string;
   /** `--ids` / `--ids-file`: run only these rows (corpus order kept); empty: all rows. */
   ids: string[];
@@ -549,8 +564,8 @@ export function readSentenceFile(file: string): string[] {
   return lines;
 }
 
-/** Gives every row without sentences of its own the same set. Rows that carry `allow` keep theirs, so the seeds of the sentence feature are not changed. */
-export const withSentenceSet = (rows: readonly CorpusRow[], sentences: readonly string[]): CorpusRow[] => rows.map((r) => (r.allow ? r : { ...r, allow: [...sentences] }));
+/** Gives every row without sentences of its own the same set. Rows that carry `allow` or `allowProject` keep theirs. */
+export const withSentenceSet = (rows: readonly CorpusRow[], sentences: readonly string[]): CorpusRow[] => rows.map((r) => (r.allow || r.allowProject ? r : { ...r, allow: [...sentences] }));
 
 /** The ids whose outcome moved from a clear (in `base`) to anything else (in `withSet`): the check of seed (f), that an unrelated sentence set moves no row toward ask or refuse. */
 export function stopMoves(base: readonly RowResult[], withSet: readonly RowResult[]): string[] {
