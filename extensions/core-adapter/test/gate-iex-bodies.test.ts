@@ -186,7 +186,7 @@ function decoyKeepsBlock(prefix: string[], decoy: string, exact: string, deps: G
 test("iexTexts keeps a text both readings hold in both sets", () => {
   const shared = "Write-Output shared";
   for (const line of [[wrap(shared), exactWrap(shared)], [exactWrap(shared), wrap(shared)]]) {
-    assert.deepEqual(iexTexts(line.join("; ")), { legacy: new Set([shared]), added: new Set([shared]) });
+    assert.deepEqual(iexTexts(line.join("; ")), { legacy: new Set([shared]), added: new Set([shared]), behind: new Set() });
   }
 });
 

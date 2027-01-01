@@ -21,7 +21,7 @@ import { targetFacts, unreadTarget, unresolvedList } from "./shellredirect.ts";
 import { SSH_ARG } from "./protected.ts";
 import { webOutputWords } from "./weboutput.ts";
 import { protectedMatch } from "./protectedmatch.ts";
-import { LEAD_KEYWORDS, LIVE_WORDS, psUnitTexts, REDIRECTS, variants, WORD_SPANS, type PsSource } from "./psunits.ts";
+import { iexBody, LEAD_KEYWORDS, LIVE_WORDS, psUnitTexts, REDIRECTS, variants, WORD_SPANS, type PsSource } from "./psunits.ts";
 import { redactCommand } from "./trace.ts";
 import { workspaceOf } from "./python.ts";
 
@@ -1168,13 +1168,6 @@ function iexArgs(words: string[]): string[] {
   return flag[1] !== "" && "command".startsWith(flag[1].toLowerCase()) ? rest.slice(1) : [];
 }
 
-/** Read one literal, not a string that PowerShell has to expand or concatenate. */
-function iexBody(arg: string): string | null {
-  const single = /^'((?:[^']|'')*)'$/.exec(arg);
-  if (single) return single[1].replace(/''/g, "'");
-  return /^"([^"`$]*)"$/.exec(arg)?.[1] ?? null;
-}
-
 const iexName = (word: string): boolean => word === "iex" || word === "invoke-expression";
 const iexQuoted = (raw: string): boolean => raw[0] === "'" || raw[0] === '"';
 
@@ -1183,7 +1176,7 @@ function iexCalls(sources: PsSource[], remote = false): { computed: boolean; bod
   const bodies: string[] = [];
   let computed = false;
   let voucher: string | null = null;
-  for (const { src, parsed } of sources) for (const [p, pipe] of parsed.pipelines.entries()) for (const [u, unit] of pipe.entries()) {
+  for (const { src, parsed, uncommented } of sources) for (const [p, pipe] of parsed.pipelines.entries()) for (const [u, unit] of pipe.entries()) {
     const spans = WORD_SPANS.get(unit)!;
     const redirects = REDIRECTS.get(unit);
     const live = LIVE_WORDS.get(unit)!;
@@ -1235,7 +1228,7 @@ function iexCalls(sources: PsSource[], remote = false): { computed: boolean; bod
       const bracket = u === pipe.length - 1 && (parsed.seps[p] === "(" || parsed.seps[p] === "{");
       computed ||= atHead ? texts !== 1 || literal === null || !direct : complex || bracket;
       if (atHead && n === 0 && nameRaw === word && texts === 1 && literal !== null && voucherArg === unit.length - 1 &&
-          sources.length === 1 && parsed.subs.length === 0 && parsed.pipelines.length === 1 && pipe.length === 1 && !redirects &&
+          !uncommented && sources.filter((s) => !s.uncommented).length === 1 && parsed.subs.length === 0 && parsed.pipelines.length === 1 && pipe.length === 1 && !redirects &&
           src.slice(0, spans[0][0]).trim() === "" && src.slice(spans.at(-1)![1]).trim() === "") voucher = literal.replace(/\s+/g, " ");
       break;
     }
@@ -1243,11 +1236,11 @@ function iexCalls(sources: PsSource[], remote = false): { computed: boolean; bod
   return { computed, bodies, voucher };
 }
 
-export function iexTexts(line: string): { legacy: Set<string>; added: Set<string> } {
+export function iexTexts(line: string): { legacy: Set<string>; added: Set<string>; behind: Set<string> } {
   const sources: PsSource[] = [];
   psUnits(line, undefined, sources);
-  const legacy = new Set(iexCalls(sources.filter((s) => !s.added)).bodies.filter((body) => body.trim() !== ""));
-  return { legacy, added: new Set(iexCalls(sources.filter((s) => s.added)).bodies.filter((body) => body.trim() !== "")) };
+  const texts = (reading: PsSource[]) => new Set(iexCalls(reading).bodies.filter((body) => body.trim() !== ""));
+  return { legacy: texts(sources.filter((s) => !s.added && !s.uncommented)), added: texts(sources.filter((s) => s.added)), behind: texts(sources.filter((s) => s.uncommented)) };
 }
 
 /** The value attached to a single-dash `-Command` (or its abbreviation) with a colon. */
@@ -1516,6 +1509,7 @@ function psUnknownDeletes(text: string, depth: number, remote = false): UnknownD
     if (PS_CD.has(p)) moved = true;
   }
   if (calls.computed) hits.push(unknownIex());
+  if (sources.some((s) => s.over)) hits.push({ ...UNKNOWN_DELETE("too many nested texts behind a comment to read them all", false), ask: true });
   if (depth < MAX_DEPTH) for (const body of calls.bodies) inspect(body);
   return hits;
 }

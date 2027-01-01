@@ -516,6 +516,22 @@
     {"line":"$a=.\nbb cc","cmds":[{"op":"Unknown","words":["bb","cc"]}],"errs":2,"tokens":["Variable:0-2","Equals:2-3","Dot:3-4","NewLine:4-5","Identifier:5-7","Identifier:8-10","EndOfInput:11-11"]},
     {"line":"$a=.bb cc","cmds":[{"op":"Unknown","words":[".bb","cc"]}],"errs":0,"tokens":["Variable:0-2","Equals:2-3","Generic:3-6","Identifier:7-9","EndOfInput:10-10"]},
     {"line":"$a=.'bb' cc","cmds":[{"op":"Dot","words":["bb","cc"]}],"errs":0,"tokens":["Variable:0-2","Equals:2-3","Dot:3-4","StringLiteral:4-8","Identifier:9-11","EndOfInput:12-12"]},
-    {"line":"$a=` . bb cc","cmds":[{"op":"Dot","words":["bb","cc"]}],"errs":0,"tokens":["Variable:0-2","Equals:2-3","Dot:5-6","Identifier:7-9","Identifier:10-12","EndOfInput:13-13"]}
+    {"line":"$a=` . bb cc","cmds":[{"op":"Dot","words":["bb","cc"]}],"errs":0,"tokens":["Variable:0-2","Equals:2-3","Dot:5-6","Identifier:7-9","Identifier:10-12","EndOfInput:13-13"]},
+    {"line":"& \"a\"# '\nbb","cmds":[{"op":"Ampersand","words":["a"]},{"op":"Unknown","words":["bb"]}],"errs":0,"tokens":["Ampersand:0-1","StringExpandable:2-5","Comment:5-8","NewLine:8-9","Identifier:9-11","EndOfInput:12-12"]},
+    {"line":"& “a”# '\nbb","cmds":[{"op":"Ampersand","words":["a"]},{"op":"Unknown","words":["bb"]}],"errs":0,"tokens":["Ampersand:0-1","StringExpandable:2-5","Comment:5-8","NewLine:8-9","Identifier:9-11","EndOfInput:12-12"]},
+    {"line":"& ‘a’# '\nbb","cmds":[{"op":"Ampersand","words":["a"]},{"op":"Unknown","words":["bb"]}],"errs":0,"tokens":["Ampersand:0-1","StringLiteral:2-5","Comment:5-8","NewLine:8-9","Identifier:9-11","EndOfInput:12-12"]},
+    {"line":"$x =# '\nbb","cmds":[{"op":"Unknown","words":["bb"]}],"errs":0,"tokens":["Variable:0-2","Equals:3-4","Comment:4-7","NewLine:7-8","Identifier:8-10","EndOfInput:11-11"]},
+    {"line":"$x = 1,# '\n2","cmds":[],"errs":0,"tokens":["Variable:0-2","Equals:3-4","Number:5-6","Comma:6-7","Comment:7-10","NewLine:10-11","Number:11-12","EndOfInput:13-13"]},
+    {"line":"$x = $y[0]# '\nbb","cmds":[{"op":"Unknown","words":["bb"]}],"errs":0,"tokens":["Variable:0-2","Equals:3-4","Variable:5-7","LBracket:7-8","Number:8-9","RBracket:9-10","Comment:10-13","NewLine:13-14","Identifier:14-16","EndOfInput:17-17"]},
+    {"line":"$x = 1 +# '\n2","cmds":[],"errs":0,"tokens":["Variable:0-2","Equals:3-4","Number:5-6","Plus:7-8","Comment:8-11","NewLine:11-12","Number:12-13","EndOfInput:14-14"]},
+    {"line":"aa b=#c","cmds":[{"op":"Unknown","words":["aa","b=#c"]}],"errs":0,"tokens":["Identifier:0-2","Generic:3-7","EndOfInput:8-8"]},
+    {"line":"aa b,# '\ncc","cmds":[{"op":"Unknown","words":["aa","b,# '\ncc"]}],"errs":0,"tokens":["Identifier:0-2","Identifier:3-4","Comma:4-5","Comment:5-8","NewLine:8-9","Identifier:9-11","EndOfInput:12-12"]},
+    {"line":"aa b]#c","cmds":[{"op":"Unknown","words":["aa","b]#c"]}],"errs":0,"tokens":["Identifier:0-2","Generic:3-7","EndOfInput:8-8"]},
+    {"line":"aa b+#c","cmds":[{"op":"Unknown","words":["aa","b+#c"]}],"errs":0,"tokens":["Identifier:0-2","Generic:3-7","EndOfInput:8-8"]},
+    {"line":"aa b ># '\ncc","cmds":[{"op":"Unknown","words":["aa","b"]},{"op":"Unknown","words":["cc"]}],"errs":1,"tokens":["Identifier:0-2","Identifier:3-4","Redirection:5-6","Comment:6-9","NewLine:9-10","Identifier:10-12","EndOfInput:13-13"]},
+    {"line":"if (1) { aa }# '\nbb","cmds":[{"op":"Unknown","words":["aa"]},{"op":"Unknown","words":["bb"]}],"errs":0,"tokens":["If:0-2","LParen:3-4","Number:4-5","RParen:5-6","LCurly:7-8","Identifier:9-11","RCurly:12-13","Comment:13-16","NewLine:16-17","Identifier:17-19","EndOfInput:20-20"]},
+    {"line":"aa <# ' #>\n\"$(bb)\"","cmds":[{"op":"Unknown","words":["aa"]},{"op":"Unknown","words":["bb"]}],"errs":0,"tokens":["Identifier:0-2","Comment:3-10","NewLine:10-11","StringExpandable:11-18","EndOfInput:19-19"]},
+    {"line":"aa # '\n\"$(bb)\"","cmds":[{"op":"Unknown","words":["aa"]},{"op":"Unknown","words":["bb"]}],"errs":0,"tokens":["Identifier:0-2","Comment:3-6","NewLine:6-7","StringExpandable:7-14","EndOfInput:15-15"]},
+    {"line":"\"$(aa # )\nbb)\"","cmds":[{"op":"Unknown","words":["aa"]},{"op":"Unknown","words":["bb"]}],"errs":0,"tokens":["StringExpandable:0-14","EndOfInput:15-15"]}
   ]
 }
