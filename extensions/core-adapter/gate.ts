@@ -295,11 +295,18 @@ export function unreadableWriteText(judgeReason: string, mayWriteWorktree: boole
   return `pi-foreman: denied (danger-write-outside): this write goes to a target the gate cannot read (a variable, a substitution, \`~\` or a changed directory), and the permission judge did not clear it${judgeReason ? `: ${judgeReason}` : "."} Nobody is asked. ${dirs ? `Write to a path the gate can read, such as a literal path in ${dirs}, or report this line to the foreman.` : "No writable folder outside the worktree is bound for this child: report this line to the foreman."}`;
 }
 
+/** The line of a call as given: the tools accept `command` and `cmd`. */
+function commandText(input: unknown): string | null {
+  const inp = input as { command?: unknown; cmd?: unknown } | null | undefined;
+  const cmd = inp?.command ?? inp?.cmd;
+  return typeof cmd === "string" ? cmd : null;
+}
+
 /** The command text as read by the gate. Only a child's known output dir is expanded; the parser also gets it as a harness constant. */
 function expandedCommand(toolName: string, input: Record<string, unknown>, roots: GateRoots | undefined, platform: FloorEnv["platform"]): string | null {
   if (!SHELL_TOOLS.has(toolName) && toolName !== "powershell") return null;
-  const cmd = input.command ?? input.cmd;
-  if (typeof cmd !== "string") return null;
+  const cmd = commandText(input);
+  if (cmd === null) return null;
   return roots?.child && roots.out && !namedOutsideExpansion(cmd, "FOREMAN_OUT") && !harnessRebound(cmd).some((u) => u.includes("FOREMAN_OUT")) ? expandOutVar(cmd, roots.out, platform) : cmd;
 }
 
@@ -488,15 +495,25 @@ export function gateEvaluate(toolName: string, input: unknown, cwd: string, deps
 
 const IEX_TEXT_LIMIT = 256;
 
-/** A fixed PowerShell string meets the gate as a bare line. Walk legacy texts first, then added texts, breadth first in each pass. */
+/** A fixed PowerShell string meets the gate as a bare line. Walk the legacy, exact and comment texts in order, breadth first in each pass. */
 function powershellGate(input: unknown, cwd: string, deps: GateDeps): GateOutcome {
   const tool = "powershell";
-  const outer = gateRun(tool, input, cwd, deps);
+  const lineRun = (inp: unknown): GateOutcome => {
+    const floors: LineFloorMemo = {};
+    const full = gateRun(tool, inp, cwd, deps, true, floors), r = full.result;
+    // A named ask can hide a stricter opaque protected match. Keep that match if the original words found it.
+    const again = deps.protected?.length && r && "ask" in r && !r.match?.opaque && commandText(inp)?.includes("#");
+    return again ? stricterOutcome(full, gateRun(tool, inp, cwd, deps, false, floors)) : full;
+  };
+  const outer = lineRun(input);
   if (outer.result && "block" in outer.result) return outer;
   try {
     const queue: { body: string; depth: number }[] = [];
     // Phase one can discover some deeper added texts before phase two starts. Hold them by depth until then.
     const exactQueue = Array.from({ length: MAX_DEPTH + 2 }, () => new Set<string>());
+    // The texts found by skipping comments only get places left over by the exact reading.
+    const behindQueue = exactQueue.map(() => new Set<string>());
+    let into = exactQueue;
     const seen = new Set<string>();
     // Phase one's depth and legacy texts for each text it inspected; null when it dropped some of them at a bound.
     const read = new Map<string, { depth: number; legacy: Set<string> | null }>();
@@ -504,11 +521,11 @@ function powershellGate(input: unknown, cwd: string, deps: GateDeps): GateOutcom
     const enqueue = (inp: Record<string, unknown>, depth: number, exact = false): Set<string> | null => {
       const line = expandedCommand(tool, inp, deps.roots?.(cwd), deps.env(cwd).platform);
       if (line === null) return new Set();
-      const { legacy, added } = iexTexts(line);
+      const { legacy, added, behind } = iexTexts(line);
       let whole: Set<string> | null = legacy;
       for (const body of legacy) {
         if (exact) {
-          exactQueue[depth].add(body);
+          into[depth].add(body);
           continue;
         }
         if (seen.has(body)) continue;
@@ -520,7 +537,8 @@ function powershellGate(input: unknown, cwd: string, deps: GateDeps): GateOutcom
         seen.add(body);
         queue.push({ body, depth });
       }
-      for (const body of added) exactQueue[depth].add(body);
+      for (const body of added) into[depth].add(body);
+      for (const body of behind) behindQueue[depth].add(body);
       return whole;
     };
     let strictest = outer;
@@ -533,7 +551,7 @@ function powershellGate(input: unknown, cwd: string, deps: GateDeps): GateOutcom
     };
     const inspect = (body: string, depth: number, exact = false): boolean => {
       const inp = { command: body };
-      const next = gateRun(tool, inp, cwd, deps);
+      const next = lineRun(inp);
       merge(next);
       if (next.result && "block" in next.result) return true;
       const legacy = enqueue(inp, depth + 1, exact);
@@ -554,18 +572,19 @@ function powershellGate(input: unknown, cwd: string, deps: GateDeps): GateOutcom
       if (!done.has(body)) done.set(body, Boolean(legacy && [...legacy].every(complete)));
       return done.get(body)!;
     };
-    const exactSeen = new Set<string>();
+    const exactSeen = new Map<string, number>();
     let exactCount = 0;
-    for (const [depth, bodies] of exactQueue.entries()) for (const body of bodies) {
-      const first = read.get(body);
-      if (exactSeen.has(body) || (first && first.depth <= depth && complete(body))) continue;
-      if (depth > MAX_DEPTH || (!first && exactCount >= IEX_TEXT_LIMIT)) {
+    for (into of [exactQueue, behindQueue]) walk: for (const [depth, bodies] of into.entries()) for (const body of bodies) {
+      const first = read.get(body), at = exactSeen.get(body);
+      if ((at !== undefined && at <= depth) || (first && first.depth <= depth && complete(body))) continue;
+      const known = first !== undefined || at !== undefined;
+      if (depth > MAX_DEPTH || (!known && exactCount >= IEX_TEXT_LIMIT)) {
         noteLimit();
-        return strictest;
+        break walk;
       }
-      exactSeen.add(body);
-      // Phase one's verdict on a text it inspected stands at no slot; only the nested texts are taken up again.
-      if (first) enqueue({ command: body }, depth + 1, true);
+      exactSeen.set(body, depth);
+      // Keep the verdict of an earlier inspection; revisit its nested texts without spending a place.
+      if (known) enqueue({ command: body }, depth + 1, true);
       else {
         exactCount++;
         if (inspect(body, depth, true)) return strictest;
@@ -577,7 +596,10 @@ function powershellGate(input: unknown, cwd: string, deps: GateDeps): GateOutcom
   }
 }
 
-function gateRun(toolName: string, input: unknown, cwd: string, deps: GateDeps): GateOutcome {
+/** The line floors do not depend on the path words, so both calls from lineRun share their answer. */
+type LineFloorMemo = { hit?: FloorHit | null };
+
+function gateRun(toolName: string, input: unknown, cwd: string, deps: GateDeps, comments = true, floors: LineFloorMemo = {}): GateOutcome {
   try {
     const inp = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
     const env = deps.env(cwd);
@@ -619,10 +641,10 @@ function gateRun(toolName: string, input: unknown, cwd: string, deps: GateDeps):
       const parsed = toolName === "powershell" ? [powershellSegment(cwd)] : parseShell(cmd, { cwd, platform: env.platform, ...scratchVar });
       // a powershell line: its words go to the write-target checks below, the secret-path and policy-file floors first (a floor deny of the line itself wins)
       const psPhysical: PhysicalPsWord[] | undefined = toolName === "powershell" ? [] : undefined;
-      const psText = psPhysical ? psWords(cmd, cwd, home, platform, undefined, psPhysical) : null;
+      const psText = psPhysical ? psWords(cmd, cwd, home, platform, undefined, psPhysical, comments) : null;
       const psSeg = psText ? powershellWordSegment(psText, cwd) : null;
       const psWrites = psText && psPhysical?.length ? powershellWordSegment([...psText, ...new Set(psPhysical.map((w) => w.path))], cwd) : psSeg;
-      const lineHit = lineFloors(cmd, parsed, env);
+      const lineHit = floors.hit === undefined ? (floors.hit = lineFloors(cmd, parsed, env)) : floors.hit;
       const wordHit = psSeg ? segmentFloors(psSeg, env, [psSeg]) : null;
       const h = lineHit?.kind === "deny" ? lineHit : wordHit?.kind === "deny" ? wordHit
         : (psSeg && psPhysical?.length ? physicalPolicyFloors(psPhysical, [psSeg], env) : null) ?? strongerHit(lineHit, wordHit);

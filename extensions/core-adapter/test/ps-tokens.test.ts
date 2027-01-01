@@ -19,16 +19,17 @@ const fixture: { version: string; rows: ParserRow[] } = JSON.parse(readFileSync(
 const gaps: readonly [reason: string, rows: number[]][] = [
   ["NUL terminates a PowerShell token but cannot occur in a process argument", [1, 2, 4, 5]],
   ["backtick escape codes, including Unicode forms, are not decoded", [355, 356, 358, 359, 469, 470]],
-  ["substitutions are separate optional bodies rather than expressions in the unit list", [403, 404, 405, 450, 451, 452]],
+  ["substitutions are separate optional bodies rather than expressions in the unit list",
+    [403, 404, 405, 450, 451, 452, 531, 534, 536, 537, 538, 539, 540, 545, 546, 547, 548, 549, 550, 551, 552, 553, 554]],
   ["text glued to the back of a quote is not split into a separate argument", [406, 407, 477, 478, 479, 481, 495]],
   ["member access is kept as a word covering several tokens", [412]],
   ["dot before a grouping bracket keeps the original standalone dot and split units", [413, 414]],
-  ["assignment syntax stays in the gate's units; the parser puts only the right-hand command in CommandAst", [417, 418, 419, 454, 459, 460, 462, 463, 502, 503, 504, 505, 506, 507, 510, 511, 512, 515, 516]],
-  ["the gate keeps statement keywords, condition words and other non-command expressions", [420, 421, 422, 423, 424, 425, 444, 449, 453, 455, 456, 458]],
+  ["assignment syntax stays in the gate's units; the parser puts only the right-hand command in CommandAst", [417, 418, 419, 454, 459, 460, 462, 463, 502, 503, 504, 505, 506, 507, 510, 511, 512, 515, 516, 520, 521, 522, 523]],
+  ["the gate keeps statement keywords, condition words and other non-command expressions", [420, 421, 422, 423, 424, 425, 444, 449, 453, 455, 456, 458, 529]],
   ["the gate splits on a glued dot even in an argument position, in addition to the retained legacy reading", [427, 428, 429, 432, 508, 509]],
   ["a colon parameter and its value are one gate word but multiple parser tokens", [431, 501]],
-  ["a comment immediately after an opening brace or a closing quote is not recognized", [464, 468]],
-  ["block comments are outside the lexer grammar", [465]],
+  ["the exact reading does not recognize comments glued to a brace, quote or operator", [464, 468, 517, 518, 519, 525]],
+  ["block comments are outside the exact reading's grammar", [465, 530]],
   ["here-strings are outside the lexer grammar", [466, 467]],
   ["a plain assignment with no call operator is kept as written", [514]],
 ];
@@ -36,10 +37,10 @@ const gaps: readonly [reason: string, rows: number[]][] = [
 // Parse errors cannot execute, and recovery ASTs are not compared as commands. The oracle still checks the exact error counts.
 const errorRows = [34, 52, 216, 222, 228, 229, 230, 232, 233, 234, 235, 236, 238, 239, 240, 241, 242, 244, 245, 246,
   247, 248, 250, 251, 252, 253, 254, 256, 257, 258, 259, 260, 262, 263, 264, 265, 266, 268, 269, 270,
-  389, 391, 402, 439, 440, 441, 442, 443, 457, 461, 513];
+  389, 391, 402, 439, 440, 441, 442, 443, 457, 461, 513, 528, 532, 533, 535, 541, 542, 543, 544, 555, 556];
 
-test("516 PowerShell parser oracle rows agree with the exact lexer except for named differences", () => {
-  assert.equal(fixture.rows.length, 516);
+test("556 PowerShell parser oracle rows agree with the exact lexer except for named differences", () => {
+  assert.equal(fixture.rows.length, 556);
   assert.deepEqual(fixture.rows.flatMap((r, i) => r.errs ? [i + 1] : []), errorRows);
   const differences: number[] = [];
   for (const [i, row] of fixture.rows.entries()) {
@@ -54,6 +55,31 @@ test("516 PowerShell parser oracle rows agree with the exact lexer except for na
     }
   }
   assert.deepEqual(differences, gaps.flatMap(([, rows]) => rows).sort((a, b) => a - b));
+});
+
+test("PowerShell comment readings recover the commands of the parser oracle", () => {
+  const commentRows = [464, 465, 468, 534, 536, 537, 540, ...fixture.rows.slice(516).flatMap((row, i) =>
+    row.errs === 0 && row.tokens.some((token) => token.startsWith("Comment:")) ? [517 + i] : [])];
+  const missing: string[] = [];
+  for (const n of commentRows) {
+    const row = fixture.rows[n - 1];
+    const texts = new Set(psUnitTexts(row.line));
+    const expected = n === 521 || n === 523 ? ["2"] : row.cmds.map((command) => command.words.join(" "));
+    for (const text of expected) if (!texts.has(text)) missing.push(`row ${n}: ${JSON.stringify(text)}`);
+  }
+  assert.deepEqual(missing, [], "oracle texts not recovered");
+
+  for (const [mode, rows] of [["spaced", [464, 465]], ["glued", [468, 517, 518, 519]]] as const) for (const n of rows) {
+    const row = fixture.rows[n - 1];
+    const parsed = parseShell(row.line, "powershell", true, mode);
+    assert.deepEqual(parsed.pipelines.flat(), row.cmds.map((c) => c.words), `row ${n}`);
+  }
+  for (const n of [524, 526, 527]) {
+    const row = fixture.rows[n - 1];
+    const parsed = parseShell(row.line, "powershell", true);
+    const texts = new Set(psUnitTexts(row.line));
+    for (const unit of parsed.pipelines.flat()) assert.ok(texts.has(unit.join(" ")), `row ${n}: old argument text retained`);
+  }
 });
 
 // Input is data for Parser.ParseInput, never a command payload passed to a shell option or an execution API.

@@ -17,10 +17,8 @@ test("psWords: backtick-LF misses path expansions", () => {
   assert.equal(read("aa `\n~/bb").includes("/home/test/bb"), false);
 });
 
-test("psUnitTexts: a quote in a comment hides a quoted substitution", () => {
+test("psUnitTexts: a quoted substitution still counts after a quote in a comment", () => {
   assert.ok(psUnitTexts('aa # its\n"$(bb cc)"').includes("bb cc"));
   assert.ok(psUnitTexts("aa # it's\n$(bb cc)").includes("bb cc"));
-
-  // Known gap (b940e5bc5c), same reading on main: flip the negative assertion when fixed.
-  assert.equal(psUnitTexts("aa # it's\n\"$(bb cc)\"").includes("bb cc"), false);
+  assert.equal(psUnitTexts("aa # it's\n\"$(bb cc)\"").includes("bb cc"), true);
 });

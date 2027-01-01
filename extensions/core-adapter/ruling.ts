@@ -7,8 +7,8 @@ import * as path from "node:path";
 import { forEachChild, parse } from "unbash";
 import type { Command, Redirected, SyntaxNode } from "unbash";
 import { inlineCode, segWriteWords, shellWriteTargets, unresolvedShellWriteWords, unresolvedWriteWords } from "./defaults.ts";
-import { psDoubleQuote, psSingleQuote, psWhiteSpace } from "./pschars.ts";
-import { MAX_DEPTH, psSource, type Parsed } from "./psunits.ts";
+import { psCommentReadings, psDoubleQuote, psSingleQuote, psWhiteSpace } from "./pschars.ts";
+import { MAX_DEPTH, psSource, psUncommentedLimit, type Parsed } from "./psunits.ts";
 import { psWords as psPathWords, type PhysicalPsWord } from "./pswords.ts";
 import { READ_PROGS, braceVariants } from "./floors.ts";
 import { realDefault, realSpelling } from "./pathrules.ts";
@@ -196,7 +196,7 @@ const namesFileIn = (text: string, forms: string[]): boolean => {
   });
 };
 
-/** The legacy and additional exact PowerShell words, including `$( )` substitutions. */
+/** The legacy, exact and comment-aware PowerShell words, including `$( )` substitutions. */
 const psWords = (src: string): string[] => {
   const words: string[] = [];
   const pending: Array<{ src: string; depth: number }> = [];
@@ -215,6 +215,16 @@ const psWords = (src: string): string[] => {
   };
   collect(src, 0, false);
   for (const source of pending) read(psSource(source.src, true).parsed, source.depth, true);
+  for (const comments of psCommentReadings(src)) {
+    const uncommented = new Set([src]);
+    let left = psUncommentedLimit(src);
+    for (const text of uncommented) {
+      if ((left -= text.length) < 0) break;
+      const { parsed } = psSource(text, true, comments);
+      for (const pipe of parsed.pipelines) for (const unit of pipe) for (const word of unit) words.push(word);
+      for (const inner of parsed.subs) uncommented.add(inner);
+    }
+  }
   return words;
 };
 

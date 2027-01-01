@@ -4,7 +4,7 @@
 import * as path from "node:path";
 import { longForm, nativeResolver, type Resolver } from "./pathnorm.ts";
 import { physicalTarget } from "./pathrules.ts";
-import { psDoubleQuote, psSingleQuote, psTypographicDash, psWhiteSpace } from "./pschars.ts";
+import { psCommentEnd, psCommentReadings, psCommentStart, psDoubleQuote, psSingleQuote, psTypographicDash, psWhiteSpace } from "./pschars.ts";
 
 /** Characters that end an unquoted word besides white space. */
 const ENDS = new Set([";", "|", "&", "<", ">", "(", ")", "{", "}", ",", "="]);
@@ -30,8 +30,9 @@ export interface PhysicalPsWord { text: string; path: string }
  * The absolute paths of the words of `line`, in order, without repeats. Both separators are accepted (off win32 `\` becomes `/`); on win32 the result has
  * backslash separators and the spelling's case. A drive-relative word (`D:x` on win32) resolves like any other word, lexically. An empty line has no words.
  * `physical` receives additional literal spellings for write checks, separately from the original list the other floors read.
+ * `skipComments` adds readings that skip comments after the original readings.
  */
-export function psWords(line: string, cwd: string, home: string, platform: string, real: Resolver = nativeResolver, physical?: PhysicalPsWord[]): string[] {
+export function psWords(line: string, cwd: string, home: string, platform: string, real: Resolver = nativeResolver, physical?: PhysicalPsWord[], skipComments = true): string[] {
   const out = new Set<string>();
   const seen = new Set<string>();
   const emit = (buf: string): void => {
@@ -50,13 +51,17 @@ export function psWords(line: string, cwd: string, home: string, platform: strin
       }
     }
   };
-  const read = (exact: boolean): void => {
+  const read = (exact: boolean, comments?: "spaced" | "glued"): void => {
     const single = exact ? psSingleQuote : (c?: string) => c === "'";
     const double = exact ? psDoubleQuote : (c?: string) => c === '"';
     const blank = (c?: string): boolean => lineEnd(c) || ((exact || (c !== undefined && c <= "\x7f")) && psWhiteSpace(c));
     const n = line.length;
     let i = 0;
     while (i < n) {
+      if (comments && psCommentStart(line, i, comments === "glued")) {
+        i = psCommentEnd(line, i);
+        continue;
+      }
       if (blank(line[i]) || ENDS.has(line[i])) {
         i++;
         continue;
@@ -101,7 +106,7 @@ export function psWords(line: string, cwd: string, home: string, platform: strin
           if (line[k + 1] === "\r" && line[k + 2] === "\n") k += 2;
           else if (k + 1 < n && line[k + 1] === "\n") k++;
           else if (k + 1 < n) buf += line[++k];
-        } else if (blank(ch) || ENDS.has(ch)) break;
+        } else if (blank(ch) || ENDS.has(ch) || (comments && psCommentStart(line, k, comments === "glued", true))) break;
         else buf += ch;
       }
       i = k;
@@ -110,5 +115,6 @@ export function psWords(line: string, cwd: string, home: string, platform: strin
   };
   read(false);
   if (pathDiffers(line)) read(true);
+  if (skipComments) for (const comments of psCommentReadings(line)) read(true, comments);
   return [...out];
 }

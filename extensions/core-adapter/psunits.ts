@@ -2,7 +2,7 @@
 // script a shell unit carries. floors.ts splits a line of the powershell tool into the units its `bash.deny` patterns are matched against (psUnitTexts).
 
 import { baseName } from "./patternargs.ts";
-import { psDoubleQuote, psSingleQuote, psTypographicDash, psWhiteSpace } from "./pschars.ts";
+import { psCommentEnd, psCommentReadings, psCommentStart, psDoubleQuote, psSingleQuote, psTypographicDash, psWhiteSpace } from "./pschars.ts";
 
 export interface Parsed {
   pipelines: string[][][];
@@ -13,7 +13,9 @@ export interface Parsed {
   differs?: true;
 }
 
-export type PsSource = { src: string; parsed: Parsed; added?: true };
+export type PsSource = { src: string; parsed: Parsed; added?: true; uncommented?: true; over?: true };
+/** Text budget for each comment-aware reading of a line. */
+export const psUncommentedLimit = (line: string): number => 65536 + MAX_DEPTH * line.length;
 
 const singleQuote = (c?: string): boolean => c === "'";
 const doubleQuote = (c?: string): boolean => c === '"';
@@ -32,11 +34,12 @@ function psQuoteEnd(src: string, open: number, single: boolean): number {
   return i;
 }
 
-function matchParen(src: string, open: number, exact: boolean): number {
+function matchParen(src: string, open: number, exact: boolean, comments?: "spaced" | "glued"): number {
   let depth = 0;
   for (let i = open; i < src.length; i++) {
     const c = src[i];
-    if (c === (exact ? "`" : "\\")) i++;
+    if (comments && psCommentStart(src, i, comments === "glued")) i = psCommentEnd(src, i) - 1;
+    else if (c === (exact ? "`" : "\\")) i++;
     else if (exact && (psSingleQuote(c) || psDoubleQuote(c))) i = psQuoteEnd(src, i, psSingleQuote(c));
     else if (c === "'") {
       const j = src.indexOf("'", i + 1);
@@ -52,14 +55,15 @@ function matchParen(src: string, open: number, exact: boolean): number {
 }
 
 /** Inner text of `$( )` and backtick substitutions, also inside double quotes (never inside single quotes). */
-function substitutions(src: string, shell: "posix" | "powershell", exact: boolean): string[] {
+function substitutions(src: string, shell: "posix" | "powershell", exact: boolean, comments?: "spaced" | "glued"): string[] {
   const out: string[] = [];
   const single = exact ? psSingleQuote : singleQuote;
   const double = exact ? psDoubleQuote : doubleQuote;
   let inDq = false;
   for (let i = 0; i < src.length; i++) {
     const c = src[i];
-    if (c === "\\" && shell === "posix") i++;
+    if (comments && !inDq && psCommentStart(src, i, comments === "glued")) i = psCommentEnd(src, i) - 1;
+    else if (c === "\\" && shell === "posix") i++;
     else if (c === "`" && shell === "powershell") i++;
     else if (double(c)) {
       if (exact && inDq && double(src[i + 1])) i++;
@@ -72,8 +76,9 @@ function substitutions(src: string, shell: "posix" | "powershell", exact: boolea
         i = j;
       }
     } else if (c === "$" && src[i + 1] === "(") {
-      const end = matchParen(src, i + 1, exact);
+      const end = matchParen(src, i + 1, exact, comments);
       out.push(src.slice(i + 2, end));
+      if (comments) i = end;
     } else if (c === "`" && shell === "posix") {
       const j = src.indexOf("`", i + 1);
       const end = j < 0 ? src.length : j;
@@ -135,8 +140,11 @@ export function unitHasRedirect(unit: string[]): boolean {
   return REDIRECTS.has(unit);
 }
 
-/** pipelines -> units -> words (quotes removed). PowerShell defaults to the legacy reading; exact adds the native character rules. */
-export function parseShell(src: string, shell: "posix" | "powershell" = "posix", exact = false): Parsed {
+/**
+ * pipelines -> units -> words (quotes removed). PowerShell defaults to the legacy reading; exact adds the native character rules.
+ * The comment readings use exact and skip comments. They list only the outermost substitutions, whose own readings find the inner ones.
+ */
+export function parseShell(src: string, shell: "posix" | "powershell" = "posix", exact = false, comments?: "spaced" | "glued"): Parsed {
   const posix = shell === "posix";
   exact &&= !posix;
   let differs = false;
@@ -215,6 +223,11 @@ export function parseShell(src: string, shell: "posix" | "powershell" = "posix",
       ? psWhiteSpace(src[i - 1]) || lineEnd(src[i - 1]) || /[;&|()]/.test(src[i - 1])
       : /\s|[;&|()]/.test(src[i - 1])));
     pos = i;
+    if (comments && psCommentStart(src, i, comments === "glued", cur !== null)) {
+      flush();
+      i = psCommentEnd(src, i) - 1;
+      continue;
+    }
     if (cur === null) wordStart = i;
     if (!space && !lineEnd(c) && c !== "|" && !(exact && comment)) pipeOpen = false;
     if (c === (posix ? "\\" : "`")) {
@@ -314,7 +327,7 @@ export function parseShell(src: string, shell: "posix" | "powershell" = "posix",
   }
   pos = src.length;
   endPipe("end");
-  return { pipelines, seps, subs: substitutions(src, shell, exact), ...(differs ? { differs: true } : {}) };
+  return { pipelines, seps, subs: substitutions(src, shell, exact, comments), ...(differs ? { differs: true } : {}) };
 }
 
 export const WRAPPERS = new Set(["sudo", "doas", "env", "command", "builtin", "exec", "nohup", "time", "nice", "ionice", "timeout", "stdbuf", "setsid", "xargs", "watch", "chroot"]);
@@ -391,10 +404,17 @@ export function psDashes(s: string, exact = true): string {
 /** `${env:USERPROFILE}` as `$env:USERPROFILE`: the braces would split the word in the PowerShell parse (same variable). */
 export const psProfile = (s: string): string => s.replace(/\$\{env:USERPROFILE\}(?=[\\/])/gi, "$env:USERPROFILE");
 
+/** Read one literal, not a string that PowerShell has to expand or concatenate. */
+export function iexBody(arg: string): string | null {
+  const single = /^'((?:[^']|'')*)'$/.exec(arg);
+  if (single) return single[1].replace(/''/g, "'");
+  return /^"([^"`$]*)"$/.exec(arg)?.[1] ?? null;
+}
+
 /** The PowerShell callers share their existing pre-lexer normalizations, including backtick-CRLF as backtick-LF. */
-export function psSource(text: string, exact = false): PsSource {
+export function psSource(text: string, exact = false, comments?: "spaced" | "glued"): PsSource {
   const src = psProfile(psDashes(text, exact)).replace(/`\r\n/g, "`\n");
-  return { src, parsed: parseShell(src, "powershell", exact) };
+  return { src, parsed: parseShell(src, "powershell", exact, comments) };
 }
 
 /**
@@ -411,7 +431,13 @@ export function psUnitTexts(rawCommand: string, units?: string[][], sources?: Ps
   // The added pass skips only its own repeats: a text the legacy pass visited is visited again as added, or its texts would miss the added set.
   const seen = sets();
   let seenAdded: typeof seen | undefined;
+  // In each comment reading the set serves as a queue, so each text is visited once regardless of depth.
+  let uncommented: Set<string> | undefined;
   const collect = (src: string, shell: "posix" | "powershell", depth: number, added = false): void => {
+    if (uncommented && shell === "powershell") {
+      uncommented.add(src);
+      return;
+    }
     const repeated = seen[depth][shell].has(src);
     const texts = (added ? (seenAdded ??= sets()) : seen)[depth][shell];
     if (added && texts.has(src)) return;
@@ -422,7 +448,7 @@ export function psUnitTexts(rawCommand: string, units?: string[][], sources?: Ps
   };
   const visitSource = (source: PsSource, shell: "posix" | "powershell", depth: number, added: boolean): void => {
     const { parsed } = source;
-    if (shell === "powershell") sources?.push(added ? { ...source, added: true } : source);
+    if (shell === "powershell") sources?.push(uncommented ? { ...source, uncommented: true } : added ? { ...source, added: true } : source);
     for (const inner of parsed.subs) if (depth < MAX_DEPTH) collect(inner, shell, depth + 1, added);
     const visit = (allWords: string[]): void => {
       let lead = 0;
@@ -449,5 +475,21 @@ export function psUnitTexts(rawCommand: string, units?: string[][], sources?: Ps
   collect(command, "powershell", 0);
   // Finish the legacy tree first, so repeated legacy sources keep their order and only additional visits are deduplicated.
   for (const { src, depth } of pending) visitSource(psSource(src, true), "powershell", depth, true);
+  if (!command.includes("#")) return out;
+  // Keep the earlier readings' texts in order; append only new texts from the readings that skip comments.
+  const known = new Set(out), from = out.length;
+  for (const comments of psCommentReadings(command)) {
+    uncommented = new Set([command]);
+    let left = psUncommentedLimit(command);
+    for (const src of uncommented) {
+      if ((left -= src.length) < 0) {
+        if (sources?.[0]) sources[0] = { ...sources[0], over: true };
+        break;
+      }
+      visitSource(psSource(src, true, comments), "powershell", 0, false);
+    }
+  }
+  const extra = new Set(out.splice(from));
+  for (const text of extra) if (!known.has(text)) out.push(text);
   return out;
 }
