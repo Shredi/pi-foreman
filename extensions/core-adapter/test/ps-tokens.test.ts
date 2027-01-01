@@ -19,7 +19,7 @@ const fixture: { version: string; rows: ParserRow[] } = JSON.parse(readFileSync(
 const gaps: readonly [reason: string, rows: number[]][] = [
   ["NUL terminates a PowerShell token but cannot occur in a process argument", [1, 2, 4, 5]],
   ["backtick escape codes, including Unicode forms, are not decoded", [355, 356, 358, 359, 469, 470]],
-  ["substitutions are separate optional bodies rather than expressions in the unit list", [403, 404, 405, 450, 451, 452, 531, 532]],
+  ["substitutions are separate optional bodies rather than expressions in the unit list", [403, 404, 405, 450, 451, 452, 531, 534, 536, 537, 538, 539, 540]],
   ["text glued to the back of a quote is not split into a separate argument", [406, 407, 477, 478, 479, 481, 495]],
   ["member access is kept as a word covering several tokens", [412]],
   ["dot before a grouping bracket keeps the original standalone dot and split units", [413, 414]],
@@ -36,10 +36,10 @@ const gaps: readonly [reason: string, rows: number[]][] = [
 // Parse errors cannot execute, and recovery ASTs are not compared as commands. The oracle still checks the exact error counts.
 const errorRows = [34, 52, 216, 222, 228, 229, 230, 232, 233, 234, 235, 236, 238, 239, 240, 241, 242, 244, 245, 246,
   247, 248, 250, 251, 252, 253, 254, 256, 257, 258, 259, 260, 262, 263, 264, 265, 266, 268, 269, 270,
-  389, 391, 402, 439, 440, 441, 442, 443, 457, 461, 513, 528];
+  389, 391, 402, 439, 440, 441, 442, 443, 457, 461, 513, 528, 532, 533, 535];
 
-test("532 PowerShell parser oracle rows agree with the exact lexer except for named differences", () => {
-  assert.equal(fixture.rows.length, 532);
+test("540 PowerShell parser oracle rows agree with the exact lexer except for named differences", () => {
+  assert.equal(fixture.rows.length, 540);
   assert.deepEqual(fixture.rows.flatMap((r, i) => r.errs ? [i + 1] : []), errorRows);
   const differences: number[] = [];
   for (const [i, row] of fixture.rows.entries()) {
@@ -56,7 +56,7 @@ test("532 PowerShell parser oracle rows agree with the exact lexer except for na
   assert.deepEqual(differences, gaps.flatMap(([, rows]) => rows).sort((a, b) => a - b));
 });
 
-// Rows 517 onward are candidates until the live parse-only test records their tokens and errors in CI.
+// Rows 533 onward are candidates until the live parse-only test records their tokens and errors in CI.
 test("PowerShell comment readings recover the commands of the parser oracle", () => {
   const commentRows = [464, 465, 468, ...fixture.rows.slice(516).flatMap((row, i) =>
     row.errs === 0 && row.tokens.some((token) => token.startsWith("Comment:")) ? [517 + i] : [])];

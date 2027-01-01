@@ -16,7 +16,7 @@ export function psWhiteSpace(c?: string): boolean {
 }
 
 /** Behind these characters, whether `#` starts a comment depends on PowerShell's parsing mode. */
-const gluedComment = (c: string): boolean => ",=+]>".includes(c) || psSingleQuote(c) || psDoubleQuote(c);
+const gluedComment = (c: string): boolean => ",=+]".includes(c) || psSingleQuote(c) || psDoubleQuote(c);
 
 /** A comment starts here outside quotes: `<#`, or `#` at a word boundary or after a glued character in the additional reading. */
 export function psCommentStart(src: string, i: number, glued = false, word = false): boolean {

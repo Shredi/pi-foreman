@@ -532,6 +532,14 @@
     {"line":"if (1) { aa }# '\nbb","cmds":[{"op":"Unknown","words":["aa"]},{"op":"Unknown","words":["bb"]}],"errs":0,"tokens":["If:0-2","LParen:3-4","Number:4-5","RParen:5-6","LCurly:7-8","Identifier:9-11","RCurly:12-13","Comment:13-16","NewLine:16-17","Identifier:17-19","EndOfInput:20-20"]},
     {"line":"aa <# ' #>\n\"$(bb)\"","cmds":[{"op":"Unknown","words":["aa"]},{"op":"Unknown","words":["bb"]}],"errs":0,"tokens":["Identifier:0-2","Comment:3-10","NewLine:10-11","StringExpandable:11-18","EndOfInput:19-19"]},
     {"line":"aa # '\n\"$(bb)\"","cmds":[{"op":"Unknown","words":["aa"]},{"op":"Unknown","words":["bb"]}],"errs":0,"tokens":["Identifier:0-2","Comment:3-6","NewLine:6-7","StringExpandable:7-14","EndOfInput:15-15"]},
-    {"line":"\"$(aa # )\nbb)\"","cmds":[{"op":"Unknown","words":["aa"]},{"op":"Unknown","words":["bb"]}],"errs":0,"tokens":["StringExpandable:0-14","EndOfInput:15-15"]}
+    {"line":"\"$(aa # )\nbb)\"","cmds":[{"op":"Unknown","words":["aa"]}],"errs":1,"tokens":["StringExpandable:0-14","EndOfInput:15-15"]},
+    {"line":"\"$(aa # )\nbb)\n)\"","cmds":[{"op":"Unknown","words":["aa"]}],"errs":1,"tokens":["StringExpandable:0-16","EndOfInput:17-17"]},
+    {"line":"\"$(aa # '\nbb)\"","cmds":[{"op":"Unknown","words":["aa"]},{"op":"Unknown","words":["bb"]}],"errs":0,"tokens":["StringExpandable:0-14","EndOfInput:15-15"]},
+    {"line":"\"$(aa <# ) #>; bb)\"","cmds":[{"op":"Unknown","words":["aa"]}],"errs":2,"tokens":["StringExpandable:0-19","EndOfInput:20-20"]},
+    {"line":"\"$(aa <# ' #>; bb)\"","cmds":[{"op":"Unknown","words":["aa"]},{"op":"Unknown","words":["bb"]}],"errs":0,"tokens":["StringExpandable:0-19","EndOfInput:20-20"]},
+    {"line":"\"$(aa <# c #>; bb)\"","cmds":[{"op":"Unknown","words":["aa"]},{"op":"Unknown","words":["bb"]}],"errs":0,"tokens":["StringExpandable:0-19","EndOfInput:20-20"]},
+    {"line":"$(aa # )\nbb)","cmds":[{"op":"Unknown","words":["aa"]},{"op":"Unknown","words":["bb"]}],"errs":0,"tokens":["DollarParen:0-2","Identifier:2-4","Comment:5-8","NewLine:8-9","Identifier:9-11","RParen:11-12","EndOfInput:13-13"]},
+    {"line":"$(aa <# ) #>; bb)","cmds":[{"op":"Unknown","words":["aa"]},{"op":"Unknown","words":["bb"]}],"errs":0,"tokens":["DollarParen:0-2","Identifier:2-4","Comment:5-12","Semi:12-13","Identifier:14-16","RParen:16-17","EndOfInput:18-18"]},
+    {"line":"\"$(aa # c\nbb)\"","cmds":[{"op":"Unknown","words":["aa"]},{"op":"Unknown","words":["bb"]}],"errs":0,"tokens":["StringExpandable:0-14","EndOfInput:15-15"]}
   ]
 }

@@ -87,7 +87,6 @@ for (const [op, line, expected] of [
   [",", "$x = 1,# '\n2", "2"],
   ["]", "$x = $y[0]# '\nbb cc", "bb cc"],
   ["+", "$x = 1 +# '\n2", "2"],
-  [">", "aa b ># '\ncc", "cc"],
 ]) test(`PowerShell candidate comment right after ${op}`, () => {
   assert.ok(psUnitTexts(line).includes(expected));
 });
