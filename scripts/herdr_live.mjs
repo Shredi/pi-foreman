@@ -92,11 +92,18 @@ export function cropRect(opts, size, scale = DEFAULT_SCALE) {
 }
 
 /** The image-tool commands that crop `src` into `dst`, then downscale `dst` to `width`: macOS `sips`, else `magick`. */
-export function imageCommands(platform, src, dst, rect, width) {
+export function imageCommands(platform, src, dst, rect, width, size) {
   const cmds = [];
   if (platform === "darwin") {
-    if (rect) cmds.push(["sips", ["-c", String(rect.h), String(rect.w), "--cropOffset", String(rect.y), String(rect.x), src, "--out", dst]]);
-    else cmds.push(["sips", [src, "--out", dst]]);
+    if (rect) {
+      let { x, y } = rect;
+      // sips centres at 0 0; moving both axes would add a black row to a full-height crop.
+      if (x === 0 && y === 0) {
+        if (rect.w < size.w) x = 1;
+        else if (rect.h < size.h) y = 1;
+      }
+      cmds.push(["sips", ["-c", String(rect.h), String(rect.w), "--cropOffset", String(y), String(x), src, "--out", dst]]);
+    } else cmds.push(["sips", [src, "--out", dst]]);
     if (width) cmds.push(["sips", ["--resampleWidth", String(width), dst]]);
   } else {
     cmds.push(["magick", rect ? [src, "-crop", `${rect.w}x${rect.h}+${rect.x}+${rect.y}`, "+repage", dst] : [src, dst]]);
@@ -332,7 +339,7 @@ function cmdShot(d, args) {
   if (processed) {
     const rect = cropRect(o, size, o.sidebar && o.sidebarPx === null ? frameScale(d, size) : DEFAULT_SCALE);
     if (rect?.error) return fail(d, rect.error);
-    for (const [cmd, a] of imageCommands(d.platform, fullPath, finalPath, rect, o.width)) {
+    for (const [cmd, a] of imageCommands(d.platform, fullPath, finalPath, rect, o.width, size)) {
       const r = d.run(cmd, a);
       if (r.code !== 0) return fail(d, `shot: ${cmd} failed: ${oneLine(r.stderr || r.stdout || `exit ${r.code}`)}`);
     }

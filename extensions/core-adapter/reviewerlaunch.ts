@@ -2,7 +2,7 @@ import type { LaunchedRoles, LaunchedRun } from "./actions.ts";
 import { inputHash } from "./childask.ts";
 import { outageCategory } from "./judgeoutage.ts";
 import { cappedRung } from "./launchmodel.ts";
-import { POLICY_BLOCK_RE, type RunEnd } from "./launchwait.ts";
+import { sessionContentStop, type RunEnd } from "./launchwait.ts";
 import { splitLevel } from "./model-ref.mjs";
 import { OCCASIONS, type Occasion } from "./occasion.ts";
 import { attachRefsOf, type AttachRef } from "./prattach.ts";
@@ -11,6 +11,7 @@ import { tracksChildProvider, type ProviderSession } from "./providersession.ts"
 import { capSet } from "./reviews.ts";
 import { pickReviewer, reviewerModels, sameModelLine, type ReviewerPick } from "./reviewerpick.ts";
 import { ReviewerSkips, type OutageCause, type SkipFailure } from "./reviewerskip.ts";
+import { cleanLine } from "./strof.ts";
 import type { RoleResolution } from "./roles.ts";
 import { stripBinding } from "./usage.ts";
 import { itemIdOf, type ItemId } from "./verdict.ts";
@@ -79,9 +80,10 @@ export interface ReviewerAdmission { off: OffList; batch: number; allowed: Confi
 export interface ReviewerPlan { picked: ReviewerPick; checkout: string; offList?: OffList }
 interface ReviewEnd { launch?: ReviewerEntry; hasVerdict: boolean; checkout?: string }
 
-function failureCause(error: string): OutageCause | "safety" | null {
-  if (POLICY_BLOCK_RE.test(error)) return "safety";
-  const cause = outageCategory(error);
+function failureCause(record: ProviderSession): OutageCause | "safety" | null {
+  if (sessionContentStop(record)) return "safety";
+  if (!record.error) return null;
+  const cause = outageCategory(record.error);
   return cause === "limit" || cause === "login" ? cause : null;
 }
 
@@ -157,20 +159,20 @@ export class ReviewerLaunches {
       const record = sessions.find((r) => r.role === "reviewer");
       const checkout = launch?.checkout ?? review.checkout;
       if (review.hasVerdict) verdictCheckout = checkout;
-      if (end.status === "completed" || (end.status === "failed" && record?.completed && !record.error && !record.aborted)) {
+      if (end.status === "completed" || (end.status === "failed" && record?.completed && !record.error && !record.contentStop && !record.aborted)) {
         successes.push([record?.provider ?? null, launch?.entry ?? null]);
       }
-      if (launch && end.status === "failed" && record?.error && !record.completed && !record.aborted && !review.hasVerdict) {
-        const cause = failureCause(record.error);
+      if (launch && end.status === "failed" && record && !record.completed && !record.aborted && !review.hasVerdict) {
+        const cause = failureCause(record);
         if (cause === "safety") {
           const name = `${record.provider}/${record.model}`;
           if (checkout) {
             failures.push({ entry: launch.entry, cause, checkout, model: name });
-            notice = `pi-foreman: ${name} refused this review for safety. A fresh review of this checkout skips that model and the failed entry when another allowed choice exists.`;
+            notice = `pi-foreman: ${cleanLine(record.provider, 64)}/${cleanLine(record.model, 160)} refused this review for safety. A fresh review of this checkout skips that model and the failed entry when another allowed choice exists.`;
           }
         } else if (cause) {
           failures.push({ entry: launch.entry, cause, provider: record.provider });
-          notice = `pi-foreman: reviewer provider ${record.provider} failed (${cause === "login" ? "login" : "usage limit"}). A fresh review skips that provider's exact entries and the failed entry when another allowed choice exists.`;
+          notice = `pi-foreman: reviewer provider ${cleanLine(record.provider, 64)} failed (${cause === "login" ? "login" : "usage limit"}). A fresh review skips that provider's exact entries and the failed entry when another allowed choice exists.`;
         }
       }
     }
@@ -180,8 +182,8 @@ export class ReviewerLaunches {
       const written = step?.role === record.role ? step.entry : child?.role === record.role ? child.pick?.written ?? child.model : undefined;
       const entry = written ?? `${record.provider}/${record.model}`;
       if (record.completed) successes.push([record.provider, entry]);
-      else if (end.status === "failed" && record.error) {
-        const cause = failureCause(record.error);
+      else if (end.status === "failed") {
+        const cause = failureCause(record);
         if (cause === "login" || cause === "limit") failures.push({ entry, cause, provider: record.provider });
       }
     }

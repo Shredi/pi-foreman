@@ -1,7 +1,7 @@
 {
   "id": "child-model-lists",
   "kind": "config",
-  "text": "Replace each builder, explorer or custom child model and its separate strong mapping in your user or overlay config before running work with a model floor. Before: {\"model\":\"provider/everyday:medium\",\"strong\":{\"model\":\"provider/risky:high\"}}. After: {\"model\":[\"provider/everyday:medium\",\"provider/risky:high\"]}. Put the strongest entry last. A single model remains valid without a separate strong setting. While the old strong setting remains beside a model string, a launch or resume that needs a strong entry is refused [model_list_outdated]; ordinary launches still run. Strong-rung change counts (rung_up) in traces from before and after this release are not comparable. Start [research] tasks without a model field when you want the harness to propose the strong entry. Child models, thinking defaults and provider fallbacks used to pick them no longer come from project or session config. If you apply a preset it removes old keys; review the new lists. Run /foreman setup again. To revert the release, restore the old settings as well.",
+  "text": "Skip this if none of your configs set a removed key below, and neither project nor session config sets a builder, explorer or custom child model, its default thinking level or the provider fallback used to find it. Move those model, thinking and fallback settings out of `.pi/foreman.json` or session config into your user or overlay config. Foreman no longer uses them from the project or session layer for these roles, so a role with no model in the remaining layers cannot launch. In your user or overlay config, replace the separate `model` and `strong` settings for each such role with one list, everyday model first and strongest last. Before: {\"model\":\"provider/everyday\",\"thinking\":\"medium\",\"strong\":{\"model\":\"provider/risky\",\"thinking\":\"high\"}}. After: {\"model\":[\"provider/everyday:medium\",\"provider/risky:high\"]}. A single model without `strong` stays valid. If a user or overlay config still sets `strong` for the provider and role whose resolved `model` is a string, Foreman refuses launches and resumes that require a model floor (`model_list_outdated`); this check does not apply without a floor. Delete the other removed settings below; Foreman drops them and warns by name. Applying a preset removes these old keys only from your user `foreman.json`, not from overlay or project files; review the new lists. Start an explorer's web or PDF research task with `[research]` and omit the `model` field to let Foreman propose a strong entry. `rung_up` counts in traces from before and after this release are not comparable. Then run `/foreman setup` again (`/foreman setup --project` for a project install). To go back to the older release, restore the old settings as well.",
   "removed": [
     "ladder.reviewerClimb.securityRung",
     "ladder.reviewerClimb",
@@ -20,5 +20,6 @@
     "ladder.sizing.topRisks",
     "ladder.sizing.topRung",
     "ladder.research.factCriticalRung"
-  ]
+  ],
+  "release": "0.2.0-rc.5"
 }

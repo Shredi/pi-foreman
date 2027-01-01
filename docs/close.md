@@ -274,6 +274,14 @@ Cleanup runs when `close.autoClean` is on and not `--dry-run`. Per manifest entr
   After Git deregisters the worktree, cleanup unlinks any Windows junctions left inside it without following them and removes empty directories.
   Folders on a different device from the original worktree are left untouched. If the folder remains, `worktree_remains`
   names what needs manual cleanup and says if the local branch was not deleted.
+
+  When Git reports only `?? .pi/` for the task files and the disposable list covers `.pi/tasks/` but not `.pi/`,
+  `.pi` must be a real folder containing only a real folder named `tasks`. Links and junctions in place of either folder,
+  any sibling of `tasks` (even if ignored, empty or otherwise disposable), a read failure, or more than 20 000 entries
+  in the task scan block cleanup. The scan does not follow links and refuses `.git` at any depth (also `.GIT` and other
+  case variants on macOS and Windows, as in the scan of an untracked `.workflow/`). Cleanup deletes the whole `tasks`
+  folder, including its ignored logs, but leaves `.pi/` itself for Git to remove. A new untracked, non-ignored file in `.pi/`
+  makes Git refuse the removal; a file that appears only after the check and is ignored by Git can go with the worktree.
 - Ignored settings: a top-level `.pi/settings.json` is allowed only if it is a regular file, not a link, no larger than
   64 KiB, and parses to the fresh `setup --develop` shape: only a `packages` key, with `".."` first and at most one override
   after it. The override must have exactly `source` (a string) and `extensions`, `skills`, `prompts`, `themes` (all empty

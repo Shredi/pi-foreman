@@ -11,6 +11,8 @@ import { removeTree } from "../../scripts/test_tmp_root.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const SCRIPT = path.join(ROOT, "scripts", "foreman_test_run.mjs");
+// Linux PIDs end at 4194304, macOS at 99999, and Windows PIDs are multiples of 4.
+const DEAD_PID = 2147483647;
 const { appendHistory, historyLines } = await import(pathToFileURL(SCRIPT).href);
 
 const dirs = [];
@@ -318,9 +320,7 @@ test("wait: starting, died, unknown run and bad arguments", () => {
     const g = wrapper(dir, ["--wait", "gone-1", "--max", "1"]);
     assert.equal(g.status, 1);
     assert.match(g.stdout, /line two\n.*run gone-1 died/);
-    const dead = spawnSync(process.execPath, ["-e", "0"]);
-    assert.ok(dead.pid);
-    fs.writeFileSync(path.join(runsDir(dir), "dead-1.json"), JSON.stringify({ id: "dead-1", pid: dead.pid, cwd: dir, command: "x", started: new Date().toISOString(), mode: "suite", state: "running" }));
+    fs.writeFileSync(path.join(runsDir(dir), "dead-1.json"), JSON.stringify({ id: "dead-1", pid: DEAD_PID, cwd: dir, command: "x", started: new Date().toISOString(), mode: "suite", state: "running" }));
     const d = wrapper(dir, ["--wait", "dead-1", "--max", "1"]);
     assert.equal(d.status, 1);
     assert.match(d.stdout, /run dead-1 died/);
@@ -402,9 +402,7 @@ test("wait: a failed sweep keeps the dead live record available", () => {
   try {
     fs.mkdirSync(runsDir(dir), { recursive: true });
     fs.writeFileSync(histDir(dir), "history directory unavailable");
-    const dead = spawnSync(process.execPath, ["-e", "0"]);
-    assert.ok(dead.pid);
-    fs.writeFileSync(path.join(runsDir(dir), "dead-2.json"), JSON.stringify({ id: "dead-2", pid: dead.pid }));
+    fs.writeFileSync(path.join(runsDir(dir), "dead-2.json"), JSON.stringify({ id: "dead-2", pid: DEAD_PID }));
     assert.equal(wrapper(dir, ["--list"]).status, 0);
     const waited = wrapper(dir, ["--wait", "dead-2", "--max", "0.1"]);
     assert.equal(waited.status, 1, waited.stdout + waited.stderr);

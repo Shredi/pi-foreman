@@ -139,7 +139,7 @@ export function readRows(file: string): Json[] {
 export interface Entry {
   /** The canonical key: the first key of the group, or the key itself. */
   key: string;
-  /** Every key of the entry (a group lists several). */
+  /** Reported keys of the entry, in first-report order. */
   keys: string[];
   name: string | null;
   kind: string;
@@ -162,33 +162,69 @@ export interface Entry {
 
 const isReport = (r: Json): boolean => r.row === "report" && !!str(r.id) && !!str(r.key) && !!str(r.kind) && typeof r.subject === "string" && typeof r.what === "string";
 const keysOf = (r: Json): string[] => (Array.isArray(r.keys) ? r.keys.filter((k): k is string => typeof k === "string" && k !== "") : []);
+// Count the stored keys, so filtering an invalid item cannot turn a merge row into a split.
+const splitKeyOf = (r: Json): string | null => r.row === "group" && Array.isArray(r.keys) && r.keys.length === 1 ? str(r.keys[0]) : null;
 
-/** The entries of a row list, oldest first. Group rows merge keys (later rows win); the last state row of an entry gives its state; a report of an expired or done entry reopens it (dropped stays dropped). */
-export function foldRows(rows: readonly Json[]): Entry[] {
-  const alias = new Map<string, string>();
-  const canon = (k: string): string => alias.get(k) ?? k;
-  for (const r of rows) {
+interface Group {
+  /** Join order, with the canonical key first. Entry.keys instead follows report order. */
+  members: Set<string>;
+  named: { name: string; index: number } | null;
+}
+
+const canonicalKey = (groups: ReadonlyMap<string, Group>, key: string): string => groups.get(key)?.members.values().next().value ?? key;
+
+/** Resolve group rows in order. With splits ignored, the same unions give the archive families. */
+function resolveGroups(rows: readonly Json[], mergeOnly = false): ReadonlyMap<string, Group> {
+  const groups = new Map<string, Group>();
+  const groupOf = (key: string): Group => {
+    let g = groups.get(key);
+    if (!g) {
+      g = { members: new Set([key]), named: null };
+      groups.set(key, g);
+    }
+    return g;
+  };
+  for (const [index, r] of rows.entries()) {
     if (r.row !== "group") continue;
     const keys = keysOf(r);
-    if (keys.length < 2) continue;
-    const target = canon(keys[0]);
-    for (const k of keys) {
-      const old = canon(k);
-      if (old === target) continue;
-      for (const [m, c] of alias) if (c === old) alias.set(m, target);
-      alias.set(old, target);
+    const split = splitKeyOf(r);
+    if (!keys.length || (mergeOnly && split)) continue;
+    const key = keys[0];
+    const name = str(r.name);
+    const target = groupOf(key);
+    if (split && target.members.size > 1) {
+      target.members.delete(key);
+      groups.set(key, { members: new Set([key]), named: name ? { name, index } : null });
+      continue;
     }
-    for (const k of keys) alias.set(k, target);
-    alias.set(target, target);
+    for (const k of keys.slice(1)) {
+      const joined = groupOf(k);
+      if (joined === target) continue;
+      for (const m of joined.members) {
+        target.members.add(m);
+        groups.set(m, target);
+      }
+      if (joined.named && (!target.named || joined.named.index > target.named.index)) target.named = joined.named;
+    }
+    if (name) target.named = { name, index };
   }
+  return groups;
+}
+
+/** The entries of a row list, oldest first. Group rows merge and split keys; the last state row of an entry gives its state; a report of an expired or done entry reopens it (dropped stays dropped). */
+export function foldRows(rows: readonly Json[]): Entry[] {
+  return foldEntries(rows, resolveGroups(rows));
+}
+
+function foldEntries(rows: readonly Json[], groups: ReadonlyMap<string, Group>): Entry[] {
   const entries = new Map<string, Entry & { sessions: Set<string>; counted: number }>();
   for (const r of rows) {
     if (isReport(r)) {
-      const key = canon(r.key as string);
+      const key = canonicalKey(groups, r.key as string);
       const ts = str(r.ts) ?? "";
       let e = entries.get(key);
       if (!e) {
-        e = { key, keys: [], name: null, kind: "", subject: "", what: "", effect: "", suggest: null, state: "open", label: null, pr: null, reason: null, stateTs: null, count: 0, first: ts, last: ts, ids: [], sessions: new Set(), counted: 0 };
+        e = { key, keys: [], name: groups.get(key)?.named?.name ?? null, kind: "", subject: "", what: "", effect: "", suggest: null, state: "open", label: null, pr: null, reason: null, stateTs: null, count: 0, first: ts, last: ts, ids: [], sessions: new Set(), counted: 0 };
         entries.set(key, e);
       }
       if (!e.keys.includes(r.key as string)) e.keys.push(r.key as string);
@@ -208,17 +244,11 @@ export function foldRows(rows: readonly Json[]): Entry[] {
       if (e.state === "expired") Object.assign(e, { state: "open", stateTs: null, label: null, pr: null, reason: null });
       else if (e.state === "done") Object.assign(e, { state: "open", stateTs: null, label: null, pr: null, reason: `reopened after done${e.pr ? ` (PR #${e.pr})` : ""}` }); // the done row stays in the file; list and show print this reason
     } else if (r.row === "state") {
-      const e = entries.get(canon(str(r.key) ?? ""));
+      const e = entries.get(canonicalKey(groups, str(r.key) ?? ""));
       const state = r.state as State;
       if (!e || !STATES.includes(state)) continue;
       Object.assign(e, { state, stateTs: str(r.ts), label: str(r.label), pr: typeof r.pr === "number" ? r.pr : null, reason: str(r.reason) });
     }
-  }
-  for (const r of rows) {
-    if (r.row !== "group") continue;
-    const keys = keysOf(r);
-    const e = keys.length ? entries.get(canon(keys[0])) : undefined;
-    if (e && str(r.name)) e.name = str(r.name);
   }
   return [...entries.values()].map(({ sessions, counted, ...e }) => ({ ...e, count: sessions.size + counted }));
 }
@@ -228,7 +258,7 @@ export function findEntry(entries: readonly Entry[], q: string): Entry | null {
   const exact = entries.find((e) => e.key === q || e.keys.includes(q));
   if (exact) return exact;
   if (q.length < 4) return null;
-  const hits = entries.filter((e) => e.keys.some((k) => k.startsWith(q)));
+  const hits = entries.filter((e) => e.key.startsWith(q) || e.keys.some((k) => k.startsWith(q)));
   return hits.length === 1 ? hits[0] : null;
 }
 
@@ -364,11 +394,35 @@ export function claimLessons(store: Store, now = Date.now(), ids?: readonly stri
   });
 }
 
-/** Appends a `group` row: the given keys (two or more, each naming an entry) become one entry under the first key. */
-export function groupKeys(store: Store, qs: readonly string[], name: unknown, by: string, now = Date.now()): { ok: true; key: string; keys: string[] } | { ok: false; error: string } {
-  if (qs.length < 2) return { ok: false, error: "group needs at least two keys" };
+/** Appends a `group` row: two or more entries merge under the first key, or one reported key with a name leaves its group. */
+export function groupKeys(store: Store, qs: readonly string[], name: unknown, by: string, now = Date.now()): { ok: true; key: string; keys: string[]; split?: { from: string; rest: string; remaining: number } } | { ok: false; error: string } {
+  if (!qs.length) return { ok: false, error: "group needs at least two keys" };
+  const splitName = qs.length === 1 ? textOf(name, CAPS.subject) : null;
+  if (qs.length === 1 && !splitName) return { ok: false, error: "one key leaves its group and needs a new name; a merge needs at least two keys" };
   return withFileLock(store.lock, () => {
-    const entries = foldRows(readRows(store.file));
+    const rows = readRows(store.file);
+    const groups = resolveGroups(rows);
+    const entries = foldEntries(rows, groups);
+    if (splitName) {
+      const q = qs[0];
+      let e = entries.find((entry) => entry.keys.includes(q));
+      let key = q;
+      if (!e && q.length >= 4) {
+        const hits = entries.flatMap((entry) => entry.keys.filter((k) => k.startsWith(q)).map((k) => ({ entry, key: k })));
+        if (hits.length === 1) ({ entry: e, key } = hits[0]);
+      }
+      if (!e) return { ok: false as const, error: `no entry for key ${q.slice(0, 40)}` };
+      if (e.keys.length < 2) return { ok: false as const, error: `key ${key} is in no group` };
+      const [head, next] = groups.get(key)!.members;
+      const rest = key === head ? next : head;
+      const restStateKey = e.keys.includes(rest) ? rest : e.keys.find((k) => k !== key)!;
+      const state = { row: "state", state: e.state, label: e.label, pr: e.pr, reason: e.reason, by, ts: e.stateTs };
+      const keys = [key];
+      // A partial append before the group row only restates the unsplit group's state.
+      const append = [{ ...state, key }, { ...state, key: restStateKey }, { row: "group", keys, name: splitName, by, ts: new Date(now).toISOString() }];
+      fs.appendFileSync(store.file, append.map((r) => `${JSON.stringify(r)}\n`).join(""));
+      return { ok: true as const, key, keys, split: { from: head, rest, remaining: e.keys.length - 1 } };
+    }
     const keys: string[] = [];
     for (const q of qs) {
       const e = findEntry(entries, q);
@@ -393,11 +447,12 @@ const tsMs = (v: unknown, fallback: number): number => {
   return Number.isNaN(t) ? fallback : t;
 };
 
-/** The expiry step, caller holds the lock: open entries without a sighting for `expireDays` get an `expired` state row; entries done, dropped or expired for `archiveDays` move with all their rows to the archive file (appended first, then the store is rewritten with `writeTextAtomic`: a crash between the two leaves rows in both, never in neither). */
+/** The expiry step, caller holds the lock: open entries without a sighting for `expireDays` get an `expired` state row; entries done, dropped or expired for `archiveDays` move to the archive file. A family with a split keeps its group rows until all its reports can move. The archive is appended first, then the store is rewritten with `writeTextAtomic`: a crash between the two leaves rows in both, never in neither. */
 export function expireNow(store: Store, now: number, expireDays: number, archiveDays = ARCHIVE_DAYS): ExpireResult {
   let rows = readRows(store.file);
+  const groups = resolveGroups(rows);
   const stamped: Json[] = [];
-  for (const e of foldRows(rows)) {
+  for (const e of foldEntries(rows, groups)) {
     if (e.state === "open" && now - tsMs(e.last, now) > expireDays * DAY_MS) stamped.push({ row: "state", key: e.key, state: "expired", label: null, pr: null, reason: `not seen for ${expireDays} days`, by: "expiry", ts: new Date(now).toISOString() });
   }
   if (stamped.length) {
@@ -405,16 +460,38 @@ export function expireNow(store: Store, now: number, expireDays: number, archive
     rows = rows.concat(stamped);
   }
   const old = new Set<string>();
-  for (const e of foldRows(rows)) {
-    if ((e.state === "done" || e.state === "dropped" || e.state === "expired") && e.stateTs && now - tsMs(e.stateTs, now) > archiveDays * DAY_MS) for (const k of e.keys) old.add(k);
+  const oldEntries = new Set<string>();
+  for (const e of foldEntries(rows, groups)) {
+    if ((e.state === "done" || e.state === "dropped" || e.state === "expired") && e.stateTs && now - tsMs(e.stateTs, now) > archiveDays * DAY_MS) {
+      oldEntries.add(e.key);
+      for (const k of e.keys) old.add(k);
+    }
   }
   let archived = 0;
-  if (old.size) {
+  const splitKeys = rows.map(splitKeyOf).filter((k) => k !== null);
+  if (old.size || splitKeys.length) {
+    const families = splitKeys.length ? resolveGroups(rows, true) : null;
+    const familyOf = (k: string): string => families ? canonicalKey(families, k) : k;
+    const splitFamilies = new Set(splitKeys.map(familyOf));
+    const liveFamilies = new Set<string>();
+    for (const r of rows) {
+      if (r.row === "report" && typeof r.key === "string" && !old.has(r.key)) liveFamilies.add(familyOf(r.key));
+    }
     const moving: Json[] = [];
     const keep: Json[] = [];
     for (const r of rows) {
-      const ks = r.row === "group" ? keysOf(r) : [str(r.key) ?? ""];
-      ((r.row === "report" || r.row === "state" || r.row === "group") && ks.length > 0 && ks.every((k) => old.has(k)) ? moving : keep).push(r);
+      let move = false;
+      if (r.row === "group") {
+        const ks = keysOf(r);
+        if (ks.length) {
+          const family = familyOf(ks[0]);
+          move = splitFamilies.has(family) ? !liveFamilies.has(family) : ks.every((k) => old.has(k));
+        }
+      } else if (r.row === "report" || r.row === "state") {
+        const k = str(r.key) ?? "";
+        move = r.row === "state" && splitFamilies.has(familyOf(k)) ? oldEntries.has(canonicalKey(groups, k)) : old.has(k);
+      }
+      (move ? moving : keep).push(r);
     }
     archived = moving.length;
     if (archived) {

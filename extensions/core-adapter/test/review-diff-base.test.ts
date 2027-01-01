@@ -75,14 +75,20 @@ test("a digits-only short sha that arrives as a number resolves like its text", 
   }
 });
 
-test("a number that names no commit, and a value that is no non-negative safe integer, are refused", async () => {
+test("unresolved numeric diffBase explains digits-plus-e and asks for the full sha", async () => {
   const r = repo();
   try {
-    const none = await resolveDiffBase(r.dir, 0);
-    assert.ok("error" in none && /not a commit in this checkout/.test(none.error));
-    for (const bad of [-1234, 12.5, 2 ** 53, Number.NaN, true, {}, [1234]]) {
+    for (const n of [63532e85, Number("1e400"), 12345e10, 0, -1234, 12.5, 2 ** 53, Number.NaN]) {
+      assert.deepEqual(await resolveDiffBase(r.dir, n), {
+        error: "diffBase arrived as a number; a short sha of digits with one e reads as a number. Give the full 40-character sha.",
+      });
+    }
+    for (const bad of [true, {}, [1234]]) {
       assert.deepEqual(await resolveDiffBase(r.dir, bad), { error: "diffBase is a commit (sha, branch or tag), one line" });
     }
+    assert.deepEqual(await resolveDiffBase(r.dir, "63532e85"), { error: 'diffBase "63532e85" is not a commit in this checkout' });
+    git(r.dir, "tag", "12345", r.side);
+    assert.deepEqual(await resolveDiffBase(r.dir, 12345), { error: 'diffBase "12345" is not an ancestor of HEAD' });
   } finally {
     fs.rmSync(r.dir, { recursive: true, force: true });
   }

@@ -168,14 +168,14 @@ export async function workflowHasGit(io: Io, root: string): Promise<"nested" | "
       for (const { name, dir } of scanNames(io.fs, cur)) {
         await step();
         seen++;
-        if (name === ".git") return "nested";
+        if (fold(name) === ".git") return "nested";
         if (seen > IGNORED_WALK_CAP) return "too_large";
         if (dir === null) return "unreadable";
         if (dir) stack.push(join(cur, name));
       }
     }
   } catch (e) {
-    if (isOSError(e)) return "unreadable";
+    if (isOSError(e) || isSandboxRefusal(e)) return "unreadable";
     throw e;
   }
   return null;

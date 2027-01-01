@@ -1,5 +1,5 @@
 // pi-foreman core adapter: wires the Python core into Pi (design §§5-7, 9).
-import { capSentSummary, checkCappedSummary, shrinkPreviousSummary } from "./summaryshrink.ts";
+import { capSentSummary, checkCappedSummary, sessionFileLine, shrinkPreviousSummary } from "./summaryshrink.ts";
 import * as fs from "node:fs";
 import { randomUUID } from "node:crypto";
 import * as os from "node:os";
@@ -103,7 +103,8 @@ import { descendsFrom, routeFail, type HsRun, dueReasons, dueReminder, required 
 import { occasionThinking, reviewerModels } from "./reviewerpick.ts";
 import { ReviewBuilderSnapshots, ReviewerLaunches, reviewRouteOf, reviewerConfirmationInput, reviewerPickTrace, reviewerResolution, type ReviewRoute, type ReviewerAdmission, type ReviewerEntry } from "./reviewerlaunch.ts";
 import { LiveReviewerRoles, type SnapshotRoles } from "./reviewerroles.ts";
-import { providerSessions } from "./providersession.ts";
+import { providerSessions, tracksChildProvider } from "./providersession.ts";
+import { noteContentStop } from "./contentstop.ts";
 import { recordNodePath } from "./nodepath.ts";
 import { runningPiRoot } from "./piroot.ts";
 import { updateCheckReport, updatesAtStart } from "./updatestart.ts";
@@ -203,7 +204,7 @@ import { LIVE_DEAD_MS, LiveState, intercomIdOf, labelOfHandoff, liveDir, prWatch
 import { PaneResume, RESTART_MESSAGE_TYPE, signalEnded, taskEndedCheck } from "./paneresume.ts";
 import { readLiveRecord, readResumeSetting } from "./paneresume-core.ts";
 import { OWNER_TEXT_POINTS, ownerFactsLine, ownerFormHints, ownerSectionIssues, ownerSummary, PLAN_REQUIRED_HEADINGS, planFormIssues, prefixQuestions, projectNameOf, questionHint, questionPrefix } from "./ownertext.ts";
-import { isPlanNotice, NOTE_MAX_BYTES, NOTE_TITLE_MAX, planPageLineOf, planPageLineServed, planPageOutcome, Show, SHOW_TOOL, showOffReason } from "./show.ts";
+import { isPlanNotice, NOTE_MAX_BYTES, NOTE_TITLE_MAX, notifyNotePage, planPageLineOf, planPageLineServed, planPageOutcome, Show, SHOW_TOOL, showOffReason } from "./show.ts";
 import { pageLinks } from "./pagelinks.ts";
 import { renderReviewPage, REVIEW_PAGE_TITLE } from "./reviewpage.ts";
 import { cleanDialogText, shapedConfirm, shapedSelect } from "./ownerdialog.ts";
@@ -722,19 +723,6 @@ interface Session {
 async function pagesConfigOf(s: Session) {
   await s.pageCfg.refresh();
   return s.pageCfg.current().config;
-}
-
-/** A served URL belongs only in the owner's UI. The caller learns only whether it was sent. */
-async function notifyNotePage(s: Session, ctx: Session["pageUi"], page: string, label: string): Promise<boolean> {
-  if (!ctx.hasUI) return false;
-  try {
-    const url = await pageLinks.url(page, "dir", await pagesConfigOf(s));
-    if (!url) return false;
-    ctx.ui.notify(`${label}: ${url}`, "info");
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 export interface AdapterDeps {
@@ -3824,8 +3812,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       return undefined;
     }
   };
-  const capCompactionSummaries = <M>(messages: readonly M[], trace: TraceWriter | null | undefined): M[] | null => {
-    let changed = false;
+  const capCompactionSummaries = <M>(messages: readonly M[], ctx: ExtensionContext, trace: TraceWriter | null | undefined): M[] | null => {
     let failed: ReturnType<typeof checkCappedSummary> = null;
     const out = messages.map((m) => {
       const rec = m as { role?: unknown; summary?: unknown } | null;
@@ -3836,12 +3823,13 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         failed ??= reason;
         return m;
       }
-      if (capped === rec.summary) return m;
-      changed = true;
-      return { ...m, summary: capped };
+      const file = (() => { try { return ctx.sessionManager.getSessionFile(); } catch { return undefined; } })();
+      const line = sessionFileLine(capped, file);
+      if (!line && capped === rec.summary) return m;
+      return { ...m, summary: line ? `${capped}\n${line}` : capped };
     });
     if (failed) trace?.emit({ event: "summary_cap_fallback", reason: failed });
-    return changed ? out : null;
+    return out.some((m, i) => m !== messages[i]) ? out : null;
   };
   pi.on("context_with_system", async (event, ctx) => {
     if (bridgeCallError(ctx, ctx.model?.provider, ctx.model?.api)) {
@@ -3849,7 +3837,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
       return undefined;
     }
     const s = sessionFor(ctx);
-    const capped = capCompactionSummaries(event.messages, s?.trace);
+    const capped = capCompactionSummaries(event.messages, ctx, s?.trace);
     const base = capped ?? event.messages;
     if (s?.isChild) s.selfWarm.capture(forcedProjection(base, livePrompt(ctx))); // replay the capped request, projecting a forced prompt as Pi does
     if (!s || s.isChild) return capped ? { messages: capped } : undefined;
@@ -4255,11 +4243,10 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
           }
           if (s.runningBuilders.delete(runId) || completed) persistCeremonyState(s);
         }
-        // the part report of a builder launch with `parts` (worktool.ts): read once here, also for a run launched before a reload (its route says so)
-        // the foreman sees an open check as its own message beside the completion notice (detached and block launches alike, at every rung; append-only, no system text)
-        if (typeof runId === "string" && !s.isChild) {
-          const partsOpen = partCheckOf(s, runId);
-          if (partsOpen) pi.sendMessage({ customType: "pi-foreman-parts-not-done", content: `pi-foreman: run ${runId.slice(0, 8)} (builder) ${partsLine(partsOpen)}`, display: true }, { triggerTurn: false });
+        if (ended && !s.isChild) {
+          noteContentStop(pi, s, ended, evidence, data, platform, () => sessions.get(s.id) === s);
+          const partsOpen = partCheckOf(s, ended.runId);
+          if (partsOpen) pi.sendMessage({ customType: "pi-foreman-parts-not-done", content: `pi-foreman: run ${ended.runId.slice(0, 8)} (builder) ${partsLine(partsOpen)}`, display: true }, { triggerTurn: false });
         }
         // Before-reload launches have restored routes, not launched roles. T7 ignores failed records; D144 keeps an incomplete high-stakes run.
         if (ended && typeof runId === "string" && ended.status !== "completed" && !s.isChild && !s.launchedRoles.has(runId)) {
@@ -4476,10 +4463,12 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
   }
 
   async function recordCodeCap(s: Session, checkout: string, runId: string, head: string | null, verdict: "pass" | "fail", r: ReviewResult, report: string | null): Promise<void> {
-    const wasStopped = !!s.cap.capStop[checkout];
+    const previous = s.cap.capStop[checkout];
     const stop = capVerdict(s.cap, checkout, runId, head, verdict, r.findings, r.items);
     if (!stop) return;
-    if (!wasStopped) s.trace?.emit({ event: "review_loop", rule: "cap", kind: "code", runId });
+    if (previous?.page) s.show?.settlePages([previous.page.path]);
+    if (!previous) s.trace?.emit({ event: "review_loop", rule: "cap", kind: "code", runId });
+    const current = () => s.cap.capStop[checkout] === stop;
     if (stop.entries.some((e) => e.kind === "defect" && e.file)) {
       await s.reviewRuns.findings.get(runId);
       const ids = storedFindingIds(s.agentDir, s.usage.line.foremanSession, runId, r.occasion);
@@ -4493,17 +4482,27 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
     if (s.show && stop.entries.length) {
       try {
         const { page } = await s.show.note(REVIEW_PAGE_TITLE, "", renderReviewPage(checkout, stop, report));
-        if (page) stop.page = { path: page, notified: !isRemoteSession(process.env) && await notifyNotePage(s, s.pageUi, page, "Review page") };
+        if (!current()) {
+          if (page) s.show.settlePages([page]);
+          return;
+        }
+        if (page) {
+          const notice: NonNullable<CapRecord["page"]> = { path: page, notified: false };
+          stop.page = notice;
+          notice.notified = !isRemoteSession(process.env) && await notifyNotePage(s.pageUi, page, "Review page", () => pagesConfigOf(s), current);
+        }
       } catch {
         // A page is optional. Its write cannot suppress the chat form or the cap stop.
       }
     }
-    pi.sendMessage({ customType: "pi-foreman-review-loop", content: reviewStopText(s, stop).replace("launch refused", "review stopped"), display: true }, { triggerTurn: false });
+    if (current()) pi.sendMessage({ customType: "pi-foreman-review-loop", content: reviewStopText(s, stop).replace("launch refused", "review stopped"), display: true }, { triggerTurn: false });
   }
 
   function liftReviewStops(s: Session): void {
+    const pages = Object.values(s.cap.capStop).flatMap((stop) => stop.page ? [stop.page.path] : []);
     s.loopStop = null;
     liftCap(s.cap);
+    s.show?.settlePages(pages);
   }
 
   /** A panel shadow launch (panel.ts): it never counts for steps, rounds or review_done. */
@@ -7748,7 +7747,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
         if (runId && (namedLedger || routeParts)) {
           const route: LedgerRoute = { ...(namedLedger ?? { paths: [], cited: [] }), ...(routeReview ? { review: routeReview } : {}), ...(routeParts ? { parts: routeParts } : {}) };
           capSet(s.ledgerByRun, runId, route);
-          if (route.review || route.parts || route.builders || route.paths.some((p) => p !== null)) persistRoute(runId, route);
+          if (route.review || route.parts || route.builders || route.paths.some((p) => p !== null) || s.launchedRoles.get(runId)?.some(tracksChildProvider)) persistRoute(runId, route);
         }
         if (rl && runId) capSet(s.reviewRuns.byRun, runId, rl);
         // a resumed review run is a new run id: it takes the occasion and shadow of the run it resumes (every run-end consumer reads `byRun`); a gate primary does not reopen its panel
@@ -8660,7 +8659,7 @@ export default function coreAdapter(pi: ExtensionAPI, deps: AdapterDeps = {}): v
             ? " It is listed as a page button on the session's card in the Herdr sidebar (see docs/herdr.md#notes)."
             : ` No Herdr pane was detected, so the sidebar cannot list it: the note is written at ${r.path} (see docs/herdr.md#notes).`;
           const page = r.page ? ` It writes a page the user opens in the browser: ${r.page}.` : " Its page could not be written.";
-          if (r.page) await notifyNotePage(s, ctx, r.page, "Note page");
+          if (r.page) await notifyNotePage(ctx, r.page, "Note page", () => pagesConfigOf(s));
           return { content: [{ type: "text" as const, text: `shown: ${title} (v${r.v}, ${r.diagrams} diagram${r.diagrams === 1 ? "" : "s"}) at ${r.path}.${page}${hint}` }], details: { decision: "shown", v: r.v, diagrams: r.diagrams } };
         } catch {
           return refuse(`${SHOW_TOOL}: the note could not be written.`);

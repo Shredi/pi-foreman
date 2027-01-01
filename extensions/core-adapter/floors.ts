@@ -2226,12 +2226,12 @@ export const READ_PATH_TOOLS: ReadonlySet<string> = new Set(["read", "grep", "fi
 
 /** The floors of a path tool call (read, write, edit, grep, find, ls, foreman_move, foreman_copy): a secret or key path. */
 export function pathFloors(input: Record<string, unknown>, env: FloorEnv, tool?: string, readField?: string | null, read = false): FloorHit | null {
-  // a configured read tool (gate.readTools): its path field and `glob` only; `pattern`/`patterns` are search patterns
-  const keys = readField !== undefined ? (readField === null ? ["glob"] : [readField, "glob"]) : PATH_TOOL_KEYS;
+  // a configured read tool (gate.readTools): its path field and `glob` only; `pattern`/`patterns` are search patterns. The `pattern` of `grep` is search text too; the one of `find` is a file filter and stays
+  const keys = readField !== undefined ? (readField === null ? ["glob"] : [readField, "glob"]) : tool === "grep" ? PATH_TOOL_KEYS.filter((k) => k !== "pattern") : PATH_TOOL_KEYS;
   for (const k of keys) {
     const v = input[k];
     if (typeof v === "string" && v) {
-      // `glob` and `pattern` are search data: only their text is judged
+      // `glob` and `pattern` are file filters: only their text is judged, no link is followed
       const h = secretPath(v, env, read, k === "glob" || k === "pattern" ? "off" : "follow");
       if (h) return h;
     }

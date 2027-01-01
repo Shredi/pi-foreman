@@ -23,6 +23,7 @@ import sys
 import tempfile
 import unicodedata
 import urllib.parse
+from time import sleep
 
 import safe_ops
 from safe_ops import ActionError, Precondition, git_read, is_inside, read_args, redact, workspace_root
@@ -1007,6 +1008,58 @@ def _kept_locally(body, attach):
     return new if len(new.encode("utf-8")) <= 65536 else body
 
 
+def _unclear_create_error(err):
+    low = err.lower()
+    if re.search(r"\bauth login\b|\b(?:401|403|unauthorized|forbidden)\b|permission denied|already exists", low):
+        return False
+    if any("draft" in line and re.search(r"(?:not|n't|un)\s*(?:be\s+)?(?:supported|available|allowed|enabled)|unsupported|disabled|cannot|can't", line)
+           for line in low.splitlines()):
+        return False
+    return bool(re.search(r"(?:^\s*|\bhttp(?:/\d(?:\.\d)?)?\s+|\bstatus(?: code)?[:=]?\s+|\[|\bpost https?://\S+:\s+)5\d\d\b|"
+                          r"connection (?:reset|refused after send|closed|lost|aborted)|\beof\b|i/o timeout|tls (?:handshake )?timeout", low, re.M))
+
+
+def _created_after_all(host, root, head, sha, base, draft):
+    """Find one exact open match in the destination repository, allowing one visibility retry."""
+    if not base:
+        return None
+    if host.kind == "gh":
+        argv = [host.program, "pr", "list", "--head", head, "--base", base, "--state", "open", "--limit", str(MAX_FIND + 1),
+                "--json", "number,url,headRefName,headRefOid,baseRefName,isDraft,isCrossRepository"]
+        fields = ("number", "url", "headRefName", "headRefOid", "baseRefName", "isDraft")
+    else:
+        argv = [host.program, "mr", "list", "--source-branch", head, "--target-branch", base,
+                "--per-page", str(MAX_FIND + 1), "--output", "json"]
+        fields = ("iid", "web_url", "source_branch", "sha", "target_branch", "draft")
+    for attempt in range(2):
+        if attempt:
+            sleep(2)
+        try:
+            rows = host_json(host, *run_host(argv, root, [head, base]), "find")
+        except (ActionError, Precondition):
+            continue
+        if not isinstance(rows, list):
+            continue
+        matches = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            n, url, h, oid, b, d = (row.get(k) for k in fields)
+            if type(n) is not int or not isinstance(url, str) or not url.strip() or (h, oid, b) != (head, sha, base) or d is not draft:
+                continue
+            if host.kind == "gh":
+                if row.get("isCrossRepository") is not False:
+                    continue
+            else:
+                source, target = row.get("source_project_id"), row.get("target_project_id")
+                if row.get("state") != "opened" or type(source) is not int or type(target) is not int or source != target:
+                    continue
+            matches.append({"action": "pr_create", "number": n, "url": s_or_none(url, 1024), "head": head, "base": base, "recovered": True})
+        if matches:
+            return matches[0] if len(matches) == 1 and len(rows) <= MAX_FIND else None
+    return None
+
+
 def op_pr_create(req):
     args, cfg, pr_host = _setup(req, ("title", "body", "base", "head", "draft", "attach", "attach_degrade"))
     title = arg_text(args, "title", 1, 256, True)
@@ -1026,6 +1079,7 @@ def op_pr_create(req):
     code, sha, _ = git_read(["rev-parse", "--verify", "--quiet", "refs/heads/%s^{commit}" % head], root)
     if code != 0:
         raise Precondition("unknown_branch", "%s is not a local branch" % head)
+    sha = sha.strip()
     base = _resolve_base(root, head, base_arg, cfg)
     if base == head:
         raise Precondition("base_is_head", "base %s is the branch the PR comes from" % base)
@@ -1044,8 +1098,8 @@ def op_pr_create(req):
             names[rsha.strip()] = ab.strip() if code == 0 and ab.strip() else r
     if not remote:
         raise Precondition("unpushed", "%s has no same-named remote branch (origin/%s); push first, pi-foreman does not push" % (head, head))
-    if remote != [sha.strip()]:
-        differing = next((names[r] for r in remote if r != sha.strip()), "origin/" + head)
+    if remote != [sha]:
+        differing = next((names[r] for r in remote if r != sha), "origin/" + head)
         raise Precondition("unpushed", "%s differs from its same-named remote branch %s; push first" % (head, differing))
     host = resolve_host(pr_host, "create", root)
     attach = _attach_arg(args)
@@ -1057,6 +1111,7 @@ def op_pr_create(req):
             body = _kept_locally(body, attach)
     note = {} if not attach else {"attach_degraded": reason} if reason else {"attached": len(attach)}
     path = None
+    unclear = False
     try:
         if host.kind == "template":
             if uses(host.words, "bodyFile"):
@@ -1082,9 +1137,11 @@ def op_pr_create(req):
             if code != 0:
                 partial = _partial_attach(out, err) if attach and not reason else None
                 if partial is None:
+                    unclear = _unclear_create_error(err)
                     host_error(host, "create", code, err)
                 # some uploads failed but the PR exists: report it as created (a failure would invite a retry that opens a second PR)
                 return {**_create_answer(out, head, base, False, host.label), **{k: v for k, v in note.items() if k != "attached"}, "attach_requested": len(attach), "attach_partial": partial}
+            unclear = True  # success without the expected URL
             return {**_create_answer(out, head, base, False, host.label), **note}
         if not base:
             raise Precondition("base_branch_unknown", "no base branch: pass base or set safety.ops.baseBranch")
@@ -1094,12 +1151,21 @@ def op_pr_create(req):
         argv = [host.program, "api", "--method", "POST", "projects/:id/merge_requests", "--header",
                 "Content-Type:application/json", "--input", _argpath(path)]
         code, out, err = run_host(argv, root, [_argpath(path)])
+        unclear = code == 0 or _unclear_create_error(err)
         d = host_json(host, code, out, err, "create")
-        if not isinstance(d, dict) or not isinstance(d.get("iid"), int) or not isinstance(d.get("web_url"), str):
+        if not isinstance(d, dict) or type(d.get("iid")) is not int or not isinstance(d.get("web_url"), str) or not d["web_url"].strip():
             raise ActionError("pr_host_failed", "%s: printed no merge request" % host.label)
         return {"action": "pr_create", "number": d["iid"], "url": s_or_none(d["web_url"], 1024),
                 "head": s_or_none(d.get("source_branch"), 200) or head,
                 "base": s_or_none(d.get("target_branch"), 200) or base, **note}
+    except ActionError as exc:
+        if host.kind != "template" and (unclear or exc.name == "timeout"):
+            found = _created_after_all(host, root, head, sha, base, draft)
+            if found is not None:
+                if "attached" in note:
+                    note = {"attach_requested": len(attach), "attach_partial": "create answer was lost; upload status is unknown"}
+                return {**found, **note}
+        raise
     finally:
         if path:
             _unlink(path)

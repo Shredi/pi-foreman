@@ -387,9 +387,10 @@ test("(d): resume and reload send identical capped summary bytes while file entr
   const idx1 = rig1.requests.length;
   await rig1.session.prompt("p3");
   const sumBefore = findSummaryMsg(rig1.requests[idx1].messages);
-  assert.ok(sumBefore.text.length <= 36_000, `before reload length ${sumBefore.text.length}`);
+  const capped = capSentSummary(storedRaw);
+  assert.ok(capped.length <= 36_000, `capped summary length ${capped.length}`);
   assert.doesNotMatch(sumBefore.text, /<(read|modified)-files>/);
-  assert.equal(sumBefore.text, capSentSummary(storedRaw));
+  assert.equal(sumBefore.text, `${capped}\n${expectedSessionFileLine(sessionFile)}`);
   assert.equal(readCompactionLine(), storedLine, "the first outgoing request leaves the full persisted entry untouched");
 
   // Reload in place
@@ -409,6 +410,49 @@ test("(d): resume and reload send identical capped summary bytes while file entr
   const sumResume = findSummaryMsg(rig2.requests[idxResume].messages);
   assert.equal(JSON.stringify(sumResume.msg), JSON.stringify(sumBefore.msg));
   assert.equal(readCompactionLine(), storedLine);
+});
+
+function expectedSessionFileLine(file: string): string {
+  return `- (pi-foreman) Session file: ${file}. It holds the full summary (its last entry of type "compaction") and the earlier messages word for word, with the task or brief this session read.`;
+}
+
+test("persistent main and child requests name their session file without changing the stored summary", async (t) => {
+  for (const child of [false, true]) {
+    const sessionDir = mkTestTmp("pf-scpi-sessions-");
+    try {
+      await t.test(child ? "child" : "main", async (t) => {
+        const source = hugeSummary("FILE");
+        const rig = await openRig(t, { child, sessionDir, ...(child ? {} : { dedupeNotify: true }), responses: ["r1", "r2", source, "r3", "r4"] });
+        await rig.session.prompt("p1");
+        await rig.session.prompt("p2");
+        await rig.session.compact();
+        const stored = rig.sessionManager.getBranch().findLast((e) => e.type === "compaction");
+        assert.ok(stored && stored.summary.startsWith(source));
+        const raw = stored.summary;
+        const file = rig.sessionManager.getSessionFile();
+        assert.ok(file && fs.existsSync(file));
+        const line = expectedSessionFileLine(file);
+        const reqIndex = rig.requests.length;
+        const capIndex = rig.captures.length;
+        await rig.session.prompt("p3");
+        await rig.session.prompt("p4");
+        for (const i of [0, 1]) {
+          const req = rig.requests[reqIndex + i];
+          assert.equal(findSummaryMsg(req.messages).text, `${capSentSummary(raw)}\n${line}`);
+          const capture = rig.captures[capIndex + i];
+          assert.ok(capture);
+          const replay = convertToLlm(withoutHidden(capture, child ? [] : [DEFERRED_TOOL]) as never);
+          assert.ok(JSON.stringify(replay) === JSON.stringify(req.messages), "warm replay messages match the full recorded request");
+        }
+        const first = rig.requests[reqIndex].messages;
+        assert.equal(JSON.stringify(rig.requests[reqIndex + 1].messages.slice(0, first.length)), JSON.stringify(first));
+        assert.equal(stored.summary, raw);
+        assert.ok(!stored.summary.includes(line));
+      });
+    } finally {
+      rmTestTmp(sessionDir);
+    }
+  }
 });
 
 test("(f): child session caps recorded request and warm capture equals it", async (t) => {

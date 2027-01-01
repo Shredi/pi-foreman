@@ -62,7 +62,7 @@ export interface RunEnd {
   role: string | null;
   summary: string;
   resultPath: string | null;
-  /** policy_block: the run did not complete and an error carries a provider safety marker. */
+  /** policy_block: the run did not complete and the provider stopped it for its content. */
   policyBlock?: true;
   /** repeat_refusal (R12 item 4): the child stopped itself after the same overlay deny twice (REPEAT_REFUSAL_ERROR in its output or error). */
   repeatRefusal?: true;
@@ -106,17 +106,21 @@ function repeatRefused(data: Json, results: Json[], status: string, summary: str
   return [summary, str(data.error) ?? "", ...results.map((r) => str(r.error) ?? "")].some((t) => t.includes(REPEAT_REFUSAL_ERROR));
 }
 
-/** The provider's usage-policy or possible-risk refusal in an error, never a scan of the report. */
+// Pi drops the Codex provider's stop code, so keep its error-text fallback where codes are missing. Never scan report text.
 export const POLICY_BLOCK_RE = /\busage[ _-]?polic(?:y|ies)\b|\bflagged for possible [^.!?\r\n]*\brisk\b/i;
 
-/** The line a policy_block run's report carries: stopped, not retried, not climb-eligible. */
-export const POLICY_BLOCK_LINE = "pi-foreman: this run was stopped for a usage-policy block (policy_block: no verdict, exit 1) and is not retried: the harness does not relaunch it and it is not climb-eligible. Report it to the user; do not relaunch the same task.";
 export const REVIEWER_POLICY_BLOCK_LINE = "pi-foreman: this reviewer stopped on a provider safety refusal (policy_block: no verdict, exit 1). Report it to the user. If a review is still needed, a fresh review picks the next allowed model when the refusal was recorded.";
 
-/** Keep the existing error fields; also recognize a refusal in the recorded provider response. */
+/** Prefer the stop code of this response; only a response without a code can use its error text. */
+export function sessionContentStop(record: ProviderSession): boolean {
+  return record.contentStop ?? POLICY_BLOCK_RE.test(record.error ?? "");
+}
+
 function policyBlocked(data: Json, results: Json[], status: string, sessions: readonly ProviderSession[]): boolean {
   if (status === "completed") return false;
-  return [str(data.error) ?? "", ...results.map((r) => str(r.error) ?? ""), ...sessions.map((r) => r.error ?? "")].some((t) => POLICY_BLOCK_RE.test(t));
+  if (sessions.some(sessionContentStop)) return true;
+  if (sessions.length > 0 && sessions.every((record) => record.contentStop !== undefined)) return false;
+  return [str(data.error) ?? "", ...results.map((r) => str(r.error) ?? "")].some((t) => POLICY_BLOCK_RE.test(t));
 }
 
 /** The parts of a run-end event (pi-subagents result-watcher payload) launch-wait reports. */
@@ -351,7 +355,7 @@ export function launchWaitText(o: { outcome: WaitOutcome; runId: string; role: s
       const s = o.end?.summary ?? "";
       const body = s.length > SUMMARY_MAX ? `${s.slice(0, SUMMARY_MAX)}\n[... cut at ${SUMMARY_MAX} characters; the full output is under the result path]` : s || "(no output)";
       // the worktree line goes before the child's output
-      const blocked = `${o.end?.policyBlock ? `\n${o.end.role === "reviewer" ? REVIEWER_POLICY_BLOCK_LINE : POLICY_BLOCK_LINE}` : ""}${o.end?.repeatRefusal ? `\n${REPEAT_REFUSAL_LINE}` : ""}`;
+      const blocked = `${o.end?.policyBlock && o.end.role === "reviewer" ? `\n${REVIEWER_POLICY_BLOCK_LINE}` : ""}${o.end?.repeatRefusal ? `\n${REPEAT_REFUSAL_LINE}` : ""}`;
       return `pi-foreman launch-wait: run ${o.runId} (${o.role}) ended ${o.end?.status ?? "completed"} after ${fmtSeconds(o.ms)}.${where} No bg_wait is needed for it.${tree ? `${tree}\n` : " "}Child output:\n${body}${blocked}`;
     }
     case "supervisor":
