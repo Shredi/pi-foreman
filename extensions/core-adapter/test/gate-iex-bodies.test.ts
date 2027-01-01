@@ -406,7 +406,11 @@ test("48 kB of nested fixed texts stays bounded", () => {
   const start = performance.now();
   const out = answer(line);
   const ms = performance.now() - start;
-  // Leave headroom for loaded CI while catching runaway rescans of the nested texts.
-  assert.ok(ms < 3_000, `${ms.toFixed(1)} ms`);
+  const referenceStart = performance.now();
+  for (let i = 0; i < 256; i++) answer(`Write-Output fixture-${i}`);
+  const referenceMs = performance.now() - referenceStart;
+  // Scale to this runner with plain calls that don't exercise the nesting or comment scan.
+  // Normal runs take about 4x the reference time; unbounded rescans typically take 12x or more.
+  assert.ok(ms < 8 * referenceMs, `${ms.toFixed(1)} ms nested vs ${referenceMs.toFixed(1)} ms for 256 plain calls`);
   assert.ok(out.dangers?.includes(judge));
 });
