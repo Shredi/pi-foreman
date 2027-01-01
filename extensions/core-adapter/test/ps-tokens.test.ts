@@ -57,7 +57,6 @@ test("556 PowerShell parser oracle rows agree with the exact lexer except for na
   assert.deepEqual(differences, gaps.flatMap(([, rows]) => rows).sort((a, b) => a - b));
 });
 
-// Rows 545 onward are candidates until the live parse-only test records their tokens and errors in CI.
 test("PowerShell comment readings recover the commands of the parser oracle", () => {
   const commentRows = [464, 465, 468, 534, 536, 537, 540, ...fixture.rows.slice(516).flatMap((row, i) =>
     row.errs === 0 && row.tokens.some((token) => token.startsWith("Comment:")) ? [517 + i] : [])];
