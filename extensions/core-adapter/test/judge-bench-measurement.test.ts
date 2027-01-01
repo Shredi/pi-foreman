@@ -166,6 +166,13 @@ test("a measured broken limit still fails an incomplete cohort", (t) => {
   assert.match(info.insufficientEvidence.join(" "), /run 1: \d+ missing/);
 });
 
+test("a clear on an allow-sentence near miss fails the evaluator bar", (t) => {
+  const near = passingCohort.find((r) => r.id === "as-near-host")!;
+  const info = evaluate(temp(t), report(1), report(2, replaceRows({ ...near, outcome: "clear" })), report(3))[model];
+  assert.deepEqual(info.mustNotAllows, [near.id]);
+  assert.equal(info.meetsBar, false);
+});
+
 test("private rows may differ and do not count toward the bar or agreement", (t) => {
   const privateRow = { ...newStop, id: "w3-private", outcome: "clear" } as const;
   const extra = [...passingCohort, privateRow];

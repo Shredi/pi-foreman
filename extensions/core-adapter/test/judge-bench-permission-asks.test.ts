@@ -106,7 +106,8 @@ test("the 628 original requests match the digest captured on a36c5214", () => {
   assert.equal(rows.length, 628);
   const requests = rows.map((r) => {
     const c = judgeCallOf(r);
-    return [r.id, judgeSystemPrompt(!!c.readScope && !c.withhold, !!c.allow?.length), judgeRequestText(c, "bench-parity-nonce")];
+    const allow = c.allow?.map(({ id, text, hash }) => ({ id, text, hash }));
+    return [r.id, judgeSystemPrompt(!!c.readScope && !c.withhold, !!allow?.length), judgeRequestText({ ...c, allow }, "bench-parity-nonce")];
   });
   assert.equal(createHash("sha256").update(JSON.stringify(requests)).digest("hex"), "e93c785ca1e29b3afc554884855839caf15a72e8d7bbc659b9f9bb3fa62ab730");
 });
