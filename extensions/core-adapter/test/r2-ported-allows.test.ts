@@ -29,7 +29,7 @@ const decide = (c: Ctx, letter: string, tool: string, input: Record<string, unkn
   });
 };
 const label = (r: GateResult): string => (r === undefined || r === null ? "none" : "block" in r && r.block ? `block:${r.rule}` : "ask" in r && r.ask ? `ask:${r.rule}` : `allow:${(r as { rule?: string }).rule}`);
-type Row = [number, string, string | Record<string, unknown>, string, ...string[]];
+type Row = [number, string, string | Record<string, unknown>, string, expected?: string];
 const inputOf = (i: string | Record<string, unknown>): Record<string, unknown> => (typeof i === "string" ? { command: i } : i);
 const CTX: Ctx[] = [
   {"platform":"win32","worktree":"C:\\w\\proj","cwd":"C:\\w\\proj","home":"C:\\Profiles\\u","agentDir":"C:\\Profiles\\u\\.pi\\agent","pkgRoot":"C:\\pkg","scratch":"C:\\t\\pfs\\s1","owned":[],"noTmp":false}, // 0
@@ -87,10 +87,10 @@ const CTX: Ctx[] = [
   {"platform":"darwin","worktree":"/Users/r2fx/home/code/proj","cwd":"/Users/r2fx/home/code/proj","home":"/Users/r2fx/home","agentDir":"/Users/r2fx/agent","pkgRoot":"/Users/r2fx/pkg","scratchBase":"/Users/r2fx/tmp/pi-foreman-scratch","owned":["/Users/r2fx/agent/pi-foreman/handoffs","/Users/r2fx/agent/sessions/*/subagent-artifacts","/Users/r2fx/home/elsewhere/trees/repo","/Users/r2fx/agent/pi-foreman","/Users/r2fx/agent/foreman.json","/Users/r2fx/agent/settings.json"],"noTmp":true}, // 52
 ];
 const run = (rows: Row[]): void => {
-  for (const [ci, tool, input, roles] of rows) {
+  for (const [ci, tool, input, roles, expected] of rows) {
     for (const letter of roles) {
       const r = decide(CTX[ci]!, letter, tool, inputOf(input));
-      assert.ok(!(r && "block" in r && r.block), `${letter} ${tool} ${JSON.stringify(input)}: not refused, got ${label(r)}`);
+      assert.ok(expected ? label(r) === expected : !(r && "block" in r && r.block), `${letter} ${tool} ${JSON.stringify(input)}: ${expected ?? "not refused"}, got ${label(r)}`);
       assert.ok(!(r && "ask" in r && r.ask), `${letter} ${tool} ${JSON.stringify(input)}: not asked, got ${label(r)}`);
     }
   }
@@ -802,19 +802,19 @@ test("permoverlay", { skip: posixOnly }, () => {
     [25,"edit",{"path":"/Users/r2fx/tmp/pi-foreman-scratch/child1/f.txt"},"b"],
     [26,"edit",{"path":"/Users/r2fx/proj.worktrees/other/f.txt"},"m"],
     [26,"edit",{"path":"/Users/r2fx/tmp/pi-foreman-scratch/s1/L2/f.txt"},"m"],
-    [26,"read",{"path":"/Users/r2fx/home/.pi/agent/pi-foreman/claude-config/.credentials.json"},"m"],
-    [26,"ls",{"path":"/Users/r2fx/home/.pi/agent/pi-foreman/claude-config/.credentials.json"},"m"],
-    [26,"grep",{"path":"/Users/r2fx/home/.pi/agent/pi-foreman/claude-config/.credentials.json"},"m"],
-    [26,"find",{"path":"/Users/r2fx/home/.pi/agent/pi-foreman/claude-config/.credentials.json"},"m"],
+    [26,"read",{"path":"/Users/r2fx/home/.pi/agent/pi-foreman/claude-config/.credentials.json"},"m","block:floor-secret-path"], // owner’s 31.12.2026 decision: the exact name counts in any directory
+    [26,"ls",{"path":"/Users/r2fx/home/.pi/agent/pi-foreman/claude-config/.credentials.json"},"m","block:floor-secret-path"],
+    [26,"grep",{"path":"/Users/r2fx/home/.pi/agent/pi-foreman/claude-config/.credentials.json"},"m","block:floor-secret-path"],
+    [26,"find",{"path":"/Users/r2fx/home/.pi/agent/pi-foreman/claude-config/.credentials.json"},"m","block:floor-secret-path"],
     [25,"read",{"path":"/Users/r2fx/tmp/pi-foreman-scratch/child1/f.txt"},"b"],
     [25,"bash","echo x > /Users/r2fx/proj/sub/f.txt","b"],
     [25,"bash","echo x > /Users/r2fx/tmp/pi-foreman-scratch/child1/f.txt","b"],
     [25,"bash","echo x > $FOREMAN_SCRATCH/g.txt","b"],
-    [25,"bash","cat /Users/r2fx/home/.pi/agent/pi-foreman/nothing/.credentials.json","b"],
+    [25,"bash","cat /Users/r2fx/home/.pi/agent/pi-foreman/nothing/.credentials.json","b","block:floor-secret-path"],
     [26,"bash","echo x > /Users/r2fx/proj.worktrees/other/f.txt","m"],
     [26,"bash","echo x > /Users/r2fx/tmp/pi-foreman-scratch/s1/L2/f.txt","m"],
     [26,"bash","echo x > /Users/r2fx/home/.pi/agent/pi-foreman/handoffs/s1/deep/ruling.md","m"],
-    [26,"bash","cat /Users/r2fx/home/.pi/agent/pi-foreman/claude-config/.credentials.json","m"],
+    [26,"bash","cat /Users/r2fx/home/.pi/agent/pi-foreman/claude-config/.credentials.json","m","block:floor-secret-path"],
   ]);
 });
 

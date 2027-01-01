@@ -6,7 +6,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { MAX_DEPTH, parseErrorCuts, carryFacts, blankComments, blankHeredocBodies, parseShell, shellReadsStdin, type ShellSegment } from "./shellast.ts";
-import { comparableFs, lexUnder, sameOrUnder, shortNameSpellings, tildeWord, type Resolver } from "./pathnorm.ts";
+import { comparableFs, lexUnder, sameOrUnder, shortNameSpellings, tildeWord, withLookupCache, type Resolver } from "./pathnorm.ts";
 import { globMatch, globSegMatch, wildcardRegExp } from "./glob.ts";
 import { linkOperand } from "./linkoperand.ts";
 import { expandWord, foldFor, formsOf, inOwnTemp, insideRoot, insideWriteRoots, physicalTarget, realDeep, realDefault, realPlace, realSpelling, slash, wordPaths } from "./pathrules.ts";
@@ -15,7 +15,9 @@ import { FIND_BAD, GIT_READ, READ_CLASS, READ_PROGS, RUNNERS, WRITE_FLAGS, gitRe
 import { nonPathArgs } from "./patternargs.ts";
 import { ENV_EXEMPT, ENV_FILE, GIT_CONFIG_FILE, linkWords, SECRET_DIRS, SECRET_EXTRA, SECRET_FILE, SECRET_NAMES, secretNameMatch, sshPublicKeyFile, type LinkCheck } from "./secretnames.ts";
 export { SECRET_GLOBS, SECRET_PATHS_FILE } from "./secretnames.ts";
-import { braceVariants, dataWord, operandChecks } from "./secretoperand.ts";
+import { secretGlob, settingsLogin, toolSecretPath, windowsProfilePath } from "./loginfiles.ts";
+export { PATH_KEYS, PATH_TOOL_KEYS } from "./loginfiles.ts";
+import { BRACE_LIMIT, braceVariants, dataWord, operandChecks } from "./secretoperand.ts";
 export { braceVariants } from "./secretoperand.ts";
 import { targetFacts, unreadTarget, unresolvedList } from "./shellredirect.ts";
 import { SSH_ARG } from "./protected.ts";
@@ -1015,8 +1017,7 @@ export function sshPublicKey(word: string, env: FloorEnv): boolean {
   try {
     const win = (env.platform ?? process.platform) === "win32";
     let x = slash(word.replace(/^(["'])(.*)\1$/, "$2"));
-    // the Windows spellings of the profile (the `$env:USERPROFILE` form) are the home dir
-    if (win && env.home) x = x.replace(/^(?:%USERPROFILE%|\$env:USERPROFILE|\$\{env:USERPROFILE\})(?=\/|$)/i, () => slash(env.home!));
+    if (win) x = windowsProfilePath(x, env.home);
     if (!env.home || /[$`*?[{%]/.test(x.replace(/^\$\{?HOME\}?/, ""))) return false;
     const abs = resolveWord(x, env.cwd, env);
     if (abs === null) return false;
@@ -1111,16 +1112,20 @@ function secretTargets(word: string, env: FloorEnv, read: boolean, links: LinkCh
   return out;
 }
 
+function secretReadException(word: string, env: FloorEnv): boolean {
+  return (word.endsWith(".pub") && sshPublicKey(word, env)) || scratchGitConfigRead(word, env);
+}
+
 /** The name tests of `secretPath` on one spelling: no link is followed. */
 function secretName(word: string, env: FloorEnv, read = false): FloorHit | null {
-  const except = (x: string): boolean => read && ((x.endsWith(".pub") && sshPublicKey(x, env)) || scratchGitConfigRead(x, env));
+  const except = (x: string): boolean => read && secretReadException(x, env);
   const auth = (v: string): boolean => {
     const abs = expandWord(v, env);
     if (abs === null) return false;
     const mine = formsOf(abs, env);
     return authFiles(env).some((a) => formsOf(a, env).some((f) => mine.includes(f)));
   };
-  const found = secretNameMatch(word, env, slash, except, auth);
+  const found = secretNameMatch(word, env, slash, except, auth, (v) => settingsLogin(v, env));
   return found === "cut" ? NESTED_AT_HIT : found ? secretHit(found.x, found.word) : null;
 }
 
@@ -2217,30 +2222,25 @@ export function fieldLineFloors(line: string, segments: ShellSegment[], env: Flo
   return ask;
 }
 
-/** The input keys a path tool call is floored on (the path keys are also what the gate reads for the public-key rule id). */
-export const PATH_KEYS = ["path", "file_path", "filePath"];
-export const PATH_TOOL_KEYS = [...PATH_KEYS, "src", "dst", "glob", "pattern"];
-
 /** The path tools that only read: an SSH public key in ~/.ssh is no secret for them (sshPublicKey). One set for the floors and the gate. */
 export const READ_PATH_TOOLS: ReadonlySet<string> = new Set(["read", "grep", "find", "ls"]);
 
 /** The floors of a path tool call (read, write, edit, grep, find, ls, foreman_move, foreman_copy): a secret or key path. */
 export function pathFloors(input: Record<string, unknown>, env: FloorEnv, tool?: string, readField?: string | null, read = false): FloorHit | null {
-  // a configured read tool (gate.readTools): its path field and `glob` only; `pattern`/`patterns` are search patterns. The `pattern` of `grep` is search text too; the one of `find` is a file filter and stays
-  const keys = readField !== undefined ? (readField === null ? ["glob"] : [readField, "glob"]) : tool === "grep" ? PATH_TOOL_KEYS.filter((k) => k !== "pattern") : PATH_TOOL_KEYS;
-  for (const k of keys) {
-    const v = input[k];
-    if (typeof v === "string" && v) {
-      // `glob` and `pattern` are file filters: only their text is judged, no link is followed
-      const h = secretPath(v, env, read, k === "glob" || k === "pattern" ? "off" : "follow");
-      if (h) return h;
+  return withLookupCache(() => {
+    const direct = toolSecretPath(input, tool, readField, (v, links) => secretPath(v, env, read, links));
+    if (direct) return direct;
+    const glob = input.glob;
+    if ((tool === "grep" || readField !== undefined) && typeof glob === "string") {
+      const found = secretGlob(glob, input, env, readField, (v, place) => secretName(v, place, read), (v) => read && secretReadException(v, env), (dir) => resolveWord(dir, env.cwd, env));
+      if (typeof found === "string") return hit("secret-path", found === "cut" ? `This file filter expands to ${BRACE_LIMIT} or more names. Split it into smaller searches.` : "This file filter is too long or covers too much path text. Shorten it or split it into smaller searches.", found === "cut" ? glob : undefined);
+      if (found) return { ...found, fragment: cutFragment(glob) };
     }
-  }
-  return tool !== undefined && WRITE_TOOLS.has(tool) ? protectedToolWrite(tool, input, env) : null;
+    return tool !== undefined && WRITE_TOOLS.has(tool) ? protectedToolWrite(tool, input, env) : null;
+  });
 }
 
 // ------------------------------------------------------------------ policy files, harness state, config keys (writes)
-
 const WRITE_TOOLS = new Set(["write", "edit", "foreman_move", "foreman_copy"]);
 /** A foreman config file by name (`foreman.json`, `foreman.defaults.json`, `foreman.local.json`). */
 const CONFIG_FILE = /(?:^|[\\/])foreman(?:[.-][\w.-]*)?\.json$/;
