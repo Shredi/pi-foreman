@@ -25,8 +25,9 @@ const pinBudget = (chars: number, work: number) => memoLookup("ps-budget", () =>
 const nestingError = { message: /nested too deeply/ };
 const tools = ["powershell", "bash"] as const;
 const toolCommand = (tool: typeof tools[number], line: string) => tool === "bash" ? `pwsh -c ${quote(line)}` : line;
-const depsOf = (child: boolean): GateDeps => ({
-  env: () => ({ cwd, home, agentDir, platform: "linux", writeRoots: [cwd], child, builder: child, resolver: () => null }),
+const posix = { cwd, home, agentDir, platform: "linux" };
+const depsOf = (child: boolean, { cwd, home, agentDir, platform } = posix): GateDeps => ({
+  env: () => ({ cwd, home, agentDir, platform, writeRoots: [cwd], child, builder: child, resolver: () => null }),
   roots: () => ({ worktree: cwd, home, agentDir, scratch: [], tmp: [], owned: [], install: [], roundFlow: [], handoffs: [], child, builder: child, role: child ? "builder" : "foreman", tmpAccess: false }),
   unclassified: "judge",
 });
@@ -181,19 +182,20 @@ test("over-budget nested lines block even with a delete, and fixed texts share t
 });
 
 test("a decoded iex body keeps the install floor and shares the nesting budget", () => {
-  const install = "/fixture install";
-  const deps = depsOf(true), roots = deps.roots!;
+  const install = path.resolve("/fixture install"), worktree = path.resolve(cwd), userHome = path.resolve(home);
+  const deps = depsOf(true, { cwd: worktree, home: userHome, agentDir: path.resolve(agentDir), platform: process.platform });
+  const roots = deps.roots!;
   deps.roots = (dir) => ({ ...roots(dir), install: [install] });
   const run = (depth: number) => {
-    const body = words(depth, `Set-Content ‘${install}/fixture.txt’ fixture-ok`);
+    const body = words(depth, `Set-Content ‘${path.join(install, "fixture.txt")}’ fixture-ok`);
     // Mixed quote pairs keep this path split until the third pass decodes the text.
     const cmd = `$fixture=iex '${body.replaceAll("‘", "'‘").replaceAll("’", "'’")}'`;
-    return gateEvaluate("powershell", { cmd }, cwd, deps);
+    return gateEvaluate("powershell", { cmd }, worktree, deps);
   };
   const shallow = run(10).result;
   assert.ok(shallow && "block" in shallow);
   assert.equal(shallow.rule, "install-root-write"); // Same floor as main.
-  psBlock(run(233)); // First depth that exhausts the budget, while inspecting the decoded text.
+  psBlock(run(300)); // Leave room for native path lengths to differ and still exhaust the budget in the decoded text.
 });
 
 test("both gate catches turn a budget exception during the iex walk into ps-nesting", () => {

@@ -29,7 +29,7 @@ const KINDS = ["owner", "round", "child", "headless"];
 const DIRECT_ASKS = ["floor-policy-file", "floor-config-keys", "self-modification", "install-root-write"];
 const JUDGE_DENIALS = ["judge:invalid_verdict", "judge:model", "judge:no_model", "judge:provider_error", "judge:timeout"];
 const RULES = [
-  ...LIMITS, ...DIRECT_ASKS, "ask", "gate-error", "no-rule", "tool-path-unreadable", "user-stop",
+  ...LIMITS, ...DIRECT_ASKS, "ask", "gate-error", "no-rule", "ps-nesting", "tool-path-unreadable", "user-stop",
   "child-pr-create", "child-pr-merge", "child-protect", "child-readonly-write", "child-reviewer-write", "child-write-outside",
   "danger-config-keys", "danger-delete-unknown-target", "danger-disk-wipe", "danger-download-shell", "danger-fs-scan", "danger-git", "danger-git-config", "danger-git-push", "danger-inject", "danger-inline-code", "danger-install", "danger-kill-pattern", "danger-login-file", "danger-net-write", "danger-policy-file", "danger-publish", "danger-remote", "danger-remote-command", "danger-unclassified", "danger-unknown-program", "danger-unknown-write-target", "danger-unparsed", "danger-write-outside",
   "floor-builtin-deny", "floor-chmod-system", "floor-delete-outside", "floor-disk", "floor-download-shell", "floor-git-attributes-file", "floor-git-push-child", "floor-git-push-protected", "floor-overwrite-outside", "floor-privilege", "floor-publish", "floor-rm-system", "floor-secret-path", "floor-shutdown",
