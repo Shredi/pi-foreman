@@ -180,6 +180,22 @@ test("over-budget nested lines block even with a delete, and fixed texts share t
   psBlock(evaluate(lines.map(iex).join("; ")));
 });
 
+test("a decoded iex body keeps the install floor and shares the nesting budget", () => {
+  const install = "/fixture install";
+  const deps = depsOf(true), roots = deps.roots!;
+  deps.roots = (dir) => ({ ...roots(dir), install: [install] });
+  const run = (depth: number) => {
+    const body = words(depth, `Set-Content ‘${install}/fixture.txt’ fixture-ok`);
+    // Mixed quote pairs keep this path split until the third pass decodes the text.
+    const cmd = `$fixture=iex '${body.replaceAll("‘", "'‘").replaceAll("’", "'’")}'`;
+    return gateEvaluate("powershell", { cmd }, cwd, deps);
+  };
+  const shallow = run(10).result;
+  assert.ok(shallow && "block" in shallow);
+  assert.equal(shallow.rule, "install-root-write"); // Same floor as main.
+  psBlock(run(233)); // First depth that exhausts the budget, while inspecting the decoded text.
+});
+
 test("both gate catches turn a budget exception during the iex walk into ps-nesting", () => {
   // First the outer gate run, then its enqueue; the third call starts the body's gate run.
   for (const at of [2, 3]) withLookupCache(() => {

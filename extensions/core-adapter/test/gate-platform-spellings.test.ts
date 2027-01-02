@@ -156,13 +156,24 @@ test("CRLF line ends: a cat/tee data heredoc body stays masked, a body fed to a 
   }
 });
 
-test("a secret-path floor on the agent's auth file folds case on win32 and darwin, never on linux", () => {
+test("the agent's default auth file: Pi's auth-path comparison and rule D", () => {
   const env = (platform: string): FloorEnv => ({ platform, cwd: "/w/repo", home: "/h/me", agentDir: "/h/me/.pi/agent", writeRoots: [] });
   const hit = (w: string, platform: string): boolean => secretPath(w, env(platform)) !== null;
   for (const p of ["win32", "darwin", "linux"]) assert.equal(hit("/h/me/.pi/agent/auth.json", p), true, p);
-  for (const w of ["/H/ME/.PI/agent/AUTH.JSON", "/h/me/.pi/AGENT/auth.json"]) {
+  for (const [w, linuxHit] of [
+    ["/H/ME/.PI/agent/AUTH.JSON", false],
+    ["/h/me/.pi/AGENT/auth.json", true], // Rule D matches login names under a home dot-folder regardless of case.
+  ] as const) {
     assert.equal(hit(w, "win32"), true, `win32: ${w}`);
     assert.equal(hit(w, "darwin"), true, `darwin: ${w}`);
-    assert.equal(hit(w, "linux"), false, `linux: ${w}`);
+    assert.equal(hit(w, "linux"), linuxHit, `linux: ${w}`);
+  }
+});
+
+test("Pi's auth-path comparison folds case on win32 and darwin, never on linux", () => {
+  for (const platform of ["win32", "darwin", "linux"]) {
+    const env: FloorEnv = { platform, cwd: "/w/repo", home: "/h/me", agentDir: "/w/pi/agent", writeRoots: [] };
+    assert.notEqual(secretPath("/w/pi/agent/auth.json", env), null, platform);
+    assert.equal(secretPath("/w/pi/AGENT/auth.json", env) !== null, platform !== "linux", platform);
   }
 });

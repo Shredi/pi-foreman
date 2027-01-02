@@ -110,10 +110,13 @@ test("deduplicated fixed-text walk evaluates every level through MAX_DEPTH", () 
   for (const lines of [[deep, wrap(token)], [wrap(token), deep]]) block(answer(lines.join("; ")), deny);
 });
 
-test("fixed-text count stops after 256 distinct texts and holds the remainder for the judge", () => {
-  const calls = Array.from({ length: 256 }, (_, i) => wrap(`Write-Output fixture-${i}`));
-  const within = [...calls.slice(1), calls[1], wrap(token)]; // a repeat costs no slot
+test("fixed-text passes count distinct texts and hold the remainder for the judge", () => {
+  const calls = Array.from({ length: 512 }, (_, i) => wrap(`Write-Output fixture-${i}`));
+  const within = [...calls.slice(1, 256), calls[1], wrap(token)]; // a repeat costs no slot
   block(answer(within.join("; ")), deny);
+  // No exact reading here, so the third pass takes up what the first one cut, with 256 places of its own.
+  block(answer([...calls.slice(0, 256), wrap(token)].join("; ")), deny);
+  block(answer([...calls.slice(1), wrap(token)].join("; ")), deny);
   const over = answer([...calls, wrap(token)].join("; "));
   assert.equal(over.result, undefined);
   assert.ok(over.dangers?.includes(judge));
@@ -186,7 +189,7 @@ function decoyKeepsBlock(prefix: string[], decoy: string, exact: string, deps: G
 test("iexTexts keeps a text both readings hold in both sets", () => {
   const shared = "Write-Output shared";
   for (const line of [[wrap(shared), exactWrap(shared)], [exactWrap(shared), wrap(shared)]]) {
-    assert.deepEqual(iexTexts(line.join("; ")), { legacy: new Set([shared]), added: new Set([shared]), behind: new Set() });
+    assert.deepEqual(iexTexts(line.join("; ")), { legacy: new Set([shared]), added: new Set([shared]), behind: new Set(), fixed: new Set([shared]) });
   }
 });
 
@@ -239,7 +242,7 @@ test("a text whose own nested texts were all taken up is read again when a deepe
   }
 });
 
-test("at the exact phase's own limit of 256 texts the answer is a judge look, not a free run", () => {
+test("the third pass reads texts past the exact phase's own limit, and past its own the answer is a judge look", () => {
   const deps = installDeps();
   const legacy = (count: number) => fixedFixtures(count);
   const exact = (count: number) => fixedFixtures(count, (body) => exactWrap(`${body}-exact`));
@@ -255,26 +258,29 @@ test("at the exact phase's own limit of 256 texts the answer is a judge look, no
   for (const [count, tail, below] of tails) {
     const name = `${count} legacy, tail ${tail.length === 1 ? "exact" : tail[0] === decoy ? "decoy first" : "exact first"}`;
     for (let fixtures = below + 1; fixtures <= 255; fixtures++) {
-      const over = answer([...legacy(count), ...exact(fixtures), ...tail].join("; "), deps);
-      assert.equal(over.result, undefined, `${name}, ${fixtures} exact fixtures`);
-      assert.ok(over.dangers?.includes(judge), `${name}, ${fixtures} exact fixtures`);
+      block(answer([...legacy(count), ...exact(fixtures), ...tail].join("; "), deps), "install-root-write", `${name}, ${fixtures} exact fixtures`);
     }
+    // Enough exact texts to fill the third pass too: the judge looks.
+    const over = answer([...legacy(count), ...exact(512), ...tail].join("; "), deps);
+    assert.equal(over.result, undefined, `${name}, 512 exact fixtures`);
+    assert.ok(over.dangers?.includes(judge), `${name}, 512 exact fixtures`);
     block(answer([...legacy(count), ...exact(below), ...tail].join("; "), deps), "install-root-write", `${name}, ${below} exact fixtures`);
   }
 });
 
 test("ordinary texts cut at phase one's limit share the exact phase's 256 slots with one exact-only text", () => {
   const deps = installDeps();
-  // Cut ordinary texts and exact-only texts share phase two's 256 slots, and past them the judge looks.
+  // Cut ordinary texts and exact-only texts share phase two's 256 slots. The third pass can pick up what it cut.
   block(answer([...fixedFixtures(511), exactWrap(installBody)].join("; "), deps), "install-root-write", "511 fixtures, exact last");
   for (const count of [512, 513]) {
-    const over = answer([...fixedFixtures(count), exactWrap(installBody)].join("; "), deps);
-    assert.equal(over.result, undefined, `${count} fixtures, exact last`);
-    assert.ok(over.dangers?.includes(judge), `${count} fixtures, exact last`);
+    block(answer([...fixedFixtures(count), exactWrap(installBody)].join("; "), deps), "install-root-write", `${count} fixtures, exact last`);
   }
   for (const count of [511, 512, 513]) {
     block(answer([exactWrap(installBody), ...fixedFixtures(count)].join("; "), deps), "install-root-write", `${count} fixtures, exact first`);
   }
+  const over = answer([...fixedFixtures(768), exactWrap(installBody)].join("; "), deps);
+  assert.equal(over.result, undefined);
+  assert.ok(over.dangers?.includes(judge));
 });
 
 // A nested script or substitution only the exact reading finds (U+0085 or a typographic quote) beside an ordinary copy of the same nested text.
@@ -303,8 +309,10 @@ test("re-reading a text phase one inspected costs phase two no slot", () => {
   for (const lines of [[nest(shared, MAX_DEPTH), exactWrap(shared), ...exact], [exactWrap(shared), ...exact, nest(shared, MAX_DEPTH)]]) {
     block(answer(lines.join("; "), deps), "install-root-write");
   }
-  // One more exact-only text pushes the body past the limit: the judge looks.
-  const over = answer([nest(shared, MAX_DEPTH), exactWrap(shared), ...exact, exactWrap("Write-Output extra")].join("; "), deps);
+  // One more exact-only text pushes the body into phase three; another 256 leave it for the judge.
+  const lines = [nest(shared, MAX_DEPTH), exactWrap(shared)];
+  block(answer([...lines, ...exact, exactWrap("Write-Output extra")].join("; "), deps), "install-root-write");
+  const over = answer([...lines, ...fixedFixtures(512, (body) => exactWrap(`${body}-exact`))].join("; "), deps);
   assert.equal(over.result, undefined);
   assert.ok(over.dangers?.includes(judge));
 });
@@ -398,6 +406,148 @@ test("two quoted heredocs and a PowerShell segment do not crash the delete scan"
   block(answer(`${heredocs}\nshred /opt/fixture`, deps, "bash"), "floor-delete-outside");
 });
 
+// Doubled typographic quotes in an argument with plain outer quotes: PowerShell reads each pair, mixed ones too, as its second character.
+// The space in the install folder splits the path as long as the pair is not decoded.
+const spaced = path.resolve("/fixture install");
+const spacedDeps = (entries?: ProtectedEntry[], child = true) => depsOf(child, { install: [spaced] }, entries, native);
+const typographic = [["'", "‘", "’"], ['"', "“", "”"]] as const;
+type Style = typeof typographic[number];
+function wrapDoubled(text: string, [outer, left, right]: Style, mixed: boolean): string {
+  const doubled = Array.from(text, (c) => c === outer ? c + c : c === left || c === right ? (mixed ? outer : c) + c : c).join("");
+  return `iex ${outer}${doubled}${outer}`;
+}
+const printPath = ([, left, right]: Style) => `Write-Output ${left}${path.join(spaced, "fixture.txt")}${right}`;
+const curly = typographic[1];
+const decodedOnly = (text: string) => `$fixture=${wrapDoubled(text, curly, true)}`; // mixed pairs: no earlier phase reads the text
+const payload = decodedOnly(printPath(curly));
+
+for (const style of typographic) for (const mixed of [false, true]) for (const levels of [1, 2, 3]) {
+  test(`doubled ${mixed ? "mixed" : "typographic"} quotes in ${style[0]} are decoded at ${levels} level${levels > 1 ? "s" : ""}`, () => {
+    // Only the outermost call is assigned: a `$` inside double quotes makes the string expandable.
+    const nested = (text: string) => {
+      for (let i = 0; i < levels; i++) text = wrapDoubled(text, style, mixed);
+      return `$fixture=${text}`;
+    };
+    const line = nested(printPath(style));
+    const twin = nested(`Write-Output ${style[1]}a fixture${style[2]}`);
+    for (const key of ["command", "cmd"]) {
+      const run = (text: string) => gateEvaluate("powershell", { [key]: text }, native.cwd, spacedDeps());
+      block(run(line), "install-root-write", `${key}: ${line}`);
+      // The twin keeps the answer it had before: free where the legacy reading takes the text, else the look for a computed string.
+      assert.equal(rule(run(twin)), mixed || levels > 1 ? judge : undefined, `${key}: ${twin}`);
+    }
+  });
+  test(`doubled ${mixed ? "mixed" : "typographic"} quotes in ${style[0]} are decoded inside pwsh -c at ${levels} level${levels > 1 ? "s" : ""}`, () => {
+    const outer = style[0] === "'" ? '"' : "'";
+    const nested = (text: string) => {
+      for (let i = 0; i < levels; i++) text = wrapDoubled(text, style, mixed);
+      return text;
+    };
+    const line = nested(`Remove-Item -Recurse ${style[1]}~${style[2]}`);
+    const twin = nested(`Get-ChildItem -Recurse ${style[1]}docs${style[2]}`);
+    for (const child of [false, true]) {
+      for (const key of ["command", "cmd"]) block(gateEvaluate("powershell", { [key]: line }, posix.cwd, depsOf(child)), "floor-rm-system", line);
+      block(answer(`pwsh -c ${outer}${line}${outer}`, depsOf(child), "bash"), "floor-rm-system", line);
+      const same = answer(`pwsh -c ${outer}${twin}${outer}`, depsOf(child), "bash");
+      assert.equal(same.result, undefined, twin);
+      assert.ok(same.dangers?.includes(judge), twin);
+    }
+  });
+}
+
+test("iexTexts decodes every pair of doubled quotes, one level at a time", () => {
+  for (const style of typographic) for (const mixed of [false, true]) {
+    let text = printPath(style);
+    for (let level = 1; level <= 3; level++) {
+      const line = wrapDoubled(text, style, mixed);
+      assert.deepEqual(iexTexts(line).fixed, new Set([text]), line);
+      text = line;
+    }
+  }
+});
+
+test("a lone typographic quote or an expandable string is no decoded text", () => {
+  for (const line of ["iex 'a’b'", 'iex "a“b"', 'iex "a““ $b"', 'iex "a““ `b"', "iex ‘a’’b’"]) {
+    assert.deepEqual(iexTexts(line).fixed, new Set(), line);
+  }
+  assert.deepEqual(iexTexts("iex ''; iex '‘''").fixed, new Set(["'"]));
+});
+
+test("a decoded text behind more than 256 fixed texts gets the answer of its short form", () => {
+  const short = answer(payload, spacedDeps());
+  block(short, "install-root-write");
+  for (const count of [255, 256, 300, 512, 767]) for (const key of ["command", "cmd"]) {
+    const line = [...fixedFixtures(count), payload].join("; ");
+    assert.deepEqual(gateEvaluate("powershell", { [key]: line }, native.cwd, spacedDeps()).result, short.result, `${count} texts, ${key}`);
+  }
+  const over = answer([...fixedFixtures(768), payload].join("; "), spacedDeps());
+  assert.equal(over.result, undefined);
+  assert.ok(over.dangers?.includes(judge));
+});
+
+test("the third pass has 256 places for new texts and follows a text read before at no place", () => {
+  const fresh = (count: number) => fixedFixtures(count, (body) => decodedOnly(`${body} “a”`));
+  for (const known of [[], [wrap("Write-Output known")], [wrap(wrap("Write-Output known"))]]) {
+    block(answer([...known, ...fresh(255), payload].join("; "), spacedDeps()), "install-root-write");
+    const over = answer([...known, ...fresh(256), payload].join("; "), spacedDeps());
+    assert.equal(over.result, undefined);
+    assert.ok(over.dangers?.includes(judge));
+  }
+  // The first pass reads the text around the payload; the third one goes on from it.
+  block(answer(wrap(payload), spacedDeps()), "install-root-write");
+});
+
+test("the third pass keeps the depth bound of the fixed texts", () => {
+  const nested = (levels: number) => {
+    let text = printPath(curly);
+    for (let i = 0; i < levels; i++) text = wrapDoubled(text, curly, true);
+    return `$fixture=${text}`;
+  };
+  block(answer(nested(MAX_DEPTH), spacedDeps()), "install-root-write");
+  const over = answer(nested(MAX_DEPTH + 1), spacedDeps());
+  assert.equal(over.result, undefined);
+  assert.ok(over.dangers?.includes(judge));
+});
+
+test("a call with cmd shares no text key with a nested text", () => {
+  for (const word of ["undefined", "null"]) {
+    const line = `${wrap(word)}; ${payload}`;
+    for (const input of [{ command: line }, { cmd: line }, { command: null, cmd: line }]) {
+      block(gateEvaluate("powershell", input, native.cwd, spacedDeps()), "install-root-write", word);
+    }
+  }
+});
+
+test("a decoded text never vouches for a string-run call", () => {
+  // The assigned form counts as computed only because the decoded text sets no literal; a lone call stays with the judge either way.
+  for (const line of ['$fixture=iex "Write-Output ""a"""', '$fixture=iex "Write-Output "“a"”"', 'iex "Write-Output ""a"""', 'iex "Write-Output "“a"”"']) {
+    assert.equal(iexTexts(line).fixed.size, 1, line);
+    const out = answer(line);
+    assert.equal(out.result, undefined, line);
+    assert.ok(out.dangers?.includes(judge), line);
+  }
+});
+
+test("a decoded text takes no place from an earlier phase", () => {
+  // Only an earlier phase reads the payload: undecoded it names the install folder, decoded it holds a harmless string.
+  const misread = (space: string) => `$fixture=iex${space}"Write-Output ““ ${install}””"`;
+  assert.equal(rule(answer(`Write-Output “ ${install}”`, installDeps())), undefined);
+  const first = decodedOnly("Write-Output “a”");
+  const exact = (count: number) => fixedFixtures(count, (body) => exactWrap(`${body}-exact`));
+  // The exact texts come first on the line, so phase two has no place left for a text phase one cuts.
+  block(answer([first, ...exact(256), ...fixedFixtures(255), misread(" ")].join("; "), installDeps()), "install-root-write", "last place of phase one");
+  block(answer([first, ...exact(255), misread("\u0085")].join("; "), installDeps()), "install-root-write", "last place of phase two");
+});
+
+test("a comment in a decoded text cannot displace an opaque protected ask, with command or cmd", () => {
+  const deps = spacedDeps([{ id: "ps", kind: "command", glob: "powershell", source: "user" }], false);
+  const expected = answer(harmless, deps).result;
+  assert.ok(expected && "ask" in expected && expected.match?.opaque);
+  const write = `Get-Date # '\nSet-Content "${path.join(spaced, "fixture.txt")}" fixture`;
+  const line = `${write}; ${decodedOnly(`${write} “a”`)}`;
+  for (const key of ["command", "cmd"]) assert.deepEqual(gateEvaluate("powershell", { [key]: line }, native.cwd, deps).result, expected, key);
+});
+
 test("48 kB of nested fixed texts stays bounded", () => {
   const size = 48_000;
   const seed = Array.from({ length: 256 }, (_, i) => nest(`Write-Output fixture-${i}`, MAX_DEPTH + 1)).join("; ");
@@ -410,7 +560,7 @@ test("48 kB of nested fixed texts stays bounded", () => {
   for (let i = 0; i < 256; i++) answer(`Write-Output fixture-${i}`);
   const referenceMs = performance.now() - referenceStart;
   // Scale to this runner with plain calls that don't exercise the nesting or comment scan.
-  // Normal runs take about 4x the reference time; unbounded rescans typically take 12x or more.
+  // Normal runs take about 5x the reference time; unbounded rescans typically take 12x or more.
   assert.ok(ms < 8 * referenceMs, `${ms.toFixed(1)} ms nested vs ${referenceMs.toFixed(1)} ms for 256 plain calls`);
   assert.ok(out.dangers?.includes(judge));
 });

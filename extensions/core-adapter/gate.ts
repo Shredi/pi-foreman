@@ -498,7 +498,7 @@ export function gateEvaluate(toolName: string, input: unknown, cwd: string, deps
 
 const IEX_TEXT_LIMIT = 256;
 
-/** A fixed PowerShell string meets the gate as a bare line. Walk the legacy, exact and comment texts in order, breadth first in each pass. */
+/** A fixed PowerShell string meets the gate as a bare line. Walk the legacy, exact and comment texts in order, then the decoded texts, breadth first in each pass. */
 function powershellGate(input: unknown, cwd: string, deps: GateDeps): GateOutcome {
   const tool = "powershell";
   const lineRun = (inp: unknown): GateOutcome => {
@@ -521,10 +521,13 @@ function powershellGate(input: unknown, cwd: string, deps: GateDeps): GateOutcom
     // Phase one's depth and legacy texts for each text it inspected; null when it dropped some of them at a bound.
     const read = new Map<string, { depth: number; legacy: Set<string> | null }>();
     let limited = false;
+    // The texts of each inspected text with their doubled quotes decoded as PowerShell does, by the text of the call.
+    const fixedTexts = new Map<string, Set<string>>();
     const enqueue = (inp: Record<string, unknown>, depth: number, exact = false): Set<string> | null => {
       const line = expandedCommand(tool, inp, deps.roots?.(cwd), deps.env(cwd).platform);
       if (line === null) return new Set();
-      const { legacy, added, behind } = iexTexts(line);
+      const { legacy, added, behind, fixed } = iexTexts(line);
+      fixedTexts.set(commandText(inp) ?? line, fixed);
       let whole: Set<string> | null = legacy;
       for (const body of legacy) {
         if (exact) {
@@ -592,6 +595,28 @@ function powershellGate(input: unknown, cwd: string, deps: GateDeps): GateOutcom
         exactCount++;
         if (inspect(body, depth, true)) return strictest;
       }
+    }
+    // Phase three follows the decoded texts only, from the call itself, and inspects those no phase read, with places of its own.
+    let level = fixedTexts.get(commandText(input) ?? "") ?? new Set<string>();
+    const followed = new Set<string>();
+    let fixedCount = 0;
+    for (let depth = 1; level.size > 0; depth++) {
+      const next = new Set<string>();
+      for (const body of level) {
+        if (followed.has(body)) continue;
+        followed.add(body);
+        // A text an earlier phase read takes no place and is followed below the depth bound too.
+        if (!fixedTexts.has(body)) {
+          if (depth > MAX_DEPTH || fixedCount >= IEX_TEXT_LIMIT) {
+            noteLimit();
+            return strictest;
+          }
+          fixedCount++;
+          if (inspect(body, depth, true)) return strictest;
+        }
+        for (const inner of fixedTexts.get(body) ?? []) next.add(inner);
+      }
+      level = next;
     }
     return strictest;
   } catch (e) {
