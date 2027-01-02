@@ -7,6 +7,7 @@ import * as path from "node:path";
 import { forEachChild, parse } from "unbash";
 import type { Command, Redirected, SyntaxNode } from "unbash";
 import { inlineCode, segWriteWords, shellWriteTargets, unresolvedShellWriteWords, unresolvedWriteWords } from "./defaults.ts";
+import { withLookupCache } from "./pathnorm.ts";
 import { psCommentReadings, psDoubleQuote, psSingleQuote, psWhiteSpace } from "./pschars.ts";
 import { MAX_DEPTH, psReader, PsNestingError, psUncommentedLimit, type Parsed } from "./psunits.ts";
 import { psWords as psPathWords, type PhysicalPsWord } from "./pswords.ts";
@@ -196,14 +197,21 @@ const namesFileIn = (text: string, forms: string[]): boolean => {
   });
 };
 
-/** The legacy, exact and comment-aware PowerShell words, including `$( )` substitutions. */
-const psWords = (src: string): string[] => {
-  const words: string[] = [];
+/** The distinct legacy, exact and comment-aware PowerShell words, including `$( )` substitutions. */
+const psWords = (src: string): Set<string> => {
+  const words = new Set<string>();
   const pending: Array<{ src: string; depth: number }> = [];
   const reader = psReader(src);
   const seen = Array.from({ length: MAX_DEPTH + 1 }, () => new Set<string>());
+  const emitted = new Set<Parsed>();
+  const emit = (parsed: Parsed): void => {
+    if (emitted.has(parsed)) return;
+    emitted.add(parsed);
+    for (const pipe of parsed.pipelines) for (const unit of pipe) for (const word of unit) words.add(word);
+  };
   const read = (parsed: Parsed, depth: number): void => {
-    for (const pipe of parsed.pipelines) for (const unit of pipe) for (const word of unit) words.push(word);
+    emit(parsed);
+    // The same parse can still reach more substitutions when seen at a shallower depth.
     if (depth < MAX_DEPTH) for (const s of parsed.subs) collect(s, depth + 1);
   };
   const collect = (s: string, depth: number): void => {
@@ -221,7 +229,7 @@ const psWords = (src: string): string[] => {
     for (const text of uncommented) {
       if ((left -= text.length) < 0) break;
       const { parsed } = reader(text, comments);
-      for (const pipe of parsed.pipelines) for (const unit of pipe) for (const word of unit) words.push(word);
+      emit(parsed);
       for (const inner of parsed.subs) uncommented.add(inner);
     }
   }
@@ -333,28 +341,47 @@ function stdinTexts(cmd: string): StdinText[] | null {
  * resolves to a child dir (a read too).
  */
 function shellNamesRuling(toolName: string, cmd: string, cwd: string, dirs: Set<string>, childDirs: string[], inChild: (p: string) => boolean, platform: string): string | null {
-  const forms = childDirs.flatMap((d) => [path.resolve(d), realDir(d)]);
   if (shellOf(toolName) === "powershell") {
     const readings = (w: string): string[] => [w, w.replace(/^-{0,2}[A-Za-z][\w-]*[:=]/, ""), ...(codeWords(w) ?? w.match(/[A-Za-z0-9._-]+/g) ?? [])];
-    let read: string[];
+    let read: Set<string>;
     try {
       read = psWords(cmd);
     } catch (e) {
       if (e instanceof PsNestingError) return e.message;
       throw e;
     }
-    const words = read.flatMap((w) => {
+    const spellings = new Set<string>();
+    for (const w of read) {
+      spellings.add(w);
       let plain = "";
       for (const c of w) plain += c <= "\x7f" ? c : psSingleQuote(c) ? "'" : psDoubleQuote(c) ? '"' : psWhiteSpace(c) ? " " : c;
-      return plain === w ? readings(w) : [...readings(w), ...readings(plain)];
-    });
-    if (words.some((w) => inChild(w) || inChild(fold(w)))) return SELF_RULING_REASON;
-    const isDir = (w: string): boolean => dirs.has(realKey(path.resolve(cwd, fold(w))));
-    if (words.some((w) => isTrackedRulingName(w)) && words.some(isDir)) return SELF_RULING_REASON;
+      spellings.add(plain);
+    }
+    const expanded = new Set<string>();
+    for (const w of spellings) for (const v of readings(w)) expanded.add(v);
+    const words = [...expanded];
+    const filesChecked = new Set<string>();
+    const namesOwnRuling = (w: string): boolean => {
+      if (filesChecked.has(w)) return false;
+      filesChecked.add(w);
+      return inChild(w);
+    };
+    if (words.some((w) => namesOwnRuling(w) || namesOwnRuling(fold(w)))) return SELF_RULING_REASON;
+    if (words.some(isTrackedRulingName)) {
+      const folders = new Set<string>();
+      for (const w of words) {
+        const folder = path.resolve(cwd, fold(w));
+        if (folders.has(folder)) continue;
+        folders.add(folder);
+        if (dirs.has(realKey(folder))) return SELF_RULING_REASON;
+      }
+    }
     const physical: PhysicalPsWord[] = [];
-    psPathWords(cmd, cwd, os.homedir(), platform, undefined, physical);
-    return physical.some((w) => inChild(w.path)) ? SELF_RULING_REASON : null;
+    // The path reader skips repeated words; distinct spellings can still resolve the same path or ancestor.
+    withLookupCache(() => psPathWords(cmd, cwd, os.homedir(), platform, undefined, physical));
+    return physical.some((w) => namesOwnRuling(w.path)) ? SELF_RULING_REASON : null;
   }
+  const forms = childDirs.flatMap((d) => [path.resolve(d), realDir(d)]);
   const budget: { left: number; word?: string } = { left: VARIANT_CAP };
   if (posixNames(cmd, cwd, cwd, childDirs, forms, inChild, 0, budget)) return budget.word ? unresolvedReason(budget.word) : SELF_RULING_REASON;
   return platform === "win32" && nativeNames(cmd, cwd, [...forms, ...childDirs], inChild) ? SELF_RULING_REASON : null;

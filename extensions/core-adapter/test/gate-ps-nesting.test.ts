@@ -223,6 +223,46 @@ test("own-ruling reader visits repeated PowerShell texts once per depth", (t) =>
   assert.ok(rulingLookups.length > 0 && rulingLookups.length <= 8 * copies, `${rulingLookups.length} repeat path lookups`);
 });
 
+test("own-ruling path lookups grow with distinct words, not PowerShell nesting levels", (t) => {
+  const look = t.mock.method(realpathSync, "native", realpathSync.native);
+  const dir = path.resolve(cwd);
+  const child = path.join(dir, "child");
+  for (const levels of [12, 48]) for (const distinct of [1, 8]) {
+    look.mock.resetCalls();
+    const leaf = Array.from({ length: distinct }, (_, i) => `word${i}`).join(" ");
+    const command = `ruling.md; ${nested(levels, leaf, (_i, s) => `$(${s})`)}`;
+    assert.equal(selfRulingRefusal("powershell", { command }, dir, [child]), undefined);
+    // The bare name forces a directory check. Allow the fixed words, child-dir setup
+    // and path-word pass plus a constant number of lookups per distinct leaf word.
+    const calls = look.mock.callCount();
+    assert.ok(calls >= distinct && calls <= 12 + 3 * distinct, `${levels} levels, ${distinct} words: ${calls} lookups`);
+  }
+});
+
+test("own-ruling physical path pass resolves a shared path only once", (t) => {
+  const look = t.mock.method(realpathSync, "native", realpathSync.native);
+  const dir = path.resolve(cwd);
+  const command = Array.from({ length: 16 }, (_, i) => `Get-Item ${"./".repeat(i)}fixture`).join("; ");
+  assert.equal(selfRulingRefusal("powershell", { command }, dir, [path.join(dir, "child")]), undefined);
+  assert.equal(look.mock.calls.filter(({ arguments: [p] }) => String(p) === path.join(dir, "fixture")).length, 1);
+});
+
+test("own-ruling check keeps the answers from nested PowerShell readings", () => {
+  const dir = path.resolve(cwd);
+  const check = (command: string) => selfRulingRefusal("powershell", { command }, dir, [path.join(dir, "child")]);
+  const reason = "a session cannot write its own parent's ruling";
+  // In the outer double-quoted word the fragmented names are not whole path words.
+  assert.equal(check(`"$($(Get-Item ./child/rul'ing'.md))"`), reason, "file named only inside a substitution");
+  assert.equal(check(`"$($(Get-Item rul'ing'.md) $(Get-Item ./chi'ld'))"`), reason, "bare name beside a child dir in separate substitutions");
+  assert.equal(check(`"$($(Get-Item ./child/rul‘ing’.md))"`), reason, "typographic quotes");
+  assert.equal(check(`"$($(Get-Item ./elsewhere/rul'ing'.md))"`), undefined, "harmless sibling");
+  // The repeated text has a substitution whose path is only recovered on a shallower visit.
+  const body = `" '$("'$(Get-Item ./child/r'uli'\`ng.md)'")' "`;
+  const deep = `$(a; $($(${body}\\))\`)))`;
+  const shallow = `$(${body} ''')`;
+  assert.equal(check(`${deep}; ${shallow}`), reason, "first seen deeper, then seen shallower");
+});
+
 test("own-ruling reader refuses above budget with a plain reason and no throw", () => {
   const check = (command: string) => selfRulingRefusal("powershell", { command }, cwd, [path.join(cwd, "child")]);
   withLookupCache(() => {
