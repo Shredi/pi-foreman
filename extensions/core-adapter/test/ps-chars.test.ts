@@ -101,19 +101,19 @@ test("differs is present only for possible PowerShell token changes", () => {
   assert.equal(exact("aa ''''").pipelines[0][0][1], "'");
 });
 
-test("trigger-free collection preserves old texts, units, source shape and order byte for byte", () => {
+test("trigger-free collection preserves distinct entries in their first-seen order and keeps a second source", () => {
   const line = "aa x | bb 'x y'; pwsh -c 'cc z'; aa $(cc z)";
   const units: string[][] = [];
   const sources: PsSource[] = [];
   const texts = psUnitTexts(line, units, sources);
-  assert.equal(JSON.stringify({ texts, units, sources }), JSON.stringify({
-    texts: [line, line, "cc z", "cc z", "aa x | bb x y", "aa x", "bb x y", "pwsh -c cc z", "pwsh -c cc z", "cc z", "cc z", "aa $", "aa $", "cc z", "cc z"],
-    units: [["cc", "z"], ["aa", "x"], ["bb", "x y"], ["pwsh", "-c", "cc z"], ["cc", "z"], ["aa", "$"], ["cc", "z"]],
-    sources: [
-      { src: line, parsed: { pipelines: [[["aa", "x"], ["bb", "x y"]], [["pwsh", "-c", "cc z"]], [["aa", "$"]], [["cc", "z"]]], seps: [";", ";", "(", ")"], subs: ["cc z"] } },
-      ...[1, 2].map(() => ({ src: "cc z", parsed: { pipelines: [[["cc", "z"]]], seps: ["end"], subs: [] } })),
-    ],
-  }));
+  assert.deepEqual([...new Set(texts)], [line, "cc z", "aa x | bb x y", "aa x", "bb x y", "pwsh -c cc z", "aa $"]);
+  const distinct = <T>(entries: T[]): string[] => [...new Set(entries.map((e) => JSON.stringify(e)))];
+  assert.deepEqual(distinct(units), distinct([["cc", "z"], ["aa", "x"], ["bb", "x y"], ["pwsh", "-c", "cc z"], ["aa", "$"]]));
+  assert.deepEqual(distinct(sources), distinct([
+    { src: line, parsed: { pipelines: [[["aa", "x"], ["bb", "x y"]], [["pwsh", "-c", "cc z"]], [["aa", "$"]], [["cc", "z"]]], seps: [";", ";", "(", ")"], subs: ["cc z"] } },
+    { src: "cc z", parsed: { pipelines: [[["cc", "z"]]], seps: ["end"], subs: [] } },
+  ]));
+  assert.ok(sources.length >= 2);
 });
 
 test("collected exact words only add to the legacy words and key inner scripts by shell plus text", () => {

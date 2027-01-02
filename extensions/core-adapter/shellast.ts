@@ -25,6 +25,7 @@ import type { ChildAssign } from "./shellvars.ts";
 import { shellRedirect, type ShellRedirect } from "./shellredirect.ts";
 import { argvOf, noteFolders, recordCd, recordFolder, wordNames, type Folders, type NamedWord } from "./secretoperand.ts";
 import { lastComponentLiteral, ownBody, unconditionalDefinitions } from "./shellbodies.ts";
+import { isStackOverflow, markTooDeep, nestingCut } from "./shellparse-error.ts";
 
 export type OpaqueReason =
   | "unresolved_var" // a variable outside the closed grammar, `$(...)` in a word, `~`, arithmetic
@@ -555,16 +556,15 @@ function walkSubs(subs: Array<{ script: Script | undefined; label: string }>, sc
       seg(sc, s.label, [], "depth");
       markUnknown(sc);
       // the script inside was never walked: a consumer must not read the segment as a plain unresolved word
-      if (s.script && s.script.commands.length > 0) Object.defineProperty(sc.run.out[sc.run.out.length - 1], "tooDeep", { value: true, enumerable: false });
-    }
-    else if (!s.script || s.script.errors?.length) {
+      if (s.script && s.script.commands.length > 0) markTooDeep(sc.run.out);
+    } else if (!s.script || s.script.errors?.length) {
       // a shell runs the statements before the error: they are walked as written (the floors and write checks read them), then the error stays one opaque segment
       const at = (s.script?.errors as Array<{ pos: number }> | undefined)?.[0]?.pos;
       const before = at === undefined ? [] : s.script!.commands.filter((st) => st.end > st.pos && st.end <= at);
       if (before.length > 0 && sc.depth + 1 <= MAX_DEPTH) isolated(sc.run, () => walkList(before, { ...sc, depth: sc.depth + 1, wrappers: [...sc.wrappers, s.label], stdin: false, redirects: [], heredoc: false, docs: [], reason: null, pipe: undefined }));
       seg(sc, s.label, [], "parse_error");
-    }
-    else {
+      if (nestingCut(s.script)) markTooDeep(sc.run.out);
+    } else {
       const body = s.script.commands;
       isolated(sc.run, () => walkList(body, { ...sc, depth: sc.depth + 1, wrappers: [...sc.wrappers, s.label], stdin: false, redirects: [], heredoc: false, docs: [], reason: null, pipe: undefined }));
     }
@@ -909,13 +909,15 @@ function runStringIn(label: string, src: string, c: Cmd, cwd: string | null): { 
     return { end: cwd, inner: cwd };
   }
   let script: Script | undefined;
+  let overflow = false;
   try {
     script = parse(src);
-  } catch {
-    script = undefined;
+  } catch (e) {
+    overflow = isStackOverflow(e);
   }
-  if (!script || (script as any).errors?.length) {
+  if (!script || script.errors?.length) {
     seg(sc, label, [src], "parse_error", c);
+    if (overflow || nestingCut(script)) markTooDeep(sc.run.out);
     return { end: cwd, inner: cwd };
   }
   const before = sc.run.out.length;
@@ -1785,9 +1787,6 @@ export function blankComments(command: string): string {
   }
 }
 
-/** A stack overflow as V8 reports it: a RangeError, or a SyntaxError "Invalid regular expression: ...: Stack overflow" when the regexp engine runs out of stack. */
-const isStackOverflow = (e: unknown): boolean => e instanceof RangeError || (e instanceof SyntaxError && /Stack overflow/.test(e.message));
-
 const startScope = (command: string, opts: ShellParseOptions): Scope => {
   const run: Run = { out: [], vars: new Map(), assignOk: new Set(), env: opts.env ?? {}, platform: opts.platform ?? process.platform, strings: [], root: command, ...(opts.noCalls ? {} : { funcs: new Map() }), budget: { walks: 0, cmds: 0, starts: 0 }, slashBudget: { walks: 0, cmds: 0, starts: 0 }, resolved: new Set(), flow: { dyn: false, any: false, cond: 0 }, folders: [] };
   return { run, cwd: opts.cwd ?? null, wrappers: [], depth: 0, stdin: false, redirects: [], heredoc: false, docs: [], reason: null };
@@ -1797,7 +1796,7 @@ const startScope = (command: string, opts: ShellParseOptions): Scope => {
 const unreadableLine = (command: string, opts: ShellParseOptions, tooDeep = false): ShellSegment[] => {
   const sc = startScope(command, opts);
   seg(sc, "", [], "parse_error");
-  if (tooDeep) Object.defineProperty(sc.run.out[sc.run.out.length - 1], "tooDeep", { value: true, enumerable: false });
+  if (tooDeep) markTooDeep(sc.run.out);
   return sc.run.out;
 };
 
@@ -1823,10 +1822,9 @@ function parseShellUnguarded(command: string, opts: ShellParseOptions): ShellSeg
   try {
     script = (opts.parse ?? parse)(command);
   } catch (e) {
-    script = undefined;
     overflow = isStackOverflow(e);
   }
-  if (!script || (script as any).errors?.length) return unreadable(overflow || ((script as any)?.errors as { message?: string }[] | undefined)?.some((e) => /nesting depth exceeded/.test(e.message ?? "")) === true);
+  if (!script || script.errors?.length) return unreadable(overflow || nestingCut(script));
   const an = analyse(command);
   sc.run.rebound = an.rebound;
   sc.run.unsafe = an.unsafe;
